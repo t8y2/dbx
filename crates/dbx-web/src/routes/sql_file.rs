@@ -521,7 +521,13 @@ async fn start_web_failure_log(
     if let Err(error) = prune_sql_file_failure_logs(&log_dir, &protected) {
         log::warn!("Failed to prune SQL file failure logs: {error}");
     }
-    let connection_name = state.app.configs.read().await.get(&request.connection_id).map(|config| config.name.clone());
+    let (connection_name, database_type) = {
+        let configs = state.app.configs.read().await;
+        match configs.get(&request.connection_id) {
+            Some(config) => (Some(config.name.clone()), Some(dbx_core::query::statement_split_database_type(config))),
+            None => (None, None),
+        }
+    };
     let mut files = Vec::with_capacity(file_paths.len());
     for (index, file_path) in file_paths.iter().enumerate() {
         let size_bytes = tokio::fs::metadata(file_path).await.ok().map(|metadata| metadata.len());
@@ -537,6 +543,8 @@ async fn start_web_failure_log(
         execution_id: request.execution_id.clone(),
         connection_id: request.connection_id.clone(),
         connection_name,
+        database_type,
+        sql_compatibility_mode: None,
         database: request.database.clone(),
         schema: request.schema.clone(),
         files,
@@ -619,6 +627,7 @@ pub async fn sql_file_failure_log_download(
     let content_type = match format {
         SqlFileFailureLogFormat::Txt => "text/plain; charset=utf-8",
         SqlFileFailureLogFormat::Csv => "text/csv; charset=utf-8",
+        SqlFileFailureLogFormat::Sql => "application/sql; charset=utf-8",
     };
     let file_name = format!("sql-file-failures.{}", format.extension());
     Response::builder()
@@ -1059,6 +1068,171 @@ mod tests {
         let response =
             sql_file_failure_log_info(State(state), AxumPath("exec-anon".to_string()), headers).await.unwrap();
         assert!(response.0.is_none());
+    }
+
+    #[tokio::test]
+    async fn failure_log_download_and_text_support_sql_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let log_dir = directory.path().join("sql-file-logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let path = log_dir.join("exec-sql.jsonl");
+        let meta = serde_json::json!({
+            "type": "meta",
+            "executionId": "exec-sql",
+            "connectionId": "conn-1",
+            "database": "shop",
+            "startedAtMs": 1_760_000_000_000_i64,
+            "files": [{ "index": 0, "name": "seed.sql", "path": "/tmp/seed.sql" }],
+            "maxStatementBytes": 4_194_304,
+            "maxTotalBytes": 209_715_200_u64
+        });
+        let failure = serde_json::json!({
+            "type": "failure",
+            "fileIndex": 0,
+            "fileName": "seed.sql",
+            "fileStatementIndex": 2,
+            "statementIndex": 2,
+            "sql": "INSERT INTO users (id) VALUES (1)",
+            "sqlTruncated": false,
+            "error": "duplicate key value violates unique constraint\nDETAIL: Key (id)=(1) already exists.",
+            "recordedAtMs": 1_760_000_000_100_i64
+        });
+        std::fs::write(&path, format!("{meta}\n{failure}\n")).unwrap();
+        let handle = dbx_core::sql_file_import::SqlFileFailureLogHandle::unavailable("test".to_string());
+        state.sql_file_failure_logs.register(
+            ANONYMOUS_FAILURE_LOG_OWNER,
+            "exec-sql",
+            Some(path),
+            handle.status_probe(),
+        );
+
+        let response = sql_file_failure_log_download(
+            State(state.clone()),
+            AxumPath("exec-sql".to_string()),
+            Query(SqlFileFailureLogDownloadQuery { format: Some("sql".to_string()) }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "application/sql; charset=utf-8");
+        assert!(response
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("sql-file-failures.sql"));
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("-- Error: duplicate key value violates unique constraint\n"));
+        assert!(body.contains("-- DETAIL: Key (id)=(1) already exists.\n"));
+        assert!(body.contains("INSERT INTO users (id) VALUES (1);\n"));
+
+        let text_response = sql_file_failure_log_text(
+            State(state),
+            HeaderMap::new(),
+            Json(SqlFileFailureLogTextRequest {
+                execution_id: "exec-sql".to_string(),
+                format: Some("sql".to_string()),
+                keys: Some(vec![SqlFileFailureLogKey { file_index: 0, statement_index: 2 }]),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!text_response.0.too_large);
+        assert!(text_response.0.text.as_deref().unwrap().contains("INSERT INTO users (id) VALUES (1);\n"));
+    }
+
+    #[tokio::test]
+    async fn failure_log_download_and_text_preserve_sqlserver_go_batch_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let log_dir = directory.path().join("sql-file-logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let path = log_dir.join("exec-mssql.jsonl");
+        let meta = serde_json::json!({
+            "type": "meta",
+            "executionId": "exec-mssql",
+            "connectionId": "conn-mssql",
+            "connectionName": "Prod SQL Server",
+            "databaseType": "sqlserver",
+            "database": "app",
+            "startedAtMs": 1_760_000_000_000_i64,
+            "files": [{ "index": 0, "name": "views.sql", "path": "/tmp/views.sql" }],
+            "maxStatementBytes": 4_194_304,
+            "maxTotalBytes": 209_715_200_u64
+        });
+        let failure_one = serde_json::json!({
+            "type": "failure",
+            "fileIndex": 0,
+            "fileName": "views.sql",
+            "fileStatementIndex": 1,
+            "statementIndex": 1,
+            "sql": "CREATE VIEW dbo.v_first AS\nSELECT id FROM dbo.missing_first;",
+            "sqlTruncated": false,
+            "error": "Invalid object name 'dbo.missing_first'.",
+            "recordedAtMs": 1_760_000_000_100_i64
+        });
+        let failure_two = serde_json::json!({
+            "type": "failure",
+            "fileIndex": 0,
+            "fileName": "views.sql",
+            "fileStatementIndex": 2,
+            "statementIndex": 2,
+            "sql": "CREATE VIEW dbo.v_second AS\nSELECT id FROM dbo.missing_second;",
+            "sqlTruncated": false,
+            "error": "Invalid object name 'dbo.missing_second'.",
+            "recordedAtMs": 1_760_000_000_200_i64
+        });
+        std::fs::write(&path, format!("{meta}\n{failure_one}\n{failure_two}\n")).unwrap();
+        let handle = dbx_core::sql_file_import::SqlFileFailureLogHandle::unavailable("test".to_string());
+        state.sql_file_failure_logs.register(
+            ANONYMOUS_FAILURE_LOG_OWNER,
+            "exec-mssql",
+            Some(path),
+            handle.status_probe(),
+        );
+
+        let response = sql_file_failure_log_download(
+            State(state.clone()),
+            AxumPath("exec-mssql".to_string()),
+            Query(SqlFileFailureLogDownloadQuery { format: Some("sql".to_string()) }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("-- Dialect: sqlserver\n"), "{body}");
+        assert!(body.contains("CREATE VIEW dbo.v_first AS\nSELECT id FROM dbo.missing_first;\nGO\n"), "{body}");
+        assert!(body.contains("CREATE VIEW dbo.v_second AS\nSELECT id FROM dbo.missing_second;\nGO\n"), "{body}");
+        let batches = dbx_core::sql::split_sql_batches(&body);
+        assert_eq!(batches.len(), 2, "expected 2 GO batches:\n{body}");
+        assert!(
+            batches[0].ends_with("CREATE VIEW dbo.v_first AS\nSELECT id FROM dbo.missing_first;")
+                && !batches[0].contains("v_second")
+        );
+        assert!(
+            batches[1].ends_with("CREATE VIEW dbo.v_second AS\nSELECT id FROM dbo.missing_second;")
+                && !batches[1].contains("v_first")
+        );
+
+        let text_response = sql_file_failure_log_text(
+            State(state),
+            HeaderMap::new(),
+            Json(SqlFileFailureLogTextRequest {
+                execution_id: "exec-mssql".to_string(),
+                format: Some("sql".to_string()),
+                keys: Some(vec![SqlFileFailureLogKey { file_index: 0, statement_index: 2 }]),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!text_response.0.too_large);
+        let selected_text = text_response.0.text.as_deref().unwrap();
+        assert!(!selected_text.contains("v_first"), "{selected_text}");
+        assert!(selected_text.contains("CREATE VIEW dbo.v_second AS\nSELECT id FROM dbo.missing_second;\nGO\n"));
     }
 
     #[test]

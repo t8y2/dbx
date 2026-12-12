@@ -1725,7 +1725,7 @@ function onKeydown(event: KeyboardEvent) {
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1"
+          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1 dark:selection:bg-foreground dark:selection:text-background"
           :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
           :placeholder="t(node.label)"

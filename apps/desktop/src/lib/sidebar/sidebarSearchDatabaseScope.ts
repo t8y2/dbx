@@ -1,11 +1,33 @@
 import type { TreeNode, TreeNodeType } from "@/types/database";
 import { sidebarDatabaseOpenKey } from "@/lib/sidebar/sidebarDatabaseOpenState";
+import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
 
 // Database-level containers whose objects the sidebar search walker may load.
 // Mirrors the sidebar "database opened" indicator (sidebarDatabaseOpenState):
 // a database participates in the automatic search only when the user actually
 // opened it — children loaded in the tree or referenced by an open editor tab.
 const searchScopeDatabaseTypes = new Set<TreeNodeType>(["database", "mongo-db", "vector-database", "linked-server-catalog"]);
+
+export function resolveSelectedSidebarSearchDatabase(nodes: readonly TreeNode[], selectedId: string, ancestorDatabase?: TreeNode): TreeNode | undefined {
+  for (const node of nodes) {
+    const database = searchScopeDatabaseTypes.has(node.type) ? node : ancestorDatabase;
+    if (node.id === selectedId) return database;
+    const selected = node.children && resolveSelectedSidebarSearchDatabase(node.children, selectedId, database);
+    if (selected) return selected;
+  }
+}
+
+export function restrictSidebarSearchTreeToDatabase(nodes: TreeNode[], database: TreeNode): TreeNode[] {
+  if (!database.connectionId || database.database == null) return [];
+  const path = findNodePathByIdentity(nodes, database.id, { connectionId: database.connectionId, database: database.database, catalog: database.catalog, schema: database.schema, nodeType: database.type });
+  if (!path?.length) return [];
+
+  let branch = path[path.length - 1]!;
+  for (let index = path.length - 2; index >= 0; index--) {
+    branch = { ...path[index]!, children: [branch] };
+  }
+  return [branch];
+}
 
 export interface SidebarSearchDatabaseScopeOptions {
   enabled: boolean;

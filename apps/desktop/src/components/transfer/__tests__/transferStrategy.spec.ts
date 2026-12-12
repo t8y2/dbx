@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransferOwnershipPreview, TransferRequest, OraclePackageTransferRequest } from "@/lib/backend/api";
 import type { ConnectionConfig } from "@/types/database";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
-import { confirmTransferWithProductionSafety, createTransferSubmission, rebuildUnavailableReason, resolveTransferStrategy, supportsTransferUpsert, transferStrategyOptions, type TransferPackageConfirmation } from "../transferStrategy";
+import { confirmTransferWithProductionSafety, createTransferSubmission, rebuildUnavailableReason, resolveTransferStrategy, supportsTransferStripNotNull, supportsTransferUpsert, transferStrategyOptions, type TransferPackageConfirmation } from "../transferStrategy";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -379,5 +379,31 @@ describe("transfer production confirmation", () => {
     expect(result).toBe(false);
     expect(ordinaryConfirmations).toBe(1);
     expect(useProductionSafetyStore().pending).toBeUndefined();
+  });
+});
+
+describe("supportsTransferStripNotNull", () => {
+  it("enables stripNotNull for cross-dialect SQL pairs and OceanBase MySQL -> MySQL", () => {
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, { dbType: "oracle" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, { dbType: "oceanbase-oracle" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, { dbType: "dameng" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "mysql" }, { dbType: "oracle" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "postgres" }, { dbType: "oracle" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "oracle" }, { dbType: "oceanbase-oracle" })).toBe(true);
+    expect(supportsTransferStripNotNull({ dbType: "mysql", driverProfile: "oceanbase" }, { dbType: "mysql" })).toBe(true);
+  });
+
+  it("disables stripNotNull for same-dialect pairs, MongoDB targets, and incomplete selections", () => {
+    expect(supportsTransferStripNotNull({ dbType: "sqlite" }, { dbType: "sqlite" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "mysql" }, { dbType: "mysql" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "mysql" }, { dbType: "doris" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "postgres" }, { dbType: "postgres" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "postgres" }, { dbType: "kingbase" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "oracle" }, { dbType: "oracle" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, { dbType: "sqlserver" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "mysql", driverProfile: "oceanbase" }, { dbType: "mysql", driverProfile: "oceanbase" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, { dbType: "mongodb" })).toBe(false);
+    expect(supportsTransferStripNotNull({}, { dbType: "oracle" })).toBe(false);
+    expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, {})).toBe(false);
   });
 });

@@ -14,6 +14,7 @@ import {
   hasTransferSqlPreview,
   rebuildUnavailableReason,
   resolveTransferStrategy,
+  supportsTransferStripNotNull,
   supportsTransferUpsert,
   transferPlanReviewText,
   transferPreviewSql,
@@ -266,6 +267,7 @@ const targetTableStrategy = computed<TransferStrategy>({
 const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
+const stripNotNull = ref(false);
 const skipTargetForeignKeyChecks = ref(false);
 const batchSize = ref<number | "">("");
 const requestedBatchSize = computed(() => Math.max(0, Math.trunc(Number(batchSize.value) || 0)));
@@ -444,6 +446,10 @@ function isMongoConnection(id: string): boolean {
 }
 
 const showTargetColumnQuoteOption = computed(() => ["gaussdb", "opengauss"].includes(connectionType(targetConnectionId.value) ?? ""));
+const stripNotNullPairSupported = computed(() =>
+  supportsTransferStripNotNull({ dbType: sourceTransferType.value, driverProfile: store.getConfig(sourceConnectionId.value)?.driver_profile }, { dbType: targetTransferType.value, driverProfile: store.getConfig(targetConnectionId.value)?.driver_profile }),
+);
+const showStripNotNullOption = computed(() => transferContent.value !== "dataOnly" && stripNotNullPairSupported.value);
 
 const rebuildDisabledReason = computed(() => rebuildUnavailableReason(transferContent.value, targetStrategyType.value));
 const upsertSupported = computed(() => supportsTransferUpsert(targetStrategyType.value));
@@ -1014,6 +1020,7 @@ function resetState(cancelTaskLoad = true) {
   targetTableNameCase.value = "preserve";
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
+  stripNotNull.value = false;
   skipTargetForeignKeyChecks.value = false;
   batchSize.value = "";
   operationTimeoutMode.value = "inherit";
@@ -1144,6 +1151,7 @@ async function requestStartTransfer() {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
+    stripNotNull: showStripNotNullOption.value && stripNotNull.value,
     ownershipPolicy: "preserve",
     batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" ? operationTimeoutSecs.value : undefined,
@@ -1260,6 +1268,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
+    stripNotNull: stripNotNullPairSupported.value && stripNotNull.value,
     batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),
@@ -1349,6 +1358,7 @@ function transferConfigFromRequest(request: api.TransferRequest): TransferTaskCo
     targetTableNameCase: request.targetTableNameCase,
     targetColumnNameCase: request.targetColumnNameCase ?? "preserve",
     quoteTargetColumnNames: request.quoteTargetColumnNames,
+    stripNotNull: request.stripNotNull === true,
     batchSize: request.batchSize,
     operationTimeoutSecs: request.operationTimeoutSecs,
     tableFilters: request.tableFilters ? { ...request.tableFilters } : undefined,
@@ -1367,6 +1377,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
+  stripNotNull.value = config.stripNotNull === true;
   batchSize.value = config.batchSize || "";
   operationTimeoutMode.value = config.operationTimeoutSecs === undefined ? "inherit" : "custom";
   operationTimeoutSecs.value = config.operationTimeoutSecs ?? DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
@@ -2164,6 +2175,13 @@ watch(
               <div v-if="showTargetColumnQuoteOption" class="flex items-center gap-3">
                 <Label for="transfer-quote-target-column-names" class="text-xs shrink-0">{{ t("transfer.quoteTargetColumnNames") }}</Label>
                 <Switch id="transfer-quote-target-column-names" v-model="quoteTargetColumnNames" size="sm" />
+              </div>
+              <div v-if="showStripNotNullOption" class="space-y-1">
+                <div class="flex items-center gap-3">
+                  <Label for="transfer-strip-not-null" class="text-xs">{{ t("transfer.stripNotNull") }}</Label>
+                  <Switch id="transfer-strip-not-null" v-model="stripNotNull" size="sm" />
+                </div>
+                <p class="text-xs text-muted-foreground">{{ t("transfer.stripNotNullHint") }}</p>
               </div>
               <div class="flex items-center gap-3">
                 <Label for="transfer-batch-size" class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>

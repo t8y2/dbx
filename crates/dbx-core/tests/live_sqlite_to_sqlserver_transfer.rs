@@ -187,6 +187,7 @@ async fn live_sqlite_to_sqlserver_keeps_sixty_four_bit_integer_values() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };

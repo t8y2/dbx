@@ -7555,6 +7555,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Wielkość liter nazwy tabeli docelowej",
     targetColumnNameCase: "Wielkość liter nazwy kolumny docelowej",
     quoteTargetColumnNames: "Ujmuj nazwy kolumn docelowych w cudzysłowy",
+    stripNotNull: "Usuń ograniczenia NOT NULL",
+    stripNotNullHint: "Dotyczy wyłącznie tworzenia tabel między różnymi dialektami: pomija ograniczenia NOT NULL w kolumnach niebędących kluczem głównym (np. dla Oracle traktującego puste ciągi jako NULL). Transfery w tym samym dialekcie zachowują natywny DDL bez zmian.",
     tableNameCasePreserve: "Zachowaj",
     tableNameCaseLower: "Małe litery",
     tableNameCaseUpper: "Wielkie litery",

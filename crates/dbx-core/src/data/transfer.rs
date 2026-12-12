@@ -397,6 +397,11 @@ pub struct TransferRequest {
     pub target_column_name_case: TransferColumnNameCase,
     #[serde(default = "default_quote_target_column_names")]
     pub quote_target_column_names: bool,
+    /// When true, omit `NOT NULL` constraints on non-primary-key columns when creating target
+    /// tables on cross-dialect transfers so empty strings (`''`) treated as `NULL` by dialects
+    /// like Oracle can be inserted. Same-dialect transfers keep native DDL reuse unchanged.
+    #[serde(default)]
+    pub strip_not_null: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
     /// 0 selects a batch size automatically. A positive value is an explicit row count.
@@ -5445,6 +5450,7 @@ fn generate_create_table_ddl_with_column_quoting(
         table_comment,
         catalog,
         quote_target_column_names,
+        false,
     )
 }
 
@@ -5460,6 +5466,7 @@ fn generate_create_table_ddl_with_source_profile(
     table_comment: Option<&str>,
     catalog: Option<&str>,
     quote_target_column_names: bool,
+    strip_not_null: bool,
 ) -> String {
     let full_table = qualified_table(table, schema, target_db, catalog);
     // MySQL-compatible profiles can return SQL literals instead of raw string values.
@@ -5593,6 +5600,7 @@ fn generate_create_table_ddl_with_source_profile(
                         }
                     }
                     if !c.is_nullable
+                        && (!strip_not_null || c.is_primary_key)
                         && !matches!(
                             target_db,
                             DatabaseType::Hive
@@ -6446,12 +6454,11 @@ fn mysql_collations_for_transfer_ddl_recovery(
     (!names.is_empty()).then_some(names)
 }
 
-fn can_reuse_source_table_ddl(
+pub(crate) fn is_same_ddl_dialect_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
     source_driver_profile: Option<&str>,
     target_driver_profile: Option<&str>,
-    preserves_target_table_name: bool,
 ) -> bool {
     if db::oceanbase_mysql::is_profile(source_db_type, source_driver_profile)
         && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile)
@@ -6459,9 +6466,34 @@ fn can_reuse_source_table_ddl(
         return false;
     }
 
-    let same_dialect_pair = source_db_type == target_db_type
+    source_db_type == target_db_type
         || (is_mysql_family_target(source_db_type) && is_mysql_family_target(target_db_type))
-        || (is_postgres_family_target(source_db_type) && is_postgres_family_target(target_db_type));
+        || (is_postgres_family_target(source_db_type) && is_postgres_family_target(target_db_type))
+}
+
+/// Whether `TransferRequest.strip_not_null` applies to this transfer pair.
+///
+/// Restricting `strip_not_null` to cross-dialect table creation keeps same-dialect
+/// transfers on the lossless native DDL reuse path so generated columns, CHECK
+/// constraints, defaults, and table-level options are preserved verbatim.
+pub(crate) fn supports_transfer_strip_not_null(
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_driver_profile: Option<&str>,
+    target_driver_profile: Option<&str>,
+) -> bool {
+    !is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile)
+}
+
+fn can_reuse_source_table_ddl(
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_driver_profile: Option<&str>,
+    target_driver_profile: Option<&str>,
+    preserves_target_table_name: bool,
+) -> bool {
+    let same_dialect_pair =
+        is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile);
     // MySQL-family reuse rewrites the CREATE TABLE header to the target name, so a
     // case-converted table no longer falls into the lossy generated-DDL path (which
     // drops partitions, secondary indexes, and table options). Other dialects keep
@@ -12745,7 +12777,7 @@ where
 
                 if request.create_table {
                     if !target_table_preexisting {
-                        let ddl = generate_create_table_ddl_with_column_quoting(
+                        let ddl = generate_create_table_ddl_with_source_profile(
                             &sql_target_columns,
                             &target_table,
                             &request.source_schema,
@@ -12753,8 +12785,10 @@ where
                             target_db_type,
                             source_db_type,
                             None,
+                            None,
                             request.target_catalog.as_deref(),
                             request.quote_target_column_names,
+                            request.strip_not_null,
                         );
                         let target_table_created = transfer_create_table_created(
                             execute_on_pool(state, target_pool_key, &ddl).await.map(|_| ()),
@@ -17368,6 +17402,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -17485,6 +17520,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 table_filters: std::collections::HashMap::new(),
@@ -17666,6 +17702,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::DataOnly,
@@ -17710,6 +17747,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::StructureAndData,
@@ -19061,6 +19099,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -19201,6 +19240,157 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         value["targetColumnNameCase"] = serde_json::json!("upper");
         let request: TransferRequest = serde_json::from_value(value).unwrap();
         assert_eq!(request.target_column_name("updatedBy"), "UPDATEDBY");
+    }
+
+    #[test]
+    fn transfer_request_strip_not_null_defaults_false_and_round_trips() {
+        let mut value = serde_json::to_value(test_transfer_request(vec!["ORDERS"])).unwrap();
+        value.as_object_mut().unwrap().remove("stripNotNull");
+        let defaulted: TransferRequest = serde_json::from_value(value).unwrap();
+        assert!(!defaulted.strip_not_null);
+
+        let mut enabled_value = serde_json::to_value(test_transfer_request(vec!["ORDERS"])).unwrap();
+        enabled_value["stripNotNull"] = serde_json::json!(true);
+        let enabled: TransferRequest = serde_json::from_value(enabled_value).unwrap();
+        assert!(enabled.strip_not_null);
+        assert_eq!(serde_json::to_value(&enabled).unwrap()["stripNotNull"], true);
+    }
+
+    #[test]
+    fn supports_transfer_strip_not_null_matches_cross_dialect_pairs() {
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::Sqlite, DatabaseType::Sqlite, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, None, None),
+            (DatabaseType::Mysql, DatabaseType::Doris, None, None),
+            (DatabaseType::Mysql, DatabaseType::StarRocks, None, None),
+            (DatabaseType::Postgres, DatabaseType::Postgres, None, None),
+            (DatabaseType::Postgres, DatabaseType::Kingbase, None, None),
+            (DatabaseType::Postgres, DatabaseType::OpenGauss, None, None),
+            (DatabaseType::Oracle, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::SqlServer, None, None),
+            (DatabaseType::Dameng, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), Some("oceanbase")),
+        ] {
+            assert!(
+                !supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "same-dialect pair {source:?} -> {target:?} must keep native DDL reuse"
+            );
+        }
+
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::SqlServer, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Oracle, None, None),
+            (DatabaseType::Postgres, DatabaseType::Oracle, None, None),
+            (DatabaseType::Sqlite, DatabaseType::Oracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Postgres, None, None),
+            (DatabaseType::Mysql, DatabaseType::Xugu, None, None),
+            (DatabaseType::Oracle, DatabaseType::Xugu, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), None),
+        ] {
+            assert!(
+                supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "cross-dialect pair {source:?} -> {target:?} must support strip_not_null"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_not_null_omits_non_pk_constraints_while_preserving_primary_keys_for_sqlserver_to_oracle() {
+        let columns = vec![
+            db::ColumnInfo {
+                is_primary_key: true,
+                is_nullable: false,
+                extra: Some("identity(1,1)".to_string()),
+                ..test_column("id", "int")
+            },
+            db::ColumnInfo { is_nullable: false, ..test_column("name", "nvarchar(100)") },
+            db::ColumnInfo { is_nullable: false, ..test_column("remark", "varchar(255)") },
+            db::ColumnInfo { is_nullable: true, ..test_column("memo", "nvarchar(200)") },
+        ];
+
+        let default_ddl = generate_create_table_ddl_with_source_profile(
+            &columns,
+            "USERS",
+            "dbo",
+            "APP",
+            &DatabaseType::Oracle,
+            &DatabaseType::SqlServer,
+            None,
+            None,
+            None,
+            true,
+            false,
+        );
+        assert!(default_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"remark\" VARCHAR(255 CHAR) NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"memo\" VARCHAR(200 CHAR),"), "{default_ddl}");
+        assert!(default_ddl.contains("PRIMARY KEY (\"id\")"), "{default_ddl}");
+
+        let stripped_ddl = generate_create_table_ddl_with_source_profile(
+            &columns,
+            "USERS",
+            "dbo",
+            "APP",
+            &DatabaseType::Oracle,
+            &DatabaseType::SqlServer,
+            None,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert!(stripped_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("\"name\" VARCHAR(100 CHAR),"), "{stripped_ddl}");
+        assert!(!stripped_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("\"remark\" VARCHAR(255 CHAR),"), "{stripped_ddl}");
+        assert!(!stripped_ddl.contains("\"remark\" VARCHAR(255 CHAR) NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("PRIMARY KEY (\"id\")"), "{stripped_ddl}");
+    }
+
+    #[test]
+    fn strip_not_null_preserves_composite_primary_keys_across_target_dialects() {
+        let columns = vec![
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..test_column("tenant_id", "int") },
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..test_column("code", "varchar(32)") },
+            db::ColumnInfo { is_nullable: false, ..test_column("label", "varchar(64)") },
+        ];
+
+        for target in [
+            DatabaseType::Oracle,
+            DatabaseType::OceanbaseOracle,
+            DatabaseType::Dameng,
+            DatabaseType::Postgres,
+            DatabaseType::Mysql,
+            DatabaseType::SqlServer,
+            DatabaseType::Sqlite,
+        ] {
+            let ddl = generate_create_table_ddl_with_source_profile(
+                &columns,
+                "items",
+                "dbo",
+                "app",
+                &target,
+                &DatabaseType::SqlServer,
+                None,
+                None,
+                None,
+                true,
+                true,
+            );
+            let lines: Vec<&str> = ddl.lines().collect();
+            let tenant_line = lines.iter().find(|line| line.contains("tenant_id")).expect("tenant_id line");
+            let code_line = lines.iter().find(|line| line.contains("code")).expect("code line");
+            let label_line = lines.iter().find(|line| line.contains("label")).expect("label line");
+            assert!(tenant_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(code_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(!label_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(ddl.contains("PRIMARY KEY"), "{target:?}: {ddl}");
+        }
     }
 
     #[test]

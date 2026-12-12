@@ -7417,6 +7417,8 @@ export default withEnglishFallback({
     targetTableNameCase: "目標資料表名稱大小寫",
     targetColumnNameCase: "目標欄位名稱大小寫",
     quoteTargetColumnNames: "引用目標欄位名稱",
+    stripNotNull: "移除 NOT NULL 約束",
+    stripNotNullHint: "僅適用於跨方言建表：移除非主鍵欄位的 NOT NULL 約束，以相容 Oracle 將空字串視為 NULL 的情境；同方言複製保持原生 DDL 不變。",
     tableNameCasePreserve: "保留",
     tableNameCaseLower: "小寫",
     tableNameCaseUpper: "大寫",

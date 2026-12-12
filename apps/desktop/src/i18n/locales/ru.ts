@@ -9726,6 +9726,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Регистр имён целевых таблиц",
     targetColumnNameCase: "Регистр имён целевых столбцов",
     quoteTargetColumnNames: "Заключать имена целевых столбцов в кавычки",
+    stripNotNull: "Удалить ограничения NOT NULL",
+    stripNotNullHint: "Только при создании таблиц между разными диалектами: убирает ограничения NOT NULL для столбцов вне первичного ключа (например, для СУБД вроде Oracle, где пустая строка трактуется как NULL). Перенос внутри одного диалекта сохраняет исходный DDL без изменений.",
     tableNameCasePreserve: "Сохранять",
     tableNameCaseLower: "Нижний регистр",
     tableNameCaseUpper: "Верхний регистр",

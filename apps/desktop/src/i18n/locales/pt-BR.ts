@@ -8549,6 +8549,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Maiúsculas/minúsculas da tabela de destino",
     targetColumnNameCase: "Maiúsculas/minúsculas da coluna de destino",
     quoteTargetColumnNames: "Citar colunas de destino",
+    stripNotNull: "Remover restrições NOT NULL",
+    stripNotNullHint: "Apenas para criação de tabelas entre dialetos diferentes: omite restrições NOT NULL em colunas que não são chave primária (ex.: para dialetos como Oracle que tratam strings vazias como NULL). Transferências no mesmo dialeto mantêm o DDL nativo inalterado.",
     tableNameCasePreserve: "Preservar",
     tableNameCaseLower: "Converter para minúsculas",
     tableNameCaseUpper: "Converter para maiúsculas",

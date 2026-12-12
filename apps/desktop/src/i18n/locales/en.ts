@@ -9530,6 +9530,8 @@ export default {
     targetTableNameCase: "Target table name case",
     targetColumnNameCase: "Target column name case",
     quoteTargetColumnNames: "Quote target column names",
+    stripNotNull: "Strip NOT NULL constraints",
+    stripNotNullHint: "Cross-dialect table creation only: omit NOT NULL constraints on non-primary-key columns (e.g. for dialects like Oracle that treat empty strings as NULL). Same-dialect transfers keep native DDL unchanged.",
     tableNameCasePreserve: "Preserve",
     tableNameCaseLower: "Lowercase",
     tableNameCaseUpper: "Uppercase",

@@ -9131,6 +9131,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "Acelera las escrituras masivas. Al finalizar la ejecución, DBX confirma los cambios pendientes. Las sentencias DDL y COMMIT del archivo aún podrían confirmarse antes de tiempo.",
   },
   diff: {
+    findInResults: "Buscar nombres de objetos, columnas o comentarios",
     additionalSchemas: "Comparar también estos esquemas",
     additionalSchemasHint: "Cada uno se compara con el esquema del mismo nombre en el destino y luego se revisa e implementa por separado.",
     schemaResults: "Resultados por esquema",

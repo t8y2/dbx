@@ -9545,6 +9545,7 @@ export default withEnglishFallback({
     warnings: "Avertissements",
   },
   diff: {
+    findInResults: "Rechercher un nom d’objet, de colonne ou un commentaire",
     progress: {
       loadingObjects: "Lecture des objets des bases de données source et cible...",
       loadingSourceDetails: "Lecture des structures de tables de la base de données source",

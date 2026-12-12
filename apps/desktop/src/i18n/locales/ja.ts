@@ -9278,6 +9278,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "大量の書き込みを高速化します。実行終了後、DBX は未コミットの変更をコミットします。ファイル内の DDL および COMMIT は依然として早期にコミットされる可能性があります。",
   },
   diff: {
+    findInResults: "オブジェクト名、列名、コメントを検索",
     additionalSchemas: "これらのスキーマも比較",
     additionalSchemasHint: "それぞれターゲットの同名スキーマと比較し、個別に確認してデプロイします。",
     schemaResults: "スキーマごとの結果",

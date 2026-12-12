@@ -1948,7 +1948,16 @@ const targetConnectionInfo = computed(() => {
               <Splitpanes horizontal class="min-h-0 flex-1" @resized="handleSplitpanesResized">
                 <Pane :size="splitpanesSize" min-size="20">
                   <div class="h-full overflow-auto">
-                    <SchemaDiffObjectTree :groups="tableDiffGroups" :selected-object-id="selectedTableObjectId" @toggle-group="handleToggleGroup" @toggle-group-selection="handleToggleGroupSelection" @toggle-object-selection="handleToggleObjectSelection" @select-object="handleSelectObject" />
+                    <SchemaDiffObjectTree
+                      :key="comparisonSession?.id"
+                      :table-search-text="comparisonSession?.tableSearchText"
+                      :groups="tableDiffGroups"
+                      :selected-object-id="selectedTableObjectId"
+                      @toggle-group="handleToggleGroup"
+                      @toggle-group-selection="handleToggleGroupSelection"
+                      @toggle-object-selection="handleToggleObjectSelection"
+                      @select-object="handleSelectObject"
+                    />
                   </div>
                 </Pane>
                 <Pane :size="100 - splitpanesSize" min-size="20">

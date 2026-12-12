@@ -10849,6 +10849,7 @@ export default withEnglishFallback({
     warnings: "คำเตือน",
   },
   diff: {
+    findInResults: "ค้นหาชื่อออบเจ็กต์ ชื่อคอลัมน์ หรือความคิดเห็น",
     additionalSchemas: "เปรียบเทียบ Schema เหล่านี้ด้วย",
     additionalSchemasHint: "แต่ละรายการจะถูกเปรียบเทียบกับ Schema ชื่อเดียวกันบนปลายทาง แล้วตรวจสอบและปรับใช้แยกกัน",
     schemaResults: "ผลลัพธ์ตาม Schema",

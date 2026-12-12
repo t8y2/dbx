@@ -4449,6 +4449,45 @@ func TestOracleSourceOwnerCandidatesKeepMixedCaseExact(t *testing.T) {
 	}
 }
 
+func TestGetTableDDLKeepsExactViewOwnerExact(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"app", "V1"}, rows: nil},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V1", "app"}, err: errors.New("ORA-31603: object not found")},
+	})
+	s := newServer()
+	s.db = db
+
+	_, err := s.getTableDDLWithIdentity("app", "V1", "VIEW", false, true)
+	if err == nil || !strings.Contains(err.Error(), "view source not found") {
+		t.Fatalf("exact identity must not fall back to the uppercase owner: %v", err)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("exact identity must query only the given owner; queries=%d", scripted.next)
+	}
+}
+
+func TestBuildViewDDLUsesMatchedDictionaryOwner(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: [][]driver.Value{{"SELECT ID FROM T_ORDER"}}},
+		{queryContains: "FROM ALL_TAB_COMMENTS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "FROM ALL_COL_COMMENTS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, columns: []string{"COLUMN_NAME", "COMMENTS"}, rows: nil},
+	})
+	s := newServer()
+	s.db = db
+
+	ddl, err := s.buildViewDDL("dbxt", "V_ORDER_SUMMARY")
+	if err != nil {
+		t.Fatalf("buildViewDDL() error: %v", err)
+	}
+	if !strings.HasPrefix(ddl, `CREATE OR REPLACE VIEW "DBXT"."V_ORDER_SUMMARY" AS`) {
+		t.Fatalf("view DDL header must use the matched dictionary owner, got %q", ddl)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("comment lookups must use the matched owner; queries=%d", scripted.next)
+	}
+}
+
 func TestOracleObjectIdentityNameCandidates(t *testing.T) {
 	if got := oracleObjectIdentityNameCandidates("MIXEDPROC"); len(got) != 1 || got[0] != "MIXEDPROC" {
 		t.Fatalf("uppercase identity should be single candidate, got %#v", got)

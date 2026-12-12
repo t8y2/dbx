@@ -267,15 +267,13 @@ export function normalizeLocateCandidate(candidate: QueryCursorTableCandidate, n
  * the tree lookup (their database keys are case-sensitive), and the context menu would
  * fall back to table actions for a view (#16504).
  */
-export function resolveEditorContextCandidate(
-  candidate: QueryCursorTableCandidate,
-  nodes: readonly TreeNode[],
-  connection: (JdbcDialectConnection & { username?: string }) | undefined,
-  lookupDatabases: (filter: string) => readonly string[],
-): QueryCursorTableCandidate {
+export function resolveEditorContextCandidate(candidate: QueryCursorTableCandidate, nodes: readonly TreeNode[], connection: (JdbcDialectConnection & { username?: string }) | undefined, lookupDatabases: (filter: string) => readonly string[]): QueryCursorTableCandidate {
   const aligned = resolveQueryContextCandidateDatabase(candidate, lookupDatabases(candidate.database));
   const normalized = normalizeLocateCandidate(aligned, nodes, connection);
-  return resolveQueryContextCandidateDatabase(normalized, lookupDatabases(normalized.database));
+  const databases = lookupDatabases(normalized.database);
+  // A spelling the cache already holds exactly is a dictionary identity (for example a
+  // quoted Oracle owner "app"); never rewrite it onto a case-variant sibling.
+  return databases.includes(normalized.database) ? normalized : resolveQueryContextCandidateDatabase(normalized, databases);
 }
 
 export function resolveLoadedLocateTarget(nodes: readonly TreeNode[], target: ActiveTabSidebarTarget, candidate: QueryCursorTableCandidate | null, connection?: JdbcDialectConnection): ActiveTabSidebarTarget | null {

@@ -106,12 +106,7 @@ describe("resolveEditorContextCandidate for editor right-click", () => {
     // case fight: normalizeLocateCandidate copies schema verbatim into database, and the
     // completion/tree caches compare database case-sensitively. The view then resolves as
     // an unknown object and the menu offers table-structure actions.
-    const candidate = resolveEditorContextCandidate(
-      { connectionId: "conn-1", database: "ORCL", schema: "app", tableName: "MY_VIEW" },
-      [viewNode],
-      oracleConnection,
-      cachedDatabases,
-    );
+    const candidate = resolveEditorContextCandidate({ connectionId: "conn-1", database: "ORCL", schema: "app", tableName: "MY_VIEW" }, [viewNode], oracleConnection, cachedDatabases);
 
     expect(candidate).toMatchObject({ database: "APP", schema: "app" });
     const target = resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]);
@@ -121,24 +116,22 @@ describe("resolveEditorContextCandidate for editor right-click", () => {
   });
 
   it("keeps the dictionary owner spelling for a mixed-case qualifier", () => {
-    const candidate = resolveEditorContextCandidate(
-      { connectionId: "conn-1", database: "ORCL", schema: "App", tableName: "MY_VIEW" },
-      [viewNode],
-      oracleConnection,
-      cachedDatabases,
-    );
+    const candidate = resolveEditorContextCandidate({ connectionId: "conn-1", database: "ORCL", schema: "App", tableName: "MY_VIEW" }, [viewNode], oracleConnection, cachedDatabases);
 
     expect(candidate).toMatchObject({ database: "APP", schema: "App" });
     expect(resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]).type).toBe("view");
   });
 
+  it("never rewrites a quoted lowercase schema onto its uppercase sibling", () => {
+    const bothSchemas = (filter: string) => (filter.trim().toLowerCase() === "app" ? ["APP", "app"] : []);
+    const quotedViewNode: TreeNode = { id: "conn-1:app:__views:app:my_view", label: "my_view", type: "view", connectionId: "conn-1", database: "app", schema: "app" };
+    const candidate = resolveEditorContextCandidate({ connectionId: "conn-1", database: "ORCL", schema: "app", tableName: "my_view" }, [quotedViewNode], oracleConnection, bothSchemas);
+
+    expect(candidate).toMatchObject({ database: "app", schema: "app" });
+  });
+
   it("resolves an unqualified view through the login schema", () => {
-    const candidate = resolveEditorContextCandidate(
-      { connectionId: "conn-1", database: "ORCL", tableName: "MY_VIEW" },
-      [viewNode],
-      oracleConnection,
-      cachedDatabases,
-    );
+    const candidate = resolveEditorContextCandidate({ connectionId: "conn-1", database: "ORCL", tableName: "MY_VIEW" }, [viewNode], oracleConnection, cachedDatabases);
 
     expect(candidate).toMatchObject({ database: "APP", schema: "APP" });
     expect(resolveQueryContextObjectTarget(candidate, [table("MY_VIEW", "APP", "view")]).type).toBe("view");

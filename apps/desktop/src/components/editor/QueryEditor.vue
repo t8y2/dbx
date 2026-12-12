@@ -1100,12 +1100,7 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
   // service name as its database, so align the candidate around the normalization or views
   // resolve as tables (#15752, #16504).
-  const candidate = resolveEditorContextCandidate(
-    parsedCandidate,
-    connectionStore.treeNodes,
-    connectionStore.getConfig(props.connectionId),
-    (filter) => connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, filter, MAX_COMPLETION_TABLES),
-  );
+  const candidate = resolveEditorContextCandidate(parsedCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId), (filter) => connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, filter, MAX_COMPLETION_TABLES));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
   contextObjectTarget.value = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);

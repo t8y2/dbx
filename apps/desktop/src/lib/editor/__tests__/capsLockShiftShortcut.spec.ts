@@ -28,6 +28,7 @@ interface KeyInit {
   keyCode: number;
   altKey?: boolean;
   ctrlKey?: boolean;
+  metaKey?: boolean;
   shiftKey?: boolean;
 }
 
@@ -39,8 +40,14 @@ function keyEvent(init: KeyInit): KeyboardEvent {
   return event;
 }
 
-async function createQueryEditorShortcutHarness() {
-  vi.stubGlobal("navigator", winNavigator);
+interface HarnessOptions {
+  platform?: string;
+  redo?: () => boolean;
+}
+
+async function createQueryEditorShortcutHarness(options: HarnessOptions = {}) {
+  const platform = options.platform ?? "Win32";
+  vi.stubGlobal("navigator", { ...winNavigator, platform });
   vi.resetModules();
 
   const [{ EditorState, Prec }, { EditorView, keymap }, { normalizeShortcutSettings, shortcutToCodeMirrorKey }, { createCapsLockShiftShortcutHandler, needsCapsLockShiftGuard }] = await Promise.all([
@@ -50,16 +57,21 @@ async function createQueryEditorShortcutHarness() {
     import("../../editor/capsLockShiftShortcut"),
   ]);
 
-  const shortcuts = normalizeShortcutSettings(undefined, "Win32");
-  const commands = { find: vi.fn(() => true), formatSql: vi.fn(() => true), undo: vi.fn(() => true), redo: vi.fn(() => true) };
+  const shortcuts = normalizeShortcutSettings(undefined, platform);
+  const commands = {
+    find: vi.fn(() => true),
+    formatSql: vi.fn(() => true),
+    undo: vi.fn(() => true),
+    redo: vi.fn(options.redo ?? (() => true)),
+  };
 
   // 与 QueryEditor.vue 的 runKeymapExtension 同形：Shift+字母绑定既进 keymap，
   // 也收进 Caps Lock 处理器的分派表。
-  const capsLockShiftBindings: { shortcut: string; run: () => boolean }[] = [];
-  const binding = (shortcut: string, run: () => boolean) => {
+  const capsLockShiftBindings: { shortcut: string; run: () => boolean; preventDefault: boolean }[] = [];
+  const binding = (shortcut: string, run: () => boolean, preventDefault = true) => {
     if (!shortcut) return [];
-    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run });
-    return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run }];
+    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
+    return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }];
   };
 
   const view = new EditorView({
@@ -135,6 +147,88 @@ describe("Caps Lock 下的 Shift+字母快捷键 (#16559)", () => {
     expect(event.defaultPrevented).toBe(false);
     view.destroy();
   });
+
+  it("命令拒绝执行时不回落到无 Shift 的同名绑定（重做到头再按一次不会变成撤销）", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ redo: () => false });
+
+    const event = keyEvent({ key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true, shiftKey: true });
+    view.contentDOM.dispatchEvent(event);
+
+    expect(commands.redo).toHaveBeenCalledOnce();
+    expect(commands.undo).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+    view.destroy();
+  });
+
+  it("Caps Lock 关闭时命令拒绝执行仍交给 keymap 兜底，行为不变", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ redo: () => false });
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "Z", code: "KeyZ", keyCode: 90, ctrlKey: true, shiftKey: true }));
+
+    expect(commands.redo).toHaveBeenCalled();
+    expect(commands.undo).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("只按 Shift+字母（无 Ctrl / Alt）是普通输入：不触发命令也不被吞掉", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness();
+
+    for (const key of ["F", "f"]) {
+      const event = keyEvent({ key, code: "KeyF", keyCode: 70, shiftKey: true });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(commands.formatSql).not.toHaveBeenCalled();
+    expect(commands.find).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("Caps Lock 开启时 Ctrl+F 的 key 是大写，仍然是查找", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness();
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "F", code: "KeyF", keyCode: 70, ctrlKey: true }));
+
+    expect(commands.find).toHaveBeenCalledOnce();
+    expect(commands.formatSql).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("macOS 上 Shift+Cmd+F 走同一条分派", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ platform: "MacIntel" });
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "f", code: "KeyF", keyCode: 70, metaKey: true, shiftKey: true }));
+
+    expect(commands.formatSql).toHaveBeenCalledOnce();
+    expect(commands.find).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("带 Alt 的 Shift+字母绑定同样先于 keymap 的同名无 Shift 绑定", async () => {
+    vi.stubGlobal("navigator", winNavigator);
+    vi.resetModules();
+    const [{ EditorState, Prec }, { EditorView, keymap }, { createCapsLockShiftShortcutHandler }] = await Promise.all([
+      import("@codemirror/state"),
+      import("@codemirror/view"),
+      import("../../editor/capsLockShiftShortcut"),
+    ]);
+    const uppercase = vi.fn(() => true);
+    const redoSelection = vi.fn(() => true);
+    const view = new EditorView({
+      parent: document.createElement("div"),
+      state: EditorState.create({
+        extensions: [
+          Prec.high(EditorView.domEventHandlers({ keydown: createCapsLockShiftShortcutHandler([{ shortcut: "Alt+Shift+U", run: uppercase, preventDefault: true }]) })),
+          Prec.high(keymap.of([{ key: "Alt-u", run: redoSelection }])),
+        ],
+      }),
+    });
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "u", code: "KeyU", keyCode: 85, altKey: true, shiftKey: true }));
+
+    expect(uppercase).toHaveBeenCalledOnce();
+    expect(redoSelection).not.toHaveBeenCalled();
+    view.destroy();
+  });
 });
 
 describe("needsCapsLockShiftGuard", () => {
@@ -148,5 +242,7 @@ describe("needsCapsLockShiftGuard", () => {
     expect(needsCapsLockShiftGuard("Shift+Mod+1")).toBe(false);
     expect(needsCapsLockShiftGuard("Shift+Mod+Enter")).toBe(false);
     expect(needsCapsLockShiftGuard("")).toBe(false);
+    // 多段组合一次只处理一段按键，否则单按最后一段就会命中。
+    expect(needsCapsLockShiftGuard("Shift+K Ctrl+S")).toBe(false);
   });
 });

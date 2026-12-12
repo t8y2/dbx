@@ -3729,6 +3729,7 @@ export default withEnglishFallback({
     copyColumnComment: "컬럼 주석 복사",
     columnDragChipMany: "{names} (총 {count}개)",
     copyAlterColumnSql: "SQL ALTER로 복사",
+    copyAddColumnSql: "SQL ADD COLUMN로 복사",
     alterSqlCopied: "SQL ALTER를 클립보드에 복사했습니다",
     alterSqlCopiedWithWarnings: "SQL ALTER를 클립보드에 복사했습니다 (경고 {count}개)",
     noAlterSqlAvailable: "이 컬럼에 사용 가능한 ALTER SQL이 없습니다",

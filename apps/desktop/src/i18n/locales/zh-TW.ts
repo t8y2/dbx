@@ -3605,6 +3605,7 @@ export default withEnglishFallback({
     copyColumnComment: "複製欄位註解",
     columnDragChipMany: "{names} 等 {count} 欄",
     copyAlterColumnSql: "複製為 SQL ALTER",
+    copyAddColumnSql: "複製為 SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER 已複製到剪貼簿",
     alterSqlCopiedWithWarnings: "SQL ALTER 已複製到剪貼簿（含 {count} 條警告）",
     noAlterSqlAvailable: "此欄沒有可複製的 ALTER SQL",

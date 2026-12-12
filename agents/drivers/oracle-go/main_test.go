@@ -6131,3 +6131,106 @@ func TestIndexVisibilityFallbackIsResetForTheNextConnection(t *testing.T) {
 		t.Fatalf("expected the modern column after reconnecting, got %q", column)
 	}
 }
+
+func TestIndexVisibilityMissingOnlyMatchesTheVisibilityColumn(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "no error", err: nil, want: false},
+		{
+			name: "quoted table qualified column",
+			err:  errors.New(`ORA-00904: "I"."VISIBILITY": invalid identifier`),
+			want: true,
+		},
+		{
+			name: "quoted bare column",
+			err:  errors.New(`ORA-00904: "VISIBILITY": invalid identifier`),
+			want: true,
+		},
+		{
+			name: "unquoted column",
+			err:  errors.New("ORA-00904: VISIBILITY: invalid identifier"),
+			want: true,
+		},
+		{
+			name: "sibling column whose name starts with the word",
+			err:  errors.New(`ORA-00904: "I"."VISIBILITY_FLAG": invalid identifier`),
+			want: false,
+		},
+		{
+			name: "other rejected column",
+			err:  errors.New(`ORA-00904: "I"."STATUS": invalid identifier`),
+			want: false,
+		},
+		{
+			name: "network error mentioning visibility",
+			err:  errors.New("ORA-12541: TNS:no listener (VISIBILITY probe)"),
+			want: false,
+		},
+	}
+	for _, testCase := range cases {
+		if got := indexVisibilityMissing(testCase.err); got != testCase.want {
+			t.Fatalf("%s: indexVisibilityMissing(%v) = %v, want %v", testCase.name, testCase.err, got, testCase.want)
+		}
+	}
+}
+
+// The unique-index metadata reader is the second caller of queryIndexMetadata, so
+// it has to inherit the same one-shot fallback instead of aborting the constraint
+// list on 10g.
+func TestUniqueIndexMetadataRetriesWithoutVisibilityColumnOnOracle10g(t *testing.T) {
+	const schema = "HR"
+	const table = "USERS"
+	indexColumns := []string{"OWNER", "TABLE_OWNER", "TABLE_NAME", "INDEX_TYPE", "UNIQUENESS", "STATUS", "PARTITIONED", "VISIBILITY", "SECONDARY", "COLUMN_NAME", "DESCEND", "COLUMN_EXPRESSION", "COLUMN_POSITION"}
+	steps := []oracleViewSourceQueryStep{
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+			rows:          [][]driver.Value{{"UQ_USERS_EMAIL", "U", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, schema, "UQ_USERS_EMAIL", "EMAIL", int64(1), "Y"}},
+		},
+		{
+			queryContains: "i.VISIBILITY",
+			args:          []driver.Value{schema, "UQ_USERS_EMAIL", schema, table},
+			err:           errors.New(`ORA-00904: "I"."VISIBILITY": invalid identifier`),
+		},
+		{
+			queryContains: "'VISIBLE' AS VISIBILITY",
+			args:          []driver.Value{schema, "UQ_USERS_EMAIL", schema, table},
+			columns:       indexColumns,
+			rows:          [][]driver.Value{{schema, schema, table, "NORMAL", "UNIQUE", "VALID", "NO", "VISIBLE", nil, "EMAIL", "ASC", nil, int64(1)}},
+		},
+		{
+			queryContains: "SELECT COUNT(*) FROM ALL_CONSTRAINTS",
+			args:          []driver.Value{schema, table, schema, "UQ_USERS_EMAIL"},
+			columns:       []string{"COUNT(*)"},
+			rows:          [][]driver.Value{{int64(1)}},
+		},
+	}
+	db, scripted := openOracleViewSourceTestDB(t, steps)
+	s := newServer()
+	s.db = db
+
+	constraints, err := s.listConstraints(schema, table)
+	if err != nil {
+		t.Fatalf("expected the constraint list to load after the visible-only retry, got %v", err)
+	}
+	if len(constraints) != 1 || constraints[0].OracleMetadata == nil || constraints[0].OracleMetadata.Index == nil {
+		t.Fatalf("expected one constraint carrying index metadata, got %#v", constraints)
+	}
+	index := constraints[0].OracleMetadata.Index
+	if !index.MetadataComplete {
+		t.Fatalf("expected complete index metadata, got %#v", index)
+	}
+	if index.Visibility != "VISIBLE" {
+		t.Fatalf("expected the retried index to be visible, got %q", index.Visibility)
+	}
+	if !reflect.DeepEqual(index.Columns, []string{"EMAIL"}) {
+		t.Fatalf("expected the index column list to survive the retry, got %#v", index.Columns)
+	}
+	if scripted.next != len(steps) {
+		t.Fatalf("expected %d scripted queries, ran %d", len(steps), scripted.next)
+	}
+}

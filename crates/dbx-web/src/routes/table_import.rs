@@ -19,6 +19,12 @@ use tokio::io::AsyncWriteExt;
 use crate::error::AppError;
 use crate::state::WebState;
 
+pub async fn preview_import_write_sql(
+    Json(request): Json<table_import::TableImportSqlPreviewRequest>,
+) -> Result<Json<String>, AppError> {
+    table_import::preview_table_import_write_sql(&request).map(Json).map_err(AppError::from)
+}
+
 pub(crate) const IMPORT_MULTIPART_OVERHEAD_BYTES: usize = 1024 * 1024;
 const TABLE_IMPORT_PROGRESS_TTL: Duration = Duration::from_secs(30);
 

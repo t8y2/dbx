@@ -5137,6 +5137,67 @@ fn compile_import_plan(
     Ok(CompiledImportPlan { column_sources, target_columns, column_types })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportSqlPreviewRequest {
+    pub database_type: DatabaseType,
+    pub schema: String,
+    pub table: String,
+    pub source_columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub mappings: Vec<TableImportColumnMapping>,
+    pub target_column_types: Vec<(String, String)>,
+    pub primary_key_columns: Vec<String>,
+    pub mode: TableImportMode,
+    pub conflict_policy: TableImportConflictPolicy,
+    pub batch_size: usize,
+    pub date_time_format: Option<String>,
+}
+
+pub fn preview_table_import_write_sql(request: &TableImportSqlPreviewRequest) -> Result<String, String> {
+    let db_type = &request.database_type;
+    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite) {
+        return Err("This target does not support an import SQL preview.".into());
+    }
+    if request.table.trim().is_empty() || request.rows.is_empty() || request.rows.len() > 10 {
+        return Err("Import SQL preview requires a target table and one to ten source rows.".into());
+    }
+    validate_update_existing_target(request.conflict_policy, db_type, false)?;
+    let plan = compile_import_plan(&request.source_columns, &request.mappings, &request.target_column_types)?;
+    let batch_size = effective_import_batch_size(
+        db_type,
+        if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size },
+    );
+    let mut statements = Vec::new();
+    if matches!(request.mode, TableImportMode::Truncate) {
+        // Show the cleanup statement without turning an incomplete sample into
+        // a script that clears the whole destination before inserting it.
+        let truncate = truncate_sql(&request.table, &request.schema, db_type);
+        statements.push(format!("-- {}", truncate.replace('\n', "\n-- ")));
+    }
+    for (index, rows) in request.rows.chunks(batch_size).enumerate() {
+        let batches = build_import_insert_batches_with_plan(
+            rows,
+            &plan,
+            &request.table,
+            &request.schema,
+            db_type,
+            false,
+            request.conflict_policy,
+            &request.primary_key_columns,
+            request.date_time_format.as_deref(),
+            None,
+            index * batch_size,
+        )?;
+        statements.extend(batches.into_iter().map(|batch| batch.sql));
+    }
+    Ok(statements
+        .into_iter()
+        .map(|sql| format!("{};", sql.trim_end().trim_end_matches(';')))
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
 pub fn build_import_insert_batch_from_rows(
     rows: &[Vec<serde_json::Value>],
     columns: &[String],

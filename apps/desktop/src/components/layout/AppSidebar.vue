@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
+import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,6 @@ import ConnectionTree from "@/components/sidebar/ConnectionTree.vue";
 import { applyConnectionMultiSelection, emptyConnectionMultiSelection, isExitConnectionMultiSelectionShortcut } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionGroupDestinationRows } from "@/lib/sidebar/sidebarLayout";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
 import { useToast } from "@/composables/useToast";
 import type { QueryTab, TreeNode } from "@/types/database";
 import type { ObjectDependencyTarget } from "@/lib/database/objectDependencyDetails";
@@ -42,7 +41,6 @@ type ImportSource = "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm
 
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
-const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 const { toast } = useToast();
 const connectionTreeRef = ref<InstanceType<typeof ConnectionTree>>();
@@ -73,17 +71,6 @@ const connectionTransferItems = computed(() => [
   },
 ]);
 const connectionTransferLabel = computed(() => t("sidebar.importExport"));
-const activeWindowConnection = computed(() => {
-  const tab = queryStore.tabs.find((item) => item.id === queryStore.activeTabId);
-  const connectionId = tab?.connectionId || connectionStore.activeConnectionId;
-  return connectionId ? connectionStore.getConfig(connectionId) : undefined;
-});
-const activeConnectionEndpoint = computed(() => {
-  const connection = activeWindowConnection.value;
-  if (!connection) return "";
-  const host = connection.host?.trim();
-  return host ? `${host}:${connection.port}` : "";
-});
 const connectionIdSet = computed(() => new Set(connectionStore.connections.map((connection) => connection.id)));
 const allConnectionIds = computed(() => connectionStore.connections.map((connection) => connection.id));
 const selectedConnectionIds = computed(() => (connectionStore.connectionMultiSelectActive ? connectionStore.selectedTreeNodeIds.filter((id) => connectionIdSet.value.has(id)) : []));
@@ -243,9 +230,9 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
 </script>
 
 <template>
-  <div data-app-sidebar class="app-sidebar-panel h-full shrink-0 relative select-none" :class="classicLayout ? '' : 'dbx-panel bg-background'" :style="{ width: sidebarWidth + 'px' }" @keydown="onSidebarKeydown">
+  <div data-app-sidebar class="app-sidebar-panel h-full shrink-0 relative select-none" :class="classicLayout ? '' : 'dbx-panel'" :style="{ width: sidebarWidth + 'px' }" @keydown="onSidebarKeydown">
     <div class="h-full flex flex-col overflow-hidden rounded-[inherit]">
-      <div class="app-sidebar-toolbar flex items-center gap-px px-3 text-xs font-medium text-muted-foreground border-b bg-muted/20" :class="classicLayout ? 'h-9' : 'h-10'">
+      <div class="app-sidebar-toolbar flex h-[40px] shrink-0 items-center gap-0.5 px-3 text-xs font-medium text-muted-foreground border-b">
         <span v-if="showConnectionMultiSelectToolbar" class="flex min-w-0 self-stretch items-center" data-tauri-drag-region>
           <span class="truncate" data-tauri-drag-region>{{ t("sidebar.connections") }}</span>
           <span class="ml-1.5 shrink-0 text-[11px] font-normal text-muted-foreground/80" data-connection-selection-count>
@@ -260,7 +247,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           :trigger-title="connectionTransferLabel"
           :trigger-icon="ArrowDownUp"
           :trigger-label="connectionTransferLabel"
-          trigger-class="inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-1 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
+          trigger-class="inline-flex h-6 min-w-0 items-center gap-1 rounded-[6px] px-1.5 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
           trigger-icon-class="h-3.5 w-3.5 shrink-0"
           item-icon-class="h-3.5 w-3.5"
           content-class="w-48"
@@ -274,8 +261,8 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
         <span class="flex-1 self-stretch" data-tauri-drag-region />
         <template v-if="showConnectionMultiSelectToolbar">
           <LightTooltip :text="t('connectionGroup.createGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5" @click="openCreateSelectedGroupDialog">
-              <FolderPlus class="h-3 w-3" />
+            <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="openCreateSelectedGroupDialog">
+              <FolderPlus class="h-3.5 w-3.5" />
             </Button>
           </LightTooltip>
           <LightTooltip :text="t('connectionGroup.moveToGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>
@@ -285,7 +272,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
                 :items="moveGroupItems"
                 :aria-label="t('connectionGroup.moveToGroup')"
                 :trigger-icon="FolderInput"
-                trigger-class="inline-flex h-5 w-5 items-center justify-center rounded-md outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
+                trigger-class="inline-flex h-6 w-6 items-center justify-center rounded-[6px] outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
                 trigger-icon-class="h-3.5 w-3.5"
                 content-class="w-44"
                 :show-trigger-label="false"
@@ -298,40 +285,40 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
             </span>
           </LightTooltip>
           <LightTooltip :text="t('contextMenu.deleteSelectedConnections', { count: selectedConnectionCount })" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5 text-destructive hover:text-destructive" @click="showDeleteSelectedConfirm = true">
-              <Trash2 class="h-3 w-3" />
+            <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px] text-destructive hover:text-destructive" @click="showDeleteSelectedConfirm = true">
+              <Trash2 class="h-3.5 w-3.5" />
             </Button>
           </LightTooltip>
           <LightTooltip :text="selectAllLabel" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5" @click="toggleAllConnectionsSelected">
-              <component :is="selectAllIcon" class="h-3 w-3" />
+            <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="toggleAllConnectionsSelected">
+              <component :is="selectAllIcon" class="h-3.5 w-3.5" />
             </Button>
           </LightTooltip>
           <LightTooltip :text="t('connectionGroup.exitMultiSelect')" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5" @click="clearConnectionMultiSelection">
-              <X class="h-3 w-3" />
+            <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="clearConnectionMultiSelection">
+              <X class="h-3.5 w-3.5" />
             </Button>
           </LightTooltip>
         </template>
         <template v-else>
           <span data-sidebar-toolbar-actions class="flex shrink-0 items-center gap-0.5">
             <LightTooltip :text="t('sidebar.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap>
-              <Button variant="ghost" size="icon" class="h-5 w-5" @click="collapseAllTreeNodes">
-                <ChevronsDownUp class="h-3 w-3" />
+              <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="collapseAllTreeNodes">
+                <ChevronsDownUp class="h-3.5 w-3.5" />
               </Button>
             </LightTooltip>
             <LightTooltip :text="t('connectionGroup.createGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>
-              <Button variant="ghost" size="icon" class="h-5 w-5" @click="createNewGroup">
-                <FolderPlus class="h-3 w-3" />
+              <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="createNewGroup">
+                <FolderPlus class="h-3.5 w-3.5" />
               </Button>
             </LightTooltip>
             <LightTooltip :text="t('contextMenu.refreshChildren')" side="bottom" :delay="0" :close-delay="0" nowrap>
-              <Button variant="ghost" size="icon" class="h-5 w-5" :aria-keyshortcuts="refreshShortcutLabel || undefined" @click="refreshTree">
-                <RefreshCw class="h-3 w-3" />
+              <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" :aria-keyshortcuts="refreshShortcutLabel || undefined" @click="refreshTree">
+                <RefreshCw class="h-3.5 w-3.5" />
               </Button>
             </LightTooltip>
             <LightTooltip :text="t('sidebar.collapse')" side="bottom" :delay="0" :close-delay="0" nowrap>
-              <Button variant="ghost" size="icon" class="h-6 w-6" @click="emit('collapse')">
+              <Button variant="ghost" size="icon" class="h-6 w-6 rounded-[6px]" @click="emit('collapse')">
                 <ChevronsLeft class="h-3.5 w-3.5" />
               </Button>
             </LightTooltip>
@@ -346,10 +333,6 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           @add-to-ai="(nodes) => emit('add-to-ai', nodes)"
           @open-dependency-object="(context, target) => emit('open-dependency-object', context, target)"
         />
-      </div>
-      <div v-if="activeConnectionEndpoint" data-sidebar-connection-endpoint class="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 py-1.5 text-[11px] leading-none text-muted-foreground" :title="activeWindowConnection?.name">
-        <Server class="h-3 w-3 shrink-0" />
-        <span class="min-w-0 truncate font-mono">{{ activeConnectionEndpoint }}</span>
       </div>
       <PluginShortcutBar v-if="settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'sidebar-bottom'" position="sidebar-bottom" />
     </div>

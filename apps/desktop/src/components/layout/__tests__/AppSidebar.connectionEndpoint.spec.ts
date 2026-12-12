@@ -73,10 +73,10 @@ const connection = (id: string, host: string, port: number) =>
 let pinia: ReturnType<typeof createPinia>;
 let host: HTMLDivElement | null = null;
 
-function mountSidebar() {
+function mountSidebar(props: Record<string, unknown> = {}) {
   host = document.createElement("div");
   document.body.appendChild(host);
-  const app = createApp(AppSidebar, { sidebarWidth: 260 });
+  const app = createApp(AppSidebar, { sidebarWidth: 260, ...props });
   app.use(pinia);
   app.use(
     createI18n({
@@ -91,10 +91,6 @@ function mountSidebar() {
   return app;
 }
 
-function endpointText(): string {
-  return document.querySelector("[data-sidebar-connection-endpoint]")?.textContent?.trim() ?? "";
-}
-
 beforeEach(() => {
   pinia = createPinia();
 });
@@ -104,46 +100,29 @@ afterEach(() => {
   host = null;
 });
 
-describe("AppSidebar current connection endpoint", () => {
-  it("shows the active tab connection host and port", async () => {
+describe("AppSidebar shell layout", () => {
+  it("does not render a sidebar-only connection endpoint strip (moved to full-width AppStatusBar)", async () => {
     const connectionStore = useConnectionStore(pinia);
     const queryStore = useQueryStore(pinia);
-    connectionStore.connections = [connection("c1", "10.0.0.5", 3306), connection("c2", "10.0.0.6", 5432)];
-    connectionStore.activeConnectionId = "c2";
+    connectionStore.connections = [connection("c1", "10.0.0.5", 3306)];
+    connectionStore.activeConnectionId = "c1";
     queryStore.tabs = [{ id: "t1", connectionId: "c1" } as never];
     queryStore.activeTabId = "t1";
 
     mountSidebar();
     await nextTick();
 
-    expect(endpointText()).toBe("10.0.0.5:3306");
-  });
-
-  it("falls back to the selected connection when no tab is open", async () => {
-    const connectionStore = useConnectionStore(pinia);
-    const queryStore = useQueryStore(pinia);
-    connectionStore.connections = [connection("c1", "db.internal", 15432)];
-    connectionStore.activeConnectionId = "c1";
-    queryStore.tabs = [];
-    queryStore.activeTabId = null;
-
-    mountSidebar();
-    await nextTick();
-
-    expect(endpointText()).toBe("db.internal:15432");
-  });
-
-  it("renders nothing when no connection is active", async () => {
-    const connectionStore = useConnectionStore(pinia);
-    const queryStore = useQueryStore(pinia);
-    connectionStore.connections = [];
-    connectionStore.activeConnectionId = null;
-    queryStore.tabs = [];
-    queryStore.activeTabId = null;
-
-    mountSidebar();
-    await nextTick();
-
     expect(document.querySelector("[data-sidebar-connection-endpoint]")).toBeNull();
+  });
+
+  it.each([false, true])("aligns the sidebar top toolbar to exact 40px (h-[40px]) with a bottom hairline when classicLayout=%s", async (classicLayout) => {
+    mountSidebar({ classicLayout });
+    await nextTick();
+
+    const toolbar = document.querySelector(".app-sidebar-toolbar");
+    expect(toolbar).not.toBeNull();
+    expect(toolbar?.classList.contains("h-[40px]")).toBe(true);
+    expect(toolbar?.classList.contains("border-b")).toBe(true);
+    expect(toolbar?.classList.contains("shrink-0")).toBe(true);
   });
 });

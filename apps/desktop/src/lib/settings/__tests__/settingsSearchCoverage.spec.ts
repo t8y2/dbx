@@ -10,6 +10,7 @@ import { SHORTCUT_DEFINITIONS } from "@/lib/editor/shortcutRegistry";
 import { MCP_TOOL_OPTIONS } from "@/lib/mcp/mcpPolicySelection";
 import { SQL_VARIABLE_SYNTAX_KEYS } from "@/lib/sql/sqlVariableSyntax";
 import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
+import { TYPOGRAPHY_CATEGORIES } from "@/lib/app/appFonts";
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const root = resolve(src, "components/editor/EditorSettingsDialog.vue");
@@ -189,6 +190,10 @@ describe("settings search template coverage", () => {
     const anchors = new Set(sources.flatMap((source) => [...source.matchAll(/data-settings-search-id="([^"`]+)"/g)].map((match) => match[1])));
     // Authorization tabs generate their anchors from the same four section IDs.
     for (const section of ["overrides", "connections", "databases", "capabilities"]) anchors.add(`mcp-${section}`);
+    const typographyPanel = resolve(src, "components/settings/TypographySettings.vue");
+    expect(readFileSync(root, "utf8")).toContain("<TypographySettingsPanel");
+    expect(readFileSync(typographyPanel, "utf8")).toContain(':data-settings-search-id="`appearance-typography-${row.role}`"');
+    for (const category of Object.keys(TYPOGRAPHY_CATEGORIES)) anchors.add("appearance-typography-" + category);
     expect(definitions.filter((definition) => !anchors.has(definition.targetId ?? definition.category)).map((definition) => definition.id)).toEqual([]);
   });
   it("uses unique result IDs, including canonical shortcut entries", () => {
@@ -227,31 +232,29 @@ describe("settings search localization coverage", () => {
         }
       }
     });
-    it(`finds every visible title and keyword in ${locale} on both platforms`, () => {
-      for (const isWeb of [false, true]) {
-        const entries = resolveSettingsSearchEntries(
-          definitions,
-          {
-            isWeb,
-            visibleCategories: new Set(categories),
-            hasSqlServerConnection: true,
-          },
-          (key) => String(messageAt(messages, key) ?? key),
-          categoryLabels,
-        );
-        for (const entry of entries) {
+    it.each([false, true])(`finds every visible title and keyword in ${locale} (isWeb=%s)`, (isWeb) => {
+      const entries = resolveSettingsSearchEntries(
+        definitions,
+        {
+          isWeb,
+          visibleCategories: new Set(categories),
+          hasSqlServerConnection: true,
+        },
+        (key) => String(messageAt(messages, key) ?? key),
+        categoryLabels,
+      );
+      for (const entry of entries) {
+        expect(
+          searchSettings(entries, entry.title, locale, Infinity).map((result) => result.id),
+          entry.id,
+        ).toContain(entry.id);
+        const definition = definitions.find((item) => item.id === entry.id)!;
+        for (const key of definition.keywordKeys ?? []) {
+          const keyword = String(messageAt(messages, key) ?? key);
           expect(
-            searchSettings(entries, entry.title, locale, Infinity).map((result) => result.id),
-            entry.id,
+            searchSettings(entries, keyword, locale, Infinity).map((result) => result.id),
+            `${entry.id}: ${key}`,
           ).toContain(entry.id);
-          const definition = definitions.find((item) => item.id === entry.id)!;
-          for (const key of definition.keywordKeys ?? []) {
-            const keyword = String(messageAt(messages, key) ?? key);
-            expect(
-              searchSettings(entries, keyword, locale, Infinity).map((result) => result.id),
-              `${entry.id}: ${key}`,
-            ).toContain(entry.id);
-          }
         }
       }
     });

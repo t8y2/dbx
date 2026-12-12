@@ -63,10 +63,9 @@ describe("McpPluginScopeEditor", () => {
     const input = findOne(mounted.root, (node) => node.props["data-stub"] === "Input");
     (input.props["onUpdate:modelValue"] as (value: string) => void)("prod");
     await nextTick();
-    dispatch(
-      findOne(mounted.root, (node) => node.props["data-mcp-plugin-scope-add"] === "k1"),
-      "click",
-    );
+    const add = findOne(mounted.root, (node) => node.props["data-mcp-plugin-scope-add"] === "k1");
+    expect(add.props["aria-label"]).toBe('settings.mcpPluginScopeAdd {"title":"Namespace"}');
+    dispatch(add, "click");
     await nextTick();
     expect(save).toHaveBeenLastCalledWith("k1", "namespace", "prod", { visible: true }, null);
     await nextTick();
@@ -79,7 +78,7 @@ describe("McpPluginScopeEditor", () => {
     await nextTick();
     await nextTick();
 
-    const remove = findAll(mounted.root, (node) => node.type === "button" && node.props["aria-label"] === "settings.mcpToolCustomRemove")[0];
+    const remove = findOne(mounted.root, (node) => node.type === "button" && node.props["aria-label"] === 'settings.mcpPluginScopeRemove {"value":"dev"}');
     dispatch(remove, "click");
     await nextTick();
     expect(save).toHaveBeenLastCalledWith("k1", "namespace", "dev", null, null);
@@ -132,6 +131,8 @@ describe("McpPluginScopeEditor", () => {
     await vi.waitFor(() => expect(saved).toHaveBeenCalledWith(policy));
     await nextTick();
     expect(input.props.modelValue).toBe("");
+    expect(hostText(mounted.root)).toContain("settings.mcpPluginScopeSaved");
+    expect(hostText(mounted.root)).not.toContain("settings.mcpPluginScopeSaveFailed");
     expect(save).toHaveBeenCalledTimes(2);
     expect(save).toHaveBeenLastCalledWith("k1", "namespace", "prod", { visible: true }, null);
     mounted.unmount();
@@ -227,5 +228,22 @@ describe("McpPluginScopeEditor", () => {
     expect(listValues).toHaveBeenCalledWith("plugin.demo", "k1");
     expect(hostText(mounted.root)).toContain("prod");
     expect(hostText(mounted.root)).toContain("dev");
+  });
+
+  it("distinguishes empty scope results from a failed refresh", async () => {
+    const listValues = vi.fn().mockResolvedValueOnce({ values: [] }).mockRejectedValueOnce(new Error("catalog unavailable"));
+    const mounted = mountComponent(McpPluginScopeEditor, { connectionId: "k1", pluginId: "plugin.demo", kind: "namespace", title: "Namespace", policy, save: vi.fn(async () => policy), listValues });
+    const load = () =>
+      dispatch(
+        findOne(mounted.root, (node) => node.props["data-mcp-plugin-scope-list"] !== undefined),
+        "click",
+      );
+    expect(hostText(mounted.root)).not.toContain("settings.mcpPluginScopeLoadEmpty");
+    load();
+    await vi.waitFor(() => expect(hostText(mounted.root)).toContain("settings.mcpPluginScopeLoadEmpty"));
+    load();
+    await vi.waitFor(() => expect(hostText(mounted.root)).toContain('settings.mcpPluginScopeLoadFailed {"error":"catalog unavailable"}'));
+    expect(hostText(mounted.root)).not.toContain("settings.mcpPluginScopeLoadEmpty");
+    mounted.unmount();
   });
 });

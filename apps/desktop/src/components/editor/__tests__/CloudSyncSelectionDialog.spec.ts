@@ -152,6 +152,31 @@ describe.each([
     expect(confirmed[1].connections).toEqual([]);
   });
 
+  it("keeps all four typography roles and their migration marker in an Appearance-only selection", async () => {
+    const typography = ["uiFontFamily", "sidebarFontSize", "aiFontFamily", "aiFontSize", "fontFamily", "fontSize", "tableFontFamily", "tableFontSize", "typographyVersion"];
+    const confirmed: SyncSelection[] = [];
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(CloudSyncSelectionDialog, {
+      open: true,
+      mode,
+      catalog: { ...catalog, editorSettings: [...typography, "executeMode"].map((id) => ({ id, label: id })) },
+      onConfirm: (selection: SyncSelection) => confirmed.push(selection),
+    });
+    app.mount(root);
+    await nextTick();
+
+    const settings = [...root.querySelectorAll("details")].find((section) => section.querySelector("summary")?.textContent?.includes("settings.syncSelectionPersonalSettings"))!;
+    settings.querySelector<HTMLInputElement>("summary input")!.click();
+    await nextTick();
+    const appearance = [...settings.querySelectorAll("label")].find((label) => label.textContent?.includes("settings.appearanceTab"))!;
+    appearance.querySelector("input")!.click();
+    await nextTick();
+    [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === actionLabel)!.click();
+
+    expect(confirmed[0].editorSettings).toEqual(typography);
+  });
+
   it("omits empty categories after Deselect all while keeping default empty categories as whole-category", async () => {
     const confirmed: SyncSelection[] = [];
     const emptyConnectionsCatalog: SyncSnapshotCatalog = {

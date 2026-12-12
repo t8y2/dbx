@@ -200,7 +200,7 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
     <DynamicScroller v-else-if="virtualizeResults" ref="resultScroller" data-quick-open-virtual-list :items="resultRows" :min-item-size="52" :buffer="400" :skip-hover="true" key-field="id" class="h-[min(58vh,560px)] max-h-[calc(var(--dbx-viewport-height)-210px)] overflow-y-auto">
       <template #default="{ item: row, active, index }">
         <DynamicScrollerItem :item="row" :active="active" :data-index="index">
-          <div v-if="row.isHeader" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <div v-if="row.isHeader" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">
             <span>{{ props.getResultCategoryLabel(row.category) }}</span
             ><span>{{ row.count.toLocaleString() }}</span>
           </div>
@@ -220,7 +220,7 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
                 </div>
               </div>
               <div class="flex shrink-0 items-center gap-1">
-                <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ props.getSourceLabel(row.item) }}</div>
+                <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-px-10 text-muted-foreground">{{ props.getSourceLabel(row.item) }}</div>
                 <div class="whitespace-nowrap rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ props.getTypeBadge(row.item) }}</div>
               </div>
             </div>
@@ -238,7 +238,7 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
     </DynamicScroller>
     <div v-else class="divide-y">
       <template v-for="row in resultRows" :key="row.id">
-        <div v-if="row.isHeader" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <div v-if="row.isHeader" class="flex items-center justify-between border-b bg-muted/40 px-4 py-1.5 text-px-11 font-semibold uppercase tracking-wide text-muted-foreground">
           <span>{{ props.getResultCategoryLabel(row.category) }}</span
           ><span>{{ row.count.toLocaleString() }}</span>
         </div>
@@ -258,7 +258,7 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
               </div>
             </div>
             <div class="flex shrink-0 items-center gap-1">
-              <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">{{ props.getSourceLabel(row.item) }}</div>
+              <div class="whitespace-nowrap rounded border px-1.5 py-0.5 text-px-10 text-muted-foreground">{{ props.getSourceLabel(row.item) }}</div>
               <div class="whitespace-nowrap rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{{ props.getTypeBadge(row.item) }}</div>
             </div>
           </div>

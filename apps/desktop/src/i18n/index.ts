@@ -1,9 +1,10 @@
 import { createI18n } from "vue-i18n";
-import en from "./locales/en";
+import type en from "./locales/en";
 import { safeLocalStorageGet } from "@/lib/backend/safeStorage";
 import { persistAppLocale } from "@/lib/app/appAppearance";
 
 export type Locale = "az" | "en" | "es" | "fr" | "id" | "it" | "ja" | "ko" | "pt-BR" | "pl" | "ru" | "th" | "tr" | "zh-CN" | "zh-TW";
+type EnglishMessages = typeof en;
 type LocaleMessages = Record<string, unknown>;
 type I18nGlobal = {
   locale: { value: Locale };
@@ -16,11 +17,27 @@ function syncDocumentLanguage(locale: Locale) {
   }
 }
 
+const startupFallbackMessages: LocaleMessages = {
+  startup: {
+    loading: "Starting DBX…",
+    loadFailed: "Unable to load DBX. Please try again.",
+  },
+  common: {
+    retry: "Retry",
+  },
+  migration: {
+    checking: "Checking local data security status…",
+    authFailed: "Unable to check DBX authentication.",
+  },
+};
+const preloadedTestEnglish = import.meta.env.MODE === "test" ? (globalThis as { __DBX_TEST_EN_MESSAGES__?: LocaleMessages }).__DBX_TEST_EN_MESSAGES__ : undefined;
 const supportedLocales: Locale[] = ["az", "en", "es", "fr", "id", "it", "ja", "ko", "pt-BR", "pl", "ru", "th", "tr", "zh-CN", "zh-TW"];
 const defaultLocale: Locale = "en";
-const loadedLocales = new Set<Locale>([defaultLocale]);
-const localeLoaders: Record<Exclude<Locale, "en">, () => Promise<{ default: LocaleMessages }>> = {
+const loadedLocales = new Set<Locale>(preloadedTestEnglish ? [defaultLocale] : []);
+const loadingLocales = new Map<Locale, Promise<void>>();
+const localeLoaders: Record<Locale, () => Promise<{ default: LocaleMessages }>> = {
   az: () => import("./locales/az"),
+  en: () => import("./locales/en"),
   es: () => import("./locales/es"),
   id: () => import("./locales/id"),
   it: () => import("./locales/it"),
@@ -98,19 +115,34 @@ const i18n = createI18n({
   locale: initialLocale,
   fallbackLocale: defaultLocale,
   messages: {
-    en,
+    en: (preloadedTestEnglish ?? startupFallbackMessages) as EnglishMessages,
   },
 });
 const i18nGlobal = i18n.global as unknown as I18nGlobal;
 syncDocumentLanguage(initialLocale);
 
+function loadSingleLocaleMessages(locale: Locale): Promise<void> {
+  if (loadedLocales.has(locale)) return Promise.resolve();
+  const inFlight = loadingLocales.get(locale);
+  if (inFlight) return inFlight;
+  const loader = localeLoaders[locale];
+  if (!loader) return Promise.resolve();
+  const pending = loader()
+    .then((messages) => {
+      i18nGlobal.setLocaleMessage(locale, messages.default);
+      loadedLocales.add(locale);
+    })
+    .finally(() => loadingLocales.delete(locale));
+  loadingLocales.set(locale, pending);
+  return pending;
+}
+
 export async function loadLocaleMessages(locale: Locale) {
-  if (loadedLocales.has(locale)) return;
-  const loader = localeLoaders[locale as Exclude<Locale, "en">];
-  if (!loader) return;
-  const messages = await loader();
-  i18nGlobal.setLocaleMessage(locale, messages.default);
-  loadedLocales.add(locale);
+  if (locale !== defaultLocale && !loadedLocales.has(defaultLocale)) {
+    await Promise.all([loadSingleLocaleMessages(locale), loadSingleLocaleMessages(defaultLocale)]);
+    return;
+  }
+  await loadSingleLocaleMessages(locale);
 }
 
 export async function loadSavedLocale() {

@@ -675,10 +675,10 @@ defineExpose({
         <TooltipContent>{{ activeTab.isExecuting ? t("toolbar.stopQuery") : executeShortcutTooltip }}</TooltipContent>
       </Tooltip>
       <div v-if="showMongoSqlToggle" class="ml-1 flex h-6 shrink-0 items-center rounded-md border bg-muted/40 p-0.5" role="group" :aria-label="t('toolbar.mongoQueryLanguage')">
-        <button type="button" class="h-5 rounded px-1.5 text-[11px] font-medium" :class="mongoQueryLanguage !== 'sql' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="mongoQueryLanguage !== 'sql'" @click="setMongoQueryLanguage('shell')">
+        <button type="button" class="h-5 rounded px-1.5 text-px-11 font-medium" :class="mongoQueryLanguage !== 'sql' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="mongoQueryLanguage !== 'sql'" @click="setMongoQueryLanguage('shell')">
           {{ t("toolbar.mongoShellMode") }}
         </button>
-        <button type="button" class="h-5 rounded px-1.5 text-[11px] font-medium" :class="mongoQueryLanguage === 'sql' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="mongoQueryLanguage === 'sql'" @click="setMongoQueryLanguage('sql')">
+        <button type="button" class="h-5 rounded px-1.5 text-px-11 font-medium" :class="mongoQueryLanguage === 'sql' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="mongoQueryLanguage === 'sql'" @click="setMongoQueryLanguage('sql')">
           {{ t("toolbar.mongoSqlMode") }}
         </button>
       </div>
@@ -751,7 +751,7 @@ defineExpose({
             :aria-pressed="props.explainMode === 'autotrace'"
             @click="emit('update:explainMode', props.explainMode === 'autotrace' ? 'explain' : 'autotrace')"
           >
-            <span class="font-bold" style="font-size: 9px">A</span>
+            <span class="font-bold" style="font-size: calc(9px * var(--dbx-text-scale, 1))">A</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ explainAnalyzeTooltip }}</TooltipContent>
@@ -1023,7 +1023,7 @@ defineExpose({
             </DropdownMenuItem>
           </template>
           <DropdownMenuCheckboxItem v-if="toolbarTier >= 3 && supportsExplainAnalyze" :model-value="props.explainMode === 'autotrace'" @select.prevent="emit('update:explainMode', props.explainMode === 'autotrace' ? 'explain' : 'autotrace')">
-            <span class="font-bold" style="font-size: 9px">A</span>
+            <span class="font-bold" style="font-size: calc(9px * var(--dbx-text-scale, 1))">A</span>
             {{ explainAnalyzeTooltip }}
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
@@ -1043,8 +1043,8 @@ defineExpose({
               @click="emit('update:autoCommit', autoCommit === false)"
             >
               <span class="inline-flex items-center gap-px leading-none" aria-hidden="true">
-                <span class="text-[11px] font-bold">Tx:</span>
-                <span class="inline-flex h-3 min-w-3 items-center justify-center rounded-[3px] border border-current px-px text-[8px] font-extrabold leading-none">{{ transactionModeBadge }}</span>
+                <span class="text-px-11 font-bold">Tx:</span>
+                <span class="inline-flex h-3 min-w-3 items-center justify-center rounded-[3px] border border-current px-px text-px-8 font-extrabold leading-none">{{ transactionModeBadge }}</span>
                 <span v-if="showTxnActions" data-toolbar-open-transaction-dot class="ml-px h-1.5 w-1.5 rounded-full bg-current" />
               </span>
             </Button>
@@ -1218,7 +1218,7 @@ defineExpose({
           </TooltipTrigger>
           <TooltipContent>{{ t("editor.clearDatabase") }}</TooltipContent>
         </Tooltip>
-        <Button v-if="showDatabaseHelperButtons && activeDatabaseValue && !activeTab.catalog" variant="ghost" size="sm" class="h-6 px-2 text-[11px]" :disabled="isDefaultDatabaseReadOnly" @click="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
+        <Button v-if="showDatabaseHelperButtons && activeDatabaseValue && !activeTab.catalog" variant="ghost" size="sm" class="h-6 px-2 text-px-11" :disabled="isDefaultDatabaseReadOnly" @click="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
           <Check v-if="isActiveDatabaseDefault" class="h-3 w-3" />
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
@@ -1255,7 +1255,7 @@ defineExpose({
         </SearchableSelect>
       </div>
     </div>
-    <select v-if="activeTab.externalSqlPath" class="ml-1 h-6 rounded border border-border bg-background px-1 text-[11px]" :value="activeTab.externalSqlEncoding ?? 'auto'" :aria-label="t('toolbar.fileEncoding')" @change="changeEncoding">
+    <select v-if="activeTab.externalSqlPath" class="ml-1 h-6 rounded border border-border bg-background px-1 text-px-11" :value="activeTab.externalSqlEncoding ?? 'auto'" :aria-label="t('toolbar.fileEncoding')" @change="changeEncoding">
       <option value="auto">{{ t("toolbar.encodingAuto") }}</option>
       <option value="utf8">UTF-8</option>
       <option value="utf8Bom">UTF-8 BOM</option>

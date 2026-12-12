@@ -67,17 +67,17 @@ function isSelected(index: number): boolean {
         role="option"
         :aria-selected="isSelected(index)"
         :aria-description="item.info"
-        class="flex w-full items-center gap-2 px-2 py-1 text-left text-xs"
+        class="dbx-code-text flex min-h-7 w-full items-center gap-2 px-2 py-1 text-left leading-[1.5]"
         :class="isSelected(index) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'"
         @pointerenter="emit('select', index)"
         @mousedown.prevent
         @click.stop="emit('accept', index)"
       >
-        <span class="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">{{ glyph(item) }}</span>
+        <span class="w-[1.3em] shrink-0 text-center text-px-10 text-muted-foreground">{{ glyph(item) }}</span>
         <span class="min-w-0 flex-1 truncate font-mono">{{ item.label }}</span>
-        <span v-if="item.detail" class="max-w-[55%] shrink-0 truncate text-[11px] text-muted-foreground">{{ item.detail }}</span>
+        <span v-if="item.detail" class="max-w-[55%] shrink-0 truncate text-px-11 text-muted-foreground">{{ item.detail }}</span>
         <!-- The slot keeps its width on every row so the hint never shifts the text. -->
-        <span class="flex w-7 shrink-0 justify-end">
+        <span class="flex w-[3ch] shrink-0 justify-end">
           <KeyCap v-if="isSelected(index)" label="Tab" />
         </span>
       </button>

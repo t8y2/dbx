@@ -7,28 +7,29 @@
  */
 
 import type { EChartsOption } from "echarts";
-import { axisLabelColor, chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
+import { axisLabelStyle, chartTextStyle, chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
 import type { AiChartTheme, ScatterAiChartSpec } from "@/lib/ai/richContent/aiChartShared";
 
 export function buildScatterOption(spec: ScatterAiChartSpec, theme: AiChartTheme): EChartsOption {
   return {
     aria: { enabled: true },
-    tooltip: { trigger: "item" },
+    textStyle: chartTextStyle(theme),
+    tooltip: { trigger: "item", textStyle: chartTextStyle(theme, 14) },
     legend: { bottom: 0, textStyle: legendTextStyle(theme) },
     title: chartTitleOption(spec.title, theme),
     grid: { left: 60, right: 20, top: spec.title ? 40 : 20, bottom: 40 },
     xAxis: {
       type: "value",
       name: spec.xAxis?.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
-      axisLabel: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
+      axisLabel: axisLabelStyle(theme),
       scale: true,
     },
     yAxis: {
       type: "value",
       name: spec.yAxis?.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
-      axisLabel: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
+      axisLabel: axisLabelStyle(theme),
       scale: true,
     },
     series: spec.series.map((series) => ({

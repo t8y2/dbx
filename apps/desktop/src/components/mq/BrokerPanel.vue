@@ -254,7 +254,7 @@ onUnmounted(() => {
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -268,7 +268,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   cursor: pointer;
 }
 
@@ -276,7 +276,7 @@ onUnmounted(() => {
   padding: 4px 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   background: var(--color-background);
   cursor: pointer;
 }
@@ -310,7 +310,7 @@ onUnmounted(() => {
 
 .stats-section h4 {
   margin: 0 0 12px 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   font-weight: 600;
   color: var(--color-text-secondary);
 }
@@ -338,7 +338,7 @@ onUnmounted(() => {
 }
 
 .stat-icon {
-  font-size: 32px;
+  font-size: calc(32px * var(--dbx-text-scale, 1));
   line-height: 1;
 }
 
@@ -348,19 +348,19 @@ onUnmounted(() => {
 }
 
 .stat-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   color: var(--color-text-tertiary);
   margin-bottom: 4px;
 }
 
 .stat-value {
-  font-size: 20px;
+  font-size: calc(20px * var(--dbx-text-scale, 1));
   font-weight: 600;
   color: var(--color-text);
 }
 
 .stat-value-sm {
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   font-weight: 500;
   word-break: break-all;
 }
@@ -382,7 +382,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   border-bottom: 1px solid var(--color-border-light);
   text-align: left;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .broker-table th {
@@ -407,7 +407,7 @@ onUnmounted(() => {
   display: inline-block;
   padding: 2px 10px;
   border-radius: 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   font-weight: 500;
 }
 

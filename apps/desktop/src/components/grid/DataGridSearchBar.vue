@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useEventListener, useResizeObserver } from "@vueuse/core";
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, GripVertical, Search, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -208,7 +209,7 @@ defineExpose({
 </script>
 
 <template>
-  <Transition enter-active-class="transition-opacity duration-150" leave-active-class="transition-opacity duration-100" enter-from-class="opacity-0" leave-to-class="opacity-0">
+  <Transition :css="uiMotionEnabled" enter-active-class="transition-opacity duration-150" leave-active-class="transition-opacity duration-100" enter-from-class="opacity-0" leave-to-class="opacity-0">
     <div v-if="props.open" ref="overlay" data-grid-search-bar class="absolute top-1 right-2 z-20 w-max max-w-[calc(100%-1rem)] px-2 py-1 bg-background focus-within:bg-background-solid border rounded-md shadow-md" :style="overlayStyle" @keydown.esc.stop.prevent="onEscapeKeydown">
       <div class="flex items-center gap-1 min-w-0">
         <button

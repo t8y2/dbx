@@ -39,26 +39,26 @@ const expiresAt = computed(() => new Date(props.approval.expiresAtMs).toLocaleTi
 </script>
 
 <template>
-  <div class="space-y-1.5 border-t border-current/10 px-2 pb-2 pt-1.5 text-[10px]" data-ai-tool-approval>
+  <div class="space-y-1.5 border-t border-current/10 px-2 pb-2 pt-1.5 text-px-10" data-ai-tool-approval>
     <div class="flex items-start gap-1.5 text-foreground">
       <ShieldAlert class="mt-px h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
       <span class="min-w-0 wrap-anywhere">{{ t("ai.toolApproval.prompt", { plugin: approval.pluginName, tool: approval.pluginTool, connection: approval.connectionName }) }}</span>
     </div>
     <template v-if="commandText !== null">
-      <pre data-ai-tool-approval-command class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-[10px] text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ commandText }}</pre>
+      <pre data-ai-tool-approval-command class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-px-10 text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ commandText }}</pre>
       <details>
         <summary class="cursor-pointer text-muted-foreground">{{ t("ai.toolApproval.allArguments") }}</summary>
-        <pre class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-[10px] text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ argumentsText }}</pre>
+        <pre class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-px-10 text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ argumentsText }}</pre>
       </details>
     </template>
-    <pre v-else class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-[10px] text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ argumentsText }}</pre>
+    <pre v-else class="max-h-40 overflow-auto rounded bg-background/60 px-2 py-1 font-mono text-px-10 text-foreground/80 whitespace-pre-wrap wrap-anywhere">{{ argumentsText }}</pre>
     <div v-if="waiting" class="flex flex-wrap items-center gap-1.5">
-      <Button size="sm" class="h-6 gap-1 px-2 text-[10px]" :disabled="approval.status === 'submitting'" @click="emit('resolve', true)">
+      <Button size="sm" class="h-6 gap-1 px-2 text-px-10" :disabled="approval.status === 'submitting'" @click="emit('resolve', true)">
         <Loader2 v-if="approval.status === 'submitting'" class="h-3 w-3 animate-spin" />
         <Check v-else class="h-3 w-3" />
         {{ t("ai.toolApproval.approve") }}
       </Button>
-      <Button size="sm" variant="outline" class="h-6 gap-1 px-2 text-[10px]" :disabled="approval.status === 'submitting'" @click="emit('resolve', false)">
+      <Button size="sm" variant="outline" class="h-6 gap-1 px-2 text-px-10" :disabled="approval.status === 'submitting'" @click="emit('resolve', false)">
         <X class="h-3 w-3" />
         {{ t("ai.toolApproval.deny") }}
       </Button>

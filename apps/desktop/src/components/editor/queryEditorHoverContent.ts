@@ -57,7 +57,7 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
       function addAction(label: string, activate: () => void) {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "rounded border border-border/60 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+        button.className = "rounded border border-border/60 px-1.5 py-0.5 text-px-11 leading-none text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
         button.textContent = label;
         button.title = label;
         button.setAttribute("aria-label", label);
@@ -90,7 +90,7 @@ export function createQueryEditorHoverContent(options: QueryEditorHoverContentOp
       dom.appendChild(separator);
 
       const sqlContainer = document.createElement("div");
-      sqlContainer.className = "mt-1.5 text-[11px] leading-normal whitespace-pre font-mono";
+      sqlContainer.className = "mt-1.5 text-px-11 leading-normal whitespace-pre font-mono";
       if (editorFontSize) {
         stopWatchingFontSize = watch(
           editorFontSize,

@@ -232,7 +232,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
   border: 1px dashed var(--color-border);
   border-radius: var(--dbx-radius-fixed-6);
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   text-align: center;
 }
 
@@ -268,7 +268,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 
 .section-heading h4 {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
 }
 
 .partition-table-wrap {
@@ -279,7 +279,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 .partition-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .partition-table th,
@@ -298,6 +298,6 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
   padding: 14px;
   color: var(--color-text-tertiary);
   text-align: center;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 </style>

@@ -19,7 +19,7 @@ const entries = computed(() => redisQueryResultsToConsoleEntries(props.results?.
 </script>
 
 <template>
-  <div data-redis-query-console role="region" class="dbx-editor-font-family flex min-h-0 flex-1 flex-col bg-[#171b21] text-[13px] leading-5 text-slate-200" :aria-label="t('redis.commandLine')">
+  <div data-redis-query-console role="region" class="dbx-editor-font-family flex min-h-0 flex-1 flex-col bg-[#171b21] text-px-13 leading-5 text-slate-200" :aria-label="t('redis.commandLine')">
     <div class="min-h-0 flex-1 overflow-auto px-4 py-4">
       <div v-for="(entry, index) in entries" :key="`${index}:${entry.command}`" class="mb-4 last:mb-0">
         <div v-if="entry.command" class="flex min-w-0 items-start gap-2 whitespace-pre-wrap break-words">

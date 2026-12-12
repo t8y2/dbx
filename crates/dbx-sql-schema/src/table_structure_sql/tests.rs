@@ -1165,7 +1165,8 @@ fn mysql_rebuild_index_preserves_reordered_keys() {
     let result = build_table_structure_change_sql(options);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert_eq!(result.statements.len(), 1);
-    assert!(result.statements[0].contains("DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`)"));
+    assert!(result.statements[0]
+        .contains("DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`)"));
 }
 
 #[test]

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { LandingNav } from "@/components/landing/LandingNav";
 import { LandingSelect } from "@/components/landing/LandingSelect";
-import { downloadLinksFor, formatSize, platformLabels, selectNativeAgentPlatform, type AgentDownloadCatalog, type AgentRegistry, type DownloadSource, type JreDisplayEntry, type NativeAgentDisplayEntry, type OfflineBundleEntry } from "@/lib/agentRegistry";
+import { downloadLinksFor, driverReleaseUrl, type ArtifactInfo, formatSize, platformLabels, selectNativeAgentPlatform, type AgentDownloadCatalog, type AgentRegistry, type DownloadSource, type JreDisplayEntry, type NativeAgentDisplayEntry, type OfflineBundleEntry } from "@/lib/agentRegistry";
 import { assembleCustomBundle, buildCustomBundleOptions, cnbMirrorUrl, computeBundlePlan, CUSTOM_BUNDLE_PLATFORMS, proxyUrl, resolveBundleJre, type BundleProgress } from "@/lib/agentBundle";
 import { Archive, Cpu, Database, Download, ListChecks, Plug, Search, Terminal, X } from "lucide-react";
 import { resolveLang, type DocsLang } from "@/lib/i18n";
@@ -29,6 +29,8 @@ const i18n = {
     download: "Download",
     installMethod: "Install",
     version: "Version",
+    updated: "Updated",
+    releaseNotes: "Release notes",
     size: "Size",
     requiresJre: "Requires JRE",
     platform: "Platform",
@@ -87,6 +89,8 @@ const i18n = {
     download: "下载",
     installMethod: "安装方式",
     version: "版本",
+    updated: "更新于",
+    releaseNotes: "本版日志",
     size: "大小",
     requiresJre: "依赖 JRE",
     platform: "平台",
@@ -188,6 +192,28 @@ const OFFLINE_HEADING: Record<DocsLang, string> = {
 };
 
 type DriverTranslations = (typeof i18n)["en"];
+
+function DriverRelease({ artifact, t }: { artifact: ArtifactInfo; t: DriverTranslations }) {
+  const href = driverReleaseUrl(artifact.url);
+  const updated = artifact.updatedAt ? new Date(artifact.updatedAt) : null;
+  const date = updated && Number.isFinite(updated.getTime()) ? updated.toISOString() : null;
+  if (!date && !href) return null;
+
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-normal text-landing-muted">
+      {date && (
+        <time dateTime={date} title={date}>
+          {t.updated} {date.slice(0, 10)}
+        </time>
+      )}
+      {href && (
+        <a href={href} target="_blank" rel="noopener noreferrer" className="text-landing-sky hover:underline">
+          {t.releaseNotes}
+        </a>
+      )}
+    </div>
+  );
+}
 
 function DownloadLinks({ url, t }: { url: string; t: DriverTranslations }) {
   return (
@@ -777,6 +803,7 @@ export function DriversClient({ initialCatalog, initialRegistry }: { initialCata
                               <span className="min-w-0 truncate">{d.label}</span>
                               <span className="hidden shrink-0 rounded-[5px] border border-landing-blue/35 bg-landing-blue/10 px-1.5 py-0.5 font-mono text-[11px] text-landing-sky max-[760px]:inline">{d.key}</span>
                             </div>
+                            <DriverRelease artifact={d.jar} t={t} />
                           </td>
                           <td className="px-5 py-3 max-[760px]:hidden">
                             <span className="inline-flex rounded-[5px] border border-landing-blue/35 bg-landing-blue/10 px-1.5 py-0.5 font-mono text-[11px] text-landing-sky">{d.key}</span>
@@ -820,6 +847,7 @@ export function DriversClient({ initialCatalog, initialRegistry }: { initialCata
                                 <span className="min-w-0 truncate">{group.label}</span>
                                 <span className="hidden shrink-0 rounded-[5px] border border-landing-blue/35 bg-landing-blue/10 px-1.5 py-0.5 font-mono text-[11px] text-landing-sky max-[760px]:inline">{selectedAgent.platformKey}</span>
                               </div>
+                              <DriverRelease artifact={selectedAgent.info} t={t} />
                             </td>
                             <td className="px-5 py-3 max-[760px]:col-span-2 max-[760px]:px-0 max-[760px]:pt-0">
                               <LandingSelect

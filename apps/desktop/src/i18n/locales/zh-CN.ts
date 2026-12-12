@@ -11093,6 +11093,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "控制是将连接颜色应用到所有标签页还是仅应用到当前激活的标签页。",
     colorizeConnectionTabsScopeAll: "所有标签页",
     colorizeConnectionTabsScopeActive: "仅激活标签页",
+    tabGroupFollowsSidebar: "点击侧栏连接时切换到对应的已有标签组",
     tabPlacement: "标签栏位置",
     tabPlacementTop: "上方",
     tabPlacementBottom: "下方",

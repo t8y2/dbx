@@ -43,7 +43,7 @@ import {
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import ConnectionBadgeIcon from "@/components/icons/ConnectionBadgeIcon.vue";
@@ -1670,6 +1670,9 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
+  if (settingsStore.editorSettings.tabGroupFollowsSidebar && props.node.type === "connection" && props.node.connectionId && event.detail > 0 && !event.altKey) {
+    window.dispatchEvent(new CustomEvent(QUERY_TAB_GROUP_SELECT_EVENT, { detail: props.node.connectionId }));
+  }
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {

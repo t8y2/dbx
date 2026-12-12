@@ -9383,6 +9383,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Określ, czy kolory połączeń mają być stosowane do wszystkich kart, czy tylko do aktywnej.",
     colorizeConnectionTabsScopeAll: "Wszystkie karty",
     colorizeConnectionTabsScopeActive: "Tylko aktywna karta",
+    tabGroupFollowsSidebar: "Przełącz na istniejącą grupę kart po kliknięciu połączenia na pasku bocznym",
     tabPlacement: "Pozycja paska kart",
     tabPlacementTop: "Góra",
     tabPlacementBottom: "Dół",

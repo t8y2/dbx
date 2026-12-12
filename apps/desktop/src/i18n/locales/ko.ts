@@ -9818,6 +9818,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "연결 색상을 모든 탭에 적용할지 또는 활성 탭에만 적용할지 설정합니다.",
     colorizeConnectionTabsScopeAll: "모든 탭",
     colorizeConnectionTabsScopeActive: "활성 탭만",
+    tabGroupFollowsSidebar: "사이드바에서 연결을 클릭하면 해당 기존 탭 그룹으로 전환",
     tabPlacement: "탭 표시줄 위치",
     tabPlacementTop: "위쪽",
     tabPlacementBottom: "아래쪽",

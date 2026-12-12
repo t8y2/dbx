@@ -36,7 +36,9 @@ function decoratedTexts(editor: EditorView): string[] {
 
 /** style-mod mounts the editor theme as document-owned `<style>` rules. */
 function mountedCss(): string {
-  return Array.from(document.head.querySelectorAll("style")).map((node) => node.textContent ?? "").join("\n");
+  return Array.from(document.head.querySelectorAll("style"))
+    .map((node) => node.textContent ?? "")
+    .join("\n");
 }
 
 describe("createSqlFunctionHighlight", () => {

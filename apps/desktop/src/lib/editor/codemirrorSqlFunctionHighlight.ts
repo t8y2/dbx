@@ -277,9 +277,9 @@ export function createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree 
 }
 
 /**
- * For editors that load CodeMirror lazily: the DDL viewers and the PL/SQL
- * debug source view. This module only has type imports, so importing it does
- * not pull CodeMirror into the startup graph.
+ * For editors that load CodeMirror lazily: the DDL viewers and the schema
+ * deploy step. This module only has type imports, so importing it does not
+ * pull CodeMirror into the startup graph.
  */
 export async function loadSqlFunctionHighlight(): Promise<import("@codemirror/state").Extension> {
   const [{ ViewPlugin, Decoration }, { syntaxTree }] = await Promise.all([import("@codemirror/view"), import("@codemirror/language")]);

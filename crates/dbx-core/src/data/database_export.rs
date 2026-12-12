@@ -2258,6 +2258,10 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
                 if let Some(statement) = crate::data_grid_sql::oceanbase_blob_statement(&insert_sql, false) {
                     insert_sql = statement;
                 }
+            } else if output_database_type == Some(DatabaseType::Oracle) {
+                if let Some(statement) = crate::data_grid_sql::oracle_blob_statement(&insert_sql) {
+                    insert_sql = statement;
+                }
             }
             if needs_identity_insert_wrapper {
                 statements.push(wrap_dameng_identity_insert_sql_for_table(&insert_sql, &table));
@@ -10786,6 +10790,118 @@ mod tests {
         let mut standard = options;
         standard.insert_dialect = SqlInsertDialect::Standard;
         assert!(build_export_sql_insert(standard).unwrap().contains("'0xnot-hex', '0xnot-hex'"));
+    }
+
+    #[test]
+    fn oracle_result_export_preserves_blob_literals_and_10g_chunked_statements() {
+        let hex = "00ff0102".repeat(1024);
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_VALUES",
+            "columns": ["B", "TXT"],
+            "columnTypes": ["BLOB", "VARCHAR2"],
+            "rows": [
+                ["0x00ff0102", "short"],
+                ["0x", "empty"],
+                [null, "null"],
+                [format!("0x{hex}"), "TO_BLOB(HEXTORAW('fake'))"]
+            ]
+        }))
+        .unwrap();
+        let sql = build_export_sql_insert(options).unwrap();
+        let statements = crate::sql::split_sql_statements_for_database(&sql, DatabaseType::Oracle);
+        assert_eq!(statements.len(), 4);
+        assert!(statements[0].contains("TO_BLOB(HEXTORAW('00ff0102'))"), "{}", statements[0]);
+        assert!(statements[1].contains("EMPTY_BLOB()"), "{}", statements[1]);
+        assert!(statements[2].contains("VALUES (NULL, 'null')"), "{}", statements[2]);
+        assert!(statements[3].starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;"), "{}", statements[3]);
+        assert!(!statements[3].contains("EXECUTE IMMEDIATE"), "{}", statements[3]);
+        assert!(statements[3].contains("VALUES (dbx_blob_blk.dbx_lob_0, 'TO_BLOB(HEXTORAW(''fake''))');"));
+        assert_eq!(statements[3].matches("FREETEMPORARY(dbx_lob_0)").count(), 2);
+        let chunks = statements[3]
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ")?
+                    .split_once("HEXTORAW('")
+                    .map(|(_, chunk)| chunk.trim_end_matches("'));").to_string())
+            })
+            .collect::<String>();
+        assert_eq!(chunks, hex);
+
+        let invalid: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_VALUES",
+            "columns": ["B"],
+            "columnTypes": ["BLOB"],
+            "rows": [["0x123"]]
+        }))
+        .unwrap();
+        assert!(build_export_sql_insert(invalid)
+            .unwrap_err()
+            .contains("Oracle BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs."));
+    }
+
+    #[test]
+    fn oracle_large_blob_over_32kb_export_and_reimport_round_trip_preserves_bytes() {
+        let blob_a: Vec<u8> = (0..36_001usize).map(|idx| (idx % 256) as u8).collect();
+        let blob_b: Vec<u8> = (0..40_123usize).map(|idx| ((idx * 7 + 13) % 256) as u8).collect();
+        let hex_a: String = blob_a.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex_b: String = blob_b.iter().map(|byte| format!("{byte:02x}")).collect();
+
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_ROUNDTRIP",
+            "columns": ["ID", "B", "TXT"],
+            "columnTypes": ["NUMBER", "BLOB", "VARCHAR2"],
+            "rows": [
+                [1, format!("0x{hex_a}"), "first-large"],
+                [2, "0x00ff0102", "inline-between"],
+                [3, format!("0x{hex_b}"), "second-large"],
+                [4, "0x", "empty"],
+                [5, null, "null"]
+            ]
+        }))
+        .unwrap();
+
+        let exported_sql = build_export_sql_insert(options).unwrap();
+        let split = crate::sql::split_sql_statements_for_database(&exported_sql, DatabaseType::Oracle);
+        assert_eq!(split.len(), 5);
+
+        // Re-import streaming split in small chunks must produce the exact same statements.
+        let mut streaming = super::SqlStatementSplitter::with_options(super::SqlParsingOptions::for_database_type(
+            DatabaseType::Oracle,
+        ));
+        let mut streamed = Vec::new();
+        for piece in exported_sql.as_bytes().chunks(512) {
+            streamed.extend(streaming.push_chunk(std::str::from_utf8(piece).expect("UTF-8 export SQL")));
+        }
+        streamed.extend(streaming.finish());
+        assert_eq!(streamed, split);
+
+        let verify_chunked_blob = |statement: &str, expected_hex: &str, expected_id: usize| {
+            assert!(statement.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\nBEGIN\n"), "{statement}");
+            assert!(statement.ends_with("RAISE;\nEND;\nEND;"), "{statement}");
+            assert!(statement.contains(&format!("VALUES ({expected_id}, dbx_blob_blk.dbx_lob_0,")), "{statement}");
+            assert!(!statement.contains("EXECUTE IMMEDIATE"));
+            let mut reassembled = String::new();
+            for line in statement.lines() {
+                if let Some(rest) = line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ") {
+                    let (amount_str, chunk_part) = rest.split_once(", HEXTORAW('").expect("WRITEAPPEND syntax");
+                    let amount: usize = amount_str.parse().expect("numeric amount");
+                    let chunk = chunk_part.strip_suffix("'));").expect("WRITEAPPEND suffix");
+                    assert!(amount > 0 && amount <= 1000, "amount {amount} exceeds 1000-byte Oracle 10g chunk bound");
+                    assert_eq!(chunk.len(), amount * 2);
+                    reassembled.push_str(chunk);
+                }
+            }
+            assert_eq!(reassembled, expected_hex);
+        };
+
+        verify_chunked_blob(&split[0], &hex_a, 1);
+        assert!(split[1].contains("VALUES (2, TO_BLOB(HEXTORAW('00ff0102')), 'inline-between')"), "{}", split[1]);
+        verify_chunked_blob(&split[2], &hex_b, 3);
+        assert!(split[3].contains("VALUES (4, EMPTY_BLOB(), 'empty')"), "{}", split[3]);
+        assert!(split[4].contains("VALUES (5, NULL, 'null')"), "{}", split[4]);
     }
 
     #[test]

@@ -140,6 +140,52 @@ describe("sqlFormatter", () => {
     expect(sqlFormatDialectForDbType("starrocks")).toBe("mysql");
   });
 
+  it("maps TDengine to its own formatter dialect", () => {
+    // TDengine formats with the MySQL grammar but keeps standard `--` comments
+    // and has no `#` comments, so it must not collapse onto the MySQL dialect.
+    expect(sqlFormatDialectForDbType("tdengine")).toBe("tdengine");
+  });
+
+  it("formats TDengine INTERVAL duration literals (issue #16625)", async () => {
+    const sql = "SELECT _wstart AS rpt_ts, AVG(v) AS avg_d FROM db.t WHERE ts >= 1796745600000 PARTITION BY a, b INTERVAL(1m)";
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(formatted).not.toBe(sql);
+    expect(formatted).toContain("INTERVAL(1m)");
+  });
+
+  it("formats TDengine windows with SLIDING and FILL", async () => {
+    const sql = "SELECT _wstart AS rpt_ts, LAST(v) AS last_v FROM db.t WHERE ts > NOW - 1d PARTITION BY a, b INTERVAL(5m) SLIDING(1m) FILL(NULL)";
+    const formatted = await formatSqlForEditing(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(formatted).not.toBe(sql);
+    for (const windowCall of ["INTERVAL(5m)", "SLIDING(1m)", "FILL(NULL)"]) expect(formatted).toContain(windowCall);
+  });
+
+  it("keeps standard dash comments when compressing TDengine SQL", () => {
+    // A comment starts at `--` without MySQL's whitespace requirement, so `--设备温度`
+    // must not swallow the rest of the script.
+    const sql = "SELECT a, --设备温度\n  b\nFROM t;\nSELECT 2;";
+    const compressed = compressSqlText(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(compressed).toBe("SELECT a, b FROM t; SELECT 2;");
+    expect(compressed).toBe(compressSqlText(sql, "generic"));
+    // `#` is not a TDengine comment.
+    expect(compressSqlText("SELECT a, #{tag} AS tag\nFROM t;", "tdengine")).toBe("SELECT a, #{tag} AS tag FROM t;");
+    // A backslash escapes a quote inside TDengine literals, as in MySQL.
+    expect(compressSqlText("SELECT 'a \\' -- kept \\' b' AS note;\nSELECT 2;", "tdengine")).toBe("SELECT 'a \\' -- kept \\' b' AS note; SELECT 2;");
+  });
+
+  it.each(["dbx", "classic"] as const)("keeps a TDengine dash comment from swallowing the next operator (%s layout)", async (layoutStyle) => {
+    // The layout passes match operators on masked text: an unmasked `--设备温度`
+    // would let `AND` be joined onto the comment line and drop the condition.
+    const sql = "select a from t where x=1 --设备温度\nand y=2;";
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("tdengine"), { layoutStyle, logicalOperatorNewline: "none" });
+
+    expect(formatted).toContain("--设备温度\n");
+    expect(formatted).toMatch(/\n\s*and\s+y = 2;/i);
+  });
+
   it("formats a Doris CREATE TABLE with FIXED RANGE partitions (issue #15321)", async () => {
     // Doris FIXED RANGE partitions list their bounds as `VALUES [(...), (...))`
     // (the list opens with `[` and closes with `)`). Neither the MySQL nor
@@ -481,7 +527,7 @@ LIMIT 100;`);
     }
   });
 
-  it.each(["mysql", "sqlite"] as const)("applies keyword case to LIKE operators in the %s dialect", async (dialect) => {
+  it.each(["mysql", "tdengine", "sqlite"] as const)("applies keyword case to LIKE operators in the %s dialect", async (dialect) => {
     const sql = "select * from users where name like '%like%' and note not like 'LIKE'";
 
     const upper = await formatSqlText(sql, dialect, { keywordCase: "upper", functionCase: "preserve" });

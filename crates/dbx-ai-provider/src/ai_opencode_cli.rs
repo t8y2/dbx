@@ -715,6 +715,7 @@ mod tests {
                 program: "/opt/dbx/dbx-mcp-server".to_string(),
                 args: vec!["--stdio".to_string()],
             }),
+            plugin_enabled_tools: Vec::new(),
         }
     }
 
@@ -1024,6 +1025,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: Some(CliAgentCommandSpec { program: mcp_command, args: Vec::new() }),
+            plugin_enabled_tools: Vec::new(),
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&events);

@@ -9,7 +9,7 @@ test-support = []
 default = ["duckdb-sidecar", "dynamodb", "mq-admin", "sqlite-sqlcipher", "system-fonts"]
 duckdb-sidecar = ["dbx-sql/duckdb-sidecar", "dbx-drivers/duckdb-sidecar"]
 dynamodb = ["dbx-drivers/dynamodb"]
-mq-admin = ["dep:rumqttc", "dbx-types/mq-admin", "dbx-drivers/mq-admin"]
+mq-admin = ["dep:rumqttc", "dep:aws-lc-rs", "dbx-types/mq-admin", "dbx-drivers/mq-admin"]
 # SQL Server native TDS ATTENTION on interrupt (SQL Server 2000 batch abort).
 # Requires the vendored tiberius patched in by the root workspace; standalone
 # agent driver workspaces build dbx-core without it. Desktop enables this.
@@ -63,6 +63,7 @@ prometheus-parse = "=0.2.5"
 futures = "0.3"
 mongodb = { version = "3.2.5", features = ["socks5-proxy"] }
 rumqttc = { version = "0.24", features = ["websocket"], optional = true }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"], optional = true }
 portpicker = "0.1.1"
 csv = "1"
 calamine = { version = "0.30.1", features = ["dates"] }
@@ -106,6 +107,7 @@ dbx-drivers = { path = "../dbx-drivers", default-features = false, features = ["
 dbx-plugin-runtime = { path = "../dbx-plugin-runtime", features = ["test-support"] }
 dbx-platform = { path = "../dbx-platform", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
+mysql_common = { git = "https://github.com/t8y2/rust_mysql_common.git", rev = "47740d85a8277167a5717afac785d37b46a36296", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "redox")))'.dependencies]
 nix = { version = "0.31.3", features = ["user"] }

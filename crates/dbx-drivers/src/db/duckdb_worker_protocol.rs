@@ -114,6 +114,8 @@ pub struct DuckDbWorkerExecuteParams {
     pub sql: String,
     #[serde(default)]
     pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     #[serde(default)]
     pub max_rows: Option<usize>,
     /// Temporarily preserve source row order while executing this query.
@@ -220,5 +222,45 @@ mod tests {
         assert_eq!(parsed.method, DuckDbWorkerMethod::GetObjectSource);
         assert_eq!(params.name, "active_orders");
         assert_eq!(params.object_type, ObjectSourceKind::View);
+    }
+
+    #[test]
+    fn protocol_round_trips_execute_request_with_and_without_schema() {
+        let with_schema = DuckDbWorkerRequest::new(
+            "req-exec-1",
+            DuckDbWorkerMethod::Execute,
+            DuckDbWorkerExecuteParams {
+                sql: "SELECT current_schema()".to_string(),
+                database: Some("main".to_string()),
+                schema: Some(r#"sales "2026".a"#.to_string()),
+                max_rows: Some(100),
+                preserve_insertion_order: false,
+            },
+        )
+        .expect("serialize execute with schema");
+        let parsed: DuckDbWorkerExecuteParams = with_schema.parse_params().expect("parse execute with schema");
+        assert_eq!(parsed.database.as_deref(), Some("main"));
+        assert_eq!(parsed.schema.as_deref(), Some(r#"sales "2026".a"#));
+
+        let without_schema = DuckDbWorkerRequest::new(
+            "req-exec-2",
+            DuckDbWorkerMethod::Execute,
+            DuckDbWorkerExecuteParams {
+                sql: "SELECT 1".to_string(),
+                database: Some("main".to_string()),
+                schema: None,
+                max_rows: None,
+                preserve_insertion_order: false,
+            },
+        )
+        .expect("serialize execute without schema");
+        assert!(without_schema.params.get("schema").is_none());
+
+        let legacy: DuckDbWorkerExecuteParams = serde_json::from_value(serde_json::json!({
+            "sql": "SELECT 1",
+            "database": "main"
+        }))
+        .expect("parse legacy payload without schema");
+        assert_eq!(legacy.schema, None);
     }
 }

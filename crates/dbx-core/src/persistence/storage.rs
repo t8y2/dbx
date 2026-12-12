@@ -40,7 +40,9 @@ use crate::history::{
     HistoryConnectionFilter, HistoryConnectionOption, HistoryCursor, HistoryDatabaseFilter, HistoryEntry,
     HistorySearchRequest, HistorySearchResult, MAX_HISTORY,
 };
-use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig};
+use crate::models::connection::{
+    ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
+};
 use crate::persistence::secret_codec::{
     key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
 };
@@ -8746,6 +8748,69 @@ impl Storage {
         .await
     }
 
+    pub(crate) async fn save_oracle_connect_variant(
+        &self,
+        expected: &ConnectionConfig,
+        variant: OracleConnectVariant,
+    ) -> Result<bool, String> {
+        let expected = expected.clone().canonicalized();
+        let original_variant =
+            OracleConnectVariant::from_config(&expected, expected.effective_database().unwrap_or(""));
+        if expected.one_time || original_variant.is_none() || original_variant == Some(variant) {
+            return Ok(false);
+        }
+        let codec = self.secret_codec_for_write(false).await?;
+        self.with_conn(move |conn| {
+            // A metadata-only comparison cannot see saved passwords, URLs or tunnel secrets.
+            // Read them in the same transaction so a concurrent save cannot slip between the check and update.
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let id = &expected.id;
+            let Some(json) = tx
+                .query_row("SELECT config_json FROM connections WHERE id = ?1", [id], |row| row.get::<_, String>(0))
+                .optional()
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(false);
+            };
+            let current: ConnectionConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            let current_variant =
+                OracleConnectVariant::from_config(&current, current.effective_database().unwrap_or(""));
+            let already_remembered = current_variant == Some(variant);
+            if (!already_remembered && current_variant != original_variant)
+                || connection_secret_in_tx_exists(&tx, id, "connection_string")?
+            {
+                return Ok(false);
+            }
+            let mut current_identity = sanitized_connection_config(&current);
+            if already_remembered {
+                current_identity.oracle_connection_type.clone_from(&expected.oracle_connection_type);
+            }
+            if !crate::connection::oracle_connection_identity_matches(
+                &current_identity,
+                &sanitized_connection_config(&expected),
+            ) || !oracle_saved_secrets_match_in_tx(&tx, &codec, &current, &expected)?
+            {
+                return Ok(false);
+            }
+            if already_remembered {
+                return Ok(true);
+            }
+            let mut updated: serde_json::Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            updated["oracle_connection_type"] = serde_json::json!(variant);
+            let updated = serde_json::to_string(&updated).map_err(|error| error.to_string())?;
+            let changed = tx
+                .execute(
+                    "UPDATE connections SET config_json = ?1 WHERE id = ?2 AND config_json = ?3",
+                    params![updated, id, json],
+                )
+                .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(changed == 1)
+        })
+        .await
+    }
+
     /// Counts the stored `connections` rows without decrypting secrets or
     /// running the data-security upgrade. Diagnostics use it to report the
     /// table state truthfully even when the store cannot be fully opened (for
@@ -10972,6 +11037,46 @@ fn get_secret_in_tx(
     Ok((!legacy.is_empty()).then_some(legacy))
 }
 
+fn oracle_saved_secrets_match_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    current: &ConnectionConfig,
+    expected: &ConnectionConfig,
+) -> Result<bool, String> {
+    let mut secrets = vec![
+        ("password".to_string(), if expected.save_password { expected.password.as_str() } else { "" }),
+        (URL_PARAMS_SECRET_KEY.to_string(), expected.url_params.as_deref().unwrap_or_default()),
+        ("init_script".to_string(), expected.init_script.as_deref().unwrap_or_default()),
+    ];
+    for (index, layer) in expected.transport_layers.iter().enumerate() {
+        match layer {
+            TransportLayerConfig::Ssh(ssh) => {
+                secrets.push((transport_layer_ssh_password_key(index, layer), &ssh.password));
+                secrets.push((transport_layer_ssh_key_passphrase_key(index, layer), &ssh.key_passphrase));
+            }
+            TransportLayerConfig::Proxy(proxy) => {
+                secrets.push((transport_layer_proxy_password_key(index, layer), &proxy.password));
+            }
+            TransportLayerConfig::HttpTunnel(http) => {
+                secrets.push((transport_layer_http_tunnel_token_key(index, layer), &http.token));
+            }
+        }
+    }
+    for (key, expected_secret) in secrets {
+        let saved = get_secret_in_tx(tx, codec, &current.id, &key)?;
+        let inlined = match key.as_str() {
+            "password" => current.password.as_str(),
+            URL_PARAMS_SECRET_KEY => current.url_params.as_deref().unwrap_or_default(),
+            "init_script" => current.init_script.as_deref().unwrap_or_default(),
+            _ => "",
+        };
+        if saved.as_deref().unwrap_or(inlined) != expected_secret {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn persist_mq_token_signing_secret_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
@@ -11266,7 +11371,8 @@ mod tests {
     };
     use crate::history::{HistoryConnectionFilter, HistoryDatabaseFilter, HistoryEntry, HistorySearchRequest};
     use crate::models::connection::{
-        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, SshTunnelConfig, TransportLayerConfig,
+        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, OracleConnectVariant,
+        SshTunnelConfig, TransportLayerConfig,
     };
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
     use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
@@ -14589,6 +14695,81 @@ mod tests {
         assert_eq!(mq_token(target), Some("target-secret"));
         assert_eq!(loaded.iter().find(|config| config.id == "untouched"), Some(&untouched));
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn save_oracle_connect_variant_reopens_with_only_the_confirmed_mode_changed() {
+        let path = temp_db_path("oracle-connect-variant");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut other = original.clone();
+        other.id = "other".to_string();
+        storage.save_connections(&[original.clone(), other.clone()]).await.unwrap();
+        let mut normalized_frontend = original.clone();
+        normalized_frontend.driver_profile = Some("oracle".to_string());
+        normalized_frontend.database = Some("ORCL".to_string());
+        normalized_frontend.url_params = Some(String::new());
+        normalized_frontend.connect_timeout_secs = 60;
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        drop(storage);
+
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let loaded = storage.load_connections().await.unwrap();
+        let actual = loaded.iter().find(|config| config.id == original.id).unwrap();
+        let mut expected = original;
+        expected.oracle_connection_type = Some("descriptor_sid".to_string());
+        assert_eq!(*actual, expected);
+        assert_eq!(loaded.iter().find(|config| config.id == other.id), Some(&other));
+        let first_request =
+            crate::agent_connection::agent_connect_params(actual, &actual.host, actual.port, "ORCL").unwrap();
+        assert_eq!(first_request["connection_string"], "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=oracle.example.test)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))");
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn save_oracle_connect_variant_rejects_changed_endpoint_credentials_and_manual_urls() {
+        let path = temp_db_path("oracle-connect-variant-stale");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "database": "ORCL", "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut changed_password = original.clone();
+        changed_password.password = "different-password".to_string();
+        let mut changed_host = original.clone();
+        changed_host.host = "different.example.test".to_string();
+        let mut tns = original.clone();
+        tns.oracle_connection_type = Some("tns".to_string());
+        let mut custom = original.clone();
+        custom.connection_string = Some("jdbc:oracle:thin:@//manual.example.test:1521/ORCL".to_string());
+        for config in [changed_password, changed_host, tns, custom] {
+            storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+            assert!(!storage.save_oracle_connect_variant(&original, OracleConnectVariant::Sid).await.unwrap());
+            assert_eq!(storage.load_connections().await.unwrap(), [config]);
+        }
+        let mut draft = original.clone();
+        draft.id = "not-saved".to_string();
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        draft.id = original.id.clone();
+        draft.one_time = true;
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        drop(storage);
         let _ = std::fs::remove_file(path);
     }
 

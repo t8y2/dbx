@@ -38,7 +38,8 @@ use crate::db::transport_layer_tunnel::ResolvedTransportLayers;
 use crate::models::connection::{
     database_info_from_protocol_value, parse_jdbc_host_port, parse_mongo_first_host, rewrite_jdbc_url_host,
     validate_jdbc_transport_url, ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessFailureKind,
-    ConnectionLivenessMessage, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig,
+    ConnectionLivenessMessage, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant,
+    TransportLayerConfig,
 };
 use crate::models::observability::{cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED};
 use crate::mongo_oidc::MongoOidcBrowserOpener;
@@ -181,6 +182,8 @@ impl PoolKind {
 
 #[derive(Clone)]
 struct PoolPublication {
+    oracle_connect_variant: Option<OracleConnectVariant>,
+    oracle_connect_attempt: Option<u64>,
     identity: Arc<()>,
     pool_identity: Arc<()>,
     transport: Option<ConnectionTransportStamp>,
@@ -188,7 +191,13 @@ struct PoolPublication {
 
 impl PoolPublication {
     fn new() -> Self {
-        Self { identity: Arc::new(()), pool_identity: Arc::new(()), transport: None }
+        Self {
+            identity: Arc::new(()),
+            pool_identity: Arc::new(()),
+            transport: None,
+            oracle_connect_variant: None,
+            oracle_connect_attempt: None,
+        }
     }
 
     fn is_same(&self, other: &Self) -> bool {
@@ -2896,6 +2905,10 @@ impl AppState {
                 crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
             }
             let previous = connections.insert_with_transport(pool_key.clone(), pool, transport.cloned());
+            let publication = connections.publications.get_mut(&pool_key).expect("new pool publication");
+            publication.oracle_connect_variant =
+                OracleConnectVariant::from_config(config, config.effective_database().unwrap_or(""));
+            publication.oracle_connect_attempt = connection_attempt;
             let publication = connections.publications[&pool_key].clone();
             break Ok((previous, publication, false));
         };
@@ -3062,6 +3075,44 @@ impl AppState {
         self.insert_connection_pool(pool_key, pool, config).await
     }
 
+    pub async fn remember_oracle_connect_variant(
+        &self,
+        config: &ConnectionConfig,
+        attempt: u64,
+        receipt: &ConnectionPoolReceipt,
+    ) -> Result<Option<OracleConnectVariant>, String> {
+        let Some(variant) = receipt.publication.oracle_connect_variant else {
+            return Ok(None);
+        };
+        // Adopting an existing pool can keep a session from a different request and credential snapshot.
+        if receipt.publication.oracle_connect_attempt != Some(attempt) {
+            return Ok(None);
+        }
+        let attempts = self.connection_attempts.read().await;
+        if attempts.get(&config.id).map(|state| state.server_attempt) != Some(attempt) {
+            return Ok(None);
+        }
+        let connections = self.connections.read().await;
+        if !connections.publications.get(&receipt.pool_key).is_some_and(|current| current.is_same(&receipt.publication))
+        {
+            return Ok(None);
+        }
+        let saved = self.storage.save_oracle_connect_variant(config, variant).await?;
+        drop(connections);
+        if saved {
+            if let Some(current) = self
+                .configs
+                .write()
+                .await
+                .get_mut(&config.id)
+                .filter(|current| oracle_connection_identity_matches(current, config))
+            {
+                current.oracle_connection_type = Some(variant.as_config_value().to_string());
+            }
+        }
+        Ok(saved.then_some(variant))
+    }
+
     pub async fn insert_connection_pool_for_attempt_with_transport(
         &self,
         connection_id: &str,
@@ -3070,14 +3121,12 @@ impl AppState {
         pool: PoolKind,
         config: &ConnectionConfig,
         transport: &ConnectionTransportStamp,
-    ) -> Result<(), String> {
+    ) -> Result<ConnectionPoolReceipt, String> {
         if let Err(error) = self.ensure_current_connection_attempt(connection_id, Some(attempt)).await {
             self.pool_routing_control().close_pool_with_timeout(pool_key, pool).await;
             return Err(error);
         }
-        self.insert_connection_pool_inner(pool_key, pool, config, true, false, Some(transport), Some(attempt))
-            .await
-            .map(|_| ())
+        self.insert_connection_pool_inner(pool_key, pool, config, true, false, Some(transport), Some(attempt)).await
     }
 
     pub async fn discard_connection_pool_receipt(&self, receipt: &ConnectionPoolReceipt) {
@@ -3895,6 +3944,7 @@ impl AppState {
         let runtime_proxy = endpoint.proxy;
         let idle_timeout = std::time::Duration::from_secs(db_config.idle_timeout_secs);
         let mysql_pool_max_connections = mysql_pool_max_connections_for_session(client_session_id);
+        let mut fallback_oracle_config = None;
         let pool_result = async {
         let pool = match db_config.db_type {
             DatabaseType::Mysql => {
@@ -4417,6 +4467,7 @@ impl AppState {
                                         .await
                                     {
                                         Ok(client) => {
+                                            fallback_oracle_config = Some(alternate_config);
                                             connected = Some(client);
                                             break;
                                         }
@@ -4493,6 +4544,7 @@ impl AppState {
                                     .await
                                 {
                                     Ok(_) => {
+                                        fallback_oracle_config = Some(alternate_config);
                                         connected = true;
                                         break;
                                     }
@@ -4639,7 +4691,7 @@ impl AppState {
             .publish_created_pool_with_transport(
                 pool_key.clone(),
                 pool,
-                &db_config,
+                fallback_oracle_config.as_ref().unwrap_or(&db_config),
                 &transport_stamp,
                 connection_attempt,
             )
@@ -9235,6 +9287,32 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     a == b
 }
 
+pub(crate) fn oracle_connection_identity_matches(a: &ConnectionConfig, b: &ConnectionConfig) -> bool {
+    fn normalized(config: &ConnectionConfig) -> ConnectionConfig {
+        let mut config = config.clone();
+        if let Some(variant) = OracleConnectVariant::from_config(&config, config.effective_database().unwrap_or("")) {
+            config.oracle_connection_type = Some(variant.as_config_value().to_string());
+            config.database = config.effective_database().map(|database| database.trim().to_string());
+        }
+        if config.driver_profile.as_deref().is_none_or(str::is_empty) {
+            config.driver_profile = Some("oracle".to_string());
+        }
+        if config.url_params.as_deref().is_some_and(str::is_empty) {
+            config.url_params = None;
+        }
+        config.write_timeout_secs = 0;
+        config.idle_disconnect_secs = 0;
+        config.manual_transaction_timeout_secs = 0;
+        config.visible_database_patterns = None;
+        config
+    }
+    a.db_type == DatabaseType::Oracle
+        && b.db_type == DatabaseType::Oracle
+        && !a.one_time
+        && !b.one_time
+        && connection_configs_session_credentials_compatible(&normalized(a), &normalized(b))
+}
+
 /// Whether transient credentials can safely survive a persisted config update.
 ///
 /// This comparison is intentionally conservative: only presentation, local
@@ -11107,7 +11185,11 @@ mod tests {
         )
         .expect("listener errors should allow alternate descriptor retry");
         assert_eq!(retry.driver_profile.as_deref(), Some("oracle"));
-        assert_eq!(retry.connection_string.as_deref(), Some("jdbc:oracle:thin:@127.0.0.1:3306:ORCL"));
+        assert_eq!(retry.oracle_connection_type.as_deref(), Some("sid"));
+        assert_eq!(
+            agent_connect_params(&retry, "127.0.0.1", 3306, "ORCL").unwrap()["connection_string"],
+            "jdbc:oracle:thin:@127.0.0.1:3306:ORCL"
+        );
 
         let mut sid_config = config.clone();
         sid_config.oracle_connection_type = Some("sid".to_string());
@@ -11116,7 +11198,11 @@ mod tests {
             "Agent RPC error (-1): ORA-12505: listener does not currently know of SID given",
         )
         .expect("SID listener errors should allow service-name retry");
-        assert_eq!(service_retry.connection_string.as_deref(), Some("jdbc:oracle:thin:@//127.0.0.1:3306/ORCL"));
+        assert_eq!(service_retry.oracle_connection_type.as_deref(), Some("service_name"));
+        assert_eq!(
+            agent_connect_params(&service_retry, "127.0.0.1", 3306, "ORCL").unwrap()["connection_string"],
+            "jdbc:oracle:thin:@//127.0.0.1:3306/ORCL"
+        );
 
         // ORA-12541 / "no listener" is TCP-level unreachable: alternates cannot help
         // and each one opens another connection (and another security-client popup).
@@ -11130,6 +11216,70 @@ mod tests {
         config.driver_profile = Some("oracle".to_string());
 
         assert!(oracle_alternate_connect_config(&config, "ORA-01017: invalid username/password").is_none());
+    }
+
+    #[tokio::test]
+    async fn oracle_mode_comes_from_the_current_published_pool() {
+        use dbx_types::models::connection::OracleConnectVariant;
+        let (state, _dir) = test_app_state().await;
+        let mut original = mysql_config(Some("ORCL"));
+        original.db_type = DatabaseType::Oracle;
+        original.driver_profile = Some("oracle".to_string());
+        original.oracle_connection_type = Some("service_name".to_string());
+        original.save_password = true;
+        let id = &original.id;
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        let mut successful = original.clone();
+        successful.oracle_connection_type = Some("descriptor_sid".to_string());
+        let first_attempt = state.begin_connection_attempt(id).await;
+        let first = state.connection_endpoint_attempt(id, &original).await.unwrap();
+        let first_receipt = state
+            .publish_created_pool_with_transport(
+                id.clone(),
+                PoolKind::Nacos,
+                &successful,
+                &first.stamp,
+                Some(first_attempt),
+            )
+            .await
+            .unwrap();
+
+        let second_attempt = state.begin_connection_attempt(id).await;
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, first_attempt, &first_receipt).await.unwrap(),
+            None
+        );
+        let second = state.connection_endpoint_attempt(id, &original).await.unwrap();
+        let kept_receipt = state
+            .publish_created_pool_with_transport(
+                id.clone(),
+                PoolKind::Nacos,
+                &original,
+                &second.stamp,
+                Some(second_attempt),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept_receipt.publication.oracle_connect_variant, Some(OracleConnectVariant::DescriptorSid));
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, second_attempt, &kept_receipt).await.unwrap(),
+            None
+        );
+        let current_receipt = state
+            .insert_connection_pool_for_attempt_with_transport(
+                id,
+                second_attempt,
+                id.clone(),
+                PoolKind::Nacos,
+                &successful,
+                &second.stamp,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.remember_oracle_connect_variant(&original, second_attempt, &current_receipt).await.unwrap(),
+            Some(OracleConnectVariant::DescriptorSid)
+        );
     }
 
     #[test]

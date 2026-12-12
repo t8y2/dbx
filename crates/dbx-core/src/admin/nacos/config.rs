@@ -291,6 +291,28 @@ impl NacosAdminConfig {
         Ok(self)
     }
 
+    /// Route the main Nacos connection to a forwarded endpoint (SSH/proxy/HTTP
+    /// tunnel) without rewriting the logical server address. Keeping the
+    /// original host preserves the TLS SNI, certificate verification and the
+    /// `Host` header for HTTPS servers behind name-based gateways. Only IP
+    /// literals can be used as a DNS override; anything else falls back to
+    /// rewriting the URL host.
+    pub fn with_forwarded_endpoint(self, host: &str, port: u16) -> Result<Self, String> {
+        let mut url =
+            reqwest::Url::parse(&self.server_addr).map_err(|e| format!("Nacos server address is invalid: {e}"))?;
+        // A DNS override only applies to domain names: IP-literal servers (and non-IP
+        // transport targets) keep the original behaviour of rewriting the URL host.
+        let original_is_domain =
+            url.host_str().is_some_and(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err());
+        if !original_is_domain || host.parse::<std::net::IpAddr>().is_err() {
+            return self.with_server_endpoint(host, port);
+        }
+        url.set_port(Some(port)).map_err(|_| format!("Nacos server address port is invalid: {port}"))?;
+        let mut next = self.with_connect_override(host, port);
+        next.server_addr = url.to_string().trim_end_matches('/').to_string();
+        Ok(next)
+    }
+
     pub fn with_rnacos_console_endpoint(mut self, host: &str, port: u16) -> Result<Self, String> {
         let mut url = reqwest::Url::parse(&self.rnacos_console_addr)
             .map_err(|e| format!("r-nacos console address is invalid: {e}"))?;
@@ -793,6 +815,33 @@ mod tests {
 
         assert_eq!(parsed.server_addr, "https://127.0.0.1:49152/nacos");
         assert_eq!(parsed.context_path, "/console");
+        assert!(parsed.connect_override.is_none());
+    }
+
+    #[test]
+    fn with_forwarded_endpoint_keeps_domain_host_and_sets_connect_override() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "https://nacos.example.com",
+            "auth": { "kind": "none" }
+        }));
+
+        let parsed = NacosAdminConfig::from_connection(&cfg).unwrap().with_forwarded_endpoint("127.0.0.1", 49152).unwrap();
+
+        assert_eq!(parsed.server_addr, "https://nacos.example.com:49152");
+        let over = parsed.connect_override.expect("domain servers keep the host and override the connection");
+        assert_eq!((over.host.as_str(), over.port), ("127.0.0.1", 49152));
+    }
+
+    #[test]
+    fn with_forwarded_endpoint_rewrites_ip_literal_servers() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "https://192.168.2.51:10840",
+            "auth": { "kind": "none" }
+        }));
+
+        let parsed = NacosAdminConfig::from_connection(&cfg).unwrap().with_forwarded_endpoint("127.0.0.1", 49152).unwrap();
+
+        assert_eq!(parsed.server_addr, "https://127.0.0.1:49152");
         assert!(parsed.connect_override.is_none());
     }
 

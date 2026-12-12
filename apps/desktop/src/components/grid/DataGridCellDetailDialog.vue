@@ -2,6 +2,7 @@
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
 import DataGridLargeValuePreviewHint from "@/components/grid/DataGridLargeValuePreviewHint.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { Code2, Copy, Download, Eye, FileUp, Info, Pencil, WrapText } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -14,6 +15,7 @@ import { useTheme } from "@/composables/useTheme";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { BINARY_CELL_DOWNLOAD_MODES, isBinaryCellColumnType, binaryCellUtf8Text, isBinaryCellTextEditable, type BinaryCellDownloadMode } from "@/lib/dataGrid/binaryCellDownload";
 import { canPreviewCellGeometry, cellDetailPreviewText } from "@/lib/dataGrid/cellDetailPresentation";
+import { hasZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
 import { renderWktOnCanvas } from "@/lib/dataGrid/geometryPreview";
 import type { DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
 import type { PluginDecodeRequest } from "@/lib/dataGrid/sqlPluginCodec";
@@ -54,6 +56,7 @@ const jsonView = computed(() => jsonFormatted.value && !!props.detail?.formatted
 const wordWrapEnabled = computed(() => settingsStore.editorSettings.wordWrap);
 const binaryTextPreview = computed(() => (props.detail && isBinaryCellTextEditable(props.detail.type, props.databaseType) ? binaryCellUtf8Text(props.detail.value, props.detail.type, props.databaseType) : null));
 const presentedValuePreview = computed(() => (binaryTextPreview.value === null && props.detail ? cellDetailPreviewText(props.detail, props.databaseType) : props.detail?.displayValuePreview) ?? "");
+const showZeroWidthPreview = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars && props.detail !== null && !(props.detail.isNull ?? props.detail.value === null) && hasZeroWidthCharacters(presentedValuePreview.value));
 
 function toggleWordWrap() {
   settingsStore.updateEditorSettings({ wordWrap: !wordWrapEnabled.value });
@@ -274,7 +277,7 @@ watch(
             :style="valueTransformOpen ? { display: 'none' } : null"
             class="dbx-data-grid-value-font max-h-[44vh] overflow-auto rounded border bg-muted/20 p-3 text-xs whitespace-pre-wrap break-words"
             :class="[detail.value === null ? 'italic text-muted-foreground' : '', detail.imagePreviewUrl ? 'col-start-1 row-start-2' : '']"
-            >{{ presentedValuePreview }}</pre>
+          ><DataGridZeroWidthText v-if="showZeroWidthPreview" :text="presentedValuePreview" /><template v-else>{{ presentedValuePreview }}</template></pre>
           <DataGridLargeValuePreviewHint v-if="detail.isValuePreviewTruncated && !jsonView" :detail="detail" :style="valueTransformOpen ? { display: 'none' } : null" :class="detail.imagePreviewUrl ? 'col-start-1' : ''" />
         </div>
       </div>

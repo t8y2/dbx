@@ -19,6 +19,7 @@ import { buildMongoSortInput, parseMongoFilterRules, parseMongoSortInput } from 
 import MongoFilterHistoryMenu from "./MongoFilterHistoryMenu.vue";
 import DataGridColumnLayoutPopover from "@/components/grid/DataGridColumnLayoutPopover.vue";
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
+import DataGridZeroWidthCharsControl from "@/components/grid/DataGridZeroWidthCharsControl.vue";
 import DataGridCopyFormatControl from "@/components/grid/DataGridCopyFormatControl.vue";
 import DataGridEmptyColumnsControl from "@/components/grid/DataGridEmptyColumnsControl.vue";
 import DataGridFontFamilyControl from "@/components/grid/DataGridFontFamilyControl.vue";
@@ -3220,6 +3221,7 @@ defineExpose({ focusSearch });
           </div>
           <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
           <DataGridFreezeFirstColumnControl />
+          <DataGridZeroWidthCharsControl />
           <DataGridCopyFormatControl
             :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
             :current-value="dataGridRef?.defaultCopyPreference ?? ''"

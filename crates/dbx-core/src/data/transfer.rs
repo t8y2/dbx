@@ -6115,8 +6115,10 @@ pub(crate) fn supports_primary_key_upsert(db_type: &DatabaseType) -> bool {
 fn primary_key_upsert_clause(
     columns: &[String],
     pk_columns: &[String],
+    table: &str,
     db_type: &DatabaseType,
     quote_target_column_names: bool,
+    skip_null_updates: bool,
 ) -> Result<String, String> {
     if pk_columns.is_empty() {
         return Err("Update-existing import requires target primary-key metadata".to_string());
@@ -6145,7 +6147,18 @@ fn primary_key_upsert_clause(
             .iter()
             .map(|column| {
                 let column = transfer_column_identifier(column, db_type, quote_target_column_names);
-                format!("{column} = EXCLUDED.{column}")
+                if skip_null_updates {
+                    // PostgreSQL requires a qualified reference to disambiguate the old row
+                    // from EXCLUDED. SQLite also permits a table named "excluded".
+                    let current = if *db_type == DatabaseType::Postgres {
+                        format!("{}.{column}", quote_identifier(table, db_type))
+                    } else {
+                        column.clone()
+                    };
+                    format!("{column} = COALESCE(EXCLUDED.{column}, {current})")
+                } else {
+                    format!("{column} = EXCLUDED.{column}")
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -6157,7 +6170,11 @@ fn primary_key_upsert_clause(
             .iter()
             .map(|column| {
                 let column = transfer_column_identifier(column, db_type, quote_target_column_names);
-                format!("{column} = VALUES({column})")
+                if skip_null_updates {
+                    format!("{column} = COALESCE(VALUES({column}), {column})")
+                } else {
+                    format!("{column} = VALUES({column})")
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -7566,12 +7583,13 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
     catalog: Option<&str>,
     limits: SqlBatchLimits,
     pk_columns: &[String],
+    skip_null_updates: bool,
 ) -> Result<Vec<(String, usize)>, String> {
     if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
     }
 
-    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true)?;
+    let clause = primary_key_upsert_clause(columns, pk_columns, table, db_type, true, skip_null_updates)?;
     let clause_bytes = sql_text_bytes(&clause, db_type);
     let adjusted_limits = SqlBatchLimits {
         max_rows: limits.max_rows,

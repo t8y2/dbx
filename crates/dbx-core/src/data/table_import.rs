@@ -373,6 +373,13 @@ pub enum TableImportConflictPolicy {
     Error,
     Skip,
     UpdateExisting,
+    UpdateExistingNonNull,
+}
+
+impl TableImportConflictPolicy {
+    fn updates_existing(self) -> bool {
+        matches!(self, Self::UpdateExisting | Self::UpdateExistingNonNull)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,11 +483,16 @@ fn validate_update_existing_target(
     db_type: &DatabaseType,
     create_table: bool,
 ) -> Result<(), String> {
-    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if !conflict_policy.updates_existing() {
         return Ok(());
     }
     if create_table {
         return Err("Update-existing import requires an existing target table".to_string());
+    }
+    if conflict_policy == TableImportConflictPolicy::UpdateExistingNonNull
+        && !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite)
+    {
+        return Err(format!("Non-null conflict updates are not supported for {}", db_type.as_str()));
     }
     if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
@@ -494,7 +506,7 @@ fn update_existing_primary_key_columns(
     target_columns: &[crate::db::ColumnInfo],
     db_type: &DatabaseType,
 ) -> Result<Vec<String>, String> {
-    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if !conflict_policy.updates_existing() {
         return Ok(Vec::new());
     }
 
@@ -5279,7 +5291,7 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
                 identifier_quote,
             )?
         }
-        TableImportConflictPolicy::UpdateExisting => {
+        TableImportConflictPolicy::UpdateExisting | TableImportConflictPolicy::UpdateExistingNonNull => {
             crate::data::transfer::generate_primary_key_upsert_sql_batches_from_value_rows(
                 &plan.target_columns,
                 &value_rows,
@@ -5289,6 +5301,7 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
                 None,
                 limits,
                 primary_key_columns,
+                conflict_policy == TableImportConflictPolicy::UpdateExistingNonNull,
             )?
         }
     };
@@ -5429,7 +5442,7 @@ fn build_import_execution_batches(
             start_row_offset,
         );
     }
-    if *db_type == DatabaseType::CloudflareD1 && conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if *db_type == DatabaseType::CloudflareD1 && !conflict_policy.updates_existing() {
         return crate::db::cloudflare_d1::build_import_insert_batches(
             rows,
             columns,
@@ -8258,7 +8271,7 @@ where
     .await
     {
         Ok(columns) => columns,
-        Err(error) if conflict_policy == TableImportConflictPolicy::UpdateExisting => {
+        Err(error) if conflict_policy.updates_existing() => {
             return Err(emit_import_error(
                 &mut progress_callback,
                 request,

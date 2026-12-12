@@ -8916,6 +8916,8 @@ export default withEnglishFallback({
     conflictError: "エラーで停止",
     skipDuplicateRows: "重複行をスキップ",
     updateExistingRows: "既存の行を更新",
+    updateExistingNonNull: "既存の行を更新（NULL の場合は元の値を保持）",
+    updateExistingNonNullHint: "空文字列は NULL として読み取られた場合のみスキップします。新しい行は通常どおり挿入します。",
     updateExistingRequiresExistingTable: "競合行の更新には既存のターゲットテーブルが必要です。",
     updateExistingUnsupportedDialect: "このデータベースでは競合行の更新はサポートされていません。",
     updateExistingRequiresPrimaryKey: "競合行の更新にはターゲットテーブルの主キーメタデータが必要です。",

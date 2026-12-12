@@ -6936,6 +6936,8 @@ export default withEnglishFallback({
     emptyStringAsNull: "Boş dizeyi NULL say",
     emptyStringAsNullHint: "İşaretlendiğinde boş alanlar NULL olarak içe aktarılır ve \\N düz metin olur; aksi halde boş alanlar boş dize kalır ve \\N NULL olarak içe aktarılır.",
     emptyStringAsNullExcelHint: "İşaretlendiğinde boş dizeler NULL olarak içe aktarılır; aksi halde boş dize olarak korunur.",
+    updateExistingNonNull: "Mevcut satırları güncelle (NULL için önceki değerleri koru)",
+    updateExistingNonNullHint: "Boş dizeler yalnızca NULL olarak yorumlandığında atlanır. Yeni satırlar her zamanki gibi eklenir.",
     jsonShape: "JSON satırları",
     jsonShapeAuto: "Otomatik algıla",
     jsonShapeObjects: "Nesneler",

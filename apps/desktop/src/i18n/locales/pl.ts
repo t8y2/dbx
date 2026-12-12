@@ -7768,6 +7768,8 @@ export default withEnglishFallback({
     conflictError: "Zatrzymaj z błędem",
     skipDuplicateRows: "Pomiń zduplikowane wiersze",
     updateExistingRows: "Zaktualizuj istniejący wiersz",
+    updateExistingNonNull: "Aktualizuj istniejące wiersze (zachowaj poprzednie wartości dla NULL)",
+    updateExistingNonNullHint: "Puste ciągi są pomijane tylko wtedy, gdy są odczytywane jako NULL. Nowe wiersze są wstawiane jak zwykle.",
     updateExistingRequiresExistingTable: "Aktualizowanie konfliktów wymaga istniejącej tabeli docelowej.",
     updateExistingUnsupportedDialect: "Aktualizowanie konfliktów nie jest obsługiwane dla tej bazy danych.",
     updateExistingRequiresPrimaryKey: "Aktualizowanie konfliktów wymaga metadanych klucza głównego dla tabeli docelowej.",

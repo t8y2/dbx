@@ -239,6 +239,8 @@ const importFileExtensions = computed(() => ["csv", "tsv", "txt", "json", "xlsx"
 // ordinary INSERT/error behavior instead of approximating an upsert.
 const IMPORT_CONFLICT_DATABASE_TYPES = new Set<DatabaseType>(["postgres", "kingbase", "opengauss", "sqlite", "cloudflare-d1", "duckdb", "mysql", "doris", "starrocks"]);
 const supportsImportConflictPolicy = computed(() => structureDatabaseType.value !== undefined && IMPORT_CONFLICT_DATABASE_TYPES.has(structureDatabaseType.value));
+const supportsNonNullUpdates = computed(() => structureDatabaseType.value === "mysql" || structureDatabaseType.value === "postgres" || structureDatabaseType.value === "sqlite");
+const updatesExisting = computed(() => conflictPolicy.value === "updateExisting" || conflictPolicy.value === "updateExistingNonNull");
 function defaultInitialSchema() {
   if (props.prefillSchema !== undefined) return props.prefillSchema;
   return metadataSchemaForConnection(selectedConnection.value, props.prefillDatabase || "", props.prefillSchema) || "";
@@ -298,13 +300,13 @@ const isUniqueKeyModelDatabase = computed(() => structureDatabaseType.value === 
 const primaryKeyColumns = computed(() => targetColumns.value.filter((column) => column.is_primary_key || (isUniqueKeyModelDatabase.value && column.is_unique)));
 const updateExistingDisabledReason = computed(() => {
   if (targetMode.value !== "existing") return t("tableImport.updateExistingRequiresExistingTable");
-  if (!supportsImportConflictPolicy.value) return t("tableImport.updateExistingUnsupportedDialect");
+  if (!supportsImportConflictPolicy.value || (conflictPolicy.value === "updateExistingNonNull" && !supportsNonNullUpdates.value)) return t("tableImport.updateExistingUnsupportedDialect");
   if (!existingTargetMetadataReady.value || primaryKeyColumns.value.length === 0) return t("tableImport.updateExistingRequiresPrimaryKey");
   return "";
 });
 const canSelectUpdateExisting = computed(() => updateExistingDisabledReason.value === "");
 const updateExistingMappingError = computed(() => {
-  if (targetMode.value !== "existing" || conflictPolicy.value !== "updateExisting") return "";
+  if (targetMode.value !== "existing" || !updatesExisting.value) return "";
   const mappedTargets = mappedColumns.value.map((mapping) => mapping.targetColumn.toLowerCase());
   const missingKeys = primaryKeyColumns.value.filter((column) => !mappedTargets.includes(column.name.toLowerCase()));
   if (missingKeys.length > 0) return t("tableImport.updateExistingRequiresMappedPrimaryKey", { columns: missingKeys.map((column) => column.name).join(", ") });
@@ -312,7 +314,7 @@ const updateExistingMappingError = computed(() => {
   if (!mappedTargets.some((column) => !primaryKeyNames.includes(column))) return t("tableImport.updateExistingRequiresMappedValue");
   return "";
 });
-const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
+const conflictPolicyError = computed(() => (updatesExisting.value ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
   requiredImportTargetColumns(
     targetColumns.value,
@@ -2416,9 +2418,15 @@ watch(rawProgressPercent, (percent) => {
               <option v-if="targetMode === 'existing'" value="updateExisting" :disabled="!canSelectUpdateExisting" class="bg-popover text-popover-foreground">
                 {{ t("tableImport.updateExistingRows") }}
               </option>
+              <option v-if="targetMode === 'existing' && supportsNonNullUpdates" value="updateExistingNonNull" :disabled="!canSelectUpdateExisting" class="bg-popover text-popover-foreground">
+                {{ t("tableImport.updateExistingNonNull") }}
+              </option>
             </select>
             <p v-if="targetMode === 'existing' && !canSelectUpdateExisting" class="text-[11px] text-muted-foreground">
               {{ updateExistingDisabledReason }}
+            </p>
+            <p v-else-if="conflictPolicy === 'updateExistingNonNull'" class="text-[11px] text-muted-foreground">
+              {{ t("tableImport.updateExistingNonNullHint") }}
             </p>
           </div>
 

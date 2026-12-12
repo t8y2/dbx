@@ -8491,6 +8491,8 @@ export default withEnglishFallback({
     emptyStringAsNull: "빈 문자열을 NULL로",
     emptyStringAsNullHint: "체크하면 빈 필드를 NULL로 가져오고 \\N은 일반 텍스트가 됩니다. 해제하면 빈 필드는 빈 문자열로 유지되고 \\N은 NULL로 가져옵니다.",
     emptyStringAsNullExcelHint: "체크하면 빈 문자열을 NULL로 가져옵니다. 해제하면 빈 문자열로 유지됩니다.",
+    updateExistingNonNull: "기존 행 업데이트(NULL이면 기존 값 유지)",
+    updateExistingNonNullHint: "빈 문자열은 NULL로 해석되는 경우에만 건너뜁니다. 새 행은 평소대로 삽입합니다.",
     jsonShape: "JSON 행",
     jsonShapeAuto: "자동 감지",
     jsonShapeObjects: "객체",

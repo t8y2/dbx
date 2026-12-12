@@ -49,4 +49,33 @@ describe("QueryEditor completion prefetch integration", () => {
     await nextTick();
     expect(props.modelValue).toBe("SELECT 1; -- editable");
   });
+
+  it("retries prefetch once the tab's connection becomes connected", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useSettingsStore().editorSettings.showExecutionTargetPicker = false;
+    const store = useConnectionStore();
+    const fetch = vi.spyOn(store, "listCompletionTables").mockResolvedValue([]);
+    // Connecting also warms the driver pool over the real backend API; keep the
+    // test hermetic by stubbing that side effect out.
+    vi.spyOn(store, "warmConnection").mockImplementation(() => {});
+    const props = reactive<QueryEditorProps>({ modelValue: "SELECT 1;", connectionId: "prefetch-retry", database: "first", databaseType: "mysql", dialect: "mysql", tabId: "prefetch-retry", prefetchCompletion: true, autoFocus: false, hideExecutionControls: true });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const app = createApp({ render: () => h(QueryEditor, { ...props, "onUpdate:modelValue": (value: string) => (props.modelValue = value) }) });
+    app.use(pinia);
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} }, missingWarn: false, fallbackWarn: false }));
+    cleanups.push(() => {
+      app.unmount();
+      host.remove();
+    });
+    app.mount(host);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+
+    // A restored tab mounts before the connection is established: the setup
+    // prefetch failed while offline. Connecting later must re-run the prefetch,
+    // otherwise the editor's table index stays cold until the user edits SQL.
+    store.connectedIds.add("prefetch-retry");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  });
 });

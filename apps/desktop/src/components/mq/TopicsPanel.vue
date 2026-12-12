@@ -88,10 +88,12 @@ const ROCKETMQ_PERM_OPTIONS = [
   { value: 2, labelKey: "mqTopics.permWrite" },
 ] as const;
 
+const replicationFactorInput = ref<HTMLInputElement>();
 const formData = ref({
   topicName: "",
   persistent: true,
   partitioned: false,
+  replicationFactor: 1,
   partitions: 4,
   messageType: "NORMAL" as RocketMqTopicMessageType,
   brokerName: "",
@@ -433,6 +435,7 @@ function openCreateDialog() {
     topicName: "",
     persistent: true,
     partitioned: props.isFlatMqCluster ?? false,
+    replicationFactor: 1,
     partitions: 4,
     messageType: "NORMAL",
     brokerName: defaultBroker,
@@ -518,6 +521,7 @@ function openPartitionsDialog(topic: TopicInfo) {
 
 async function handleCreate() {
   if (props.supportsCreateTopic === false) return;
+  if (isKafkaCluster.value && !replicationFactorInput.value?.reportValidity()) return;
   if (!(await guardWritable(t("mqTopics.create")))) return;
   if (!formData.value.topicName.trim() || !props.tenant || !props.namespace) {
     dialogError.value = t("mqTopics.topicNameRequired");
@@ -532,6 +536,7 @@ async function handleCreate() {
       topic: formData.value.topicName,
       persistent: formData.value.persistent,
     };
+    if (isKafkaCluster.value) topicRef.replicationFactor = formData.value.replicationFactor;
     if (isRocketMqCluster.value) {
       topicRef.messageType = formData.value.messageType;
       topicRef.brokerName = formData.value.brokerName || undefined;
@@ -929,6 +934,12 @@ onBeforeUnmount(() => {
                   <option v-for="opt in ROCKETMQ_PERM_OPTIONS" :key="opt.value" :value="opt.value">{{ t(opt.labelKey) }}</option>
                 </select>
               </div>
+            </div>
+            <div v-if="isKafkaCluster" class="form-group">
+              <label>
+                {{ t("mqMonitoring.replicationFactor") }}*
+                <input ref="replicationFactorInput" v-model.number="formData.replicationFactor" type="number" min="1" max="32767" step="1" required :disabled="readOnly" />
+              </label>
             </div>
             <div v-if="!isRocketMqCluster" class="form-group">
               <label class="checkbox-label">

@@ -11,7 +11,7 @@ const segments = computed(() => tokenizeZeroWidthCharacters(props.text));
 
 <template>
   <template v-for="(segment, index) in segments" :key="index">
-    <span v-if="segment.kind === 'zero-width'" class="data-grid-zero-width-marker" :data-zero-width-code="segment.info.codePointHex" :title="formatZeroWidthCharTooltip(segment.info)">{{ segment.info.codePointHex }}</span>
+    <span v-if="segment.kind === 'zero-width'" class="data-grid-zero-width-marker" :data-zero-width-code="segment.info.codePointHex" :title="formatZeroWidthCharTooltip(segment.info)">{{ segment.raw }}</span>
     <template v-else>{{ segment.text }}</template>
   </template>
 </template>
@@ -31,6 +31,10 @@ const segments = computed(() => tokenizeZeroWidthCharacters(props.text));
   line-height: 1.3;
   vertical-align: baseline;
   cursor: help;
+}
+
+.data-grid-zero-width-marker::after {
+  content: attr(data-zero-width-code);
 }
 
 :global(.dark) .data-grid-zero-width-marker,

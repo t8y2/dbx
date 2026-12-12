@@ -180,7 +180,7 @@ describe("DataGrid zero-width character visualization (#16507)", () => {
     await settle();
 
     const markers = [...host.querySelectorAll<HTMLElement>(".data-grid-zero-width-marker")];
-    expect(markers.map((node) => node.textContent)).toEqual(["U+200B", "U+FEFF", "U+00AD", "U+202E", "U+200D"]);
+    expect(markers.map((node) => node.dataset.zeroWidthCode)).toEqual(["U+200B", "U+FEFF", "U+00AD", "U+202E", "U+200D"]);
     expect(markers[0]?.getAttribute("title")).toBe("U+200B · Zero Width Space (ZWSP)");
     expect(markers[1]?.getAttribute("title")).toBe("U+FEFF · Zero Width No-Break Space (BOM)");
 
@@ -198,7 +198,7 @@ describe("DataGrid zero-width character visualization (#16507)", () => {
     await settle();
     const row2NoteCell = host.querySelector<HTMLElement>('[data-row-index="2"] [data-visible-col-index="2"]')!;
     expect(row2NoteCell.textContent).toContain("space·");
-    expect(row2NoteCell.querySelector(".data-grid-zero-width-marker")?.textContent).toBe("U+200D");
+    expect(row2NoteCell.querySelector(".data-grid-zero-width-marker")?.getAttribute("data-zero-width-code")).toBe("U+200D");
 
     // Turning the setting off removes all markers cleanly.
     settingsStore.updateEditorSettings({ dataGridShowZeroWidthChars: false });
@@ -211,7 +211,9 @@ describe("DataGrid zero-width character visualization (#16507)", () => {
     await settle();
 
     const cell = host.querySelector<HTMLElement>('[data-row-index="0"] [data-visible-col-index="1"]')!;
-    expect(cell.querySelector(".data-grid-zero-width-marker")?.textContent).toBe("U+200B");
+    expect(cell.querySelector(".data-grid-zero-width-marker")?.getAttribute("data-zero-width-code")).toBe("U+200B");
+
+    expect(cell.querySelector(".data-grid-zero-width-marker")?.textContent).toBe("\u200B");
 
     // Select cell and copy via Ctrl+C: raw value must be copied without U+200B badge text.
     cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
@@ -235,7 +237,7 @@ describe("DataGrid zero-width character visualization (#16507)", () => {
     await settle();
 
     const bomCell = host.querySelector<HTMLElement>('[data-row-index="0"] [data-visible-col-index="2"]')!;
-    expect(bomCell.querySelector(".data-grid-zero-width-marker")?.textContent).toBe("U+FEFF");
+    expect(bomCell.querySelector(".data-grid-zero-width-marker")?.getAttribute("data-zero-width-code")).toBe("U+FEFF");
 
     bomCell.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await settle();
@@ -305,8 +307,8 @@ describe("DataGrid zero-width character visualization (#16507)", () => {
     await settle();
 
     const markers = [...host.querySelectorAll<HTMLElement>(".data-grid-zero-width-marker")];
-    expect(markers.map((node) => node.textContent)).toContain("U+200B");
-    expect(markers.map((node) => node.textContent)).toContain("U+FEFF");
+    expect(markers.map((node) => node.dataset.zeroWidthCode)).toContain("U+200B");
+    expect(markers.map((node) => node.dataset.zeroWidthCode)).toContain("U+FEFF");
 
     settingsStore.updateEditorSettings({ dataGridShowZeroWidthChars: false });
     await settle();

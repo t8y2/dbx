@@ -1,6 +1,7 @@
 import driverVersions from "../../agents/versions.json";
 
 export interface ArtifactInfo {
+  updatedAt?: string;
   url: string;
   size: number;
 }
@@ -13,12 +14,14 @@ export interface DownloadLink {
 }
 
 export interface GitHubReleaseAsset {
+  updated_at?: string;
   name: string;
   size: number;
   browser_download_url: string;
 }
 
 export interface AgentRegistryArtifact {
+  updated_at?: string;
   url: string;
   sha256?: string;
   size: number;
@@ -178,6 +181,7 @@ function assetInfo(asset: GitHubReleaseAsset): ArtifactInfo {
   return {
     url: asset.browser_download_url,
     size: asset.size,
+    updatedAt: asset.updated_at,
   };
 }
 
@@ -201,7 +205,7 @@ function registryReleaseAssets(registry: AgentRegistry): GitHubReleaseAsset[] {
     if (!artifact?.url) return;
     releaseAssetUrl ??= artifact.url.startsWith(GITHUB_RELEASE_DOWNLOAD_PREFIX) ? artifact.url : undefined;
     const name = releaseAssetName(artifact.url, fallbackName);
-    assets.set(name, { name, size: artifact.size || 0, browser_download_url: artifact.url });
+    assets.set(name, { name, size: artifact.size || 0, browser_download_url: artifact.url, updated_at: artifact.updated_at });
   };
 
   for (const [jreKey, jre] of Object.entries(registry.jres ?? {})) {
@@ -229,6 +233,12 @@ function registryReleaseAssets(registry: AgentRegistry): GitHubReleaseAsset[] {
   }
 
   return Array.from(assets.values());
+}
+
+export function driverReleaseUrl(url: string): string | undefined {
+  if (!url.startsWith(GITHUB_RELEASE_DOWNLOAD_PREFIX)) return;
+  const tag = url.slice(GITHUB_RELEASE_DOWNLOAD_PREFIX.length).split("/")[0];
+  if (/^agents-v\d+\.\d+\.\d+$/.test(tag)) return `https://github.com/t8y2/dbx/releases/tag/${tag}`;
 }
 
 export function downloadLinksFor(url: string): DownloadLink[] {
@@ -318,7 +328,7 @@ export function buildDriverEntries(assets: GitHubReleaseAsset[]): DriverDisplayE
 
 function buildDriverEntriesFromRegistry(registry: AgentRegistry): DriverDisplayEntry[] {
   return Object.entries(registry.drivers ?? {})
-    .map(([key, driver]) => {
+    .map(([key, driver]): DriverDisplayEntry | null => {
       const jar = driver.jar;
       if (!jar?.url || jar.size <= 0) return null;
 
@@ -327,7 +337,7 @@ function buildDriverEntriesFromRegistry(registry: AgentRegistry): DriverDisplayE
         label: labelForDriver(key),
         version: driver.version ?? driverVersionMap[key] ?? "",
         minAppVersion: driver.min_app_version ?? MIN_APP_VERSION,
-        jar: { url: jar.url, size: jar.size },
+        jar: { url: jar.url, size: jar.size, updatedAt: jar.updated_at },
         jre: driver.jre ?? "21",
       };
     })

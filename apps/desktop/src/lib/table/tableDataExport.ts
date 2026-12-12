@@ -4,6 +4,10 @@ import { buildTableSelectSql } from "@/lib/table/tableSelectSql.ts";
 export const TABLE_DATA_EXPORT_PAGE_SIZE = 10_000;
 export const TABLE_DATA_EXPORT_MAX_ROWS = 2_147_483_647;
 
+export function supportsExportReadBatches(databaseType?: DatabaseType): boolean {
+  return databaseType !== "victoriametrics";
+}
+
 export interface TableDataExportCursorPageOptions {
   maxRows: number;
   fetchSize: number;
@@ -19,6 +23,7 @@ export interface FetchTableDataForExportOptions {
   tableType?: string;
   columns?: string[];
   pageSize?: number;
+  rowLimit?: number | null;
   useAgentCursor?: boolean;
   buildPageSql?: (options: { databaseType?: DatabaseType; schema?: string; tableName: string; tableType?: string; columns?: string[]; limit: number; offset: number }) => Promise<string> | string;
   executePage: (sql: string, cursorOptions?: TableDataExportCursorPageOptions) => Promise<QueryResult>;
@@ -27,17 +32,19 @@ export interface FetchTableDataForExportOptions {
 
 export async function fetchTableDataForExport(options: FetchTableDataForExportOptions): Promise<QueryResult> {
   const pageSize = Math.max(1, options.pageSize ?? TABLE_DATA_EXPORT_PAGE_SIZE);
-  if (options.databaseType === "victoriametrics") {
+  const rowLimit = options.rowLimit ?? Infinity;
+  if (!supportsExportReadBatches(options.databaseType)) {
     const query = await (options.buildPageSql ?? buildTableSelectSql)({
       databaseType: options.databaseType,
       schema: options.schema,
       tableName: options.tableName,
       tableType: options.tableType,
       columns: options.columns,
-      limit: pageSize,
+      limit: Math.min(pageSize, rowLimit),
       offset: 0,
     });
-    return options.executePage(query);
+    const result = await options.executePage(query);
+    return result.rows.length > rowLimit ? { ...result, rows: result.rows.slice(0, rowLimit) } : result;
   }
   let offset = 0;
   const rows: QueryResult["rows"] = [];
@@ -47,6 +54,9 @@ export async function fetchTableDataForExport(options: FetchTableDataForExportOp
 
   try {
     while (true) {
+      const remaining = rowLimit - rows.length;
+      // Cursor requests keep a stable page size. Apply the export cap to the rows written.
+      const limit = options.useAgentCursor ? pageSize : Math.min(pageSize, remaining);
       const sql = await (options.buildPageSql ?? buildTableSelectSql)({
         databaseType: options.databaseType,
         identifierQuote: options.identifierQuote,
@@ -54,7 +64,7 @@ export async function fetchTableDataForExport(options: FetchTableDataForExportOp
         tableName: options.tableName,
         tableType: options.tableType,
         columns: options.columns,
-        limit: pageSize,
+        limit,
         offset,
       });
       const result = await options.executePage(
@@ -75,11 +85,12 @@ export async function fetchTableDataForExport(options: FetchTableDataForExportOp
         if (result.has_more && !nextSessionId) throw new Error("Result session ended before table export completed");
       }
       if (columns.length === 0) columns = result.columns;
-      rows.push(...result.rows);
+      rows.push(...(result.rows.length > remaining ? result.rows.slice(0, remaining) : result.rows));
       executionTimeMs += result.execution_time_ms ?? 0;
       sessionId = nextSessionId;
 
-      if (options.useAgentCursor ? result.has_more !== true : result.rows.length < pageSize) {
+      const finished = options.useAgentCursor ? result.has_more !== true : result.rows.length < limit;
+      if (rows.length >= rowLimit || finished) {
         return {
           columns,
           rows,

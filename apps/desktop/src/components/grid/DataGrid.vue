@@ -15451,12 +15451,27 @@ watch(
 const columnForeignKeyMap = computed(() => buildColumnForeignKeyMap(foreignKeys.value));
 const foreignKeyNavigationEnabled = computed(() => !!props.connectionId && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.foreignKeys);
 
+const foreignKeySourceColumns = computed(() => {
+  if (props.context !== "results" || props.sourceColumns) return props.sourceColumns;
+  const table = props.tableMeta;
+  const refs = props.queryDisplaySourceColumns;
+  if (!table || !refs) return undefined;
+
+  // Read-only SELECTs still identify physical columns. Use that provenance
+  // only for one source of the table whose foreign keys are loaded here.
+  const sourceKey = refs.find((ref) => ref !== undefined)?.sourceKey;
+  if (!sourceKey || refs.some((ref) => ref && (ref.sourceKey !== sourceKey || ref.database !== table.database || ref.schema !== table.schema || ref.tableName !== table.tableName))) {
+    return undefined;
+  }
+  return refs.map((ref) => ref?.sourceColumn);
+});
+
 function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation | null {
   if (!foreignKeyNavigationEnabled.value) return null;
   const columnName = foreignKeySourceColumnName({
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: foreignKeySourceColumns.value,
     columnIndex: actualColIdx,
   });
   if (!columnName) return null;
@@ -15609,7 +15624,7 @@ function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKe
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: foreignKeySourceColumns.value,
     row: item.data,
   });
   return cells ? association.foreignKey : null;
@@ -15634,7 +15649,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: foreignKeySourceColumns.value,
     row: item.data,
   });
   if (!cells) return null;
@@ -15748,7 +15763,7 @@ function contextForeignKeyMenuItem(): ContextMenuItem | null {
       association,
       context: props.context,
       resultColumns: props.result.columns,
-      sourceColumns: props.sourceColumns,
+      sourceColumns: foreignKeySourceColumns.value,
       row: item.data,
     })
   )

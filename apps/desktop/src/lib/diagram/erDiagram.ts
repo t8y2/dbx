@@ -353,56 +353,73 @@ function quoteIdentifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
+/** Diagram table ids use `schema.table` in multi-schema mode; quote each SQL part separately. */
+function quoteTableReference(value: string): string {
+  return value.split(".").map(quoteIdentifier).join(".");
+}
+
 function relationshipCondition(relationship: DiagramRelationship, aliases: Map<string, string>): string {
   const sourceAlias = aliases.get(relationship.sourceTable) ?? quoteIdentifier(relationship.sourceTable);
   const targetAlias = aliases.get(relationship.targetTable) ?? quoteIdentifier(relationship.targetTable);
   return `${sourceAlias}.${quoteIdentifier(relationship.sourceColumn)} = ${targetAlias}.${quoteIdentifier(relationship.targetColumn)}`;
 }
 
-function nextJoinableRelationship(relationships: DiagramRelationship[], joinedTables: Set<string>, consumedRelationships: Set<string>): DiagramRelationship | undefined {
-  return relationships.find((relationship) => {
-    if (consumedRelationships.has(relationship.id)) return false;
-    const sourceJoined = joinedTables.has(relationship.sourceTable);
-    const targetJoined = joinedTables.has(relationship.targetTable);
-    return sourceJoined !== targetJoined || (!sourceJoined && !targetJoined && joinedTables.size === 0);
-  });
-}
-
 export function buildDiagramJoinSql(relationships: DiagramRelationship[], options: DiagramJoinSqlOptions = {}): string {
-  const joinableRelationships = relationships.filter((relationship) => relationship.sourceTable && relationship.sourceColumn && relationship.targetTable && relationship.targetColumn);
+  // Ignore incomplete/self references and duplicate predicates before building the graph.
+  const seenConditions = new Set<string>();
+  const joinableRelationships = relationships.filter((relationship) => {
+    if (!relationship.sourceTable || !relationship.sourceColumn || !relationship.targetTable || !relationship.targetColumn || relationship.sourceTable === relationship.targetTable) return false;
+    const endpoints = [`${relationship.sourceTable}\0${relationship.sourceColumn}`, `${relationship.targetTable}\0${relationship.targetColumn}`].sort();
+    const key = JSON.stringify(endpoints);
+    if (seenConditions.has(key)) return false;
+    seenConditions.add(key);
+    return true;
+  });
   if (joinableRelationships.length === 0) return "";
 
   const joinType = options.joinType ?? "LEFT JOIN";
   const rootTable = options.rootTable && joinableRelationships.some((relationship) => relationship.sourceTable === options.rootTable || relationship.targetTable === options.rootTable) ? options.rootTable : joinableRelationships[0].sourceTable;
   const joinedTables = new Set<string>([rootTable]);
   const aliases = new Map<string, string>([[rootTable, "t1"]]);
-  const consumedRelationships = new Set<string>();
+  const consumedRelationships = new Set<DiagramRelationship>();
   const joinLines: string[] = [];
-
-  while (consumedRelationships.size < joinableRelationships.length) {
-    const relationship = nextJoinableRelationship(joinableRelationships, joinedTables, consumedRelationships);
-    if (!relationship) break;
-
-    const sourceJoined = joinedTables.has(relationship.sourceTable);
-    const targetJoined = joinedTables.has(relationship.targetTable);
-    const tableToJoin = sourceJoined && !targetJoined ? relationship.targetTable : relationship.sourceTable;
-    if (!joinedTables.has(tableToJoin)) {
-      const previousJoinedTables = new Set(joinedTables);
-      aliases.set(tableToJoin, `t${aliases.size + 1}`);
-      joinedTables.add(tableToJoin);
-      const joinConditions = joinableRelationships.filter((item) => !consumedRelationships.has(item.id) && ((item.sourceTable === tableToJoin && previousJoinedTables.has(item.targetTable)) || (item.targetTable === tableToJoin && previousJoinedTables.has(item.sourceTable))));
-      joinConditions.forEach((item) => consumedRelationships.add(item.id));
-      joinLines.push(`${joinType} ${quoteIdentifier(tableToJoin)} ${aliases.get(tableToJoin)} ON ${joinConditions.map((item) => relationshipCondition(item, aliases)).join(" AND ")}`);
-    }
-    consumedRelationships.add(relationship.id);
+  const adjacency = new Map<string, DiagramRelationship[]>();
+  for (const relationship of joinableRelationships) {
+    const sourceEdges = adjacency.get(relationship.sourceTable) ?? [];
+    sourceEdges.push(relationship);
+    adjacency.set(relationship.sourceTable, sourceEdges);
+    const targetEdges = adjacency.get(relationship.targetTable) ?? [];
+    targetEdges.push(relationship);
+    adjacency.set(relationship.targetTable, targetEdges);
   }
 
-  const whereRelationships = joinableRelationships.filter((relationship) => !consumedRelationships.has(relationship.id) && joinedTables.has(relationship.sourceTable) && joinedTables.has(relationship.targetTable));
-  whereRelationships.forEach((relationship) => consumedRelationships.add(relationship.id));
+  // Traverse only the root's connected component; each table gets a stable alias once.
+  const queue = [rootTable];
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const currentTable = queue[cursor];
+    for (const relationship of adjacency.get(currentTable) ?? []) {
+      if (consumedRelationships.has(relationship)) continue;
+      const tableToJoin = relationship.sourceTable === currentTable ? relationship.targetTable : relationship.sourceTable;
+      if (joinedTables.has(tableToJoin)) continue;
+
+      aliases.set(tableToJoin, `t${aliases.size + 1}`);
+      const previousJoinedTables = new Set(joinedTables);
+      joinedTables.add(tableToJoin);
+      queue.push(tableToJoin);
+
+      const joinConditions = (adjacency.get(tableToJoin) ?? []).filter((item) => (item.sourceTable === tableToJoin && previousJoinedTables.has(item.targetTable)) || (item.targetTable === tableToJoin && previousJoinedTables.has(item.sourceTable)));
+      joinConditions.forEach((item) => consumedRelationships.add(item));
+      joinLines.push(`${joinType} ${quoteTableReference(tableToJoin)} ${aliases.get(tableToJoin)} ON ${joinConditions.map((item) => relationshipCondition(item, aliases)).join(" AND ")}`);
+    }
+  }
+
+  // Extra edges in cycles must still constrain the result; disconnected edges are documented below.
+  const whereRelationships = joinableRelationships.filter((relationship) => !consumedRelationships.has(relationship) && joinedTables.has(relationship.sourceTable) && joinedTables.has(relationship.targetTable));
+  whereRelationships.forEach((relationship) => consumedRelationships.add(relationship));
   const whereLine = whereRelationships.length > 0 ? `WHERE ${whereRelationships.map((relationship) => relationshipCondition(relationship, aliases)).join(" AND ")}` : "";
   const selectList = [...joinedTables].map((table) => `  ${aliases.get(table)}.*`).join(",\n");
-  const disconnectedRelationships = joinableRelationships.filter((relationship) => !consumedRelationships.has(relationship.id));
+  const disconnectedRelationships = joinableRelationships.filter((relationship) => !consumedRelationships.has(relationship));
   const disconnectedNotes = disconnectedRelationships.map((relationship) => `-- Disconnected relationship skipped: ${relationship.sourceTable}.${relationship.sourceColumn} = ${relationship.targetTable}.${relationship.targetColumn}`);
 
-  return [`SELECT`, selectList, `FROM ${quoteIdentifier(rootTable)} ${aliases.get(rootTable)}`, ...joinLines, whereLine, ...disconnectedNotes].filter(Boolean).join("\n");
+  return [`SELECT`, selectList, `FROM ${quoteTableReference(rootTable)} ${aliases.get(rootTable)}`, ...joinLines, whereLine, ...disconnectedNotes].filter(Boolean).join("\n");
 }

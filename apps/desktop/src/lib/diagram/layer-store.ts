@@ -101,6 +101,11 @@ export const useLayerStore = defineStore("diagram-layer", () => {
     }
   }
 
+  function setLayerColor(layerId: string, color: string) {
+    const layer = layers.value.find((l) => l.id === layerId);
+    if (layer) layer.color = color;
+  }
+
   function setActiveLayer(layerId: string | null) {
     activeLayerId.value = layerId;
   }
@@ -167,6 +172,7 @@ export const useLayerStore = defineStore("diagram-layer", () => {
     addLayer,
     removeLayer,
     renameLayer,
+    setLayerColor,
     setActiveLayer,
     setLayoutMode,
     updateLayerGeometry,

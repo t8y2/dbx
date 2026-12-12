@@ -40,7 +40,7 @@
     "apps/desktop/src/lib/app/localeOptions.ts": "ee15c2a234ed22a81fcd0221b9c8a111325ef63c9bed9c95b8dfc10a8f02ceea",
     "apps/desktop/src/lib/common/utils.ts": "76c4b2af1e03edeb8db389d9b2c1b56b72a57a1b5198d4e224671c1445c527da",
     "apps/desktop/src/lib/database/postgresTypeDisplay.ts": "3241ab8261cb3cab71c4700c95619d29862e45ea083b50e5dc0437bae61e4900",
-    "apps/desktop/src/lib/diagram/erDiagram.ts": "c22416a9a5ec5e619acc2d8bc5451254a25abe29fc518e9fb4f611e076fe7b1f",
+    "apps/desktop/src/lib/diagram/erDiagram.ts": "6475ce6c266671fe221259d334b3c34601e3507613399d3d7a9ee16a81975dad",
     "apps/desktop/src/styles/tokens.css": "0e8e73e2694db3c7fbc679dfbaca293d0de930cc9d90e972978866ef8c1812f7",
     "apps/desktop/tsconfig.json": "ee02ba8f2f257b86235cd3053e8d6fbfefd7c39e0807b4ea5e36e133a78e836c",
     "apps/desktop/vite.docs-export.config.ts": "833bc2cbd99f9c0740cbc1584640458492bad75c9518db4d1ce0edd6958881ec"

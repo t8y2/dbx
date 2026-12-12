@@ -127,6 +127,7 @@ import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWi
 import { uuid } from "@/lib/common/utils";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { flushDesktopStorageForClose } from "@/lib/backend/desktopLocalStorage";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
@@ -842,10 +843,19 @@ async function handleDetachedTabDropped(payload: unknown) {
   await handleDetachedReturnRequested(payload);
 }
 
-async function finishDetachedWindowClose() {
+async function finishDetachedWindowClose(discardTabId?: string) {
   if (!isDetachedWindowContext) return;
   detachedCloseInProgress = true;
-  await aiAssistantRef.value?.prepareForWindowClose();
+  try {
+    await aiAssistantRef.value?.prepareForWindowClose();
+    await flushDesktopStorageForClose();
+    // Keep the handoff available if closing is cancelled.
+    if (discardTabId) await api.deleteDetachedTabHandoff(discardTabId);
+  } catch (error) {
+    detachedCloseInProgress = false;
+    toast(String(error), 5000);
+    return;
+  }
   await api.approveDetachedWindowClose().catch(() => {});
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow()
@@ -873,17 +883,8 @@ async function requestDetachedReturn(reason: "return" | "close" = "return") {
 
 async function closeDetachedTabAndWindow() {
   if (!detachedContextTabId) return;
-  try {
-    // X means explicitly discard this detached tab. Delete the durable
-    // handoff before closing so a subsequent startup/lost-window recovery
-    // cannot resurrect a tab the user chose to remove.
-    await api.deleteDetachedTabHandoff(detachedContextTabId);
-    showDetachedClosePrompt.value = false;
-    await finishDetachedWindowClose();
-  } catch (error: any) {
-    detachedCloseInProgress = false;
-    toast(error?.message || String(error), 5000);
-  }
+  showDetachedClosePrompt.value = false;
+  await finishDetachedWindowClose(detachedContextTabId);
 }
 
 async function persistDetachedReturnRequest(reason: "return" | "close") {

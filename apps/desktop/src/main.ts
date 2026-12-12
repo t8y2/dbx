@@ -1,6 +1,6 @@
 import { createApp } from "vue";
-import { createPinia } from "pinia";
 import "./styles/globals.css";
+import { flushDesktopStorageForClose, installDesktopLocalStorage } from "@/lib/backend/desktopLocalStorage";
 import { installDebugLogCapture } from "@/lib/backend/debugLog";
 import { retryStartupAfterPreloadFailure } from "@/lib/startup/startupPreloadRecovery";
 import { markStartupPhase } from "@/lib/startup/startupTiming";
@@ -18,8 +18,8 @@ function startupErrorMessage(error: unknown): string {
   return String(error);
 }
 
-function renderStartupError(error: unknown) {
-  if (retryStartupAfterPreloadFailure(error)) return;
+function renderStartupError(error: unknown, storageFailure = false) {
+  if (!storageFailure && retryStartupAfterPreloadFailure(error)) return;
   const message = startupErrorMessage(error);
   console.error("[STARTUP] bootstrap failed", error);
   const root = document.querySelector<HTMLDivElement>("#root");
@@ -39,6 +39,19 @@ function renderStartupError(error: unknown) {
   pre.textContent = message;
   pre.style.cssText = ["margin:0", "white-space:pre-wrap", "word-break:break-word", "font-size:12px", "line-height:1.5", "background:#f9fafb", "border-radius: var(--dbx-radius-fixed-4)", "padding:12px", "overflow:auto"].join(";");
   card.append(title, text, pre);
+  if (storageFailure) {
+    const zh = navigator.language.startsWith("zh");
+    title.textContent = zh ? "无法打开本地存储" : "Unable to open local storage";
+    text.textContent = zh ? "DBX 已暂停启动，原有 WebView 数据已保留。请检查磁盘空间、数据目录权限和 WebView 存储访问权限，然后重试。" : "Startup paused. Your original WebView data is preserved. Check free space, data directory permissions and WebView storage access, then retry.";
+    const retry = document.createElement("button");
+    retry.textContent = zh ? "重试" : "Retry";
+    retry.style.cssText = "margin-top:16px;padding:8px 16px;background:#1d4ed8;color:white;border-radius:6px;cursor:pointer";
+    retry.onclick = () => {
+      retry.disabled = true;
+      void bootstrap().catch(renderStartupError);
+    };
+    card.append(retry);
+  }
   panel.append(card);
   root.append(panel);
 }
@@ -92,10 +105,17 @@ async function bootstrap() {
     window.dispatchEvent(new Event("dbx:startup-ready"));
     return;
   }
-  // Tauri WebViews may not retain localStorage across macOS restarts. Load the
-  // durable appearance record before importing i18n and the theme composable;
-  // those modules synchronously read the compatibility keys during evaluation.
-  await hydrateAppAppearance();
+  // Install before log capture, appearance hydration and module-level reads
+  // in i18n and the stores. All desktop windows share this bootstrap.
+  try {
+    await installDesktopLocalStorage();
+  } catch (error) {
+    renderStartupError(error, true);
+    return;
+  }
+  installDebugLogCapture();
+  // Pinia devtools read window.localStorage during module evaluation.
+  const [, { createPinia }] = await Promise.all([hydrateAppAppearance(), import("pinia")]);
   if (new URLSearchParams(window.location.search).get("tabDragPreview") === "1") {
     const [{ default: i18n, loadSavedLocale }, { default: Preview }] = await Promise.all([import("./i18n"), import("./components/layout/TabDragPreviewWindow.vue")]);
     await loadSavedLocale();
@@ -108,6 +128,16 @@ async function bootstrap() {
   // so shell singletons — authentication, tab restore, update prompts — stay in
   // the main window instead of booting a second time per widget.
   if (isFloatingPluginWindow()) {
+    if (isTauriRuntime()) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().onCloseRequested(async (event) => {
+        try {
+          await flushDesktopStorageForClose();
+        } catch {
+          event.preventDefault();
+        }
+      });
+    }
     const [{ default: i18n, loadSavedLocale }, { default: PluginFloatingWindow }] = await Promise.all([import("./i18n"), import("@/components/plugins/PluginFloatingWindow.vue")]);
     const localeReady = loadSavedLocale();
     const floatingApp = createApp(PluginFloatingWindow, { localeReady });
@@ -134,7 +164,6 @@ async function bootstrap() {
   installGlobalInputAttrs();
 }
 
-installDebugLogCapture();
 installStartupErrorHandlers();
 applyLegacyWebViewClass();
 // WebKitGTK 2.54 can dispatch copy/cut twice for one keydown in CodeMirror

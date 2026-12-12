@@ -2300,6 +2300,11 @@ pub fn run() {
     };
 
     let builder = builder
+        .plugin(
+            tauri::plugin::Builder::<_>::new("dbx-startup-appearance")
+                .js_init_script(commands::local_storage::startup_script(&data_dir_resolution))
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2394,10 +2399,18 @@ pub fn run() {
             let data_dir_mode = startup_data_dir_mode(&data_dir_resolution.mode);
             append_startup_probe(format!("data dir ready mode={data_dir_mode}"));
             let alternative_data_dir = data_dir::alternative_data_dir(&data_dir_resolution);
-            match maybe_import_user_data_db(&data_dir, alternative_data_dir.as_deref()) {
-                Ok(result) => eprintln!("[STARTUP] data db fallback import: {result:?}"),
-                Err(err) => eprintln!("[STARTUP] data db fallback import failed: {err}"),
-            }
+            let imported = match maybe_import_user_data_db(&data_dir, alternative_data_dir.as_deref()) {
+                Ok(result) => {
+                    eprintln!("[STARTUP] data db fallback import: {result:?}");
+                    matches!(result, dbx_core::storage::DataDbImportResult::Imported)
+                }
+                Err(err) => {
+                    eprintln!("[STARTUP] data db fallback import failed: {err}");
+                    false
+                }
+            };
+            let local_storage = commands::local_storage::prepare_profile(&data_dir_resolution, imported);
+            app.manage(Arc::new(std::sync::Mutex::new(local_storage)));
             let db_path = data_dir.join("dbx.db");
 
             // Failure logs from previous runs are kept only within their retention
@@ -2787,6 +2800,8 @@ pub fn run() {
             commands::app_settings::save_mcp_history_retention_limit,
             commands::app_settings::load_max_retries,
             commands::app_settings::save_max_retries,
+            commands::local_storage::load_local_storage,
+            commands::local_storage::apply_local_storage,
             commands::app_settings::load_app_appearance_settings,
             commands::app_settings::update_app_appearance_settings,
             commands::app_settings::set_app_locale,

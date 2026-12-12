@@ -11123,6 +11123,8 @@ export default {
     tabGroupNone: "No grouping",
     tabGroupDatabaseType: "Group by database type",
     tabGroupDatabase: "Group by database",
+    tabGroupDatabaseConnectionPrefix: "Prefix database groups with connection names",
+    tabGroupDatabaseConnectionPrefixDescription: "Only applies when tabs are grouped by database.",
     tabGroupConnection: "Group by connection",
     tabGroupSidebar: "Group by connection, database and table",
     tabGroupRows: "Group rows",

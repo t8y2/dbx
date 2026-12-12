@@ -4253,7 +4253,7 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 		return "", err
 	}
 	if objectType == "VIEW" {
-		return s.buildViewDDL(schema, table)
+		return s.buildViewDDLWithIdentity(schema, table, exactIdentity)
 	}
 	var ddl string
 	var indexDDLs []string
@@ -4560,7 +4560,11 @@ func normalizeDDLObjectType(value string) string {
 }
 
 func (s *server) buildViewDDL(schema, name string) (string, error) {
-	source, owner, err := s.getViewSourceWithOwner(schema, name)
+	return s.buildViewDDLWithIdentity(schema, name, false)
+}
+
+func (s *server) buildViewDDLWithIdentity(schema, name string, exactIdentity bool) (string, error) {
+	source, owner, err := s.getViewSourceWithOwnerIdentity(schema, name, exactIdentity)
 	if err != nil {
 		return "", err
 	}
@@ -4630,14 +4634,24 @@ func terminateOracleViewDDL(ddl string) string {
 // callers can build DDL and comment lookups against the real dictionary owner instead of
 // whatever case the caller happened to pass in.
 func (s *server) getViewSourceWithOwner(schema, name string) (string, string, error) {
+	return s.getViewSourceWithOwnerIdentity(schema, name, false)
+}
+
+// getViewSourceWithOwnerIdentity resolves the OWNER spelling like getViewSourceWithOwner,
+// but an exact-identity request only queries the owner it was given: that spelling comes
+// from the dictionary, so a case variant is a different schema, never a fallback.
+func (s *server) getViewSourceWithOwnerIdentity(schema, name string, exactIdentity bool) (string, string, error) {
 	db, err := s.requireDB()
 	if err != nil {
 		return "", "", err
 	}
 	viewName := strings.TrimSpace(name)
-	owners := oracleOwnerIdentityCandidates(schema)
-	if len(owners) == 0 {
-		owners = []string{schema}
+	owners := []string{schema}
+	if !exactIdentity {
+		owners = oracleOwnerIdentityCandidates(schema)
+		if len(owners) == 0 {
+			owners = []string{schema}
+		}
 	}
 
 	var viewsErr error

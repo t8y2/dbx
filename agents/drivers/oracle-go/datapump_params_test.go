@@ -56,6 +56,18 @@ func TestDatapumpStartRequestValidate(t *testing.T) {
 			r.Schemas = nil
 			r.Tables = []string{"SCOTT.EMP"}
 		}, "", ""},
+		{"cross-schema replacement rejected", func(r *datapumpStartRequest) {
+			r.Kind = datapumpKindImport
+			r.Mode = datapumpModeTable
+			r.Schemas = nil
+			r.Tables = []string{"SOURCE_A.FIRST", "SOURCE_B.SECOND"}
+			r.TableExistsAction = "REPLACE"
+		}, "datapump_tables_require_single_schema", "tables"},
+		{"mixed qualification rejected", func(r *datapumpStartRequest) {
+			r.Mode = datapumpModeTable
+			r.Schemas = nil
+			r.Tables = []string{"SCOTT.EMP", "DEPT"}
+		}, "datapump_tables_require_single_schema", "tables"},
 		{"half remap", func(r *datapumpStartRequest) { r.RemapSchemaFrom = "SCOTT" }, "datapump_remap_incomplete", "remapSchemaFrom"},
 		{"remap on export", func(r *datapumpStartRequest) {
 			r.RemapSchemaFrom = "SCOTT"

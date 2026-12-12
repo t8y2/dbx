@@ -211,6 +211,7 @@ async function decryptExport(content: string) {
 }
 
 test("selective encrypted export keeps only chosen connections, layout, and tunnel profiles", async () => {
+  const proxyParams = "proxy=http://fixture-user:fixture-secret@proxy.test:8080;no_proxy=localhost";
   const backend = installBackend([], null, [
     { type: "ssh", id: "tunnel-1", host: "bastion-1", port: 22, user: "root" },
     { type: "ssh", id: "tunnel-2", host: "bastion-2", port: 22, user: "root" },
@@ -224,14 +225,17 @@ test("selective encrypted export keeps only chosen connections, layout, and tunn
 
     const prod = store.createConnectionGroup("Prod");
     const dev = store.createConnectionGroup("Dev");
-    await store.addConnection({ ...conn("a-1", "Prod DB 1", 3306), transport_layers: [tunnelLayer("layer-a", "tunnel-1")] }, prod);
+    await store.addConnection({ ...conn("a-1", "Prod DB 1", 3306), url_params: proxyParams, transport_layers: [tunnelLayer("layer-a", "tunnel-1")] }, prod);
     await store.addConnection({ ...conn("a-2", "Prod DB 2", 3307), transport_layers: [tunnelLayer("layer-b", "tunnel-2")] }, prod);
     await store.addConnection({ ...conn("a-3", "Dev DB 1", 3308), transport_layers: [tunnelLayer("layer-c", "tunnel-1")] }, dev);
     await store.addConnection(conn("a-4", "Scratch", 3309), null);
 
     const selected = store.connections.filter((connection) => connection.name === "Prod DB 1" || connection.name === "Dev DB 1").map((connection) => connection.id);
     await store.exportConnectionsToFile({ mode: "encrypted", passphrase: PASSPHRASE }, selected);
-    const decrypted = await decryptExport(await capture.content());
+    const encrypted = await capture.content();
+    assert.equal(encrypted.includes("fixture-secret"), false);
+    const decrypted = await decryptExport(encrypted);
+    assert.equal(decrypted.connections[0].url_params, proxyParams);
 
     assert.deepEqual(
       decrypted.connections.map((connection: ConnectionConfig) => connection.name),

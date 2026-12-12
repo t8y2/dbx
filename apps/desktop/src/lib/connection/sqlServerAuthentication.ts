@@ -1,5 +1,5 @@
 import type { ConnectionConfig } from "@/types/database";
-import { parseSqlServerJdbcParams, splitSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { parseSqlServerJdbcParams, readSqlServerEncryption, splitSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 export type SqlServerAuthentication = "sql" | "windows";
 export type SqlServerTrustServerCertificateState = "verify" | "trust" | "invalid";
@@ -104,14 +104,7 @@ export function sqlServerUsesWindowsAuthentication(config: Pick<ConnectionConfig
 }
 
 export function sqlServerWindowsTlsEncryptionDisabled(params: string | undefined): boolean {
-  const parsed = parseSqlServerJdbcParams(params);
-  for (const part of parsed.parts) {
-    const { key, rawValue, hasEquals } = sqlServerPartKeyValue(part.value);
-    if (!hasEquals || (key !== "encrypt" && key !== "sqlserverencryption")) continue;
-    const value = unbraceSqlServerValue(rawValue).trim().toLowerCase();
-    if (["disabled", "disable", "false", "0", "off", "no"].includes(value)) return true;
-  }
-  return false;
+  return readSqlServerEncryption(params) === "notRequired";
 }
 
 export function sqlServerTrustServerCertificate(params: string | undefined): SqlServerTrustServerCertificateState {

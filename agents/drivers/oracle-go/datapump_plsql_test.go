@@ -107,7 +107,7 @@ func TestDatapumpSQLLiteralEscaping(t *testing.T) {
 func TestBuildDatapumpStatusScriptBinds(t *testing.T) {
 	script, bindArgs := buildDatapumpStatusScript(5)
 	for _, marker := range []string{
-		"GET_STATUS(handle => h, mask => SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_DESC + SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_STATUS, timeout => :timeout_secs",
+		"GET_STATUS(handle => h, mask => SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_ERROR + SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_STATUS + SYS.DBMS_DATAPUMP.KU$_STATUS_WIP, timeout => :timeout_secs",
 		":job_state := js",
 		":percent   := NVL(st.job_status.percent_done, 0);",
 		"LEAST(st.error.COUNT, 20)",

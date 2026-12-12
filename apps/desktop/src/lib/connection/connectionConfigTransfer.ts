@@ -58,7 +58,7 @@ export function filterTunnelProfilesByIds(profiles: TunnelProfile[], selectedIds
 }
 
 export function snapshotConnectionsForExport(connections: ConnectionConfig[], options: ConnectionConfigSnapshotOptions): ConnectionConfig[] {
-  return connections.map((connection) => ({
+  return connections.map(({ edit_revision: _editRevision, password_retirement_proof: _passwordRetirementProof, ...connection }) => ({
     ...connection,
     connect_timeout_secs: connection.connect_timeout_inherit === true ? options.connectTimeoutSecs(connection) : connection.connect_timeout_secs,
     query_timeout_secs: connection.query_timeout_inherit === true ? options.queryTimeoutSecs(connection) : connection.query_timeout_secs,
@@ -71,8 +71,11 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
 /** Remove every credential-bearing field before creating a plaintext bundle. */
 export function scrubConnectionForPlaintextExport(connection: ConnectionConfig): ConnectionConfig {
   const scrubbed: ConnectionConfig = JSON.parse(JSON.stringify(connection)) as ConnectionConfig;
+  delete scrubbed.edit_revision;
+  delete scrubbed.password_retirement_proof;
   scrubbed.password = "";
-  scrubbed.url_params = scrubUrlParams(scrubbed.url_params, scrubbed.db_type === "sqlserver");
+  const sqlServer = connection.db_type === "sqlserver" || (connection.db_type === "jdbc" && /^jdbc:(?:jtds:)?sqlserver:/i.test(connection.connection_string?.trim() ?? ""));
+  scrubbed.url_params = scrubUrlParams(scrubbed.url_params, sqlServer, connection.db_type === "cloudflare-d1");
   scrubbed.init_script = undefined;
   // An Oracle TNS connection keeps its alias and the TNS_ADMIN directory that
   // resolves it in `connection_string`. Blanking it drops the directory, so a
@@ -81,6 +84,8 @@ export function scrubConnectionForPlaintextExport(connection: ConnectionConfig):
   // the guard below refuses to keep anything else.
   scrubbed.connection_string = preservedOracleTnsConnectionString(connection);
   scrubbed.redis_sentinel_password = "";
+  scrubbed.redis_password_provided = undefined;
+  scrubbed.redis_sentinel_password_provided = undefined;
   scrubbed.connection_secrets = {};
   scrubbed.transport_layers = (scrubbed.transport_layers ?? []).map((layer) => {
     const copy = { ...layer } as typeof layer;
@@ -127,15 +132,63 @@ function scrubExternalConfig(value: unknown): unknown {
   return output;
 }
 
-function scrubUrlParams(value: string | undefined, sqlServer = false): string | undefined {
+function decodeParameterEscapes(value: string): string {
+  // The credential names and URL delimiters we inspect are ASCII. Decode them even if another escape is malformed.
+  return value.replace(/%([0-7][\da-f])/gi, (_, byte: string) => String.fromCharCode(Number.parseInt(byte, 16)));
+}
+
+function proxyAuthority(url: string): RegExpExecArray {
+  return /^((?:(?:[a-z][a-z\d+.-]*:)?\/{2,})?)([^/?#\\]*)/i.exec(url)!;
+}
+
+function parsedProxyHasUserinfo(value: string): boolean {
+  // Reqwest also tries an HTTP URL when the supplied proxy has no valid scheme with a host.
+  for (const candidate of [value, `http://${value}`]) {
+    try {
+      const url = new URL(candidate);
+      if (url.hostname) return Boolean(url.username || url.password);
+    } catch {
+      // The next candidate may still be accepted as a proxy.
+    }
+  }
+  return false;
+}
+
+function scrubProxyUserinfo(value: string, sqlServer: boolean): string {
+  const trimmed = value.trim();
+  const braced = sqlServer && trimmed.startsWith("{") && trimmed.endsWith("}");
+  const url = braced ? trimmed.slice(1, -1) : trimmed;
+  const [, prefix, authority] = proxyAuthority(url);
+  const decoded = prefix ? undefined : proxyAuthority(decodeParameterEscapes(url));
+  const at = authority.lastIndexOf("@");
+  if (at >= 0 && !decoded?.[1]) {
+    const start = value.length - value.trimStart().length + Number(braced);
+    return value.slice(0, start + prefix.length) + value.slice(start + prefix.length + at + 1);
+  }
+
+  // Preserve ordinary path/query/fragment text. For an ambiguous encoded authority, drop only this option's value.
+  const encodedUserinfo = decoded ? decoded[2].includes("@") : /%40/i.test(authority);
+  if (encodedUserinfo || (url.includes("@") && parsedProxyHasUserinfo(url))) return "";
+  return value;
+}
+
+function urlParameterName(key: string): string {
+  return decodeParameterEscapes(key.trim().replace(/^\?+/, "")).trim().toLowerCase();
+}
+
+function isSecretUrlParameter(name: string, sqlServer: boolean): boolean {
+  return /password|passphrase|secret|token|apikey|privatekey/.test(name.replace(/[_-]/g, "")) || (sqlServer && name === "pwd");
+}
+
+function scrubUrlParams(value: string | undefined, sqlServer: boolean, cloudflareD1: boolean): string | undefined {
   if (typeof value !== "string") return value;
-  const scrubPart = (part: string): string => {
+  const scrubPart = (part: string, proxyOnly = false): string => {
     const separator = part.indexOf("=");
     if (separator < 0) return part;
     const key = part.slice(0, separator);
-    const normalized = key.trim().toLowerCase().replace(/[_-]/g, "");
-    const secret = /password|passphrase|secret|token|apikey|privatekey|clientsecret/.test(normalized) || (sqlServer && key.trim().toLowerCase() === "pwd");
-    return secret ? key + "=" : part;
+    const name = urlParameterName(key);
+    if (name === "proxy" || name === "http_proxy" || name === "https_proxy") return key + "=" + scrubProxyUserinfo(part.slice(separator + 1), sqlServer);
+    return !proxyOnly && isSecretUrlParameter(name, sqlServer) ? key + "=" : part;
   };
   if (sqlServer) {
     const parsed = parseSqlServerJdbcParams(value);
@@ -144,7 +197,23 @@ function scrubUrlParams(value: string | undefined, sqlServer = false): string | 
     const prefix = value.trim().startsWith("?") ? "?" : "";
     return prefix + parsed.parts.map((part) => `${part.separator}${scrubPart(part.value)}`).join("");
   }
-  return value.split("&").map(scrubPart).join("&");
+  if (cloudflareD1)
+    return value
+      .split(/([&;])/)
+      .map((part) => scrubPart(part))
+      .join("");
+  // A semicolon can be part of a regular query value. Preserve the whole redaction of a secret value.
+  return value
+    .split("&")
+    .map((part) => {
+      const separator = part.indexOf("=");
+      if (separator >= 0 && isSecretUrlParameter(urlParameterName(part.slice(0, separator)), false)) return part.slice(0, separator + 1);
+      return part
+        .split(/(;)/)
+        .map((option) => scrubPart(option, true))
+        .join("");
+    })
+    .join("&");
 }
 
 /**

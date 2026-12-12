@@ -148,6 +148,9 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  /** Opaque version of the persisted target returned by the connection API. */
+  edit_revision?: string;
+  password_retirement_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -206,7 +209,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: "service_name" | "sid" | "tns";
+  oracle_connection_type?: OracleConnectVariant | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -218,6 +221,10 @@ export interface ConnectionConfig {
   jdbc_driver_class?: string;
   jdbc_driver_paths?: string[];
   redis_connection_mode?: "standalone" | "sentinel" | "cluster";
+  redis_auth_mode?: RedisAuthMode;
+  redis_sentinel_auth_mode?: RedisAuthMode;
+  redis_password_provided?: boolean;
+  redis_sentinel_password_provided?: boolean;
   redis_sentinel_master?: string;
   redis_sentinel_nodes?: string;
   redis_sentinel_username?: string;
@@ -287,9 +294,57 @@ export interface DatabaseConnectionInfo {
   jdbcVersion?: string;
 }
 
+export type RedisAuthMode = "none" | "password" | "username_password";
+export interface ConnectionSaveOptions {
+  redisSessionPasswordIds?: string[];
+  oracleModeChangeIds?: string[];
+  conditions?: {
+    updates: Record<string, string | null>;
+    creates: string[];
+    deletes: Record<string, string | null>;
+    inheritance: Record<string, ConnectionTimeoutInheritance>;
+  };
+  refreshTimeoutIds?: string[];
+  refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id" | "edit_revision">;
+  browserLegacyTimeoutInheritance?: Record<string, { revision: string; inheritance: ConnectionTimeoutInheritance }>;
+  preparePasswordRetirement?: PasswordRetirementRequest;
+  retirePassword?: PasswordRetirementRequest;
+}
+
+export interface PasswordRetirementProof {
+  credentialRevision?: string;
+  runtimeReceipt?: string;
+  ephemeralFingerprint?: string;
+}
+
+export interface PasswordRetirementRequest {
+  id: string;
+  proof: PasswordRetirementProof;
+}
+
+export interface ConnectionTimeoutInheritance {
+  connect_timeout_inherit: boolean;
+  query_timeout_inherit: boolean;
+  write_timeout_inherit: boolean;
+  idle_disconnect_inherit: boolean;
+  keepalive_interval_inherit: boolean;
+}
+
+export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "edit_revision" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
+export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
+export type ConnectionSaveResult = SavedOracleModes | { connections: ConnectionConfig[] } | { timeouts: ConnectionTimeoutRefresh[] } | { runtimeReceipt: string } | { connection: ConnectionConfig; runtimeRetired: boolean } | null;
+
+export type OracleConnectVariant = "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name";
+
+export interface ConnectionConnectResult {
+  id: string;
+  oracleConnectVariant?: OracleConnectVariant;
+}
+
 export interface ConnectionTestResult {
   message: string;
   databaseInfo?: DatabaseConnectionInfo;
+  oracleConnectVariant?: OracleConnectVariant;
 }
 
 /**
@@ -310,7 +365,13 @@ export type ConnectionLivenessFailureKind = "probe_failed" | "timed_out";
  * connection it still shows as connected — without it, a dropped `lost` would leave a
  * sidebar green indefinitely.
  */
-export type ConnectionLivenessMessage = { kind: "lost"; connectionId: string; failureKind: ConnectionLivenessFailureKind } | { kind: "resync" };
+export type ConnectionLivenessMessage =
+  | { kind: "lost"; connectionId: string; failureKind: ConnectionLivenessFailureKind }
+  | { kind: "invalidated"; connectionId: string; generation: string }
+  | { kind: "resync" }
+  // Web uses these local signals for reconnects that do not replay missed stream messages.
+  | { kind: "transport_lost" }
+  | { kind: "transport_ready" };
 
 /**
  * 后端「空闲自动断开」事件（`dbx:connection-idle-closed`）的载荷：某个连接的连接池因空闲

@@ -238,42 +238,49 @@ function parseList(value: string): string[] {
 
 async function start() {
   if (!canStart.value) return;
+  const kind = props.mode;
+  const mode = jobMode.value;
+  const sourceSchemas = mode === "schema" ? parseList(schemas.value) : [];
+  const sourceTables = mode === "table" ? parseList(tables.value).map((table) => (table.includes(".") || !props.database ? table : `${props.database}.${table}`)) : [];
+  const sourceOwner = mode === "schema" ? sourceSchemas[0] : sourceTables[0]?.split(".").length === 2 ? sourceTables[0].split(".")[0] : "";
+  const targetOwner = remapTo.value.trim();
+  const remap = kind === "import" && targetOwner !== sourceOwner;
+  const request = {
+    connectionId: props.connectionId,
+    database: props.database,
+    kind,
+    mode,
+    directory: directory.value.trim(),
+    dumpfile: dumpfile.value.trim(),
+    logfile: logfile.value.trim() || null,
+    schemas: sourceSchemas,
+    tables: sourceTables,
+    remapSchemaFrom: remap ? sourceOwner : null,
+    remapSchemaTo: remap ? targetOwner : null,
+    tableExistsAction: kind === "import" ? tableExistsAction.value : null,
+    compression: kind === "export" && compression.value === "ALL",
+  };
   confirming.value = true;
   const current = ++generation;
   localError.value = "";
   cancelling.value = false;
   try {
-    if (!exporting.value) {
+    if (kind === "import") {
+      const objects = request.mode === "schema" ? `SCHEMAS=${sourceSchemas.join(",")}` : `TABLES=${sourceTables.join(",")}`;
       const allowed = await executeWithProductionContextGuard({
         connection: connection.value,
-        database: remapTo.value.trim() || schemas.value.trim() || props.database,
+        database: targetOwner,
         source: t("oracleDatapump.importTitle"),
-        reviewText: `IMPORT ${directory.value.trim()}:${dumpfile.value.trim()}${remapTo.value.trim() ? ` REMAP_SCHEMA=${parseList(schemas.value)[0]}:${remapTo.value.trim()}` : ""} TABLE_EXISTS_ACTION=${tableExistsAction.value}`,
+        reviewText: `IMPORT ${request.directory}:${request.dumpfile} ${objects}${remap ? ` REMAP_SCHEMA=${sourceOwner}:${targetOwner}` : ""} TABLE_EXISTS_ACTION=${request.tableExistsAction}`,
         execute: async () => true,
       });
       if (!allowed || current !== generation || !open.value) return;
     }
     if (current !== generation || !open.value) return;
+    await connectionStore.ensureConnected(request.connectionId);
+    if (current !== generation || !open.value) return;
     dpTask.openResult();
-    confirming.value = false;
-    await connectionStore.ensureConnected(props.connectionId);
-    if (current !== generation) return;
-    dpTask.begin({
-      connectionId: props.connectionId,
-      database: props.database,
-      kind: props.mode,
-      mode: jobMode.value,
-      directory: directory.value.trim(),
-      dumpfile: dumpfile.value.trim(),
-      logfile: logfile.value.trim() || null,
-      schemas: jobMode.value === "schema" ? parseList(schemas.value) : [],
-      tables: jobMode.value === "table" ? parseList(tables.value) : [],
-      // 源 = 目标时不发 REMAP（同名映射无意义，Oracle 会警告）。
-      remapSchemaFrom: !exporting.value && remapTo.value.trim() && remapTo.value.trim() !== (parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database) ? parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database : null,
-      remapSchemaTo: !exporting.value && remapTo.value.trim() && remapTo.value.trim() !== (parseList(schemas.value)[0] || parseList(tables.value)[0]?.split(".")[0] || props.database) ? remapTo.value.trim() : null,
-      tableExistsAction: exporting.value ? null : tableExistsAction.value,
-      compression: exporting.value && compression.value === "ALL",
-    });
+    dpTask.begin(request);
   } catch (cause) {
     if (current === generation) localError.value = String(cause instanceof Error ? cause.message : cause);
   } finally {

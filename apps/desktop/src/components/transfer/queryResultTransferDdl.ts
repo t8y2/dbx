@@ -380,41 +380,22 @@ export function rewriteCreateTableName(ddl: string, qualifiedTable: string, data
   return result;
 }
 
-/** Only inspect COLLATE clauses; never replace matching text in data/comments. */
-function mysqlCollationTokens(ddl: string): Array<{ start: number; end: number; name: string }> {
-  const clauses: Array<{ start: number; end: number; name: string }> = [];
+/** Read the COLLATE clauses while leaving data, comments, and DDL text intact. */
+export function mysqlDdlCollations(ddl: string): string[] {
+  const collations = new Set<string>();
   for (const range of splitSqlStatementRanges(ddl, "mysql")) {
     const tokens = tokensForDdl(range.sql, "mysql");
     for (let i = 0; i < tokens.length; i++) {
       if (!word(tokens[i], "collate")) continue;
       const token = tokens[i + (tokens[i + 1]?.text === "=" ? 2 : 1)];
       const name = token?.kind === "string" ? token.text.slice(1, -1) : identifier(token);
-      if (token && name) clauses.push({ start: range.from + token.span.start, end: range.from + token.span.end, name: name.toLowerCase() });
+      if (name) collations.add(name.toLowerCase());
     }
   }
-  return clauses;
+  return [...collations];
 }
 
-export function mysqlDdlCollations(ddl: string): string[] {
-  return [...new Set(mysqlCollationTokens(ddl).map((clause) => clause.name))];
-}
-
-export function adaptMysqlDdlCollations(ddl: string, supportedNames: string[]): { ddl: string; changes: string[]; unsupported: string[] } {
+export function unsupportedMysqlDdlCollations(ddl: string, supportedNames: string[]): string[] {
   const supported = new Set(supportedNames.map((name) => name.toLowerCase()));
-  const changes = new Set<string>();
-  const unsupported = new Set<string>();
-  let result = ddl;
-  for (const clause of mysqlCollationTokens(ddl).reverse()) {
-    if (supported.has(clause.name)) continue;
-    // Keep utf8mb4 and accent/case insensitivity. Do not guess mappings for
-    // language-specific, binary or case-sensitive collations.
-    const replacement = clause.name === "utf8mb4_0900_ai_ci" ? ["utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci"].find((name) => supported.has(name)) : undefined;
-    if (!replacement) {
-      unsupported.add(clause.name);
-      continue;
-    }
-    result = result.slice(0, clause.start) + replacement + result.slice(clause.end);
-    changes.add(`${clause.name} → ${replacement}`);
-  }
-  return { ddl: result, changes: [...changes], unsupported: [...unsupported] };
+  return mysqlDdlCollations(ddl).filter((name) => !supported.has(name));
 }

@@ -53,6 +53,8 @@ vi.mock("@/stores/connectionStore", () => ({
     getConfig: mocks.getConfig,
     ensureConnected: mocks.ensureConnected,
     metadataGenerationFor: () => mocks.metadataGeneration,
+    connectionStateRevision: () => mocks.metadataGeneration,
+    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === mocks.metadataGeneration,
     lookupLocalCompletionTables: mocks.lookupLocalCompletionTables,
   }),
 }));
@@ -1768,14 +1770,17 @@ describe("useDataGridActions", () => {
     mocks.tabs.push(tab);
     const errorResult = { columns: ["Error"], rows: [["ERROR: relation does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
     mocks.buildTableSelectSql.mockImplementation(({ includeRowId }: { includeRowId?: boolean }) => Promise.resolve(includeRowId ? `SELECT ... AS "__DBX_ROWID", * FROM t` : `SELECT * FROM t`));
-    mocks.executeTabSql.mockImplementation(async () => {
-      tab.result = errorResult;
+    mocks.executeTabSql.mockImplementation(async (_id: string, sql: string) => {
+      tab.result = sql.includes("__DBX_ROWID") ? { ...errorResult!, rows: [["System column tableoid is not supported"]] } : errorResult;
+      tab.isExecuting = false;
+      return true;
     });
     const actions = useDataGridActions(computed(() => tab));
 
     await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
 
     expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
+    expect(tab.result?.rows).toEqual(errorResult?.rows);
     // 重试也失败：标记还原，后续仍按原行为注入定位器
     mocks.buildTableSelectSql.mockClear();
     await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
@@ -1837,14 +1842,17 @@ describe("useDataGridActions", () => {
     mocks.tabs.push(tab);
     const errorResult = { columns: ["Error"], rows: [["ERROR: relation does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
     mocks.buildTableSelectSql.mockImplementation(({ includeRowId }: { includeRowId?: boolean }) => Promise.resolve(includeRowId ? `SELECT ... AS "__DBX_ROWID", * FROM t` : `SELECT * FROM t`));
-    mocks.executeTabSql.mockImplementation(async () => {
-      tab.result = errorResult;
+    mocks.executeTabSql.mockImplementation(async (_id: string, sql: string) => {
+      tab.result = sql.includes("__DBX_ROWID") ? { ...errorResult!, rows: [["ERROR: Invalid attnum: -3"]] } : errorResult;
+      tab.isExecuting = false;
+      return true;
     });
     const actions = useDataGridActions(computed(() => tab));
 
     await actions.onSort(tab.id, "payload", 0, "asc");
 
     expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
+    expect(tab.result?.rows).toEqual(errorResult?.rows);
     // 重试也失败：标记还原，后续仍按原行为注入定位器
     mocks.buildTableSelectSql.mockClear();
     await actions.onSort(tab.id, "payload", 0, "asc");

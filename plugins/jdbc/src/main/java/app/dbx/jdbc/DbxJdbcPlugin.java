@@ -789,11 +789,6 @@ public final class DbxJdbcPlugin {
     private static final Pattern ORACLE_UNSUPPORTED_CHARSET_PATTERN =
         Pattern.compile("(?i)unsupported charset|不支持的字符集");
 
-    // Inceptor/Hive adhoc engine error code. Matched with word boundaries so that
-    // incidental substrings (ports, durations like 107500 or 10750ms) do not trigger
-    // the adhoc hint retry.
-    private static final Pattern HIVE_ADHOC_ERROR_CODE_PATTERN = Pattern.compile("\\b10750\\b");
-
     // The base Oracle thin driver jar ships converters for a handful of charsets only;
     // databases such as ZHS16GBK need orai18n.jar, otherwise every metadata call that
     // reads dictionary comments fails wholesale.
@@ -1698,60 +1693,6 @@ public final class DbxJdbcPlugin {
         return executeQueryOnConnection(connection, conn, sql, database, schema, maxRows, fetchSize, rowOffset, timeoutSecs);
     }
 
-    private static boolean shouldRetryWithAdhocHint(SQLException error) {
-        String msg = error == null ? null : error.getMessage();
-        if (msg == null) {
-            return false;
-        }
-        String lower = msg.toLowerCase(Locale.ROOT);
-        return lower.contains("adhoc") || HIVE_ADHOC_ERROR_CODE_PATTERN.matcher(msg).find() || lower.contains("stream query");
-    }
-
-    private static boolean isPlainSelectStatement(String sql) {
-        if (sql == null || sql.isBlank()) {
-            return false;
-        }
-        // Only plain SELECT statements are retried with the hint. WITH ... SELECT is
-        // excluded because the hint would be injected before the first SELECT inside
-        // the CTE body instead of the outer query; DML and other statements are not
-        // silently rewritten and re-executed.
-        return "SELECT".equals(firstSqlKeyword(sql));
-    }
-
-    private static String injectAdhocHint(String sql) {
-        if (sql == null) {
-            return null;
-        }
-        String trimmed = sql.trim();
-        if (trimmed.isEmpty() || trimmed.toLowerCase(Locale.ROOT).contains("adhoc")) {
-            return trimmed;
-        }
-        String body = stripLeadingSqlComments(trimmed);
-        if (!body.regionMatches(true, 0, "SELECT", 0, 6)) {
-            return trimmed;
-        }
-        int bodyStart = trimmed.length() - body.length();
-        return trimmed.substring(0, bodyStart) + body.replaceFirst("(?i)^SELECT\\s+", "SELECT /*+ adhoc */ ");
-    }
-
-    private static ExecutedStatement executeStatementForResultWithAdhocRetry(
-        JsonNode connection,
-        Statement statement,
-        String sql,
-        JdbcDriverQuirks quirks
-    ) throws SQLException {
-        try {
-            return executeStatementForResult(statement, sql, quirks);
-        } catch (SQLException error) {
-            if (isHive2RoutinesConnection(connection)
-                && isPlainSelectStatement(sql)
-                && shouldRetryWithAdhocHint(error)) {
-                return executeStatementForResult(statement, injectAdhocHint(sql), quirks);
-            }
-            throw error;
-        }
-    }
-
     private static JsonNode executeQueryOnConnection(
         JsonNode connection,
         Connection conn,
@@ -1784,7 +1725,7 @@ public final class DbxJdbcPlugin {
                 executed = new ExecutedStatement(hasResult ? statement.getResultSet() : null,
                     hasResult ? -1 : statement.getUpdateCount());
             } else {
-                executed = executeStatementForResultWithAdhocRetry(connection, statement, effectiveSql, quirks);
+                executed = executeStatementForResult(statement, effectiveSql, quirks);
             }
             ObjectNode result = MAPPER.createObjectNode();
             ArrayNode columns = MAPPER.createArrayNode();
@@ -2080,7 +2021,7 @@ public final class DbxJdbcPlugin {
             applyStatementOptions(statement, maxRows, fetchSize, timeoutSecs, quirks);
             String trimmedSql = trimStatementSql(sql, isOracleUrl(jdbcUrl(connection)));
             String effectiveSql = rewritePhoenixSystemCatalogQuery(connection, conn, trimmedSql);
-            ExecutedStatement executed = executeStatementForResultWithAdhocRetry(connection, statement, effectiveSql, quirks);
+            ExecutedStatement executed = executeStatementForResult(statement, effectiveSql, quirks);
             ResultSet rs = executed.resultSet();
             if (rs == null) {
                 ObjectNode result = MAPPER.createObjectNode();
@@ -2445,22 +2386,23 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks
     ) throws SQLException {
         if (quirks.preferExecuteQueryForResultSetSql() && looksLikeResultSetSql(sql)) {
-            return new ExecutedStatement(statement.executeQuery(sql), -1);
+            ResultSet rs = statement.executeQuery(sql);
+            if (rs == null) {
+                throw missingResultSet();
+            }
+            return new ExecutedStatement(rs, -1);
         }
         boolean hasResultSet = statement.execute(sql);
         int updateCount = hasResultSet ? -1 : statement.getUpdateCount();
         ResultSet rs = hasResultSet ? statement.getResultSet() : null;
-        if (rs == null && shouldRetryWithExecuteQuery(sql, hasResultSet, updateCount)) {
-            rs = statement.executeQuery(sql);
+        if (rs == null && (hasResultSet || updateCount < 0 && looksLikeResultSetSql(sql))) {
+            throw missingResultSet();
         }
         return new ExecutedStatement(rs, updateCount);
     }
 
-    private static boolean shouldRetryWithExecuteQuery(String sql, boolean hasResultSet, int updateCount) {
-        if (hasResultSet) {
-            return true;
-        }
-        return updateCount < 0 && looksLikeResultSetSql(sql);
+    private static SQLException missingResultSet() {
+        return new SQLException("The JDBC driver did not return a result set for the submitted statement.", "HY000");
     }
 
     static boolean looksLikeResultSetSql(String sql) {

@@ -127,6 +127,7 @@ import type { OracleTriggerSqlBinding } from "@/lib/database/oracleTriggerSql";
 import {
   SidebarDatabaseDdlDialog,
   SidebarDdlViewDialog,
+  SidebarElasticsearchCreateIndexDialog,
   SidebarElasticsearchIndexMetadataDialog,
   SidebarObjectSourceDialog,
   SidebarPostgresSequenceDialog,
@@ -219,6 +220,7 @@ const sidebarDdlOpen = ref(false);
 const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
 const sidebarDatabaseDdlOpen = ref(false);
 const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
+const createIndexConnectionId = ref<string | null>(null);
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
@@ -2037,6 +2039,7 @@ function sidebarDialogOpen(): boolean {
   return (
     sidebarDdlOpen.value ||
     sidebarDatabaseDdlOpen.value ||
+    !!createIndexConnectionId.value ||
     sidebarElasticsearchIndexMetadataOpen.value ||
     sidebarObjectSourceOpen.value ||
     sidebarPostgresSequenceOpen.value ||
@@ -2692,6 +2695,7 @@ function beginSidebarAction(): number {
   sidebarTableNameFilterOpen.value = false;
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
+  createIndexConnectionId.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sidebarPostgresSequenceTarget.value = null;
@@ -2761,6 +2765,19 @@ async function refreshAllSidebarTree() {
   } catch (e: any) {
     toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
   }
+}
+
+function openElasticsearchCreateIndex(connectionId: string) {
+  beginSidebarAction();
+  createIndexConnectionId.value = connectionId;
+}
+
+function openCreateIndexRequest(index: string, request: string) {
+  const connectionId = createIndexConnectionId.value;
+  if (connectionId && store.getConfig(connectionId)?.db_type === "elasticsearch") {
+    queryStore.createTab(connectionId, "default", `PUT /${index}`, "query", undefined, request, undefined, { forceNew: true });
+  }
+  createIndexConnectionId.value = null;
 }
 
 function openSidebarElasticsearchIndexMetadata(node: TreeNode, kind: ElasticsearchIndexMetadataKind) {
@@ -3455,6 +3472,7 @@ onUnmounted(() => {
   sidebarContextMenuItems.value = [];
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
+  createIndexConnectionId.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sidebarPostgresSequenceTarget.value = null;
@@ -3508,6 +3526,7 @@ defineExpose({
       @open-ddl="openSidebarDdl"
       @open-database-ddl="openSidebarDatabaseDdl"
       @peek-structure="openSidebarStructurePeek"
+      @create-elasticsearch-index="openElasticsearchCreateIndex"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
       @open-postgres-sequence="openSidebarPostgresSequence"
@@ -3797,6 +3816,7 @@ defineExpose({
       @close="closeSidebarStructurePeek"
     />
 
+    <SidebarElasticsearchCreateIndexDialog v-if="createIndexConnectionId" :connection-name="store.getConfig(createIndexConnectionId)?.name ?? ''" @close="createIndexConnectionId = null" @preview="openCreateIndexRequest" />
     <SidebarElasticsearchIndexMetadataDialog
       v-if="sidebarElasticsearchIndexMetadataTarget"
       v-model:open="sidebarElasticsearchIndexMetadataOpen"

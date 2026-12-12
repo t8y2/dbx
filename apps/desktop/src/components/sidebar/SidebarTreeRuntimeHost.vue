@@ -156,7 +156,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
-import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
+import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern, isElasticsearchIndexRequestName } from "@/lib/sidebar/elasticsearchIndexActions";
 import { sidebarObjectTemplateForGroup } from "@/lib/sidebar/databaseObjectTemplates";
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
@@ -612,6 +612,7 @@ const emit = defineEmits<{
   "open-ddl": [node: TreeNode];
   "open-database-ddl": [node: TreeNode];
   "peek-structure": [node: TreeNode];
+  "create-elasticsearch-index": [connectionId: string];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
   "open-postgres-sequence": [node: TreeNode];
@@ -8173,6 +8174,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
         items.push(addToAiMenuItem(node));
       }
     }
+    const connectionId = node.connectionId;
+    if (connectionId && isConnected.value && currentDatabaseType() === "elasticsearch" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(connectionId))) {
+      items.push({ sidebarActionId: "contextMenu.elasticsearchCreateIndex", label: t("contextMenu.elasticsearchCreateIndex"), action: () => emit("create-elasticsearch-index", connectionId), icon: Plus });
+    }
     if (canCreateMeilisearchIndex.value) {
       items.push({ sidebarActionId: "meilisearch.createIndex", label: t("meilisearch.createIndex"), action: openCreateMeilisearchIndexDialog, icon: Plus });
     }
@@ -8903,6 +8908,15 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ label: t("contextMenu.elasticsearchViewStats"), action: () => openElasticsearchIndexMetadata("stats"), icon: BarChart3 });
       items.push({ label: "", separator: true });
       items.push({ label: t("contextMenu.elasticsearchClearIndex"), action: clearElasticsearchIndex, icon: Eraser, variant: "destructive" as const });
+      const { connectionId, label: index } = node;
+      if (connectionId && currentDatabaseType() === "elasticsearch" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(connectionId)) && isElasticsearchIndexRequestName(index)) {
+        items.push({
+          label: t("contextMenu.elasticsearchDeleteIndexRequest"),
+          action: () => queryStore.createTab(connectionId, "default", `DELETE /${index}`, "query", undefined, `DELETE /${index}`, undefined, { forceNew: true }),
+          icon: Trash2,
+          variant: "destructive",
+        });
+      }
     }
     if (canDropMilvusCollection.value) {
       items.push({ label: "", separator: true });

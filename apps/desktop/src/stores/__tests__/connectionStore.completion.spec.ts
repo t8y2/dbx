@@ -223,6 +223,36 @@ describe("connectionStore completion assistant", () => {
     expect(tables).toEqual([{ name: "users", schema: "public", type: "table", detail: "→ Application users", comment: "Application users" }]);
   });
 
+  it("serves the editor's schema-scoped local lookup from a warmed tab schema", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [
+        { name: "users", kind: "table", schema: "public" },
+        { name: "orders", kind: "table", schema: "public" },
+      ],
+      incomplete: false,
+      fallback_used: false,
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn(),
+      completionAssistantSearch,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection()];
+    store.connectedIds.add("pg-1");
+
+    // What the editor prefetch now runs: a listing scoped to the tab schema.
+    await store.listCompletionTables("pg-1", "app", "", 200, "public", false, "public", undefined, { activateConnection: false });
+
+    // What table-name completion reads synchronously on the first keystroke.
+    const localTables = store.lookupLocalCompletionTables("pg-1", "app", "", 200, "public");
+    expect(localTables.map((table) => table.name)).toEqual(expect.arrayContaining(["users", "orders"]));
+    // A schema outside the warmed scope must not inherit its tables.
+    const otherSchemaTables = store.lookupLocalCompletionTables("pg-1", "app", "", 200, "analytics");
+    expect(otherSchemaTables).toEqual([]);
+  });
   it("preserves materialized view candidates from the remote completion catalog", async () => {
     const completionAssistantSearch = vi.fn().mockResolvedValue({
       candidates: [{ name: "daily_orders_mv", kind: "materialized_view", schema: "public" }],

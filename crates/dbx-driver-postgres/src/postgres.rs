@@ -14385,6 +14385,23 @@ cat >&3"#,
 
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
+            // Older images accept localhost connections from their temporary
+            // init server. Wait for the final postmaster before probing it.
+            let final_server_started = tokio::process::Command::new("docker")
+                .args(["exec", &container.name, "sh", "-c", "test \"$(cat /proc/1/comm)\" = postgres"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|status| status.success());
+            if !final_server_started {
+                if Instant::now() >= deadline {
+                    let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
+                    panic!("docker postgres did not start its final postmaster");
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
             match connect(&container.url(), Duration::from_secs(2)).await {
                 Ok(pool) => {
                     drop(pool);

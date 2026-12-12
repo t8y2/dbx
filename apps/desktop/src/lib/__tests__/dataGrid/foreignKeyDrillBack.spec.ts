@@ -9,9 +9,12 @@ import {
   peekForeignKeyDrillBack,
   popForeignKeyDrillBack,
   pushForeignKeyDrillBack,
+  queueForeignKeyDrillBackViewForReplay,
   removeForeignKeyDrillBackEntry,
+  takeForeignKeyDrillBackViewForReplay,
   type ForeignKeyDrillBackEntry,
   type ForeignKeyDrillBackTab,
+  type ForeignKeyDrillBackView,
 } from "@/lib/dataGrid/foreignKeyDrillBack";
 
 function dataTab(overrides: Partial<ForeignKeyDrillBackTab> = {}): ForeignKeyDrillBackTab {
@@ -136,11 +139,25 @@ describe("foreignKeyDrillBackEntryMatchesTab (table-data arrival)", () => {
 });
 
 describe("foreignKeyDrillBackEntryMatchesTab (query result arrival)", () => {
-  it("matches the SQL behind the displayed result with resultBaseSql precedence", () => {
+  const displayedResult = (sourceStatement?: string) => ({ columns: ["id"], rows: [[7]], affected_rows: 1, execution_time_ms: 0, ...(sourceStatement ? { sourceStatement } : {}) }) as NonNullable<ForeignKeyDrillBackTab["result"]>;
+
+  it("matches the SQL behind the displayed result (resultSqlForGrid precedence)", () => {
     const entry = queryEntry();
     expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ resultBaseSql: 'SELECT * FROM customers WHERE "id" = 7' }))).toBe(true);
+    expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ result: displayedResult('SELECT * FROM customers WHERE "id" = 7'), resultBaseSql: "SELECT 1; SELECT 2" }))).toBe(true);
     expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ resultBaseSql: undefined, lastExecutedSql: 'SELECT * FROM customers WHERE "id" = 7' }))).toBe(true);
     expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab())).toBe(false);
+  });
+
+  it("matches a group-replaced result through its statement, not the tab-level batch SQL", () => {
+    // multi-result tabs keep resultBaseSql on the batch (group) SQL when a
+    // member is replaced in place; the drilled-in result carries its own
+    // statement identity, and Back must match on that or it never renders
+    const entry = queryEntry();
+    const multiResultTab = queryTab({ result: displayedResult('SELECT * FROM customers WHERE "id" = 7'), resultBaseSql: "SELECT 1; SELECT 2" });
+    expect(foreignKeyDrillBackEntryMatchesTab(entry, multiResultTab)).toBe(true);
+    // the batch SQL alone (no displayed statement) does not satisfy the entry
+    expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ resultBaseSql: "SELECT 1; SELECT 2" }))).toBe(false);
   });
 
   it("rejects an entry without arrivedSql", () => {
@@ -202,5 +219,26 @@ describe("drill-back entry lifecycle (review #3)", () => {
     // a fresh push after forget must be visible again (no stale pending marker eats it)
     const stored = pushForeignKeyDrillBack("t2", queryEntry());
     expect(peekForeignKeyDrillBack("t2", (entry) => entry === stored)).toBe(stored);
+  });
+
+  it("queues and hands off the drill-back view to the instance that renders the restored result", () => {
+    // the restore execution may unmount the grid instance that initiated Back
+    // (data-tab v-if swap), so the captured viewport must survive the swap:
+    // queue before the rewrite, take once by the remounted instance
+    expect(takeForeignKeyDrillBackViewForReplay("t1")).toBeUndefined();
+    const view: ForeignKeyDrillBackView = { renderer: "dom", probe: "probe-1", viewport: { top: 120, left: 8 } };
+    queueForeignKeyDrillBackViewForReplay("t1", view);
+    expect(takeForeignKeyDrillBackViewForReplay("t1")).toBe(view);
+    // consumed exactly once — a later, unrelated landing cannot replay it again
+    expect(takeForeignKeyDrillBackViewForReplay("t1")).toBeUndefined();
+    // queueing without a view (no snapshot was captured) is a no-op
+    queueForeignKeyDrillBackViewForReplay("t1", undefined);
+    expect(takeForeignKeyDrillBackViewForReplay("t1")).toBeUndefined();
+  });
+
+  it("forgetForeignKeyDrillBack also drops a queued but never-replayed view", () => {
+    queueForeignKeyDrillBackViewForReplay("t3", { renderer: "canvas", probe: "probe-2", viewport: { top: 0, left: 0 } });
+    forgetForeignKeyDrillBack("t3");
+    expect(takeForeignKeyDrillBackViewForReplay("t3")).toBeUndefined();
   });
 });

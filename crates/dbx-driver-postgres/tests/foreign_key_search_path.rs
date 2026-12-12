@@ -53,6 +53,10 @@ async fn list_foreign_keys_resolves_unqualified_tables_through_the_search_path()
     // `public` holds same-named tables with their own FKs: resolving there by
     // default (the old hard "public" fallback) must never win over the
     // search_path, and same-named tables elsewhere must not shadow it either.
+    // The resolver matches an unqualified reference exactly: pg_table_is_visible
+    // decides whether the session can resolve the name at all (implicit
+    // pg_catalog, $user, temp tables included) and the first schema on the
+    // effective path that holds the table wins.
     let result: Result<(), String> = async {
         admin
             .batch_execute(&format!(
@@ -77,8 +81,9 @@ async fn list_foreign_keys_resolves_unqualified_tables_through_the_search_path()
         }
 
         // Same session, but the table only exists outside the search_path: the
-        // current_schema() fallback names a schema that does not hold the
-        // table, so the answer is empty — never public's same-named FKs.
+        // name cannot be resolved the way an unqualified SELECT would, so the
+        // answer is empty — never public's same-named FKs, and no fallback
+        // schema is assumed.
         let rows = list_foreign_keys(&pool, "", "orphan").await?;
         if !rows.is_empty() {
             return Err(format!("table outside the search_path must resolve to nothing; got {:?}", fk_summary(&rows)));
@@ -89,7 +94,7 @@ async fn list_foreign_keys_resolves_unqualified_tables_through_the_search_path()
         let pool = connect_with_max_connections(&search_path_url(&url, &schema_a), timeout, 1).await?;
         let rows = list_foreign_keys(&pool, "", "child").await?;
         let summary = fk_summary(&rows);
-        if summary != [format!("{schema_a}.parent.id")] {
+        if summary != [format!("{schema_a}.parent -> id")] {
             return Err(format!("expected the search-path table's own FK; got {summary:?}"));
         }
 
@@ -103,7 +108,7 @@ async fn list_foreign_keys_resolves_unqualified_tables_through_the_search_path()
         }
         let pool = connect_with_max_connections(&search_path_url(&url, &format!("{schema_a},{schema_b}")), timeout, 1).await?;
         let rows = list_foreign_keys(&pool, "", "child").await?;
-        if fk_summary(&rows) != [format!("{schema_a}.parent.id")] {
+        if fk_summary(&rows) != [format!("{schema_a}.parent -> id")] {
             return Err(format!("reversed path must flip the winner; got {:?}", fk_summary(&rows)));
         }
 
@@ -114,7 +119,7 @@ async fn list_foreign_keys_resolves_unqualified_tables_through_the_search_path()
             return Err(format!("qualified schema_b.child has no FKs; got {:?}", fk_summary(&rows)));
         }
         let rows = list_foreign_keys(&pool, &schema_a, "child").await?;
-        if fk_summary(&rows) != [format!("{schema_a}.parent.id")] {
+        if fk_summary(&rows) != [format!("{schema_a}.parent -> id")] {
             return Err(format!("qualified schema_a.child FK missing; got {:?}", fk_summary(&rows)));
         }
         Ok(())

@@ -78,7 +78,7 @@ vi.mock("@/composables/useToast", () => ({
 
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useQueryStore } from "@/stores/queryStore";
-import { foreignKeyDrillBackEntries } from "@/lib/dataGrid/foreignKeyDrillBack";
+import { foreignKeyDrillBackEntries, foreignKeyDrillBackEntryMatchesTab } from "@/lib/dataGrid/foreignKeyDrillBack";
 
 function resultOf(rows: unknown[][], columns = ["value"]): any {
   return { columns, rows, affected_rows: rows.length, execution_time_ms: 1 };
@@ -109,8 +109,12 @@ beforeEach(() => {
   }));
   // buildTableSelectSql: pass the caller's pieces through as SQL text so the
   // captured orderBy/whereInput/limit surface in the executed SQL string
+  // (the pure helper forwards to the backend bridge, so this api mock IS the
+  // builder used by useNavigationTargets — mirror qualifiedTableName's
+  // includeDatabaseName behaviour for the database-tree engines)
   mocks.buildTableSelectSql.mockImplementation(async (options: any) => {
-    const parts: string[] = ["SELECT * FROM", options.schema ? `${options.schema}.` : "", options.tableName];
+    const qualifier = options.includeDatabaseName && options.database ? `${options.database}.` : options.schema ? `${options.schema}.` : "";
+    const parts: string[] = ["SELECT * FROM", `${qualifier}${options.tableName}`];
     if (options.whereInput) parts.push("WHERE", options.whereInput);
     if (options.orderBy) parts.push("ORDER BY", options.orderBy);
     parts.push("LIMIT", String(options.limit ?? 100));
@@ -244,7 +248,81 @@ describe("useNavigationTargets FK drill wiring (executeTableTargetInQueryTab)", 
     expect(tab.sql).toBe("SELECT * FROM orders");
   });
 
-  it("withdraws the restore point when the in-pane execution never lands a result (review #3)", async () => {
+  it("keeps the restore point when the in-pane execution fails (the pane shows the lookup outcome)", async () => {
+    const query = useQueryStore();
+    const { executeTableTargetInQueryTab, executeSqlInQueryTabResults } = navigation();
+    const tabId = query.createTab("mysql-1", "app", "Query", "query");
+    const tab = query.tabs.find((item) => item.id === tabId)!;
+    tab.sql = "SELECT * FROM orders";
+    tab.lastExecutedSql = "SELECT * FROM orders";
+    tab.resultBaseSql = "SELECT * FROM orders";
+    tab.result = resultOf([[1, 2]], ["id", "customer_id"]);
+
+    // executeTabSql surfaces failures as an execution_error result instead of
+    // throwing: the pane HAS been rewritten (the previous result is gone, the
+    // only way back without the restore point is re-running the editor SQL), so
+    // the restore point must stay and the Back control must still find it
+    mocks.executeMulti.mockRejectedValue(new Error("boom"));
+    mocks.executeMultiWithProgress.mockRejectedValue(new Error("boom"));
+    const target = { connectionId: "mysql-1", database: "app", schema: "app", tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" };
+    await executeTableTargetInQueryTab(target, { tabId, drillBack: true });
+
+    const entries = foreignKeyDrillBackEntries(tabId);
+    expect(entries).toHaveLength(1);
+    // the pane settled on the drill's outcome (error included): resultBaseSql
+    // is the lookup SQL, so the Back control's match sees it
+    expect(foreignKeyDrillBackEntryMatchesTab(entries[0]!, tab)).toBe(true);
+
+    // Back still re-runs the pre-jump SQL and the pane recovers
+    mocks.executeMulti.mockResolvedValue([resultOf([[1, 2]], ["id", "customer_id"])]);
+    mocks.executeMultiWithProgress.mockImplementation(async (_c: string, _d: string, sql: string, onProgress: (p: any) => void) => {
+      onProgress({ executionId: "exec-back", statementIndex: 0, completed: 1, total: 1, success: true, executionTimeMs: 1, affectedRows: 0 });
+      return [resultOf([[sql]])];
+    });
+    await executeSqlInQueryTabResults(tabId, entries[0]!.restore.kind === "queryResult" ? entries[0]!.restore.sql : "");
+    expect(mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1][2]).toBe("SELECT * FROM orders");
+  });
+
+  it("keeps a failed in-place lookup usable on multi-result tabs: match on the SQL behind the displayed result, replace only the active group member", async () => {
+    const query = useQueryStore();
+    const { executeTableTargetInQueryTab, executeSqlInQueryTabResults } = navigation();
+    const tabId = query.createTab("mysql-1", "app", "Query", "query");
+    const tab = query.tabs.find((item) => item.id === tabId)!;
+    // two-statement batch: tab.resultBaseSql stays the batch (group) SQL while
+    // the displayed member carries its own statement identity
+    tab.sql = "SELECT 1 AS one; SELECT 2 AS two";
+    tab.lastExecutedSql = "SELECT 1 AS one; SELECT 2 AS two";
+    tab.resultBaseSql = "SELECT 1 AS one; SELECT 2 AS two";
+    tab.results = [resultOf([[1]], ["one"]), { ...resultOf([[2]], ["two"]), sourceStatement: "SELECT 2 AS two" }];
+    tab.activeResultIndex = 1;
+    tab.result = tab.results[1]!;
+
+    const target = { connectionId: "mysql-1", database: "app", schema: "app", tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" };
+    await executeTableTargetInQueryTab(target, { tabId, drillBack: true });
+
+    // the group stays intact; only the active member was replaced in place
+    expect(tab.results).toHaveLength(2);
+    expect(tab.activeResultIndex).toBe(1);
+    // the tab-level resultBaseSql deliberately keeps the batch SQL (Ctrl+Enter
+    // re-runs the whole batch) — the restore point must not match against it
+    expect(tab.resultBaseSql).toBe("SELECT 1 AS one; SELECT 2 AS two");
+    const entries = foreignKeyDrillBackEntries(tabId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.restore).toMatchObject({ kind: "queryResult", sql: "SELECT 2 AS two" });
+    // the Back control matches through the displayed result's statement, so the
+    // button renders on multi-result tabs too
+    expect(foreignKeyDrillBackEntryMatchesTab(entries[0]!, tab)).toBe(true);
+
+    // Back re-runs the statement the user actually saw (not the whole batch,
+    // which would re-execute every statement of the group) and keeps the group
+    await executeSqlInQueryTabResults(tabId, entries[0]!.restore.kind === "queryResult" ? entries[0]!.restore.sql : "");
+    const backSql = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1][2];
+    expect(backSql).toBe("SELECT 2 AS two");
+    expect(tab.results).toHaveLength(2);
+    expect(tab.activeResultIndex).toBe(1);
+  });
+
+  it("withdraws the restore point when a superseded execution never lands a result", async () => {
     const query = useQueryStore();
     const { executeTableTargetInQueryTab } = navigation();
     const tabId = query.createTab("mysql-1", "app", "Query", "query");
@@ -254,12 +332,80 @@ describe("useNavigationTargets FK drill wiring (executeTableTargetInQueryTab)", 
     tab.resultBaseSql = "SELECT * FROM orders";
     tab.result = resultOf([[1, 2]], ["id", "customer_id"]);
 
-    // executeTabSql surfaces failures as an execution_error result — the
-    // drill result never landed, so the pane was never rewritten
-    mocks.executeMulti.mockRejectedValue(new Error("boom"));
-    mocks.executeMultiWithProgress.mockRejectedValue(new Error("boom"));
+    // the lookup's execution hangs until a newer execution takes over the tab:
+    // the stale result must never land, so the pane never shows this jump and
+    // the pushed restore point must be withdrawn (no dead hidden entry)
+    let releaseDrillLookup!: (rows: unknown[][]) => void;
+    mocks.executeMulti.mockImplementationOnce(() => new Promise<unknown[][]>((resolve) => (releaseDrillLookup = resolve)));
+    const target = { connectionId: "mysql-1", database: "app", schema: "app", tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" };
+    const drill = executeTableTargetInQueryTab(target, { tabId, drillBack: true });
+    await vi.waitFor(() => expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(1));
+    await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledTimes(1));
+    await query.executeTabSql(tabId, "SELECT 9");
+    releaseDrillLookup([resultOf([[9]])]);
+    await drill;
+    expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(0);
+  });
+
+  it("runs the in-place lookup in the displayed result's execution target and qualifies a cross-database parent", async () => {
+    const query = useQueryStore();
+    const { executeTableTargetInQueryTab } = navigation();
+    const tabId = query.createTab("mysql-1", "app", "Query", "query");
+    const tab = query.tabs.find((item) => item.id === tabId)!;
+    tab.sql = "SELECT * FROM child";
+    tab.lastExecutedSql = "SELECT * FROM child";
+    tab.resultBaseSql = "SELECT * FROM child";
+    tab.result = resultOf([[1, 2]], ["id", "customer_id"]);
+    // the displayed result ran against db2 through a multi-db execution target;
+    // the tab's own database ("app") is NOT where the lookup must run
+    tab.activeResultRunId = "run-1";
+    tab.resultRuns = [
+      {
+        id: "run-1",
+        title: "Run 1",
+        sequence: 1,
+        sql: "SELECT * FROM child",
+        createdAt: Date.now(),
+        multiDbExecution: { kind: "multi-db", batchId: "batch-1", target: { connectionId: "mysql-1", database: "db2" }, status: "success" },
+      },
+    ];
+
+    // same-database parent: executed in the result's context (db2), unqualified
+    await executeTableTargetInQueryTab({ connectionId: "mysql-1", database: "db2", schema: undefined, tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" }, { tabId, drillBack: true });
+    let lastCall = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1];
+    expect(lastCall[1]).toBe("db2");
+    expect(lastCall[2]).toContain("FROM customers");
+    expect(lastCall[2]).not.toContain(".");
+
+    // cross-database parent (db1.child → other_db.parent): the FROM is qualified
+    // with the target database so it cannot silently read db2's same-named table
+    tab.resultBaseSql = "SELECT * FROM child";
+    await executeTableTargetInQueryTab({ connectionId: "mysql-1", database: "other_db", schema: undefined, tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" }, { tabId, drillBack: true });
+    lastCall = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1];
+    expect(lastCall[1]).toBe("db2");
+    expect(lastCall[2]).toContain("FROM other_db.customers");
+  });
+
+  it("keeps the restore point reachable after a thrown execution rewrites the pane with an error", async () => {
+    const query = useQueryStore();
+    const { executeTableTargetInQueryTab } = navigation();
+    const tabId = query.createTab("mysql-1", "app", "Query", "query");
+    const tab = query.tabs.find((item) => item.id === tabId)!;
+    tab.sql = "SELECT * FROM orders";
+    tab.lastExecutedSql = "SELECT * FROM orders";
+    tab.resultBaseSql = "SELECT * FROM orders";
+    tab.result = resultOf([[1, 2]], ["id", "customer_id"]);
+
+    // connection failure before any SQL is built: the pane is still rewritten
+    // (setErrorResult), so a restore point must be pushed whose match key is
+    // the pane's post-error identity
+    mocks.ensureConnected.mockRejectedValue(new Error("connection refused"));
     const target = { connectionId: "mysql-1", database: "app", schema: "app", tableName: "customers", tableType: "TABLE", whereInput: "`id` = 7" };
     await executeTableTargetInQueryTab(target, { tabId, drillBack: true });
-    expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(0);
+
+    const entries = foreignKeyDrillBackEntries(tabId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.restore).toMatchObject({ kind: "queryResult", sql: "SELECT * FROM orders" });
+    expect(foreignKeyDrillBackEntryMatchesTab(entries[0]!, tab)).toBe(true);
   });
 });

@@ -378,6 +378,13 @@ describe("foreignKeyDrillRouting (unsaved-edit safety)", () => {
     expect(foreignKeyDrillRouting({ context: "results", owningTabId: "t1", hasPendingChanges: true })).toBe("new-tab");
   });
 
+  it("falls back to a new tab while a value-editor draft is pending: drafts only sync to the tab in table-data context, so a results grid would otherwise drill under an unsaved draft", () => {
+    expect(foreignKeyDrillRouting({ context: "results", owningTabId: "t1", hasPendingChanges: false, hasPendingEditorDraft: true })).toBe("new-tab");
+    expect(foreignKeyDrillRouting({ context: "table-data", owningTabId: "t1", hasPendingChanges: false, hasPendingEditorDraft: true })).toBe("new-tab");
+    // no draft → in-place still allowed
+    expect(foreignKeyDrillRouting({ context: "results", owningTabId: "t1", hasPendingChanges: false, hasPendingEditorDraft: false })).toBe("query-tab-in-place");
+  });
+
   it("falls back to a new tab without an owning tab (embedded grids) or in other contexts", () => {
     expect(foreignKeyDrillRouting({ context: "results", owningTabId: undefined, hasPendingChanges: false })).toBe("new-tab");
     expect(foreignKeyDrillRouting({ context: "table-data", owningTabId: null, hasPendingChanges: false })).toBe("new-tab");

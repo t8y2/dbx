@@ -1,124 +1,340 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+//
+// Behavioural coverage for the DataGrid-side FK drill-through wiring: the grid
+// itself routes the jump (routing decisions live in foreignKeyDrillRouting,
+// behaviour-tested in dataGridForeignKeyNavigation.spec), runs the in-place
+// lookup through the real navigation composable against the real query store,
+// renders the Back control only while a matching restore point exists, and
+// restores the previous result from it — including the Alt+← shortcut and the
+// unsaved-draft gate. The useNavigationTargets/stack mechanics have their own
+// specs; this file proves the component wiring end to end.
 
-const dataGridSource = readFileSync(new URL("../DataGrid.vue", import.meta.url), "utf8");
-const contentAreaSource = readFileSync(new URL("../../layout/ContentArea.vue", import.meta.url), "utf8");
-const postgresSource = readFileSync(new URL("../../../../../../crates/dbx-driver-postgres/src/postgres.rs", import.meta.url), "utf8");
-const queryStoreSource = readFileSync(new URL("../../../stores/queryStore.ts", import.meta.url), "utf8");
-const sourceForeignKeysSource = readFileSync(new URL("../../../composables/useDataGridSourceForeignKeys.ts", import.meta.url), "utf8");
-const navigationTargetsSource = readFileSync(new URL("../../../composables/useNavigationTargets.ts", import.meta.url), "utf8");
+import { createApp, defineComponent, h, nextTick, ref, type App, type PropType } from "vue";
 
-describe("DataGrid foreign-key drill-through (same pane, both render modes)", () => {
-  it("declares the owning-tab prop that switches navigation to in-place", () => {
-    expect(dataGridSource).toContain("foreignKeyNavigationTabId?: string;");
-  });
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import type { ColumnInfo, ForeignKeyInfo, QueryResult } from "@/types/database";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
-  it("renders the FK jump button in the DOM hover overlay (canvas parity)", () => {
-    expect(dataGridSource).toContain('v-if="cellForeignKeyInfo(item.displayIndex, col.actualColIdx)"');
-    expect(dataGridSource).toContain('@click.stop="navigateToForeignKeyCell(item.displayIndex, col.actualColIdx)"');
-    expect(dataGridSource).toContain("t('grid.foreignKeyNavigate', { table: cellForeignKeyInfo(item.displayIndex, col.actualColIdx)!.ref_table })");
-  });
+const mocks = vi.hoisted(() => ({
+  analyzeEditableQueryEditability: vi.fn(async () => ({ editable: false, reason: "not-editable" })),
+  buildDataGridColumnValueFilterCondition: vi.fn(),
+  buildTableSelectSql: vi.fn(),
+  cancelQuery: vi.fn(async () => true),
+  closeClientConnectionSession: vi.fn(async () => undefined),
+  closeQuerySession: vi.fn(async () => undefined),
+  executeMulti: vi.fn(),
+  executeMultiWithProgress: vi.fn(),
+  getColumns: vi.fn(async () => [] as ColumnInfo[]),
+  listForeignKeys: vi.fn(async () => [] as ForeignKeyInfo[]),
+  listIndexes: vi.fn(async () => []),
+  listReferenceKeys: vi.fn(async () => []),
+  loadEditorSettings: vi.fn(async () => ({})),
+  prepareQueryPaginationExecutionPlan: vi.fn(),
+  saveEditorSettings: vi.fn(async () => undefined),
+  saveOpenTabsState: vi.fn(async () => undefined),
+}));
 
-  it("keeps the FK jump button in the canvas hover overlay", () => {
-    expect(dataGridSource).toContain('v-if="canvasDetailButtonCell.foreignKey"');
-    expect(dataGridSource).toContain('@click.stop="navigateToForeignKeyCell(canvasDetailButtonCell.rowIndex, canvasDetailButtonCell.actualColIdx)"');
-  });
+vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/backend/api")>()), ...mocks }));
 
-  it("routes the jump in place: data tab reuses its tab, query tab executes in its results pane", () => {
-    expect(dataGridSource).toContain("const owningTabId = props.foreignKeyNavigationTabId;");
-    expect(dataGridSource).toContain("openTableTarget(navigationTarget, { reuseTabId: owningTabId, drillBack: true, drillBackView })");
-    expect(dataGridSource).toContain("executeTableTargetInQueryTab(navigationTarget, { tabId: owningTabId, drillBack: true, drillBackView })");
-    // legacy fallback when no owning tab is provided (e.g. embedded grids)
-    expect(dataGridSource).toContain("await openTableTarget(navigationTarget);");
-  });
-
-  it("gates the in-place drill on the grid's own unsaved-edit state (routing decisions in foreignKeyDrillRouting)", () => {
-    // routing itself is behaviour-tested in dataGridForeignKeyNavigation.spec;
-    // here we pin the wiring: the grid consults its own hasPendingChanges
-    // (the tab-level pendingDataChangeCount only syncs on table-data, so a
-    // results grid's edits are invisible to any tab-based gate)
-    expect(dataGridSource).toContain("const route = foreignKeyDrillRouting({ context: props.context, owningTabId, hasPendingChanges: hasPendingChanges.value });");
-    expect(dataGridSource).toContain('if (route === "data-tab-in-place" && owningTabId) {');
-    expect(dataGridSource).toContain('if (route === "query-tab-in-place" && owningTabId) {');
-  });
-
-  it("records a restore point before rewriting the pane and offers a back control", () => {
-    // navigation entries push the drill-back stack only on the in-place drill paths
-    expect(navigationTargetsSource).toContain("if (options.drillBack && canReuse && reuseTab) {");
-    expect(navigationTargetsSource).toContain("pushForeignKeyDrillBack(reuseTab.id, {");
-    expect(navigationTargetsSource).toContain('pushForeignKeyDrillBack(options.tabId, { restore: { kind: "queryResult", sql: previousDisplayedSql, page: previousPage }, view: options.drillBackView, arrivedSql: sql, label: target.tableName });');
-    // a failed in-place open must withdraw the restore point it pushed (no dead entries)
-    expect(navigationTargetsSource).toContain("if (pushedDrillBackEntry && !firstExecuteStarted && reuseTab) removeForeignKeyDrillBackEntry(reuseTab.id, pushedDrillBackEntry);");
-    expect(navigationTargetsSource).toContain("if (pushedDrillBackEntry) removeForeignKeyDrillBackEntry(options.tabId, pushedDrillBackEntry);");
-    // the grid pops the stack through the same executors; the restore replays the
-    // captured sort/page state and re-runs the previous result page
-    expect(dataGridSource).toContain("await openTableTarget(popped.restore.target, { reuseTabId: tabId, restore: true });");
-    expect(dataGridSource).toContain("await executeSqlInQueryTabResults(tabId, popped.restore.sql, { pagination: popped.restore.page });");
-    expect(dataGridSource).toContain("replayForeignKeyDrillBackView(popped.view);");
-    expect(dataGridSource).toContain('data-toolbar-action="foreignKeyDrillBack"');
-    expect(dataGridSource).toContain("peekForeignKeyDrillBack(tabId, (entry) => foreignKeyDrillBackEntryMatchesTab(entry, tab))");
-    // 跳转/返回的过渡期保护：发起返回后把剩余栈顶标记为等待落地，链式返回才走得通
-    expect(dataGridSource).toContain("markForeignKeyDrillBackPendingArrival(tabId);");
-    // Alt+← 网格内返回：仅在持有可返回条目时消费，不拦截其它 Alt+← 行为
-    expect(dataGridSource).toContain('event.key === "ArrowLeft" && foreignKeyDrillBackTarget.value');
-    expect(dataGridSource).toContain("await goForeignKeyDrillBack();");
-  });
-
-  it("resolves foreign keys per source table for multi-source (JOIN) results", () => {
-    expect(dataGridSource).toContain("props.queryDisplaySourceColumns?.some((ref) => !!ref?.tableName)");
-    expect(dataGridSource).toContain("foreignKeyAssociationForRef({");
-    expect(dataGridSource).toContain("useDataGridSourceForeignKeys({ props })");
-  });
-
-  it("ContentArea passes the owning tab on both grid mounts", () => {
-    expect(contentAreaSource.match(/:foreign-key-navigation-tab-id="activeTab\.id"/g)).toHaveLength(2);
-  });
+vi.mock("@/composables/useDataGridColumnResize", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/composables/useDataGridColumnResize")>();
+  const { ref } = await import("vue");
+  return {
+    ...actual,
+    useDataGridColumnResize: () => ({
+      initColumnWidths: vi.fn(),
+      onResizeStart: vi.fn(),
+      autoFitColumn: vi.fn(),
+      renderedColumnWidths: ref([120, 120]),
+      totalWidth: ref(240),
+      columnVars: ref({ "--total-w": "240px" }),
+      hasUserSized: ref(false),
+      getIsResizing: () => false,
+    }),
+  };
 });
 
-describe("postgres FK drill-through (unqualified sources)", () => {
-  it("resolves an unqualified table through the search_path, not a hard public default", () => {
-    // Unqualified FROM sources on postgres reach the backend schema-less (the
-    // frontend keeps them schema-less so the connection's search_path decides,
-    // see queryStore's useCurrentPostgresSchema). `n.nspname = ''` matches
-    // nothing, but a hard "public" default matched the WRONG same-named table
-    // under a custom search_path. The backend must resolve the name the way an
-    // unqualified query would: first search_path schema that holds the table,
-    // falling back to current_schema(). Behavioural coverage against a live
-    // database: crates/dbx-driver-postgres/tests/foreign_key_search_path.rs
-    // (DBX_TEST_POSTGRES_URL).
-    const fn = postgresSource.slice(postgresSource.indexOf("pub async fn list_foreign_keys("), postgresSource.indexOf("pub async fn list_opengauss_foreign_keys"));
-    expect(fn).toContain("resolve_unqualified_table_schema(&client, table).await");
-    expect(fn).not.toContain('if schema.is_empty() { "public" }');
-    // the resolver itself: search-path schemas in path order, current_schema() fallback
-    const resolver = postgresSource.slice(postgresSource.indexOf("const POSTGRES_RESOLVE_SEARCH_PATH_SCHEMA_SQL"), postgresSource.indexOf("pub async fn list_foreign_keys("));
-    expect(resolver).toContain("n.nspname = ANY (pg_catalog.current_schemas(false))");
-    expect(resolver).toContain("pg_catalog.array_position(pg_catalog.current_schemas(false), n.nspname)");
-    expect(resolver).toContain("pg_catalog.current_schema()::text");
+import DataGrid from "../DataGrid.vue";
+import { useQueryStore } from "@/stores/queryStore";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { foreignKeyDrillBackEntries } from "@/lib/dataGrid/foreignKeyDrillBack";
+
+const mountedApps: Array<{ app: App; host: HTMLElement }> = [];
+
+const RecycleScroller = defineComponent({
+  props: {
+    items: {
+      type: Array as PropType<unknown[]>,
+      default: () => [],
+    },
+  },
+  setup(props, { attrs, slots }) {
+    return () =>
+      h(
+        "div",
+        attrs,
+        props.items.map((item) => slots.default?.({ item })),
+      );
+  },
+});
+
+const ORDERS_SQL = "SELECT * FROM orders";
+
+const ordersResult = (): QueryResult => ({
+  columns: ["id", "customer_id"],
+  rows: [
+    [1, 7],
+    [2, 8],
+  ],
+  affected_rows: 0,
+  execution_time_ms: 0,
+});
+const ordersColumns: ColumnInfo[] = [
+  { name: "id", data_type: "int", is_nullable: false, is_primary_key: true, extra: null, column_default: null },
+  { name: "customer_id", data_type: "int", is_nullable: true, is_primary_key: false, extra: null, column_default: null },
+];
+
+const orderForeignKey = (): ForeignKeyInfo[] => [{ name: "fk_orders_customer", column: "customer_id", ref_schema: "app", ref_table: "customers", ref_column: "id" }];
+
+function resultFor(sql: string): QueryResult {
+  // one result whose single row echoes the executed SQL: assertions track the
+  // pane by statement identity (sourceStatement), not by row content
+  return { columns: ["sql"], rows: [[sql]], affected_rows: 0, execution_time_ms: 0 };
+}
+
+async function settle(rounds = 8) {
+  for (let index = 0; index < rounds; index += 1) {
+    await nextTick();
+    await Promise.resolve();
+  }
+}
+
+let pinia: ReturnType<typeof createPinia>;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  pinia = createPinia();
+  setActivePinia(pinia);
+  const settingsStore = useSettingsStore();
+  // DOM render mode renders the per-cell FK jump buttons (canvas mode gates
+  // them behind hover hit-testing, which happy-dom cannot express)
+  settingsStore.updateEditorSettings({ dataGridRenderMode: "dom" });
+  const connectionStore = useConnectionStore();
+  vi.spyOn(connectionStore, "getConfig").mockReturnValue({ id: "mysql-1", name: "MySQL", db_type: "mysql", database: "app", query_timeout_secs: 30 } as never);
+  vi.spyOn(connectionStore, "ensureConnected").mockResolvedValue(undefined as never);
+  // executeTabSql path: plan passes SQL through; the executor answers with a
+  // single result echoing the statement
+  mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async (options: { sql: string }) => ({
+    sqlToExecute: options.sql,
+    pageSql: undefined,
+    pageLimit: undefined,
+    pageOffset: undefined,
+    countSql: undefined,
+    useAgentResultSession: false,
+  }));
+  // the WHERE condition that selects the referenced row (backend bridge)
+  mocks.buildDataGridColumnValueFilterCondition.mockImplementation(async ({ columnName, rawValue }: { columnName: string; rawValue: string }) => `\`${columnName}\` = ${rawValue}`);
+  // SELECT builder (backend bridge): mirror the pieces the callers pass so the
+  // executed SQL surfaces the target table, condition and page limit
+  mocks.buildTableSelectSql.mockImplementation(async (options: any) => {
+    const qualifier = options.includeDatabaseName && options.database ? `${options.database}.` : options.schema ? `${options.schema}.` : "";
+    const parts: string[] = ["SELECT * FROM", `${qualifier}${options.tableName}`];
+    if (options.whereInput) parts.push("WHERE", options.whereInput);
+    parts.push("LIMIT", String(options.limit ?? 100));
+    return parts.join(" ");
+  });
+  mocks.executeMulti.mockImplementation(async (_connectionId: string, _database: string, sql: string) => [resultFor(sql)]);
+  mocks.executeMultiWithProgress.mockImplementation(async (_c: string, _d: string, sql: string, onProgress: (p: unknown) => void) => {
+    onProgress({ executionId: "exec-1", statementIndex: 0, completed: 1, total: 1, success: true, executionTimeMs: 1, affectedRows: 0 });
+    return [resultFor(sql)];
+  });
+  mocks.listForeignKeys.mockImplementation(async () => orderForeignKey());
+});
+
+afterEach(() => {
+  for (const { app, host } of mountedApps.splice(0)) {
+    app.unmount();
+    host.remove();
+  }
+  vi.restoreAllMocks();
+});
+
+interface DrillGridHandle {
+  selectSingleCell: (row: number, col: number) => void;
+  editSelectedCell: (initialValue?: string) => boolean;
+}
+
+function mountResultsGrid(options: { editable?: boolean } = {}) {
+  const query = useQueryStore();
+  const tabId = query.createTab("mysql-1", "app", "Orders", "query");
+  const tab = query.tabs.find((candidate) => candidate.id === tabId)!;
+  tab.sql = ORDERS_SQL;
+  tab.lastExecutedSql = ORDERS_SQL;
+  tab.resultBaseSql = ORDERS_SQL;
+  tab.querySourceColumns = ["id", "customer_id"];
+  tab.result = ordersResult();
+  query.setTableMeta(tabId, { database: "app", schema: undefined, tableName: "orders", tableType: "TABLE", columns: ordersColumns, primaryKeys: ["id"] });
+  query.activateTab(tabId);
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const grid = ref<DrillGridHandle>();
+  const Root = defineComponent({
+    setup() {
+      return () =>
+        h(
+          TooltipProvider,
+          { delayDuration: 0 },
+          {
+            default: () =>
+              h(
+                DataGrid,
+                {
+                  ref: grid,
+                  cacheKey: tabId,
+                  foreignKeyNavigationTabId: tabId,
+                  result: tab.result!,
+                  databaseType: "mysql",
+                  context: "results",
+                  editable: options.editable ?? false,
+                  connectionId: tab.connectionId,
+                  database: tab.database,
+                  tableMeta: tab.tableMeta,
+                  sourceColumns: tab.querySourceColumns,
+                },
+                // ContentArea provides these slots on the query-tab grid; the
+                // topbar (and with it the Back control) only renders with them
+                { "result-toolbar-leading": () => null, "result-toolbar-actions": () => null },
+              ),
+          },
+        );
+    },
+  });
+  const app = createApp(Root);
+  app.use(pinia);
+  app.use(i18n);
+  app.component("RecycleScroller", RecycleScroller);
+  app.mount(host);
+  mountedApps.push({ app, host });
+  return { host, grid, query, tab, tabId };
+}
+
+function gridRoot(host: HTMLElement): HTMLElement {
+  const root = host.querySelector<HTMLElement>("[data-grid-root]");
+  if (!root) throw new Error("Data grid root not found");
+  return root;
+}
+
+async function foreignKeyCellButton(host: HTMLElement, value: string): Promise<HTMLButtonElement> {
+  // the per-cell overlay (with the FK jump button) renders for the hovered
+  // cell only; drive the same mouseenter the real grid reacts to. Rows are
+  // located by cell text (the DOM row order is not displayIndex order).
+  const cell = [...host.querySelectorAll<HTMLElement>('.data-grid-cell[data-visible-col-index="1"]')].find((candidate) => candidate.textContent === value);
+  if (!cell) throw new Error(`customer_id cell with value ${value} not rendered`);
+  cell.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  const title = i18n.global.t("grid.foreignKeyNavigate", { table: "customers" });
+  let button: HTMLButtonElement | null = null;
+  for (let attempt = 0; attempt < 40 && !button; attempt += 1) {
+    button = host.querySelector<HTMLButtonElement>(`button[title="${title}"]`);
+    if (!button) await settle(2);
+  }
+  if (!button) throw new Error(`FK jump button (title=${title}) not rendered; is the FK metadata loaded?`);
+  return button;
+}
+
+async function toolbarBackButton(host: HTMLElement): Promise<HTMLButtonElement | null> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const button = host.querySelector<HTMLButtonElement>('[data-toolbar-action="foreignKeyDrillBack"]');
+    if (button) return button;
+    await settle(2);
+  }
+  return null;
+}
+
+describe("DataGrid foreign-key drill-through (mounted, results pane)", () => {
+  it("drills in place on the owning query tab, then Back appears and restores the previous result", async () => {
+    const { host, query, tab, tabId } = mountResultsGrid();
+    await settle();
+    const beforePaneSql = tab.result!.sourceStatement ?? tab.resultBaseSql;
+
+    // click the FK jump button on row 0's customer_id cell (value 7): the
+    // results pane is rewritten in place — same tab, editor SQL untouched
+    (await foreignKeyCellButton(host, "7")).click();
+    await vi.waitFor(() => expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(1));
+    await vi.waitFor(() => {
+      const paneSql = tab.result?.sourceStatement ?? tab.resultBaseSql;
+      expect(paneSql).not.toBe(beforePaneSql);
+    });
+    const drillSql = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1][2] as string;
+    expect(drillSql).toContain("customers");
+    expect(drillSql).toContain("`id` = 7");
+    expect(tab.sql).toBe(ORDERS_SQL);
+
+    // the Back control renders only while the restore point matches the pane
+    const backButton = await toolbarBackButton(host);
+    expect(backButton).not.toBeNull();
+
+    // Back restores: the pre-jump SQL re-runs in the results pane (wait for the
+    // restored statement to land — the re-run is asynchronous) and the restore
+    // point is consumed
+    backButton!.click();
+    await vi.waitFor(() => {
+      const paneSql = tab.result?.sourceStatement ?? tab.resultBaseSql;
+      expect(paneSql).toBe(ORDERS_SQL);
+    });
+    expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(0);
+    const backSql = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1][2] as string;
+    expect(backSql).toBe(ORDERS_SQL);
+    // editor SQL never moved
+    expect(tab.sql).toBe(ORDERS_SQL);
+    // no extra tabs: the drill stayed in the same tab
+    expect(query.tabs).toHaveLength(1);
   });
 
-  it("matches the schema exactly in the FK query (why the default is load-bearing)", () => {
-    const sql = postgresSource.slice(postgresSource.indexOf("fn postgres_foreign_keys_sql()"), postgresSource.indexOf("// Pre-9.4 sibling"));
-    expect(sql).toContain("n.nspname = $1 AND c.relname = $2");
+  it("Alt+Left inside the grid triggers the drill-back when a restore point matches", async () => {
+    const { host, tab, tabId } = mountResultsGrid();
+    await settle();
+
+    (await foreignKeyCellButton(host, "7")).click();
+    await vi.waitFor(() => expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(1));
+    expect(await toolbarBackButton(host)).not.toBeNull();
+
+    const event = new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true });
+    gridRoot(host).dispatchEvent(event);
+    await vi.waitFor(() => {
+      const paneSql = tab.result?.sourceStatement ?? tab.resultBaseSql;
+      expect(paneSql).toBe(ORDERS_SQL);
+    });
+    expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(0);
+    const backSql = mocks.executeMulti.mock.calls[mocks.executeMulti.mock.calls.length - 1][2] as string;
+    expect(backSql).toBe(ORDERS_SQL);
   });
 
-  it("frontend keeps unqualified postgres sources schema-less and fetches FKs with that empty schema", () => {
-    // queryStore deliberately resolves unqualified postgres names through the
-    // connection's search_path (empty metadata schema), and the per-source FK
-    // loader passes that schema through — the backend default above is what
-    // makes the pair work on postgres (mysql folds schema into the catalog,
-    // which is why it never showed the bug).
-    expect(queryStoreSource).toContain("useCurrentPostgresSchema");
-    expect(queryStoreSource).toContain("Keep the metadata request unqualified");
-    expect(sourceForeignKeysSource).toContain('identity.schema ?? ""');
-  });
+  it("falls back to a new tab when the grid holds an unsaved value-editor draft", async () => {
+    const { host, grid, query, tab, tabId } = mountResultsGrid({ editable: true });
+    await settle();
 
-  it("query-tab drill does not inject large-value preview marker columns", () => {
-    // Marker columns (__DBX_LARGE_VALUE_BYTES_*) are stripped server-side only
-    // for table-data executions; on a query tab they surfaced as ghost columns
-    // (and would again on every sort/refresh re-run of resultBaseSql, so an
-    // execution flag could not fix it either).
-    const fn = navigationTargetsSource.slice(navigationTargetsSource.indexOf("async function executeTableTargetInQueryTab"), navigationTargetsSource.indexOf("async function openLineageTarget"));
-    expect(fn).toContain("buildTableSelectSql({");
-    expect(fn).not.toContain("tableDataLargeValuePreviewOptions");
+    // open the inline editor on row 0's customer_id with a value different
+    // from the cell's content: hasPendingDataEditorDraft becomes true. The
+    // draft never syncs to the tab in results context, so the routing gate
+    // must read the grid's own draft state or the drill would rewrite the
+    // pane (dropping the draft) below.
+    grid.value!.selectSingleCell(0, 1);
+    await settle();
+    expect(grid.value!.editSelectedCell("9")).toBe(true);
+    await settle();
+
+    // drill from a different row's FK cell (the edited cell shows the editor,
+    // not the FK overlay): the jump still happens, but in a NEW tab — the
+    // original tab's pane keeps the drafted result, no restore point is pushed
+    (await foreignKeyCellButton(host, "8")).click();
+    await vi.waitFor(() => expect(query.tabs.some((candidate) => candidate.id !== tabId)).toBe(true));
+    expect(query.tabs).toHaveLength(2);
+    expect(foreignKeyDrillBackEntries(tabId)).toHaveLength(0);
+    const paneSql = tab.result?.sourceStatement ?? tab.resultBaseSql;
+    expect(paneSql).toBe(ORDERS_SQL);
   });
 });

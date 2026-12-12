@@ -2,6 +2,7 @@ import { reactive } from "vue";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { QueryTab } from "@/types/database";
 import type { DataGridViewSelectionSnapshot } from "@/lib/dataGrid/dataGridViewStateCache";
+import { resultSqlForGrid } from "@/lib/tabs/tabPresentation";
 
 /**
  * 外键跳转的返回栈。每次同面板跳转前压入"跳转前网格内容
@@ -19,7 +20,7 @@ export interface ForeignKeyDrillBackEntry {
   view?: ForeignKeyDrillBackView;
   /** table-data 到达身份（与 tableMeta 同形，matchesNavigationDataTab 的比对口径） */
   arrivedAt?: { connectionId: string; database: string; catalog?: string; schema?: string; tableName: string };
-  /** query 路径到达时执行的 SQL（跳转结果落地后 resultBaseSql 应等于它） */
+  /** query 路径到达时执行的 SQL（跳转结果落地后 resultSqlForGrid(tab) 应等于它：单结果看 resultBaseSql，组内替换看 result.sourceStatement） */
   arrivedSql?: string;
   /** 返回目标描述：tableTarget 为源表名，queryResult 为上一个结果 */
   label?: string;
@@ -40,7 +41,7 @@ export interface ForeignKeyDrillBackView {
 export const MAX_FOREIGN_KEY_DRILL_BACK = 20;
 
 /** 两个恢复辅助函数实际读取的 tab 字段（结构性子集，便于复用与测试） */
-export type ForeignKeyDrillBackTab = Pick<QueryTab, "connectionId" | "database" | "sql" | "mode" | "catalog" | "schema" | "lastExecutedSql" | "resultBaseSql" | "whereInput" | "tableMeta" | "orderByInput" | "structuredOrderByInput" | "resultPageLimit" | "resultPageOffset">;
+export type ForeignKeyDrillBackTab = Pick<QueryTab, "result" | "connectionId" | "database" | "sql" | "mode" | "catalog" | "schema" | "lastExecutedSql" | "resultBaseSql" | "whereInput" | "tableMeta" | "orderByInput" | "structuredOrderByInput" | "resultPageLimit" | "resultPageOffset">;
 
 const stacks = reactive(new Map<string, ForeignKeyDrillBackEntry[]>());
 
@@ -89,6 +90,7 @@ export function removeForeignKeyDrillBackEntry(tabId: string, entry: ForeignKeyD
 export function forgetForeignKeyDrillBack(tabId: string): void {
   stacks.delete(tabId);
   pendingArrivals.delete(tabId);
+  pendingViewReplays.delete(tabId);
 }
 
 /** 返回导航发起后把（弹出后的）栈顶重新标记为等待落地：恢复途中 tab 内容被改写，期间不可把它当失配丢弃 */
@@ -164,5 +166,33 @@ export function foreignKeyDrillBackEntryMatchesTab(entry: ForeignKeyDrillBackEnt
       tab.tableMeta?.tableName === arrivedAt.tableName
     );
   }
-  return !!entry.arrivedSql && (tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql) === entry.arrivedSql;
+  // Multi-result tabs keep the tab-level resultBaseSql on the batch (group) SQL
+  // when a group member is replaced in place, so comparing against it never
+  // matches the drilled-in result. The SQL behind the DISPLAYED result
+  // (`result?.sourceStatement`) is the canonical arrival identity in both
+  // layouts — same helper the grid itself uses (resultSqlForGrid).
+  return !!entry.arrivedSql && resultSqlForGrid(tab) === entry.arrivedSql;
+}
+
+// ---- 返回落地的视口重放交接 ----
+
+/**
+ * 返回导航发起后，执行方（openTableTarget 的复用路径 / executeTabSql）会先把
+ * tab.result 置空再等新结果落地——data tab 的网格随 v-if 卸载重挂，query tab
+ * 的网格实例也可能随 result key 换代。发起返回的旧实例随后直接重放会写进已
+ * 卸载的 scroller 而静默失效。这里按 tab 交接：发起方把弹出条目携带的视口
+ * 快照入队，落地后的（可能是重挂后的）网格实例在结果就绪时取出重放；probe
+ * 失配即放弃（干净起点，同 replayForeignKeyDrillBackView 的既有语义）。
+ */
+const pendingViewReplays = new Map<string, ForeignKeyDrillBackView>();
+
+export function queueForeignKeyDrillBackViewForReplay(tabId: string, view: ForeignKeyDrillBackView | undefined): void {
+  if (!view) return;
+  pendingViewReplays.set(tabId, view);
+}
+
+export function takeForeignKeyDrillBackViewForReplay(tabId: string): ForeignKeyDrillBackView | undefined {
+  const view = pendingViewReplays.get(tabId);
+  if (view) pendingViewReplays.delete(tabId);
+  return view;
 }

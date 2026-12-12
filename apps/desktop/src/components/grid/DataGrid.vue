@@ -388,7 +388,7 @@ import {
   type ForeignKeyAssociation,
   type ForeignKeyAssociationCell,
 } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
-import { foreignKeyDrillBackEntryMatchesTab, markForeignKeyDrillBackPendingArrival, peekForeignKeyDrillBack, popForeignKeyDrillBack, type ForeignKeyDrillBackView } from "@/lib/dataGrid/foreignKeyDrillBack";
+import { foreignKeyDrillBackEntryMatchesTab, markForeignKeyDrillBackPendingArrival, peekForeignKeyDrillBack, popForeignKeyDrillBack, queueForeignKeyDrillBackViewForReplay, takeForeignKeyDrillBackViewForReplay, type ForeignKeyDrillBackView } from "@/lib/dataGrid/foreignKeyDrillBack";
 import {
   collectForeignKeyDisplayValues,
   createForeignKeyDisplayRequestCoordinator,
@@ -10524,6 +10524,10 @@ onMounted(() => {
   window.addEventListener("blur", onSqlPreviewResizeEnd);
   document.addEventListener("visibilitychange", clearInternalClipboardCopy);
   nextTick(restoreTabSwitchViewSnapshot);
+  // 返回跳转的视口快照在本实例挂载时即可消费：data 路径的复用返回会让
+  // 网格卸载重挂（v-if 换挂），重挂实例在挂载后重放（restoreTabSwitchViewSnapshot 之
+  // 后，避免两套恢复互相踩）
+  nextTick(consumePendingForeignKeyDrillBackView);
   nextTick(() => {
     if (gridRef.value && typeof ResizeObserver !== "undefined") {
       sqlPreviewResizeObserver = new ResizeObserver(() => {
@@ -15793,10 +15797,11 @@ async function navigateToForeignKeyCell(rowIndex: number, actualColIdx: number) 
 
     // 同面板跳转路由：data tab 原地换目标（不安全状态由 canReuseActiveDataTab
     // 拒绝后回退新建），query tab 在结果面板内执行（编辑器 SQL 不动）。网格
-    // 持有未保存编辑时两种就地改写都会丢弃编辑（query tab 没有 tab 级
-    // pendingDataChangeCount 那道闸），一律回退新建 tab，编辑留在原处。
+    // 持有未保存编辑或未提交的值编辑草稿时两种就地改写都会丢弃它们（query
+    // tab 没有 tab 级 pendingDataChangeCount/hasPendingDataEditorDraft 那道闸，
+    // 草稿也只在 table-data 上下文同步到 tab），一律回退新建 tab，编辑留在原处。
     const owningTabId = props.foreignKeyNavigationTabId;
-    const route = foreignKeyDrillRouting({ context: props.context, owningTabId, hasPendingChanges: hasPendingChanges.value });
+    const route = foreignKeyDrillRouting({ context: props.context, owningTabId, hasPendingChanges: hasPendingChanges.value, hasPendingEditorDraft: hasPendingDataEditorDraft.value });
     const drillBackView = route === "new-tab" ? undefined : captureForeignKeyDrillBackView();
     if (route === "data-tab-in-place" && owningTabId) {
       await openTableTarget(navigationTarget, { reuseTabId: owningTabId, drillBack: true, drillBackView });
@@ -15823,6 +15828,28 @@ const foreignKeyDrillBackTarget = computed(() => {
   return peekForeignKeyDrillBack(tabId, (entry) => foreignKeyDrillBackEntryMatchesTab(entry, tab));
 });
 
+/**
+ * 返回落地后按队列重放跳转前的滚动/选区。不能在 goForeignKeyDrillBack 里
+ * 直接重放：返回执行会先把 tab.result 置空（openTableTarget 复用路径）或
+ * 落一个新 result（query 路径），data tab 的网格随 v-if 卸载重挂、results
+ * 网格也可能随 result key 换代——直接重放写进的是已卸载实例的 scroller，
+ * 静默失效。这里在结果就绪的实例上消费交接快照：probe 匹配才重放（数据在
+ * 跳转期间变了就整体放弃，干净起点）。
+ */
+function consumePendingForeignKeyDrillBackView() {
+  const tabId = props.foreignKeyNavigationTabId;
+  if (!tabId) return;
+  const view = takeForeignKeyDrillBackViewForReplay(tabId);
+  if (view) replayForeignKeyDrillBackView(view);
+}
+
+// 结果落地消费交接快照：本实例存活且收到新结果时（query 路径就地执行）
+// 在此消费；卸载重挂的实例（data 路径 v-if 换挂）由挂载钩子消费
+watch(
+  () => props.result,
+  () => consumePendingForeignKeyDrillBackView(),
+);
+
 async function goForeignKeyDrillBack() {
   const tabId = props.foreignKeyNavigationTabId;
   if (!tabId || foreignKeyDrillBackBusy.value) return;
@@ -15836,6 +15863,11 @@ async function goForeignKeyDrillBack() {
     // 栈顶标记为等待落地，避免 computed 在过渡期把它当失配条目丢弃，链式
     // 返回（A→B→C 连按两次返回）才走得通。
     markForeignKeyDrillBackPendingArrival(tabId);
+    // 视口快照必须在返回执行开始前入队：data tab 的复用路径会把网格卸载
+    // 重挂，重挂实例在 onMounted 的 nextTick 里消费——入队晚了会被那次消
+    // 费扑空，快照就再也轮不到重放。restore 失败/被接管时残留的快照由
+    // probe 失配兜底（重放前整体放弃），tab 关闭时 forget 一并清掉。
+    queueForeignKeyDrillBackViewForReplay(tabId, popped.view);
     // restore: 按跳转前捕获的筛选/排序/分页重建（跳过保存的默认条件）；
     // query 路径把捕获的页 limit/offset 一并带回
     if (popped.restore.kind === "tableTarget") {
@@ -15843,8 +15875,6 @@ async function goForeignKeyDrillBack() {
     } else {
       await executeSqlInQueryTabResults(tabId, popped.restore.sql, { pagination: popped.restore.page });
     }
-    // 结果已落地：probe 匹配时重放跳转前的滚动/选区（失配即干净起点）
-    replayForeignKeyDrillBackView(popped.view);
   } catch (e: any) {
     toast(String(e?.message || e), 5000);
   } finally {

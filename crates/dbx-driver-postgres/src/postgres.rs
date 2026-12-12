@@ -11333,30 +11333,33 @@ async fn list_foreign_keys_with_sql(
 }
 
 /// Resolve the schema of an unqualified table the way PostgreSQL itself resolves
-/// the name in a query: the first schema on the session's search_path that
-/// actually holds a relation with that name ("The first matching table in the
-/// search path is taken to be the one wanted."). Falls back to `current_schema()`
-/// when no search-path schema holds the table — the schema an unqualified CREATE
-/// would target, and the same convention the information_schema metadata queries
-/// in this file use — so a custom search_path returns the table's own FKs (or
-/// none) instead of public's.
+/// the name in a query: `pg_table_is_visible` is the documented equivalent of
+/// "the table can be referenced by name without explicit schema qualification"
+/// (PostgreSQL docs, functions-info), which covers the implicit pg_catalog, the
+/// $user schema and session temp tables. Among the visible matches the first
+/// schema on the effective search path wins ("The first matching table in the
+/// search path is taken to be the one wanted."); `current_schemas(true)` gives
+/// that order through array subscripts, so no `array_position` (PostgreSQL 9.5+)
+/// is needed and the lookup runs on the same old servers the compat FK tier
+/// supports. Temp tables are visible without being on the path (pg_temp is
+/// searched first), so their missing subscript sorts them first via NULLS FIRST.
+/// No row means no schema the session could resolve the name to: the caller
+/// queries with the empty schema, which matches nothing — a table outside the
+/// search_path resolves to no FKs, never public's same-named table.
 const POSTGRES_RESOLVE_SEARCH_PATH_SCHEMA_SQL: &str = "\
-SELECT COALESCE( \
-  (SELECT n.nspname::text \
-     FROM pg_catalog.pg_class c \
-     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-    WHERE c.relname = $1 \
-      AND n.nspname = ANY (pg_catalog.current_schemas(false)) \
-    ORDER BY pg_catalog.array_position(pg_catalog.current_schemas(false), n.nspname) \
-    LIMIT 1), \
-  pg_catalog.current_schema()::text)";
+SELECT n.nspname::text \
+  FROM pg_catalog.pg_class c \
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+  LEFT JOIN pg_catalog.generate_subscripts(pg_catalog.current_schemas(true), 1) AS path(subscript) \
+    ON (pg_catalog.current_schemas(true))[path.subscript] = n.nspname \
+ WHERE c.relname = $1 \
+   AND pg_catalog.pg_table_is_visible(c.oid) \
+ ORDER BY path.subscript NULLS FIRST \
+ LIMIT 1";
 
 async fn resolve_unqualified_table_schema(client: &deadpool_postgres::Client, table: &str) -> Result<String, PgError> {
     let rows = postgres_query_cached(client, POSTGRES_RESOLVE_SEARCH_PATH_SCHEMA_SQL, &[&table]).await?;
-    Ok(rows
-        .first()
-        .map(|row| pg_row_try_string(row, 0))
-        .unwrap_or_else(|| "public".to_string()))
+    Ok(rows.first().map(|row| pg_row_try_string(row, 0)).unwrap_or_default())
 }
 
 pub async fn list_foreign_keys(pool: &Pool, schema: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
@@ -11368,7 +11371,11 @@ pub async fn list_foreign_keys(pool: &Pool, schema: &str, table: &str) -> Result
     // table or nothing at all. Behavioural coverage:
     // tests/foreign_key_search_path.rs (DBX_TEST_POSTGRES_URL).
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let schema = if schema.is_empty() { resolve_unqualified_table_schema(&client, table).await.map_err(|e| e.to_string())? } else { schema.to_string() };
+    let schema = if schema.is_empty() {
+        resolve_unqualified_table_schema(&client, table).await.map_err(|e| e.to_string())?
+    } else {
+        schema.to_string()
+    };
     let client = &EncodingClient::new(&client);
     let tiers = [postgres_foreign_keys_sql(), postgres_foreign_keys_compat_sql()];
     query_with_compat_fallback("list_foreign_keys", &tiers, |sql| {

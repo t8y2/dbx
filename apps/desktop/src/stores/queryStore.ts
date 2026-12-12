@@ -6237,6 +6237,7 @@ export const useQueryStore = defineStore("query", () => {
     closingTabs.forEach((tab) => {
       if (tab.mode === "sqlserver-trace") void disposeSqlServerActivityTrace(tab.id);
       clearDataGridPendingSnapshotsForTab(tab.id);
+      forgetForeignKeyDrillBack(tab.id);
       beginClosingDataGridViewSnapshotsForTab(tab.id);
       beginClosingBrowserState(tab.id);
       clearDataGridStructuredFilterStatesForTab(tab.id);
@@ -6506,6 +6507,7 @@ export const useQueryStore = defineStore("query", () => {
   function releaseTabRuntimeState(tab: QueryTab) {
     rollbackTabTransaction(tab, { resetAutoCommit: true });
     clearDataGridPendingSnapshotsForTab(tab.id);
+    forgetForeignKeyDrillBack(tab.id);
     beginClosingDataGridViewSnapshotsForTab(tab.id);
     beginClosingBrowserState(tab.id);
     clearDataGridStructuredFilterStatesForTab(tab.id);

@@ -8,7 +8,11 @@ import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWi
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
 import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
-import { foreignKeyDrillTableTargetFromTab, pushForeignKeyDrillBack, removeForeignKeyDrillBackEntry, type ForeignKeyDrillBackView } from "@/lib/dataGrid/foreignKeyDrillBack";
+import { foreignKeyDrillBackEntryMatchesTab, foreignKeyDrillTableTargetFromTab, pushForeignKeyDrillBack, removeForeignKeyDrillBackEntry, type ForeignKeyDrillBackView } from "@/lib/dataGrid/foreignKeyDrillBack";
+import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
+import { resultSqlForGrid } from "@/lib/tabs/tabPresentation";
+import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
+import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { editableRowIdentifierColumns, isViewTableType, physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
@@ -550,6 +554,19 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
   }
 
   /**
+   * 当前显示结果的执行目标（同 useDataGridActions.activeQueryTargetOptions）：
+   * 就地跳转/返回都沿用该结果所在库的上下文，跨库目标则由跳转 SQL 的库名
+   * 限定表达。无活动 result run（未开启结果页签等场景）时为空对象。
+   */
+  function activeQueryTargetOptions(tabId: string): { executionTarget?: MultiDbExecutionTarget; targetContext?: SqlExecutionTargetContext } {
+    const executionTarget = queryStore.activeResultExecutionTarget(tabId);
+    if (!executionTarget) return {};
+    const connection = connectionStore.getConfig(executionTarget.connectionId);
+    const capabilities = sqlExecutionTargetCapabilities(connection);
+    return capabilities ? { executionTarget, targetContext: capabilities.provider.toExecutionContext(executionTarget, connection!) } : { executionTarget };
+  }
+
+  /**
    * 同面板外键跳转（query tab）：在查询 tab 的结果面板内执行被引用表的
    * SELECT。绝不写 tab.sql/setTableMeta——编辑器 SQL 保持原样，Ctrl+Enter
    * 重跑即回到原结果；执行后 analyzeQueryMetadataInBackground 会按被执行
@@ -562,8 +579,10 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
     if (!tab || tab.mode !== "query") return;
     connectionStore.activeConnectionId = target.connectionId;
     // 跳转改写结果面板前捕获当前显示结果的 SQL 与分页——作废/取消在途
-    // 执行可能让新结果落地，必须先取
-    const previousDisplayedSql = options.drillBack ? (tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql) : undefined;
+    // 执行可能让新结果落地，必须先取。多结果 tab 的组 SQL 留在 resultBaseSql，
+    // 显示结果的身份在其 result.sourceStatement：捕获与后续条目匹配都用
+    // resultSqlForGrid（tabPresentation.ts 的规范口径），单/多结果一致
+    const previousDisplayedSql = options.drillBack ? resultSqlForGrid(tab) : undefined;
     const previousPage = options.drillBack && (tab.resultPageLimit != null || tab.resultPageOffset != null) ? { limit: tab.resultPageLimit, offset: tab.resultPageOffset } : undefined;
     if (tab.isExecuting && tab.executionId) {
       await queryStore.cancelTabExecution(tab.id);
@@ -571,6 +590,13 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
       if (!afterCancel || afterCancel.mode !== "query") return;
     }
     const config = connectionStore.getConfig(target.connectionId);
+    // 跳转 SQL 与面板 SQL 不同库时必须限定库名（MySQL 等库树层级把跨库外键的
+    // 目标库放在 ref_schema——不限定会打到当前库的同名表或报表不存在）；执行
+    // 目标沿用当前显示结果的执行目标（与 onReloadData 的 activeQueryTargetOptions
+    // 同一来源），跳转与返回都在该结果所在库的上下文里执行
+    const executionTargetOptions = activeQueryTargetOptions(options.tabId);
+    const executionDatabase = executionTargetOptions.executionTarget?.database ?? tab.database ?? "";
+    const crossDatabase = !!target.database && !!executionDatabase && target.database !== executionDatabase;
     const preparationId = uuid();
     // 立即作废在途执行代次：旧结果按 executionId 比对后不得再落地
     queryStore.setExecutingWithId(options.tabId, preparationId);
@@ -618,7 +644,7 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
         catalog: target.catalog,
         database: target.database,
         tableName: target.tableName,
-        includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+        includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName || crossDatabase,
         tableType: targetTableType,
         columns: columns.map((column) => column.name),
         primaryKeys,
@@ -634,33 +660,61 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
       if (options.drillBack && previousDisplayedSql) {
         pushedDrillBackEntry = pushForeignKeyDrillBack(options.tabId, { restore: { kind: "queryResult", sql: previousDisplayedSql, page: previousPage }, view: options.drillBackView, arrivedSql: sql, label: target.tableName });
       }
-      await runResultsExecutionInQueryTab(options.tabId, sql);
-      // executeTabSql 不抛出：查询失败以 Error 结果表达。面板从未到达跳转
-      // 结果（stale/失配）时撤回返回点，避免死条目；成功落地则条目成立
+      const produced = await runResultsExecutionInQueryTab(options.tabId, sql, undefined, executionTargetOptions);
+      // executeTabSql 不抛出：查询失败以 Error 结果表达——此时结果面板已被
+      // 改写（上一结果已消失，返回点是唯一回头路），落地即成立，错误结果也
+      // 算落地。只有从未落地（stale/被接管/取消恢复），或落地后的面板身份
+      // 永远匹配不上该条目（组内替换的错误结果不携带语句身份）时才撤回，
+      // 避免留下挡住整条栈的隐藏死条目。
       if (pushedDrillBackEntry) {
-        const displayed = findTab()?.result;
-        if (displayed !== undefined && isQueryExecutionErrorResult(displayed)) {
+        const currentTab = findTab();
+        if (!produced || !currentTab || !foreignKeyDrillBackEntryMatchesTab(pushedDrillBackEntry, currentTab)) {
           removeForeignKeyDrillBackEntry(options.tabId, pushedDrillBackEntry);
         }
       }
-      pushedDrillBackEntry = undefined;
     } catch (e: any) {
-      // 执行抛错（连接失败等）：结果面板从未改写，撤回返回点，避免死条目
-      if (pushedDrillBackEntry) removeForeignKeyDrillBackEntry(options.tabId, pushedDrillBackEntry);
-      if (navigationAlive()) queryStore.setErrorResult(options.tabId, e);
+      // 连接失败等抛错路径同样改写结果面板（setErrorResult），上一结果已消
+      // 失，返回点必须成立且要能被"返回"找到：错误结果不携带语句身份，落地
+      // 面板的身份退回 resultBaseSql 链——把条目的匹配键对齐它；SQL 尚未
+      // 构建（连接配置缺失/构建失败）时在这里补压返回点。
+      if (navigationAlive()) {
+        queryStore.setErrorResult(options.tabId, e);
+        const currentTab = findTab();
+        const paneSql = currentTab ? resultSqlForGrid(currentTab) : undefined;
+        if (options.drillBack && previousDisplayedSql && paneSql) {
+          if (pushedDrillBackEntry) {
+            pushedDrillBackEntry.arrivedSql = paneSql;
+          } else {
+            pushedDrillBackEntry = pushForeignKeyDrillBack(options.tabId, { restore: { kind: "queryResult", sql: previousDisplayedSql, page: previousPage }, view: options.drillBackView, arrivedSql: paneSql, label: target.tableName });
+          }
+        } else if (pushedDrillBackEntry) {
+          removeForeignKeyDrillBackEntry(options.tabId, pushedDrillBackEntry);
+        }
+      } else if (pushedDrillBackEntry) {
+        // 跳转已被其它导航接管：面板不属于本次跳转，条目永远匹配不上
+        removeForeignKeyDrillBackEntry(options.tabId, pushedDrillBackEntry);
+      }
     }
   }
 
-  /** 结果面板执行的公共尾巴：以 sql 为新 resultBaseSql 重跑（multi-result 组内替换，保持当前活动结果位） */
-  async function runResultsExecutionInQueryTab(tabId: string, sql: string, pagination?: { limit?: number; offset?: number }) {
+  /**
+   * 结果面板执行的公共尾巴：以 sql 为新 resultBaseSql 重跑（multi-result 组内替换，保持当前活动结果位）。
+   * 返回 executeTabSql 的 producedResult——false 表示结果从未落地（stale/取消恢复）。
+   */
+  async function runResultsExecutionInQueryTab(tabId: string, sql: string, pagination?: { limit?: number; offset?: number }, executionTargetOptions?: { executionTarget?: MultiDbExecutionTarget; targetContext?: SqlExecutionTargetContext }): Promise<boolean> {
     const multiResult = (queryStore.tabs.find((item) => item.id === tabId)?.results?.length ?? 0) > 1;
-    await queryStore.executeTabSql(tabId, sql, {
-      resultBaseSql: sql,
-      resultSortedSql: undefined,
-      preserveResultDuringExecution: true,
-      ...(pagination ? { pagination: { limit: pagination.limit ?? 100, offset: pagination.offset ?? 0 } } : {}),
-      ...(multiResult ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
-    });
+    return (
+      (await queryStore.executeTabSql(tabId, sql, {
+        // 沿用当前显示结果的执行目标（同 onReloadData 的 activeQueryTargetOptions）：
+        // 就地重跑必须发生在被显示结果所在库的上下文里，跳转与返回两侧一致
+        ...(executionTargetOptions ?? activeQueryTargetOptions(tabId)),
+        resultBaseSql: sql,
+        resultSortedSql: undefined,
+        preserveResultDuringExecution: true,
+        ...(pagination ? { pagination: { limit: pagination.limit ?? 100, offset: pagination.offset ?? 0 } } : {}),
+        ...(multiResult ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
+      })) === true
+    );
   }
 
   /**

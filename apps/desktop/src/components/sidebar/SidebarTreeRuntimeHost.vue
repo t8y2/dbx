@@ -2100,11 +2100,11 @@ function extractColumnNameFromTreeNode(node: TreeNode): string {
   return node.label.replace(/\s+\(.+\)$/, "").trim();
 }
 
-function findTableNodeForColumn(columnNode: TreeNode): TreeNode | undefined {
+function findTableNodeForColumn(columnNode: TreeNode, mongo: boolean): TreeNode | undefined {
   if (!columnNode.tableName) return undefined;
   const match = (n: TreeNode): boolean => {
     return (
-      (n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
+      (mongo ? n.type === "mongo-collection" : n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
       n.connectionId === columnNode.connectionId &&
       n.database === columnNode.database &&
       (n.schema || "") === (columnNode.schema || "") &&
@@ -2130,10 +2130,11 @@ function locateColumnInDataGrid(columnNode: TreeNode) {
   const columnName = extractColumnNameFromTreeNode(columnNode);
   if (!columnName) return;
 
-  const tableNode = findTableNodeForColumn(columnNode) ?? {
+  const mongo = databaseTypeForNode(columnNode) === "mongodb";
+  const tableNode: TreeNode = findTableNodeForColumn(columnNode, mongo) ?? {
     id: columnNode.schema ? `${columnNode.connectionId}:${columnNode.database}:${columnNode.schema}:${columnNode.tableName}` : `${columnNode.connectionId}:${columnNode.database}:${columnNode.tableName}`,
     label: columnNode.tableName,
-    type: "table" as const,
+    type: mongo ? "mongo-collection" : "table",
     connectionId: columnNode.connectionId,
     database: columnNode.database,
     schema: columnNode.schema,
@@ -2141,10 +2142,14 @@ function locateColumnInDataGrid(columnNode: TreeNode) {
     tableName: columnNode.tableName,
   };
 
+  if (mongo) {
+    openMongoTreeData(tableNode, columnName);
+    return;
+  }
   emit("open-data", tableNode, false, "default", (target, request) => openData(target, request, "default", { revealColumn: columnName }));
 }
 
-function openMongoTreeData(node: TreeNode) {
+function openMongoTreeData(node: TreeNode, revealColumn?: string) {
   if (!node.connectionId || !node.database) return;
   if (node.type === "mongo-gridfs") {
     queryStore.openMongoGridFs(node.connectionId, node.database);
@@ -2171,6 +2176,7 @@ function openMongoTreeData(node: TreeNode) {
   const existing = queryStore.tabs.find((tab) => tab.mode === "mongo" && tab.connectionId === node.connectionId && tab.database === node.database && tab.tableMeta?.tableName === node.label);
   if (existing) {
     queryStore.switchTab(existing.id);
+    if (revealColumn) queryStore.requestGridRevealColumn(existing.id, revealColumn);
     return;
   }
   const tab = queryStore.createTab(node.connectionId, node.database, tabTitle, "mongo");
@@ -2182,6 +2188,7 @@ function openMongoTreeData(node: TreeNode) {
     columns: [],
     primaryKeys: [],
   });
+  if (revealColumn) queryStore.requestGridRevealColumn(tab, revealColumn);
 }
 
 async function openSavedSqlFile() {

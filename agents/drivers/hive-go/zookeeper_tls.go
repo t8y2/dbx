@@ -141,7 +141,7 @@ func loadClientKeyStore(path, password, storeType string) (tls.Certificate, erro
 			return tls.Certificate{}, err
 		}
 		passwordBytes := []byte(password)
-		defer clear(passwordBytes)
+		defer wipeBytes(passwordBytes)
 		for _, alias := range store.Aliases() {
 			if !store.IsPrivateKeyEntry(alias) {
 				continue
@@ -196,7 +196,7 @@ func normalizedStoreType(storeType, path string) string {
 func loadJKS(contents []byte, password string) (keystore.KeyStore, error) {
 	store := keystore.New()
 	passwordBytes := []byte(password)
-	defer clear(passwordBytes)
+	defer wipeBytes(passwordBytes)
 	if err := store.Load(bytes.NewReader(contents), passwordBytes); err != nil {
 		return keystore.KeyStore{}, err
 	}

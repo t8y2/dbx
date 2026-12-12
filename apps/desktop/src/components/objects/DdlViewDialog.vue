@@ -17,6 +17,7 @@ import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor
 import { loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { ddlFormatDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
@@ -439,6 +440,7 @@ async function initDdlEditor(content: string) {
   if (!container || ddlEditorView.value) return;
   const initId = ++editorInitId;
   const [{ EditorView, keymap }, { EditorState, Prec }, langSql, { basicSetup }, { search: cmSearch }] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("codemirror"), import("@codemirror/search")]);
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   const editorSettings = settingsStore.editorSettings;
   const appAppearance = editorThemeAppearanceFor(isDark.value ? "dark" : "light", themePalette.value, themePalette.value === "custom" ? activeCustomUiColors.value : undefined);
   const themeExt = await loadEditorTheme(editorSettings.theme, appAppearance, resolveEditorThemeColors(editorSettings), themePalette.value);
@@ -462,6 +464,7 @@ async function initDdlEditor(content: string) {
       editorClipboardLineEndingsExtension(EditorView),
       EditorState.allowMultipleSelections.of(true),
       langSql.sql({ dialect }),
+      sqlFunctionHighlight,
       themeExt,
       fontExt,
       // Intercept Cmd+F at highest precedence so EditorSearchPanel opens

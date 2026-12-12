@@ -31,6 +31,7 @@ vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: calls.copy }));
 vi.mock("@/lib/sql/ddlDisplay", () => ({ ddlFormatDialectFor: () => "plsql", formatDdlForDisplay: calls.format }));
 vi.mock("@/lib/editor/editorThemes", () => ({ loadEditorTheme: calls.loadTheme, editorFontTheme: () => [] }));
 vi.mock("@/lib/editor/codemirrorSqlDialect", () => ({ createDbxCodeMirrorSqlDialect: () => undefined }));
+vi.mock("@/lib/editor/codemirrorSqlFunctionHighlight", () => ({ loadSqlFunctionHighlight: async () => [] }));
 vi.mock("@/lib/editor/editorClipboardLineEndings", () => ({ editorClipboardLineEndingsExtension: () => [] }));
 vi.mock("@/components/editor/EditorSearchPanel.vue", () => ({ default: { render: () => null } }));
 vi.mock("@codemirror/state", () => ({

@@ -138,4 +138,35 @@ describe("isSameConnectionPasswordTarget", () => {
       ),
     ).toBe(true);
   });
+
+  it("checks Oracle service name/SID, connection type, and sysdba mode", () => {
+    const savedOracle: ConnectionConfig = {
+      id: "ora-1",
+      name: "Oracle",
+      db_type: "oracle",
+      host: "127.0.0.1",
+      port: 1521,
+      username: "app_user",
+      password: "old",
+      database: "FREEPDB1",
+      oracle_connection_type: "service_name",
+      sysdba: false,
+      save_password: true,
+    };
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, database: "freepdb1", name: "Renamed" })).toBe(true);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, database: "ORCLPDB1" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, oracle_connection_type: "sid" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, sysdba: true })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOracle, { ...savedOracle, url_params: "SERVICE NAME=OTHER" })).toBe(false);
+    const savedOci: ConnectionConfig = {
+      ...savedOracle,
+      database: "APP",
+      driver_profile: "oci",
+      oracle_connection_type: "tns",
+      oracle_oci_tns_admin: "/wallet/primary",
+    };
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, name: "Renamed" })).toBe(true);
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, oracle_oci_tns_admin: "/wallet/secondary" })).toBe(false);
+    expect(isSameConnectionPasswordTarget(savedOci, { ...savedOci, driver_profile: undefined })).toBe(false);
+  });
 });

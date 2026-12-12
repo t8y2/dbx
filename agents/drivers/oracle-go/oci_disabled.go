@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"time"
 )
 
 // ociBuildEnabled 报告当前二进制是否包含 OCI（thick）支持：
@@ -40,6 +41,12 @@ func newPLDebugOCIConnector(params connectParams) (driver.Connector, error) {
 // 难以理解的驱动缺失错误。
 func openOCIDB(params connectParams) (*sql.DB, error) {
 	return nil, errors.New(
+		"this Oracle agent build does not include OCI support; install the oracle-oci driver (Windows) to use the OCI (thick) mode",
+	)
+}
+
+func changeExpiredPasswordOCI(params connectParams, newPassword string, timeout time.Duration) error {
+	return errors.New(
 		"this Oracle agent build does not include OCI support; install the oracle-oci driver (Windows) to use the OCI (thick) mode",
 	)
 }

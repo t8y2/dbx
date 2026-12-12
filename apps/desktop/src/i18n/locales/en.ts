@@ -1716,6 +1716,7 @@ export default {
     oceanbaseLoginUsernameHint: "Login username: {username}",
     mysqlMissingPasswordHint: "No database password was sent. Enter the password and try again.",
     mysqlPasswordExpiredHint: "This MySQL account's password has expired. Set a new password when prompted or update it on the server.",
+    oraclePasswordExpiredHint: "This Oracle account's password has expired (ORA-28001). Set a new password when prompted or update it on the server.",
     expiredPasswordTitle: "Password expired",
     expiredPasswordMessage: "The password for connection “{connection}” has expired. Set a new password to continue.",
     expiredPasswordMessageWithUser: "The password for account “{username}” on connection “{connection}” has expired. Set a new password to continue.",

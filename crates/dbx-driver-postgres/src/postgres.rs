@@ -5971,7 +5971,7 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
              ) AS is_pk, \
              col_description(a.attrelid, a.attnum) AS column_comment, \
              CASE WHEN a.atttypid IN (20, 21, 23) AND serial_seq.oid IS NOT NULL \
-               AND pg_get_expr(ad.adbin, ad.adrelid) = format('nextval(%L::regclass)', serial_seq.oid::regclass::text) \
+               AND pg_get_expr(ad.adbin, ad.adrelid) = replace('nextval(%L::regclass)', '%L', quote_literal(serial_seq.oid::regclass::text)) \
              THEN CASE a.atttypid \
                WHEN 21 THEN 'smallserial' \
                WHEN 23 THEN 'serial' \
@@ -9354,6 +9354,8 @@ const POSTGRES_COLUMNS_SQL: &str = concat!(
              ORDER BY a.attnum"
 );
 
+// Use replace() and quote_literal() for the serial default comparison.
+// PostgreSQL 9.0 does not provide format().
 // Compat-tier sibling of `postgres_columns_for_relations_compat_sql` (~line
 // 3148) — see the note on `POSTGRES_COLUMNS_SQL` above.
 const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
@@ -9369,7 +9371,7 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
              ) AS is_pk, \
              col_description(a.attrelid, a.attnum) AS column_comment, \
              CASE WHEN a.atttypid IN (20, 21, 23) AND serial_seq.oid IS NOT NULL \
-               AND pg_get_expr(ad.adbin, ad.adrelid) = format('nextval(%L::regclass)', serial_seq.oid::regclass::text) \
+               AND pg_get_expr(ad.adbin, ad.adrelid) = replace('nextval(%L::regclass)', '%L', quote_literal(serial_seq.oid::regclass::text)) \
              THEN CASE a.atttypid \
                WHEN 21 THEN 'smallserial' \
                WHEN 23 THEN 'serial' \
@@ -16748,7 +16750,7 @@ mod tests {
             assert!(sql.contains("serial_default_dep.objid = ad.oid"));
             assert!(sql.contains("serial_default_dep.refobjid = sequence_dep.objid"));
             assert!(sql.contains(
-                "pg_get_expr(ad.adbin, ad.adrelid) = format('nextval(%L::regclass)', serial_seq.oid::regclass::text)"
+                "pg_get_expr(ad.adbin, ad.adrelid) = replace('nextval(%L::regclass)', '%L', quote_literal(serial_seq.oid::regclass::text))"
             ));
         }
 

@@ -64,11 +64,11 @@ test("load-all selects the last loaded row only after a valid append completes",
   // Count invalidation is verified by mounted-grid tests in DataGridTotalRowCountRefresh.spec.ts.
   assert.match(source, /if \(infiniteScrollLoadAllPending\) \{[\s\S]*?infiniteScrollLoadAllPending = false;[\s\S]*?selectAndRevealLastLoadedRow\(\)/);
   assert.match(source, /dataGridInfiniteScrollAppendCompletion\(previousResult, result,[\s\S]*?loadAllRowsActive\.value = false/);
-  assert.match(querySurfacesSource, /paginate: \[tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean\]/);
+  assert.match(querySurfacesSource, /paginate: \[tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean, queryResultMaxRowsOverride\?: number\]/);
   // App.vue's inline handler must forward appendResult, or "load all" silently
   // degrades into replacing the result with the fetched segment.
-  assert.match(appSource, /@paginate="\(tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean\) => onPaginate\(tabId, offset, limit, whereInput, orderBy, appendResult\)"/);
-  assert.equal(contentAreaSource.match(/emit\('paginate', activeTab\.id, offset, limit, whereInput, orderBy, appendResult\)/g)?.length, 2);
+  assert.match(appSource, /@paginate="\(tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean, queryResultMaxRowsOverride\?: number\) => onPaginate\(tabId, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride\)"/);
+  assert.equal(contentAreaSource.match(/emit\('paginate', activeTab\.id, offset, limit, whereInput, orderBy, appendResult(?:, queryResultMaxRowsOverride)?\)/g)?.length, 2);
   assert.match(documentBrowserSource, /:load-all-rows-enabled="false"/);
   // A non-append result replacement must clear the all-loaded marker (stale all-loaded
   // used to lock scrolling and degrade the load-all button to locate-only after WHERE edits) —

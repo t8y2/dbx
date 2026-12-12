@@ -3978,7 +3978,11 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 		if upperType != "TYPE" {
 			upperType = "TYPE BODY"
 		}
-		source, found, sourceErr := s.loadObjectSourceText(schema, name, upperType)
+		owners := oracleSourceOwnerCandidates(schema)
+		if len(owners) == 0 {
+			owners = []string{schema}
+		}
+		source, _, _, found, sourceErr := s.loadObjectSourceTextForOwners(owners, []string{name}, upperType)
 		if sourceErr != nil || !found || strings.TrimSpace(source) == "" {
 			db, dbErr := s.requireDB()
 			if dbErr != nil {
@@ -3991,10 +3995,18 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 			if upperType == "TYPE BODY" {
 				ddlType = "TYPE_BODY"
 			}
-			var ddl sql.NullString
-			ddlErr := db.QueryRow("SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL", ddlType, name, schema).Scan(&ddl)
-			if ddlErr == nil && ddl.Valid && strings.TrimSpace(ddl.String) != "" {
-				source = ddl.String
+			var ddlText string
+			var ddlErr error
+			for _, owner := range owners {
+				var ddl sql.NullString
+				ddlErr = db.QueryRow("SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL", ddlType, name, owner).Scan(&ddl)
+				if ddlErr == nil && ddl.Valid && strings.TrimSpace(ddl.String) != "" {
+					ddlText = ddl.String
+					break
+				}
+			}
+			if strings.TrimSpace(ddlText) != "" {
+				source = ddlText
 			} else {
 				if ddlErr == nil {
 					ddlErr = fmt.Errorf("empty source returned")
@@ -4013,11 +4025,11 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 		return nil, err
 	}
 	if upperType == "VIEW" {
-		source, err := s.getViewSource(schema, name)
+		source, owner, err := s.getViewSourceWithOwner(schema, name)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"name": name, "object_type": objectType, "schema": schema, "source": source}, nil
+		return map[string]any{"name": name, "object_type": objectType, "schema": owner, "source": source}, nil
 	}
 	if upperType == "MATERIALIZED_VIEW" || upperType == "SEQUENCE" || upperType == "SYNONYM" {
 		return s.getMetadataObjectSource(schema, name, upperType)
@@ -4029,14 +4041,16 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 	if dictionaryType == "PACKAGE_BODY" {
 		dictionaryType = "PACKAGE BODY"
 	}
-	for _, candidate := range oracleObjectIdentityNameCandidates(name) {
-		source, found, queryErr := s.loadObjectSourceText(schema, candidate, dictionaryType)
-		if queryErr != nil {
-			return nil, queryErr
-		}
-		if found {
-			return map[string]any{"name": candidate, "object_type": objectType, "schema": schema, "source": source}, nil
-		}
+	owners := oracleSourceOwnerCandidates(schema)
+	if len(owners) == 0 {
+		owners = []string{schema}
+	}
+	source, _, matched, found, queryErr := s.loadObjectSourceTextForOwners(owners, oracleObjectIdentityNameCandidates(name), dictionaryType)
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	if found {
+		return map[string]any{"name": matched, "object_type": objectType, "schema": schema, "source": source}, nil
 	}
 	return map[string]any{"name": name, "object_type": objectType, "schema": schema, "source": ""}, nil
 }
@@ -4046,12 +4060,18 @@ func (s *server) getMetadataObjectSource(schema, name, objectType string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	owners := oracleOwnerIdentityCandidates(schema)
+	if len(owners) == 0 {
+		owners = []string{schema}
+	}
 	var lastErr error
-	for _, candidate := range oracleObjectIdentityNameCandidates(name) {
-		var source string
-		lastErr = db.QueryRow("SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL", objectType, candidate, schema).Scan(&source)
-		if lastErr == nil {
-			return map[string]any{"name": candidate, "object_type": objectType, "schema": schema, "source": source}, nil
+	for _, owner := range owners {
+		for _, candidate := range oracleObjectIdentityNameCandidates(name) {
+			var source string
+			lastErr = db.QueryRow("SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL", objectType, candidate, owner).Scan(&source)
+			if lastErr == nil {
+				return map[string]any{"name": candidate, "object_type": objectType, "schema": owner, "source": source}, nil
+			}
 		}
 	}
 	return nil, lastErr
@@ -4063,6 +4083,27 @@ func (s *server) loadObjectSourceText(schema, name, objectType string) (string, 
 		return source, found, nil
 	}
 	return s.loadObjectSourceTextRows(schema, name, objectType)
+}
+
+// loadObjectSourceTextForOwners walks every owner/name identity variant and reports which
+// owner and name produced the source. Query errors are returned immediately so a broken
+// dictionary read never turns into a silently empty editor.
+func (s *server) loadObjectSourceTextForOwners(
+	owners, names []string,
+	objectType string,
+) (source string, owner string, name string, found bool, err error) {
+	for _, candidateOwner := range owners {
+		for _, candidateName := range names {
+			text, ok, queryErr := s.loadObjectSourceText(candidateOwner, candidateName, objectType)
+			if queryErr != nil {
+				return "", "", "", false, queryErr
+			}
+			if ok {
+				return text, candidateOwner, candidateName, true, nil
+			}
+		}
+	}
+	return "", "", "", false, nil
 }
 
 // loadAggregatedObjectSourceText reads the whole source in one round trip.
@@ -4143,6 +4184,41 @@ func oracleObjectIdentityNameCandidates(name string) []string {
 	return []string{trimmed, upper}
 }
 
+// oracleOwnerIdentityCandidates returns dictionary OWNER variants for object DDL reads.
+// The caller-provided spelling is always queried first, so a quoted owner such as "App"
+// still wins whenever it exists. The uppercase spelling is only a fallback for owners the
+// caller passed in a different case than the dictionary stores them (for example a
+// connection default schema typed as "scott" or "Scott"), which keeps views and
+// materialized views as forgiving as the table DDL path.
+func oracleOwnerIdentityCandidates(schema string) []string {
+	if strings.TrimSpace(schema) == "" {
+		return nil
+	}
+	upper := strings.ToUpper(schema)
+	if schema == upper {
+		return []string{schema}
+	}
+	return []string{schema, strings.ToUpper(strings.TrimSpace(schema))}
+}
+
+// oracleSourceOwnerCandidates returns OWNER variants for ALL_SOURCE lookups.
+// Source reads are pinned to the quoted identity, so a mixed-case owner stays exact and
+// never drifts to a different schema. Only all-lowercase input (an unquoted identifier
+// typed in lowercase) gets the uppercase fallback.
+func oracleSourceOwnerCandidates(schema string) []string {
+	if strings.TrimSpace(schema) == "" {
+		return nil
+	}
+	upper := strings.ToUpper(schema)
+	if schema == upper {
+		return []string{schema}
+	}
+	if schema == strings.ToLower(schema) {
+		return []string{schema, strings.ToUpper(strings.TrimSpace(schema))}
+	}
+	return []string{schema}
+}
+
 // normalizeSchemaForIdentity preserves mixed-case schema owners (quoted identities)
 // and uppercases already-uppercase / empty-resolved session schemas.
 func (s *server) normalizeSchemaForIdentity(schema string) (string, error) {
@@ -4177,7 +4253,7 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 		return "", err
 	}
 	if objectType == "VIEW" {
-		return s.buildViewDDL(schema, table)
+		return s.buildViewDDLWithIdentity(schema, table, exactIdentity)
 	}
 	var ddl string
 	var indexDDLs []string
@@ -4484,7 +4560,11 @@ func normalizeDDLObjectType(value string) string {
 }
 
 func (s *server) buildViewDDL(schema, name string) (string, error) {
-	source, err := s.getViewSource(schema, name)
+	return s.buildViewDDLWithIdentity(schema, name, false)
+}
+
+func (s *server) buildViewDDLWithIdentity(schema, name string, exactIdentity bool) (string, error) {
+	source, owner, err := s.getViewSourceWithOwnerIdentity(schema, name, exactIdentity)
 	if err != nil {
 		return "", err
 	}
@@ -4494,9 +4574,9 @@ func (s *server) buildViewDDL(schema, name string) (string, error) {
 	if strings.HasPrefix(upperSource, "CREATE ") || strings.HasPrefix(upperSource, "ALTER ") {
 		ddl = trimmed
 	} else {
-		ddl = fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s", quoteIdentifier(schema), quoteIdentifier(name), trimmed)
+		ddl = fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s", quoteIdentifier(owner), quoteIdentifier(name), trimmed)
 	}
-	return s.appendViewCommentDDLs(schema, name, ddl), nil
+	return s.appendViewCommentDDLs(owner, name, ddl), nil
 }
 
 // appendViewCommentDDLs appends COMMENT ON TABLE/COLUMN statements for views.
@@ -4550,37 +4630,67 @@ func terminateOracleViewDDL(ddl string) string {
 	return ddl + ";"
 }
 
-func (s *server) getViewSource(schema, name string) (string, error) {
+// getViewSourceWithOwner returns the view text plus the OWNER spelling that matched, so
+// callers can build DDL and comment lookups against the real dictionary owner instead of
+// whatever case the caller happened to pass in.
+func (s *server) getViewSourceWithOwner(schema, name string) (string, string, error) {
+	return s.getViewSourceWithOwnerIdentity(schema, name, false)
+}
+
+// getViewSourceWithOwnerIdentity resolves the OWNER spelling like getViewSourceWithOwner,
+// but an exact-identity request only queries the owner it was given: that spelling comes
+// from the dictionary, so a case variant is a different schema, never a fallback.
+func (s *server) getViewSourceWithOwnerIdentity(schema, name string, exactIdentity bool) (string, string, error) {
 	db, err := s.requireDB()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	viewName := strings.TrimSpace(name)
-	var source string
-	viewsErr := db.QueryRow(
-		"SELECT TEXT FROM ALL_VIEWS WHERE OWNER = :1 AND VIEW_NAME = :2",
-		schema, viewName,
-	).Scan(&source)
-	if viewsErr == nil && strings.TrimSpace(source) != "" {
-		return strings.TrimSpace(source), nil
+	owners := []string{schema}
+	if !exactIdentity {
+		owners = oracleOwnerIdentityCandidates(schema)
+		if len(owners) == 0 {
+			owners = []string{schema}
+		}
 	}
 
-	var ddl string
-	metadataErr := db.QueryRow(
-		"SELECT DBMS_METADATA.GET_DDL('VIEW', :1, :2) FROM DUAL",
-		viewName, schema,
-	).Scan(&ddl)
-	if metadataErr == nil && strings.TrimSpace(ddl) != "" {
-		return strings.TrimSpace(ddl), nil
+	var viewsErr error
+	for _, owner := range owners {
+		var source string
+		err := db.QueryRow(
+			"SELECT TEXT FROM ALL_VIEWS WHERE OWNER = :1 AND VIEW_NAME = :2",
+			owner, viewName,
+		).Scan(&source)
+		if err == nil && strings.TrimSpace(source) != "" {
+			return strings.TrimSpace(source), owner, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			viewsErr = err
+		}
 	}
 
-	if viewsErr != nil && !errors.Is(viewsErr, sql.ErrNoRows) && metadataErr != nil {
-		return "", fmt.Errorf(
+	var metadataErr error
+	for _, owner := range owners {
+		var ddl string
+		err := db.QueryRow(
+			"SELECT DBMS_METADATA.GET_DDL('VIEW', :1, :2) FROM DUAL",
+			viewName, owner,
+		).Scan(&ddl)
+		if err == nil && strings.TrimSpace(ddl) != "" {
+			return strings.TrimSpace(ddl), owner, nil
+		}
+		if err != nil {
+			metadataErr = err
+		}
+	}
+
+	if viewsErr != nil && metadataErr != nil {
+		return "", "", fmt.Errorf(
 			"failed to load view source for %s.%s: ALL_VIEWS: %v; DBMS_METADATA: %w",
 			schema, viewName, viewsErr, metadataErr,
 		)
 	}
-	return "", fmt.Errorf("view source not found: %s.%s", schema, viewName)
+	return "", "", fmt.Errorf("view source not found: %s.%s", schema, viewName)
 }
 
 func (s *server) buildTableDDL(schema, table string) (string, error) {

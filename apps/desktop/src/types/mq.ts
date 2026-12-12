@@ -145,6 +145,8 @@ export interface TopicRef {
   topic: string;
   persistent: boolean;
   partitioned?: boolean;
+  /** Kafka replication factor for topic creation. */
+  replicationFactor?: number;
   /** RocketMQ create hint: NORMAL / DELAY / FIFO / TRANSACTION */
   messageType?: string;
   brokerName?: string;

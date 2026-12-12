@@ -12,7 +12,7 @@ use crate::connection::{AppState, ClientSessionPoolCleanupGuard, PoolKind};
 use crate::db;
 use crate::models::connection::DatabaseType;
 
-pub const DEFAULT_SQL_FILE_UPLOAD_MAX_MB: u32 = 200;
+pub const DEFAULT_SQL_FILE_UPLOAD_MAX_MB: u32 = 1024;
 pub const MAX_SQL_FILE_UPLOAD_MAX_MB: u32 = 4096;
 const SQLSERVER_ZIP_INSERT_BATCH_MAX_STATEMENTS: usize = 100;
 

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   desktop: true,
   releaseSqlFilePreview: vi.fn(),
   previewWebSqlFile: vi.fn(),
+  loadSqlFileUploadMaxBytes: vi.fn(async () => 1024 * 1024 * 1024),
   addSqlFileTask: vi.fn(),
   beginManualTransaction: vi.fn(),
   commitManualTransaction: vi.fn(),
@@ -70,7 +71,7 @@ vi.mock("@/lib/common/utils", () => ({ uuid: mocks.uuid }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/backend/http", () => ({
   previewSqlFile: mocks.previewWebSqlFile,
-  loadSqlFileUploadMaxBytes: vi.fn(async () => 200 * 1024 * 1024),
+  loadSqlFileUploadMaxBytes: mocks.loadSqlFileUploadMaxBytes,
 }));
 vi.mock("@/lib/sql/httpSqlFileProgress", () => ({
   listenSqlFileProgressById: (_id: string, handler: (progress: Record<string, unknown>) => void) => mocks.listenSqlFileProgress(handler),
@@ -335,6 +336,8 @@ beforeEach(() => {
   mocks.treeNodes = reactive<TreeNode[]>([]);
   mocks.editorSettings = reactive({ sidebarConnectionSortMode: "manual" as "manual" | "asc" | "desc" });
   mocks.getConfig.mockImplementation((connectionId: string) => mocks.connections.find((connection) => connection.id === connectionId));
+  mocks.previewWebSqlFile.mockReset();
+  mocks.loadSqlFileUploadMaxBytes.mockReset().mockResolvedValue(1024 * 1024 * 1024);
   mocks.openFileDialog.mockResolvedValue(["/tmp/first.sql", "/tmp/second.sql"]);
   mocks.previewSqlFile.mockImplementation(async (filePath: string) => ({
     fileName: filePath.split("/").pop()!,
@@ -499,6 +502,58 @@ describe("SqlFileExecutionDialog retries", () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
     await vi.waitFor(() => expect(mocks.previewWebSqlFile).toHaveBeenCalledWith(file, "auto"));
     expect(mocks.releaseSqlFilePreview).toHaveBeenCalledWith("restore-token");
+  });
+
+  it("accepts a 385MB .sql.gz upload under the 1 GiB default and refreshes the upload cap on reopen", async () => {
+    mocks.desktop = false;
+    mocks.loadSqlFileUploadMaxBytes.mockResolvedValueOnce(1024 * 1024 * 1024);
+    const state = reactive({ open: true });
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(
+      defineComponent({
+        setup() {
+          return () => h(SqlFileExecutionDialog, { open: state.open, "onUpdate:open": (value: boolean) => (state.open = value) });
+        },
+      }),
+    );
+    app.mount(root);
+    await vi.waitFor(() => expect(mocks.loadSqlFileUploadMaxBytes).toHaveBeenCalledTimes(1));
+
+    const largeBackup = new File(["SELECT 1;"], "prod-backup.sql.gz", { type: "application/gzip" });
+    Object.defineProperty(largeBackup, "size", { value: 404_317_046 });
+    mocks.previewWebSqlFile.mockResolvedValueOnce({
+      fileName: largeBackup.name,
+      filePath: "/server/tmp/sql_file/prod-backup.sql.gz",
+      sizeBytes: 404_317_046,
+      preview: "SELECT 1;",
+      canExecuteWithoutSelectedDatabase: true,
+    });
+    const input = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [largeBackup], configurable: true });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(mocks.previewWebSqlFile).toHaveBeenCalledWith(largeBackup, "auto"));
+
+    // Simulate raising the limit in Settings and reopening the dialog without a full reload.
+    mocks.loadSqlFileUploadMaxBytes.mockResolvedValueOnce(2048 * 1024 * 1024);
+    state.open = false;
+    await nextTick();
+    state.open = true;
+    await nextTick();
+    await vi.waitFor(() => expect(mocks.loadSqlFileUploadMaxBytes).toHaveBeenCalledTimes(2));
+
+    const hugeBackup = new File(["SELECT 2;"], "prod-1500mb.sql.gz", { type: "application/gzip" });
+    Object.defineProperty(hugeBackup, "size", { value: 1500 * 1024 * 1024 });
+    mocks.previewWebSqlFile.mockResolvedValueOnce({
+      fileName: hugeBackup.name,
+      filePath: "/server/tmp/sql_file/prod-1500mb.sql.gz",
+      sizeBytes: 1500 * 1024 * 1024,
+      preview: "SELECT 2;",
+      canExecuteWithoutSelectedDatabase: true,
+    });
+    Object.defineProperty(input, "files", { value: [hugeBackup], configurable: true });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(mocks.previewWebSqlFile).toHaveBeenCalledWith(hugeBackup, "auto"));
   });
 
   it("reuses the unchanged preview across progress and failure updates while keeping controls responsive", async () => {

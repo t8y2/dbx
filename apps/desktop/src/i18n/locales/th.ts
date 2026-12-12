@@ -5867,6 +5867,7 @@ export default withEnglishFallback({
     createCollection: "สร้าง Collection",
     createCollectionNamePlaceholder: "ชื่อ Collection",
     createCollectionSuccess: 'สร้าง Collection "{name}" แล้ว',
+    elasticsearchViewByAlias: "ดูข้อมูลตาม Alias",
     elasticsearchViewMapping: "ดู Mapping",
     elasticsearchViewSettings: "ดู Settings ของ Index",
     elasticsearchViewStats: "ดู Stats ของ Index",

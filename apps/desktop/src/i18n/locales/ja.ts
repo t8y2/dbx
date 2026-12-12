@@ -5846,6 +5846,7 @@ export default withEnglishFallback({
     createCollection: "コレクションを作成",
     createCollectionNamePlaceholder: "コレクション名",
     createCollectionSuccess: "コレクション「{name}」を作成しました",
+    elasticsearchViewByAlias: "エイリアスでデータを表示",
     elasticsearchViewMapping: "マッピングを表示",
     elasticsearchViewSettings: "インデックス設定を表示",
     elasticsearchViewStats: "インデックス統計を表示",

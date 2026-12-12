@@ -4788,6 +4788,7 @@ export default withEnglishFallback({
     createCollection: "Buat Koleksi",
     createCollectionNamePlaceholder: "Nama koleksi",
     createCollectionSuccess: 'Koleksi "{name}" dibuat',
+    elasticsearchViewByAlias: "Lihat Data Berdasarkan Alias",
     elasticsearchViewMapping: "Lihat Mapping",
     elasticsearchViewSettings: "Lihat Pengaturan Indeks",
     elasticsearchViewStats: "Lihat Statistik Indeks",

@@ -5653,6 +5653,7 @@ export default withEnglishFallback({
     attachSqliteDatabaseDesktopOnly: "L'attachement de fichiers de base de données SQLite n'est disponible que dans l'application de bureau",
     dropDatabaseSuccess: "Base de données « {name} » supprimée",
     dropCollection: "Supprimer la collection",
+    elasticsearchViewByAlias: "Afficher les données par alias",
     elasticsearchViewMapping: "Afficher le mapping",
     elasticsearchViewSettings: "Afficher les paramètres de l'index",
     elasticsearchViewStats: "Afficher les statistiques de l'index",

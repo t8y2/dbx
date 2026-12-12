@@ -4835,6 +4835,7 @@ export default withEnglishFallback({
     createCollection: "Utwórz kolekcję",
     createCollectionNamePlaceholder: "Nazwa kolekcji",
     createCollectionSuccess: "Utworzono kolekcję „{name}”",
+    elasticsearchViewByAlias: "Wyświetl dane według aliasu",
     elasticsearchViewMapping: "Pokaż mapowanie (Mapping)",
     elasticsearchViewSettings: "Pokaż ustawienia indeksu",
     elasticsearchViewStats: "Pokaż statystyki indeksu",

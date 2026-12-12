@@ -5468,6 +5468,7 @@ export default withEnglishFallback({
     createCollection: "컬렉션 생성",
     createCollectionNamePlaceholder: "컬렉션 이름",
     createCollectionSuccess: '컬렉션 "{name}"을(를) 생성했습니다',
+    elasticsearchViewByAlias: "별칭으로 데이터 보기",
     elasticsearchViewMapping: "매핑 보기",
     elasticsearchViewSettings: "인덱스 설정 보기",
     elasticsearchViewStats: "인덱스 통계 보기",

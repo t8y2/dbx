@@ -8552,6 +8552,7 @@ export default withEnglishFallback({
     configName: "Nazwa konfiguracji",
     tableFilter: "Filtr tabel",
     tableFilterHelp: "Pomoc filtra tabel",
+    tableFilterLines: "Wpisz jedną regułę w wierszu. Wystarczy dopasowanie do jednej z reguł w polu.",
     tableFilterHelpRule: "Dopasowuje pełne nazwy tabel. Nie wpisuj /.../.",
     tableFilterHelpBlank: "Puste pole dołączania oznacza wszystkie tabele. Puste pole pomijania oznacza brak wykluczeń.",
     tableFilterHelpExample: "^user_ oznacza: zaczyna się od user_; _bak$ oznacza: kończy się na _bak; a|b oznacza: a lub b. Rozdzielaj reguły pomijania przecinkami; dosłowny przecinek poprzedź znakiem \\,.",

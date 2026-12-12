@@ -7764,6 +7764,7 @@ export default withEnglishFallback({
     configName: "Konfiqurasiyanın adı",
     tableFilter: "Cədvəl süzgəci",
     tableFilterHelp: "Cədvəl süzgəci üzrə kömək",
+    tableFilterLines: "Hər sətirdə bir qayda yazın. Hər xanada bir sətirlə uyğunluq kifayətdir.",
     tableFilterHelpRule: "Tam cədvəl adlarını uyğunlaşdırır. /.../ yazmayın.",
     tableFilterHelpBlank: "Daxil etmə sahəsi boşdursa, bütün cədvəllər nəzərə alınır. İstisna sahəsi boşdursa, heç bir cədvəl istisna edilmir.",
     tableFilterHelpExample: "^user_ — user_ ilə başlayan; _bak$ — _bak ilə bitən; a|b — a və ya b deməkdir.",

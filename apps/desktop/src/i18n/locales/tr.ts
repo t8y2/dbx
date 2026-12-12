@@ -7649,6 +7649,7 @@ export default withEnglishFallback({
     configName: "Yapılandırma Adı",
     tableFilter: "Tablo filtresi",
     tableFilterHelp: "Tablo filtresi yardımı",
+    tableFilterLines: "Her satıra bir kural girin. Her alanda tek bir eşleşme yeterlidir.",
     tableFilterHelpRule: "Tam tablo adlarını eşleştirir. /.../ yazmayın.",
     tableFilterHelpBlank: "Dâhil etme alanı boşsa tüm tablolar kapsanır. Atlama alanı boşsa hiçbir şey hariç tutulmaz.",
     tableFilterHelpExample: "^user_ user_ ile başlayanları; _bak$ _bak ile bitenleri; a|b a veya b'yi eşleştirir.",

@@ -10612,6 +10612,7 @@ export default withEnglishFallback({
     configName: "配置名称",
     tableFilter: "表名过滤",
     tableFilterHelp: "表名过滤说明",
+    tableFilterLines: "每行一条规则，同一栏命中任一条即可。",
     tableFilterHelpRule: "匹配完整表名，不用写 /.../。",
     tableFilterHelpBlank: "只比较为空表示全部表；跳过为空表示不排除。",
     tableFilterHelpExample: "^user_ 表示 user_ 开头；_bak$ 表示 _bak 结尾；a|b 表示 a 或 b。多个跳过规则用逗号分隔，匹配逗号本身请写 \\,。",

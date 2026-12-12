@@ -8312,6 +8312,7 @@ export default withEnglishFallback({
     configName: "配置名稱",
     tableFilter: "資料表名稱篩選",
     tableFilterHelp: "資料表名稱篩選說明",
+    tableFilterLines: "每行一條規則，同一欄符合任一條即可。",
     tableFilterHelpRule: "比對完整資料表名稱，不用寫 /.../。",
     tableFilterHelpBlank: "只比較為空表示全部資料表；跳過為空表示不排除。",
     tableFilterHelpExample: "^user_ 表示 user_ 開頭；_bak$ 表示 _bak 結尾；a|b 表示 a 或 b。",

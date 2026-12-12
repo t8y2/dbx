@@ -322,10 +322,8 @@ describe("global search controls", () => {
     await nextTick();
     expect(host.textContent).toContain("Matching mode");
     expect(host.textContent).toContain("Show quick filters");
-    // The help button's hidden description also mentions Enhanced.
-    const enhancedLabel = i18n.global.t("quickOpen.matchModeEnhanced");
-    const enhanced = [...host.querySelectorAll("button :not([hidden])")].find((element) => element.textContent?.trim() === enhancedLabel)?.closest("button");
-    expect(enhanced).toBeTruthy();
+    const enhanced = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Enhanced"));
+    expect(enhanced).toBeDefined();
     enhanced!.click();
     expect(mocks.saveMatchMode).toHaveBeenCalledWith("enhanced");
     const quickFilterSwitch = host.querySelector<HTMLButtonElement>("#quick-open-show-quick-filters")!;

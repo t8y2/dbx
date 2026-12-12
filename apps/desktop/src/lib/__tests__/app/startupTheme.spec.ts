@@ -11,55 +11,32 @@ type StartupThemeOptions = {
   mode?: string | null;
   cornerStyle?: string | null;
   prefersDark?: boolean;
-  animations?: string | null;
-  appearanceScope?: string;
-  scopedAnimations?: string | null;
-  prefersReducedMotion?: boolean;
   storageError?: boolean;
 };
 
-function runStartupTheme({ mode = null, cornerStyle = null, prefersDark = false, animations = null, appearanceScope, scopedAnimations = null, prefersReducedMotion = false, storageError = false }: StartupThemeOptions = {}) {
+function runStartupTheme({ mode = null, cornerStyle = null, prefersDark = false, storageError = false }: StartupThemeOptions = {}) {
   const toggle = vi.fn();
-  const root = { classList: { toggle }, toggleAttribute: vi.fn(), dataset: { cornerStyle: "" }, style: { colorScheme: "" } };
+  const root = { classList: { toggle }, dataset: { cornerStyle: "" }, style: { colorScheme: "" } };
   const localStorage = {
     getItem: vi.fn((key: string) => {
       if (storageError) throw new DOMException("Storage unavailable", "SecurityError");
-      if (key === "dbx-ui-animations") return animations;
-      if (key === `dbx-ui-animations:${appearanceScope}`) return scopedAnimations;
       return key === "dbx-corner-style" ? cornerStyle : mode;
     }),
   };
-  const matchMedia = vi.fn((query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)" ? prefersReducedMotion : prefersDark }));
+  const matchMedia = vi.fn(() => ({ matches: prefersDark }));
 
-  Function("document", "localStorage", "window", startupScript)({ documentElement: root }, localStorage, { matchMedia, __DBX_APPEARANCE_SCOPE__: appearanceScope });
+  Function("document", "localStorage", "window", startupScript)({ documentElement: root }, localStorage, { matchMedia });
 
   return { matchMedia, root, toggle };
 }
 
 describe("startup theme", () => {
-  it.each([
-    [null, false, false],
-    ["false", false, false],
-    ["true", true, false],
-    ["true", false, true],
-  ])("uses startup motion %s with system reduced motion %s, yielding %s", (animations, prefersReducedMotion, expected) => {
-    const { root } = runStartupTheme({ animations, prefersReducedMotion });
-    expect(root.toggleAttribute).toHaveBeenCalledWith("data-dbx-ui-motion", expected);
-  });
-
   it("applies dark mode before the application mounts", () => {
     const { matchMedia, root, toggle } = runStartupTheme({ mode: "dark" });
 
     expect(toggle).toHaveBeenCalledWith("dark", true);
     expect(root.style.colorScheme).toBe("dark");
     expect(matchMedia).not.toHaveBeenCalled();
-  });
-
-  it("uses the current desktop data directory's motion preference before mounting", () => {
-    const { root } = runStartupTheme({ animations: "true", appearanceScope: "custom-profile" });
-    expect(root.toggleAttribute).toHaveBeenCalledWith("data-dbx-ui-motion", false);
-    const { root: enabledRoot } = runStartupTheme({ animations: "false", appearanceScope: "custom-profile", scopedAnimations: "true" });
-    expect(enabledRoot.toggleAttribute).toHaveBeenCalledWith("data-dbx-ui-motion", true);
   });
 
   it("keeps explicit light mode light", () => {

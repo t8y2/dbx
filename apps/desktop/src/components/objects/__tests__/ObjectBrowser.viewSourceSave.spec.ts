@@ -226,7 +226,7 @@ async function mountOracleBrowserWithSchema() {
 }
 
 function rowFor(host: HTMLElement, name: string): HTMLElement {
-  const row = [...host.querySelectorAll<HTMLElement>(".dbx-object-list-row")].find((element) => element.textContent?.includes(name));
+  const row = [...host.querySelectorAll<HTMLElement>(".grid.h-\\[34px\\]")].find((element) => element.textContent?.includes(name));
   expect(row, name).toBeDefined();
   return row!;
 }

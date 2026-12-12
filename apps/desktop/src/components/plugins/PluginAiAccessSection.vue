@@ -119,14 +119,14 @@ watch(pluginId, () => void load(), { immediate: true });
           <Loader2 v-if="previewLoading" class="size-3.5 animate-spin" />
           {{ t("pluginPlatform.aiTools.preview") }}
         </Button>
-        <span class="text-px-11 text-muted-foreground">{{ t("pluginPlatform.aiTools.previewHint") }}</span>
+        <span class="text-[11px] text-muted-foreground">{{ t("pluginPlatform.aiTools.previewHint") }}</span>
       </div>
       <div v-if="previewError" class="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
         <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
         <span class="min-w-0 break-words">{{ t("pluginPlatform.aiTools.previewFailed", { message: previewError }) }}</span>
       </div>
       <div v-else-if="preview" class="space-y-2">
-        <div class="text-px-11 text-muted-foreground">
+        <div class="text-[11px] text-muted-foreground">
           {{ preview.openConnections.length ? t("pluginPlatform.aiTools.openConnections", { names: preview.openConnections.map((connection) => connection.name).join(", ") }) : t("pluginPlatform.aiTools.noOpenConnections") }}
         </div>
         <div v-if="!preview.tools.length" class="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">{{ t("pluginPlatform.aiTools.noTools") }}</div>
@@ -134,10 +134,10 @@ watch(pluginId, () => void load(), { immediate: true });
           <li v-for="tool in preview.tools" :key="tool.name" class="flex items-start gap-2 px-3 py-2">
             <div class="min-w-0 flex-1">
               <div class="font-mono text-xs">{{ tool.name }}</div>
-              <div v-if="tool.description" class="mt-0.5 text-px-11 leading-4 text-muted-foreground">{{ tool.description }}</div>
+              <div v-if="tool.description" class="mt-0.5 text-[11px] leading-4 text-muted-foreground">{{ tool.description }}</div>
             </div>
-            <Badge v-if="tool.readOnly" variant="secondary" class="h-5 shrink-0 gap-1 px-1.5 text-px-10"><ShieldCheck class="size-3" />{{ t("pluginPlatform.aiTools.readOnly") }}</Badge>
-            <Badge v-else variant="outline" class="h-5 shrink-0 border-amber-500/40 px-1.5 text-px-10 text-amber-700 dark:text-amber-300">{{ t("pluginPlatform.aiTools.needsApproval") }}</Badge>
+            <Badge v-if="tool.readOnly" variant="secondary" class="h-5 shrink-0 gap-1 px-1.5 text-[10px]"><ShieldCheck class="size-3" />{{ t("pluginPlatform.aiTools.readOnly") }}</Badge>
+            <Badge v-else variant="outline" class="h-5 shrink-0 border-amber-500/40 px-1.5 text-[10px] text-amber-700 dark:text-amber-300">{{ t("pluginPlatform.aiTools.needsApproval") }}</Badge>
           </li>
         </ul>
       </div>

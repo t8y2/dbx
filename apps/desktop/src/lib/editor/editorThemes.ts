@@ -1052,8 +1052,6 @@ export function editorFontTheme(EditorView: typeof import("@codemirror/view").Ed
 }
 
 export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
-  // QueryEditor mounts completion tooltips outside the editor subtree.
-  const completionFontSize = `var(${EDITOR_FONT_SIZE_CSS_VAR}, var(--dbx-code-font-size, 13px))`;
   return {
     ".cm-tooltip.cm-tooltip-autocomplete": {
       background: "var(--popover)",
@@ -1092,11 +1090,11 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       borderRadius: "var(--dbx-radius-sm)",
       color: "var(--popover-foreground)",
       display: "flex",
-      fontSize: completionFontSize,
+      fontSize: `clamp(12px, var(${EDITOR_FONT_SIZE_CSS_VAR}, 13px), 14px)`,
       fontWeight: "520",
-      height: "max(28px, calc(1.5em + 8px))",
+      height: "28px",
       letterSpacing: "0",
-      lineHeight: "1.5",
+      lineHeight: "28px",
       overflow: "hidden",
       padding: "0 10px !important",
       textOverflow: "clip",
@@ -1203,7 +1201,7 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       color: "inherit",
       flex: "0 1 auto",
       fontFamily: `var(${EDITOR_FONT_FAMILY_CSS_VAR}, var(--font-mono, monospace))`,
-      fontSize: completionFontSize,
+      fontSize: `clamp(12px, var(${EDITOR_FONT_SIZE_CSS_VAR}, 13px), 14px)`,
       fontWeight: "520",
       letterSpacing: "0",
       minWidth: "8ch",
@@ -1219,7 +1217,7 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
     ".cm-completionDetail": {
       color: colorMixValue("var(--muted-foreground)", "color-mix(in oklch, var(--popover-foreground) 68%, var(--popover))"),
       fontFamily: `var(${EDITOR_FONT_FAMILY_CSS_VAR}, var(--font-mono, monospace))`,
-      fontSize: `calc(${completionFontSize} - 1px)`,
+      fontSize: `clamp(11px, calc(var(${EDITOR_FONT_SIZE_CSS_VAR}, 13px) - 1px), 13px)`,
       fontWeight: "500",
       fontStyle: "normal",
       flex: "1 1 0",

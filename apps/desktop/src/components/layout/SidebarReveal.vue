@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { isPanelResizing } from "@/lib/app/panelResizeState";
 
@@ -105,7 +104,7 @@ defineExpose({ dismiss });
 
 <template>
   <div v-if="enabled && hoverEnabled && !pinned" data-sidebar-reveal-edge aria-hidden="true" class="sidebar-reveal-edge" @pointerenter="enterEdge" @pointerleave="leave" />
-  <Transition :css="uiMotionEnabled" :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
+  <Transition :name="pinned && !overlayPinned ? '' : 'sidebar-reveal'">
     <div
       v-show="visible"
       ref="panel"

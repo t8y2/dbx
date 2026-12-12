@@ -506,7 +506,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   color: var(--color-text-secondary);
   font: inherit;
-  font-size: calc(11px * var(--dbx-text-scale, 1));
+  font-size: 11px;
 }
 
 .is-kafka-table .peek-default-hint {
@@ -541,7 +541,7 @@ watch(kafkaStartPosition, () => {
 .message-browser-header h4 {
   margin: 0;
   color: var(--color-text);
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -558,7 +558,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   background: color-mix(in srgb, var(--color-primary) 8%, transparent);
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -569,7 +569,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-warning-background, #fff6df);
   color: var(--color-warning-text, #7a4a00);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .peek-controls {
@@ -584,7 +584,7 @@ watch(kafkaStartPosition, () => {
   flex-direction: column;
   gap: 5px;
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -598,7 +598,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .peek-controls label.peek-checkbox-control {
@@ -641,7 +641,7 @@ watch(kafkaStartPosition, () => {
   border: none;
   background: none;
   color: var(--color-text-secondary);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   user-select: none;
@@ -653,7 +653,7 @@ watch(kafkaStartPosition, () => {
 
 .collapse-arrow {
   display: inline-block;
-  font-size: calc(10px * var(--dbx-text-scale, 1));
+  font-size: 10px;
   transition: transform 0.15s;
 }
 
@@ -671,7 +671,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-error-bg);
   color: var(--color-error);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .message-empty {
@@ -680,7 +680,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-6);
   color: var(--color-text-tertiary);
   text-align: center;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .message-list {
@@ -710,7 +710,7 @@ watch(kafkaStartPosition, () => {
   gap: 10px;
   flex-wrap: wrap;
   color: var(--color-text-tertiary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .message-meta span:first-child {
@@ -739,7 +739,7 @@ watch(kafkaStartPosition, () => {
 .message-payload-heading,
 .message-headers-heading {
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -757,7 +757,7 @@ watch(kafkaStartPosition, () => {
   background: var(--color-background-tertiary, var(--color-background-secondary));
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -773,7 +773,7 @@ watch(kafkaStartPosition, () => {
   border-radius: var(--dbx-radius-fixed-4);
   color: var(--color-text-secondary);
   background: var(--color-background-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

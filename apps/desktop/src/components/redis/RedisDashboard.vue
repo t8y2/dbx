@@ -392,8 +392,8 @@ function copyEntryValue(entry: InfoEntry) {
     <!-- Header toolbar: server identity on the left, node selector and refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
       <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
-      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-px-11" :title="connectionName">{{ connectionName }}</Badge>
-      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-px-11" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
         <div v-if="showNodeSelector && nodeOptions.length > 0" class="flex items-center gap-2">
           <Select v-model="selectedNodeIndex" @update:model-value="fetchInfo">

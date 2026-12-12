@@ -788,7 +788,7 @@ onScopeDispose(() => {
       <CalendarClock class="h-4 w-4 text-primary" />
       <div class="min-w-0 flex-1">
         <div class="truncate text-sm font-semibold">{{ t(isDameng ? "damengJobAdmin.title" : "nativeJobs.title") }}</div>
-        <div class="truncate text-px-11 text-muted-foreground">{{ connection.name }}</div>
+        <div class="truncate text-[11px] text-muted-foreground">{{ connection.name }}</div>
       </div>
       <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="loadingJobs || refreshingContext || applying" @click="refreshContext">
         <Loader2 v-if="loadingJobs || refreshingContext" class="h-3.5 w-3.5 animate-spin" />
@@ -838,9 +838,9 @@ onScopeDispose(() => {
           >
             <div class="flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate font-medium">{{ job.name }}</span>
-              <Badge :variant="job.enabled ? 'default' : 'secondary'" class="h-5 px-1.5 text-px-10">{{ job.enabled === null ? t("nativeJobs.unknown") : job.enabled ? t("damengJobAdmin.enabled") : t("damengJobAdmin.disabled") }}</Badge>
+              <Badge :variant="job.enabled ? 'default' : 'secondary'" class="h-5 px-1.5 text-[10px]">{{ job.enabled === null ? t("nativeJobs.unknown") : job.enabled ? t("damengJobAdmin.enabled") : t("damengJobAdmin.disabled") }}</Badge>
             </div>
-            <div class="mt-1 truncate text-px-11 text-muted-foreground">{{ job.owner || "-" }} · {{ job.state || t("nativeJobs.unknown") }}</div>
+            <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ job.owner || "-" }} · {{ job.state || t("nativeJobs.unknown") }}</div>
           </button>
           <div v-if="!loadingJobs && !loadError && jobEnvironmentReady && filteredJobs.length === 0" class="p-6 text-center text-xs text-muted-foreground">
             {{ t(search.trim() ? "nativeJobs.noMatches" : "nativeJobs.emptyJobs") }}
@@ -888,7 +888,7 @@ onScopeDispose(() => {
           <div class="min-w-0 flex-1">
             <div class="truncate text-sm font-semibold">{{ selectedJob.owner ? `${selectedJob.owner} · ` : "" }}{{ selectedJob.name }}</div>
             <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-              <Badge v-if="selectedRunning" variant="outline" class="h-5 border-amber-500/50 px-1.5 text-px-10 text-amber-700 dark:text-amber-300">{{ t("damengJobAdmin.running") }}</Badge>
+              <Badge v-if="selectedRunning" variant="outline" class="h-5 border-amber-500/50 px-1.5 text-[10px] text-amber-700 dark:text-amber-300">{{ t("damengJobAdmin.running") }}</Badge>
               <span class="truncate">{{ selectedJob.comments || t("damengJobAdmin.noDescription") }}</span>
             </div>
           </div>

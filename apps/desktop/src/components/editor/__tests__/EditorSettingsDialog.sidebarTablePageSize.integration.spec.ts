@@ -182,10 +182,6 @@ async function mountNavigationTab() {
   app.mount(host);
   mountedApps.push({ app, host });
   await flushAsyncUpdates();
-  const display = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === "settings.navigationThemeSidebar");
-  expect(display).toBeDefined();
-  display!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await flushAsyncUpdates();
   return host;
 }
 

@@ -60,7 +60,7 @@ const incoming = computed(() => props.relationships.filter((relationship) => isC
             <span class="font-mono">{{ relationship.from.column }}</span>
             <span class="mx-1.5 text-muted-foreground">{{ notation(relationship) }}</span>
             <span class="font-mono">{{ label(relationship.to) }}</span>
-            <span v-if="actions(relationship).length > 0" class="ml-1.5 text-px-10 text-muted-foreground">
+            <span v-if="actions(relationship).length > 0" class="ml-1.5 text-[10px] text-muted-foreground">
               {{ actions(relationship).join(", ") }}
             </span>
           </button>
@@ -77,7 +77,7 @@ const incoming = computed(() => props.relationships.filter((relationship) => isC
             <span class="font-mono">{{ label(relationship.from) }}</span>
             <span class="mx-1.5 text-muted-foreground">{{ notation(relationship) }}</span>
             <span class="font-mono">{{ relationship.to.column }}</span>
-            <span v-if="actions(relationship).length > 0" class="ml-1.5 text-px-10 text-muted-foreground">
+            <span v-if="actions(relationship).length > 0" class="ml-1.5 text-[10px] text-muted-foreground">
               {{ actions(relationship).join(", ") }}
             </span>
           </button>

@@ -14,8 +14,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
-import { useSettingsStore } from "@/stores/settingsStore";
-import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, queryChartGroups, MAX_GROUPED_CHART_SERIES, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
@@ -26,7 +24,6 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const { isDark } = useTheme();
-const settings = useSettingsStore();
 
 const QUERY_CHART_SHOW_LABELS_KEY = "dbx-query-chart-show-labels";
 const QUERY_CHART_SHOW_SYMBOL_KEY = "dbx-query-chart-show-symbol";
@@ -223,7 +220,7 @@ function toggleYColumn(index: number) {
   }
 }
 
-const baseChartOption = computed(() => {
+const chartOption = computed(() => {
   if (groups.value === null) return null;
   const config = {
     chartType: chartType.value,
@@ -232,8 +229,6 @@ const baseChartOption = computed(() => {
     groups: groups.value,
     showLabels: showLabels.value,
     isDark: isDark.value,
-    fontFamily: settings.editorSettings.tableFontFamily,
-    fontSize: settings.editorSettings.tableFontSize,
     xAxisType: effectiveXAxisType.value,
     yAxisType: yAxisType.value,
     timestampUnit: timestampUnit.value,
@@ -256,11 +251,6 @@ const baseChartOption = computed(() => {
     },
     { ...config, xColumnIndex: 0, yColumnIndexes: [1] },
   );
-});
-
-const chartOption = computed(() => {
-  const option = baseChartOption.value;
-  return option && { ...option, animation: uiMotionEnabled.value };
 });
 
 const hasData = computed(() => props.result.rows.length > 0 && numericColumnIndexes.value.length > 0);

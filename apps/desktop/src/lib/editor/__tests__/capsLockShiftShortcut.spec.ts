@@ -212,7 +212,7 @@ describe("Caps Lock 下的 Shift+字母快捷键 (#16559)", () => {
     const view = new EditorView({
       parent: document.createElement("div"),
       state: EditorState.create({
-        extensions: [Prec.high(EditorView.domEventHandlers({ keydown: createCapsLockShiftShortcutHandler([{ shortcut: "Alt+Shift+U", run: uppercase, preventDefault: true }]) })), Prec.high(keymap.of([{ key: "Alt-u", run: redoSelection }))],
+        extensions: [Prec.high(EditorView.domEventHandlers({ keydown: createCapsLockShiftShortcutHandler([{ shortcut: "Alt+Shift+U", run: uppercase, preventDefault: true }]) })), Prec.high(keymap.of([{ key: "Alt-u", run: redoSelection }]))],
       }),
     });
 

@@ -9,6 +9,7 @@
 //! 3. Delegate all `MessageQueueAdmin` trait methods to JSON-RPC calls
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ const KAFKA_CAPABILITIES: MqCapabilities = MqCapabilities {
 
 pub struct KafkaAdmin {
     client: Arc<Mutex<Option<AgentDriverClient>>>,
+    supports_message_scan: Arc<AtomicBool>,
     message_count_client: Mutex<Option<AgentDriverClient>>,
     config: MqAdminConfig,
     launch: AgentLaunchSpec,
@@ -69,17 +71,21 @@ pub struct KafkaAdmin {
 impl KafkaAdmin {
     /// Spawn the Kafka Java agent, perform handshake, and connect.
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
-        let client = Self::spawn_connected_client(&cfg, launch.clone()).await?;
+        let (client, supports_scan) = Self::spawn_connected_client(&cfg, launch.clone()).await?;
         log::info!("Kafka admin connected via agent (bootstrap servers: {})", bootstrap_servers(&cfg));
         Ok(Self {
             client: Arc::new(Mutex::new(Some(client))),
+            supports_message_scan: Arc::new(AtomicBool::new(supports_scan)),
             message_count_client: Mutex::new(None),
             config: cfg,
             launch,
         })
     }
 
-    async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
+    async fn spawn_connected_client(
+        cfg: &MqAdminConfig,
+        launch: AgentLaunchSpec,
+    ) -> Result<(AgentDriverClient, bool), String> {
         if explicit_use_bootstrap_for_brokers(cfg) && configured_bootstrap_entry_count(cfg) > 1 {
             return Err(
                 "Using the bootstrap address for broker connections requires exactly one bootstrap server".into()
@@ -88,17 +94,20 @@ impl KafkaAdmin {
         let mut client = AgentDriverClient::spawn(launch).await?;
         let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
-        if use_bootstrap_for_brokers(cfg)
-            && !handshake.get("capabilities").and_then(serde_json::Value::as_array).is_some_and(|capabilities| {
-                capabilities.iter().any(|capability| capability.as_str() == Some("kafka_bootstrap_broker_routing"))
-            })
-        {
+        let caps_has = |name: &str| {
+            handshake
+                .get("capabilities")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|capabilities| capabilities.iter().any(|capability| capability.as_str() == Some(name)))
+        };
+        if use_bootstrap_for_brokers(cfg) && !caps_has("kafka_bootstrap_broker_routing") {
             return Err("Update the Apache Kafka driver to use the bootstrap address for broker connections".into());
         }
+        let supports_scan = caps_has("kafka_message_scan");
         let connect_params = serde_json::json!({ "connection": build_connection_params(cfg) });
         let _: serde_json::Value =
             client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
-        Ok(client)
+        Ok((client, supports_scan))
     }
 
     /// Send a JSON-RPC call to the Kafka agent and deserialize the result.
@@ -141,7 +150,9 @@ impl KafkaAdmin {
     ) -> Result<T, String> {
         let mut client = client.lock().await;
         if client.is_none() {
-            *client = Some(Self::spawn_connected_client(&self.config, self.launch.clone()).await?);
+            let (spawned, supports_scan) = Self::spawn_connected_client(&self.config, self.launch.clone()).await?;
+            self.supports_message_scan.store(supports_scan, Ordering::Relaxed);
+            *client = Some(spawned);
         }
         let result = client.as_mut().unwrap().call_typed_with_timeout(method, params, timeout).await;
         if matches!(
@@ -197,6 +208,7 @@ impl MessageQueueAdmin for KafkaAdmin {
             extra: serde_json::json!({
                 "clusterId": cluster_id,
                 "brokers": brokers,
+                "supportsMessageScan": self.supports_message_scan.load(Ordering::Relaxed),
             }),
         })
     }
@@ -413,6 +425,66 @@ impl MessageQueueAdmin for KafkaAdmin {
         let result: serde_json::Value = self.call_with_rpc_timeout("mq_peek_messages", params, None).await?;
 
         Ok(peek_messages_result_from_agent(&result))
+    }
+
+    fn supports_kafka_message_scan(&self) -> bool {
+        self.supports_message_scan.load(Ordering::Relaxed)
+    }
+
+    async fn kafka_scan_open(
+        &self,
+        topic: &str,
+        partitions: Option<&[i32]>,
+        since_ms: Option<i64>,
+        until_ms: Option<i64>,
+        timeout_ms: u64,
+        replace_existing: bool,
+    ) -> Result<crate::mq::kafka_scan::scanner::KafkaScanOpenResponse, String> {
+        if !self.supports_kafka_message_scan() {
+            return Err("Update the Apache Kafka driver to use advanced message scanning and filtering".to_string());
+        }
+        let mut params = serde_json::json!({
+            "topic": topic,
+            "timeoutMs": timeout_ms,
+            "replaceExisting": replace_existing,
+        });
+        if let Some(parts) = partitions {
+            params["partitions"] = serde_json::json!(parts);
+        }
+        if let Some(since) = since_ms {
+            params["sinceMs"] = serde_json::json!(since);
+        }
+        if let Some(until) = until_ms {
+            params["untilMs"] = serde_json::json!(until);
+        }
+        let rpc_timeout = Duration::from_millis(timeout_ms).saturating_add(Duration::from_secs(5));
+        self.call_with_rpc_timeout("mq_kafka_scan_open", params, Some(rpc_timeout)).await
+    }
+
+    async fn kafka_scan_fetch(
+        &self,
+        scan_id: &str,
+        ranges: &[crate::mq::kafka_scan::scanner::FetchPartitionRange],
+        max_records: u32,
+        max_bytes: u32,
+        batch_timeout_ms: u64,
+    ) -> Result<crate::mq::kafka_scan::scanner::KafkaScanFetchResponse, String> {
+        let params = serde_json::json!({
+            "scanId": scan_id,
+            "ranges": ranges,
+            "maxRecords": max_records,
+            "maxBytes": max_bytes,
+            "batchTimeoutMs": batch_timeout_ms,
+        });
+        let rpc_timeout = Duration::from_millis(batch_timeout_ms).saturating_add(Duration::from_secs(10));
+        self.call_with_rpc_timeout("mq_kafka_scan_fetch", params, Some(rpc_timeout)).await
+    }
+
+    async fn kafka_scan_close(&self, scan_id: &str) -> Result<(), String> {
+        let params = serde_json::json!({ "scanId": scan_id });
+        let _: serde_json::Value =
+            self.call_with_rpc_timeout("mq_kafka_scan_close", params, Some(Duration::from_secs(5))).await?;
+        Ok(())
     }
 
     async fn expire_messages(&self, _topic: &TopicRef, _sub: &str, _expire_seconds: i64) -> Result<(), String> {
@@ -1843,6 +1915,7 @@ for line in sys.stdin:
         (
             KafkaAdmin {
                 client: Arc::new(Mutex::new(Some(client))),
+                supports_message_scan: Arc::new(AtomicBool::new(true)),
                 message_count_client: Mutex::new(None),
                 config,
                 launch,
@@ -1919,6 +1992,7 @@ for line in sys.stdin:
         config.query_timeout_secs = 1;
         let admin = KafkaAdmin {
             client: Arc::new(Mutex::new(Some(client))),
+            supports_message_scan: Arc::new(AtomicBool::new(true)),
             message_count_client: Mutex::new(None),
             config,
             launch,
@@ -2236,6 +2310,7 @@ for line in sys.stdin:
         let config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         let admin = KafkaAdmin {
             client: Arc::new(Mutex::new(Some(client))),
+            supports_message_scan: Arc::new(AtomicBool::new(true)),
             message_count_client: Mutex::new(None),
             config,
             launch,

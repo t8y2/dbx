@@ -404,6 +404,15 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, topic, count, options);
         Err("Message queue reading is not supported by this backend.".to_string())
     }
+    #[cfg(feature = "mq-admin")]
+    async fn scan_kafka_messages(
+        &self,
+        connection: &ConnectionConfig,
+        request: dbx_core::mq::KafkaScanRequest,
+    ) -> Result<dbx_core::mq::KafkaScanResult, String> {
+        let _ = (connection, request);
+        Err("Kafka message scanning is not supported by this backend.".to_string())
+    }
     async fn execute_query(
         &self,
         connection: &ConnectionConfig,
@@ -1578,6 +1587,15 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    #[cfg(feature = "mq-admin")]
+    async fn scan_kafka_messages(
+        &self,
+        connection: &ConnectionConfig,
+        request: dbx_core::mq::KafkaScanRequest,
+    ) -> Result<dbx_core::mq::KafkaScanResult, String> {
+        dbx_core::mq::service::mq_scan_kafka_messages_core(&self.state, &connection.id, request).await
+    }
+
     async fn open_transaction_owner(
         &self,
         connection: &ConnectionConfig,
@@ -2269,6 +2287,23 @@ impl DbxBackend for WebBackend {
             "/api/mq/subscriptions/peek-messages",
             Some(json!({ "connectionId": connection.id, "topic": topic, "sub": "__dbx_kafka_viewer__", "count": count, "options": options })),
         ).await?.json().await.map_err(|error| format!("Invalid message peek response: {error}"))
+    }
+
+    #[cfg(feature = "mq-admin")]
+    async fn scan_kafka_messages(
+        &self,
+        connection: &ConnectionConfig,
+        request: dbx_core::mq::KafkaScanRequest,
+    ) -> Result<dbx_core::mq::KafkaScanResult, String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/mq/kafka/scan",
+            Some(json!({ "connectionId": connection.id, "request": request })),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid Kafka scan response: {error}"))
     }
 
     async fn execute_query(

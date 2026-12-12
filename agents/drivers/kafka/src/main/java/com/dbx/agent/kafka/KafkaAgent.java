@@ -71,12 +71,14 @@ public final class KafkaAgent {
 
     private static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
         "mq_connect", "mq_test_connection", "mq_topics", "mq_consumer_groups",
-        "mq_messages", "mq_acl", "mq_config", "mq_monitoring", "kafka_bootstrap_broker_routing"
+        "mq_messages", "mq_acl", "mq_config", "mq_monitoring", "kafka_bootstrap_broker_routing",
+        "kafka_message_scan"
     ));
 
     private static AdminClient adminClient;
     private static final List<AdminClient> groupQueryAdmins = new ArrayList<>();
     private static KafkaProducer<String, byte[]> producer;
+    private static KafkaScanSession activeScanSession;
     private static JsonObject activeConnection;
     private static KafkaBrokerRouting activeBrokerRouting;
     private static volatile boolean shutdownRequested;
@@ -181,6 +183,9 @@ public final class KafkaAgent {
             case "mq_list_producers" -> listProducers(params);
             // Messages
             case "mq_peek_messages" -> peekMessages(params);
+            case "mq_kafka_scan_open" -> scanOpen(params);
+            case "mq_kafka_scan_fetch" -> scanFetch(params);
+            case "mq_kafka_scan_close" -> scanClose(params);
             case "mq_send_message" -> sendMessage(params);
             // ACLs
             case "mq_list_acls" -> listAcls(params);
@@ -330,6 +335,7 @@ public final class KafkaAgent {
     }
 
     private static void closeClients() {
+        closeActiveScanSession();
         for (AdminClient groupAdmin : groupQueryAdmins) {
             groupAdmin.close(Duration.ZERO);
         }
@@ -1927,6 +1933,66 @@ public final class KafkaAgent {
             }
             default -> throw new IllegalArgumentException("Unsupported reset position: " + position);
         };
+    }
+
+    // -----------------------------------------------------------------------
+    // Batched Scan Session (kafka_message_scan)
+    // -----------------------------------------------------------------------
+
+    private static Object scanOpen(JsonObject params) throws Exception {
+        JsonObject conn = activeConnection;
+        if (conn == null) {
+            throw new IllegalStateException("Kafka Agent is not connected");
+        }
+        boolean replaceExisting = boolOrDefault(params, "replaceExisting", false);
+        long nowMs = System.currentTimeMillis();
+        if (activeScanSession != null) {
+            if (activeScanSession.isClosed() || activeScanSession.isIdleExpired(nowMs) || replaceExisting) {
+                closeActiveScanSession();
+            } else {
+                throw new IllegalStateException("Another Kafka scan session is already active on this connection");
+            }
+        }
+        int defaultTimeoutMs = intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS);
+        KafkaScanSession.OpenResult opened = KafkaScanSession.open(
+            params,
+            conn,
+            bootstrapServers(conn),
+            activeBrokerRouting,
+            adminClient,
+            defaultTimeoutMs
+        );
+        activeScanSession = opened.session;
+        return opened.payload;
+    }
+
+    private static Object scanFetch(JsonObject params) {
+        String scanId = stringOrEmpty(params, "scanId");
+        if (activeScanSession == null || activeScanSession.isClosed()) {
+            throw new IllegalStateException("No active Kafka scan session");
+        }
+        if (!activeScanSession.scanId().equals(scanId)) {
+            throw new IllegalArgumentException("Unknown or stale Kafka scanId: " + scanId);
+        }
+        return activeScanSession.fetchBatch(params);
+    }
+
+    private static Object scanClose(JsonObject params) {
+        String scanId = stringOrNull(params, "scanId");
+        if (activeScanSession != null && (scanId == null || scanId.isBlank() || activeScanSession.scanId().equals(scanId))) {
+            closeActiveScanSession();
+        }
+        return Collections.singletonMap("ok", true);
+    }
+
+    private static void closeActiveScanSession() {
+        if (activeScanSession != null) {
+            try {
+                activeScanSession.close();
+            } finally {
+                activeScanSession = null;
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -720,6 +720,100 @@ pub struct PeekMessagesRequest {
     pub payload_char_limit: Option<usize>,
 }
 
+#[derive(Debug, Default, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpKafkaScanMode {
+    #[default]
+    Last,
+    TimeWindow,
+    OffsetRange,
+    Earliest,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum McpKafkaScanSortOrder {
+    #[default]
+    Newest,
+    Oldest,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ScanKafkaMessagesRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Kafka topic name")]
+    pub topic: String,
+    #[serde(default)]
+    #[schemars(
+        with = "McpKafkaScanMode",
+        description = "Scan mode: last (per-partition backscan, default), time_window, offset_range, or earliest"
+    )]
+    pub mode: Option<McpKafkaScanMode>,
+    #[serde(default)]
+    #[schemars(description = "Optional list of non-negative partition IDs; omit to scan all partitions")]
+    pub partitions: Option<Vec<i32>>,
+    #[serde(default)]
+    #[schemars(
+        description = "Explicit opt-in: narrow scan to single Murmur2 partition for exact key (default false; may miss records if partition count changed or custom partitioner used)"
+    )]
+    pub key_partition: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Per-partition backscan count, 1 to 10000 (default 100 for last/earliest; optional window tail cap for time_window)", extend("type" = "integer"))]
+    pub last_per_partition: Option<u32>,
+    #[serde(default)]
+    #[schemars(description = "Start timestamp in epoch milliseconds (for time_window mode)", extend("type" = "integer"))]
+    pub since_ms: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "End timestamp in epoch milliseconds (for time_window mode)", extend("type" = "integer"))]
+    pub until_ms: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Inclusive start offset (for offset_range mode)", extend("type" = "integer"))]
+    pub offset_from: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Exclusive end offset (for offset_range mode)", extend("type" = "integer"))]
+    pub offset_to: Option<i64>,
+    #[serde(default)]
+    #[schemars(with = "McpKafkaScanSortOrder", description = "Result timestamp order: newest (default) or oldest")]
+    pub sort_order: Option<McpKafkaScanSortOrder>,
+    #[serde(default)]
+    #[schemars(description = "Layer 1 filter: exact UTF-8 key match")]
+    pub key: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Layer 1 filter: RE2 regex matched against UTF-8 key")]
+    pub key_regex: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Layer 2 filter: keyword boolean expression supporting AND/OR/NOT, parentheses, and quotes over key + value + headers"
+    )]
+    pub keyword: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Case-insensitive keyword matching (default true)")]
+    pub ignore_case: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Layer 3 filter: safe field expression over message context (e.g. `.amount > 100 and .status == \"FAILED\"`, `.headers.traceId != null`)"
+    )]
+    pub expr: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Maximum matched messages to retain before per-partition fair truncation, 1 to 100000 (default 100 for MCP output; capped by 256 KiB JSON budget)", extend("type" = "integer"))]
+    pub max_results: Option<u32>,
+    #[serde(default)]
+    #[schemars(description = "Scan timeout in milliseconds, 1000 to 300000 (default 30000)", extend("type" = "integer"))]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Bypass local SQLite segment cache for this scan (neither reads nor writes cache; default false)"
+    )]
+    pub no_cache: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional maximum characters per payload preview (1 to 65536). Previews also fit the remaining 256 KiB JSON budget.",
+        extend("type" = "integer")
+    )]
+    pub payload_char_limit: Option<usize>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SendMessageRequest {
     #[serde(flatten)]
@@ -1769,6 +1863,7 @@ impl DbxMcpServer {
         {
             tool_router.disable_route("dbx_send_message");
             tool_router.disable_route("dbx_peek_messages");
+            tool_router.disable_route("dbx_scan_kafka_messages");
         }
         // Explicit flat mode keeps the lazy meta routes out of the router.
         // Auto retains them so saved mode changes can take effect; scoped
@@ -4586,6 +4681,91 @@ impl DbxMcpServer {
             match self.backend.peek_messages(&resolved.connection, topic, count, options).await {
                 Ok(result) => text(format_peek_messages_result(result, count as usize, request.payload_char_limit)),
                 Err(error) => backend_tool_error("MESSAGE_PEEK_ERROR", error),
+            }
+        }
+    }
+
+    #[tool(
+        name = "dbx_scan_kafka_messages",
+        description = "Scan and filter messages from a Kafka topic with three-layer server-side filtering (exact/regex key, boolean keyword AND/OR/NOT expression over key+value+headers, and safe JSON field expression such as `.amount > 100 and .headers.traceId != null`), multi-partition/time-window/offset-range positioning, optional Murmur2 key-partition narrowing, and local bounded SQLite segment caching. Read-only: never commits offsets. Requires Read MCP access. Output is bounded to 256 KiB JSON; set payload_char_limit or max_results to tune previews.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn scan_kafka_messages(&self, Parameters(request): Parameters<ScanKafkaMessagesRequest>) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed("dbx_scan_kafka_messages").await {
+            return error;
+        }
+        #[cfg(not(feature = "mq-admin"))]
+        {
+            let _ = request;
+            tool_error("MQ_UNSUPPORTED", "Message queue support is not compiled into this DBX MCP build.")
+        }
+        #[cfg(feature = "mq-admin")]
+        {
+            use dbx_core::mq::{
+                config::MqAdminConfig, KafkaScanFilter, KafkaScanMode, KafkaScanRequest, KafkaScanSortOrder,
+                MqSystemKind,
+            };
+            const MAX_PAYLOAD_CHAR_LIMIT: usize = 65_536;
+            const DEFAULT_MCP_MAX_RESULTS: u32 = 100;
+
+            let resolved = match self.resolve_connection(&request.selector).await {
+                Ok(resolved) => resolved,
+                Err(error) => return error,
+            };
+            let config = match MqAdminConfig::from_connection(&resolved.connection) {
+                Ok(config) if config.system_kind == MqSystemKind::Kafka => config,
+                _ => return tool_error("MQ_UNSUPPORTED", "dbx_scan_kafka_messages supports Kafka connections only."),
+            };
+            let _ = config;
+            if let Err(error) = self.authorize_message_peek(&resolved, None).await {
+                return error;
+            }
+            if request.payload_char_limit.is_some_and(|limit| !(1..=MAX_PAYLOAD_CHAR_LIMIT).contains(&limit)) {
+                return tool_error(
+                    "INVALID_SCAN_OPTIONS",
+                    format!("payload_char_limit must be 1..={MAX_PAYLOAD_CHAR_LIMIT}."),
+                );
+            }
+            let scan_req = KafkaScanRequest {
+                topic: request.topic.trim().to_string(),
+                mode: match request.mode.unwrap_or_default() {
+                    McpKafkaScanMode::Last => KafkaScanMode::Last,
+                    McpKafkaScanMode::TimeWindow => KafkaScanMode::TimeWindow,
+                    McpKafkaScanMode::OffsetRange => KafkaScanMode::OffsetRange,
+                    McpKafkaScanMode::Earliest => KafkaScanMode::Earliest,
+                },
+                partitions: request.partitions,
+                key_partition: request.key_partition.unwrap_or(false),
+                last_per_partition: request.last_per_partition,
+                since_ms: request.since_ms,
+                until_ms: request.until_ms,
+                offset_from: request.offset_from,
+                offset_to: request.offset_to,
+                sort_order: Some(match request.sort_order.unwrap_or_default() {
+                    McpKafkaScanSortOrder::Newest => KafkaScanSortOrder::Newest,
+                    McpKafkaScanSortOrder::Oldest => KafkaScanSortOrder::Oldest,
+                }),
+                max_result_messages: Some(request.max_results.unwrap_or(DEFAULT_MCP_MAX_RESULTS)),
+                timeout_ms: request.timeout_ms,
+                no_cache: request.no_cache.unwrap_or(false),
+                client_scan_id: None,
+                filter: KafkaScanFilter {
+                    key: request.key,
+                    key_regex: request.key_regex,
+                    keyword: request.keyword,
+                    ignore_case: request.ignore_case,
+                    expr: request.expr,
+                },
+            };
+            if let Err(err) = dbx_core::mq::kafka_scan::scanner::validate_scan_request(&scan_req) {
+                return tool_error("INVALID_SCAN_OPTIONS", err);
+            }
+            if let Err(err) = dbx_core::mq::kafka_scan::filter::CompiledKafkaFilter::compile(&scan_req.filter) {
+                return tool_error("INVALID_SCAN_FILTER", err);
+            }
+            match self.backend.scan_kafka_messages(&resolved.connection, scan_req).await {
+                Ok(result) => text(format_kafka_scan_result(result, request.payload_char_limit)),
+                Err(error) => backend_tool_error("KAFKA_SCAN_ERROR", error),
             }
         }
     }
@@ -8480,6 +8660,87 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 #[cfg(feature = "mq-admin")]
+fn format_kafka_scan_result(result: dbx_core::mq::KafkaScanResult, payload_char_limit: Option<usize>) -> String {
+    let mut output = json!({
+        "scanId": result.scan_id,
+        "topic": result.topic,
+        "totalScanned": result.total_scanned,
+        "matched": result.matched,
+        "matchedRaw": result.matched_raw,
+        "truncated": result.truncated,
+        "cancelled": result.cancelled,
+        "warnings": result.warnings,
+        "elapsedMs": result.elapsed_ms,
+        "partitionRanges": result.partition_ranges,
+        "skippedNonUtf8Key": result.skipped_non_utf8_key,
+        "keyPartition": result.key_partition,
+        "keyPartitionCount": result.key_partition_count,
+        "servedFromCache": result.served_from_cache,
+        "cacheSummary": result.cache_summary,
+        "outputTruncated": false,
+        "messages": []
+    });
+    let base_len = output.to_string().len();
+    let mut remaining = (256 * 1024usize).saturating_sub(base_len);
+    let mut messages = Vec::new();
+    let mut output_truncated = false;
+    for msg in result.messages {
+        let separator = usize::from(!messages.is_empty());
+        let budget = remaining.saturating_sub(separator);
+        let value = format_kafka_scanned_message_value(msg, payload_char_limit, budget);
+        let bytes = value.to_string().len();
+        if bytes > budget {
+            output_truncated = true;
+            break;
+        }
+        remaining -= bytes + separator;
+        messages.push(value);
+    }
+    output["messages"] = serde_json::Value::Array(messages);
+    output["outputTruncated"] = json!(output_truncated);
+    output.to_string()
+}
+
+#[cfg(feature = "mq-admin")]
+fn format_kafka_scanned_message_value(
+    message: dbx_core::mq::KafkaScannedMessage,
+    payload_char_limit: Option<usize>,
+    budget: usize,
+) -> serde_json::Value {
+    let mut value = serde_json::to_value(&message).expect("scanned message is JSON serializable");
+    let Some(limit) = payload_char_limit else {
+        return value;
+    };
+    let (field, payload_bytes, exceeds_limit) = match message.payload_text.as_deref() {
+        Some(text) => ("payloadText", text.len(), text.chars().nth(limit).is_some()),
+        None => (
+            "payloadBase64",
+            estimated_base64_decoded_bytes(&message.payload_base64),
+            message.payload_base64.len() > limit,
+        ),
+    };
+    if !exceeds_limit && value.to_string().len() <= budget {
+        return value;
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.remove("payloadBase64");
+        object.insert(field.into(), json!(""));
+        object.insert("payloadTruncated".into(), json!(true));
+        object.insert("payloadBytes".into(), json!(payload_bytes));
+    }
+    let preview_budget = budget.saturating_sub(value.to_string().len());
+    value[field] = match message.payload_text.as_deref() {
+        Some(text) => json!(text_preview(text, limit, preview_budget)),
+        None => {
+            let cap = limit.min(preview_budget);
+            let end = message.payload_base64.len().min(cap / 4 * 4);
+            json!(&message.payload_base64[..end])
+        }
+    };
+    value
+}
+
+#[cfg(feature = "mq-admin")]
 fn format_peek_messages_result(
     result: dbx_core::mq::PeekMessagesResult,
     count: usize,
@@ -9930,6 +10191,56 @@ mod tests {
                     ..Default::default()
                 }],
                 incomplete: true,
+            })
+        }
+
+        #[cfg(feature = "mq-admin")]
+        async fn scan_kafka_messages(
+            &self,
+            connection: &ConnectionConfig,
+            request: dbx_core::mq::KafkaScanRequest,
+        ) -> Result<dbx_core::mq::KafkaScanResult, String> {
+            self.recorded_arguments
+                .lock()
+                .unwrap()
+                .push(("scan_kafka_messages".into(), json!({"connectionId": connection.id, "request": request})));
+            Ok(dbx_core::mq::KafkaScanResult {
+                scan_id: "scan_fake_1".into(),
+                topic: request.topic,
+                total_scanned: 120,
+                matched: 1,
+                matched_raw: None,
+                truncated: false,
+                cancelled: false,
+                warnings: vec![],
+                elapsed_ms: 12,
+                messages: vec![dbx_core::mq::KafkaScannedMessage {
+                    partition: 0,
+                    offset: 42,
+                    timestamp: 1_700_000_000_000,
+                    key: Some("ord-1".into()),
+                    key_is_binary: false,
+                    headers: std::collections::HashMap::from([("traceId".into(), "tr-1".into())]),
+                    header_entries: vec![dbx_core::mq::KafkaHeaderEntry {
+                        key: "traceId".into(),
+                        value: "tr-1".into(),
+                        is_binary: false,
+                    }],
+                    payload_base64: "eyJhIjoxfQ==".into(),
+                    payload_text: Some(r#"{"a":1}"#.into()),
+                    size: 16,
+                    value_truncated: false,
+                }],
+                partition_ranges: vec![dbx_core::mq::KafkaScanPartitionRange {
+                    partition: 0,
+                    from_offset: 0,
+                    to_offset: 120,
+                }],
+                skipped_non_utf8_key: 0,
+                key_partition: None,
+                key_partition_count: None,
+                served_from_cache: true,
+                cache_summary: None,
             })
         }
 
@@ -12284,14 +12595,14 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 55);
         #[cfg(not(feature = "mq-admin"))]
         assert_eq!(tools.len(), 52);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
-        assert!(names.contains(&"dbx_peek_messages"));
+        assert!(names.contains(&"dbx_peek_messages") && names.contains(&"dbx_scan_kafka_messages"));
         #[cfg(not(feature = "mq-admin"))]
-        assert!(!names.contains(&"dbx_peek_messages"));
+        assert!(!names.contains(&"dbx_peek_messages") && !names.contains(&"dbx_scan_kafka_messages"));
         assert!(names.contains(&"dbx_list_connections"));
         assert!(names.contains(&"dbx_list_databases"));
         assert!(names.contains(&"dbx_list_tables"));
@@ -12321,6 +12632,59 @@ mod tests {
         assert!(names.contains(&"dbx_send_message"));
     }
 
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn scan_kafka_messages_validates_filters_and_formats_bounded_output() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![kafka_connection(), rabbitmq_connection()],
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        // 1. Rejects non-Kafka connection.
+        let non_kafka = server
+            .scan_kafka_messages(Parameters(
+                serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders"})).unwrap(),
+            ))
+            .await;
+        assert_eq!(non_kafka.is_error, Some(true));
+        assert!(result_text(&non_kafka).contains("MQ_UNSUPPORTED"));
+
+        // 2. Rejects invalid Layer 3 expression before hitting backend.
+        let bad_expr = server
+            .scan_kafka_messages(Parameters(
+                serde_json::from_value(json!({"connection_id":"kafka", "topic":"orders", "expr":".amount >"})).unwrap(),
+            ))
+            .await;
+        assert_eq!(bad_expr.is_error, Some(true));
+        assert!(result_text(&bad_expr).contains("INVALID_SCAN_FILTER"));
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+
+        // 3. Valid scan forwards options and respects payload_char_limit.
+        let ok = server
+            .scan_kafka_messages(Parameters(
+                serde_json::from_value(json!({
+                    "connection_id": "kafka",
+                    "topic": "orders",
+                    "last_per_partition": 500,
+                    "key": "ord-1",
+                    "keyword": "a AND NOT b",
+                    "expr": ".a == 1",
+                    "max_results": 50000,
+                    "payload_char_limit": 4
+                }))
+                .unwrap(),
+            ))
+            .await;
+        assert_ne!(ok.is_error, Some(true), "{}", result_text(&ok));
+        let parsed: serde_json::Value = serde_json::from_str(result_text(&ok)).unwrap();
+        assert_eq!(parsed["totalScanned"], 120);
+        assert_eq!(parsed["matched"], 1);
+        assert_eq!(parsed["servedFromCache"], true);
+        assert_eq!(parsed["messages"][0]["payloadTruncated"], true);
+        assert_eq!(parsed["messages"][0]["payloadText"], r#"{"a""#);
+    }
+
     #[test]
     fn every_static_tool_declares_annotations() {
         let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), McpScope::default(), false);
@@ -12341,6 +12705,8 @@ mod tests {
             "dbx_get_routine_source",
             "dbx_get_schema_context",
             "dbx_salesforce_current_user",
+            #[cfg(feature = "mq-admin")]
+            "dbx_scan_kafka_messages",
         ];
         for name in read_only_tools {
             let tool = tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tool {name} not found"));

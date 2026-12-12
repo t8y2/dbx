@@ -389,6 +389,129 @@ export interface PeekMessagesOptions {
   offset?: number;
 }
 
+export type KafkaScanMode = "last" | "timeWindow" | "offsetRange" | "earliest";
+export type KafkaScanSortOrder = "newest" | "oldest";
+
+export interface KafkaScanFilter {
+  key?: string;
+  keyRegex?: string;
+  keyword?: string;
+  ignoreCase?: boolean;
+  expr?: string;
+}
+
+export interface KafkaScanRequest {
+  topic: string;
+  mode?: KafkaScanMode;
+  partitions?: number[];
+  keyPartition?: boolean;
+  lastPerPartition?: number;
+  sinceMs?: number;
+  untilMs?: number;
+  offsetFrom?: number;
+  offsetTo?: number;
+  sortOrder?: KafkaScanSortOrder;
+  maxResultMessages?: number;
+  timeoutMs?: number;
+  noCache?: boolean;
+  clientScanId?: string;
+  filter?: KafkaScanFilter;
+}
+
+export interface KafkaHeaderEntry {
+  key: string;
+  value: string;
+  isBinary: boolean;
+}
+
+export interface KafkaScannedMessage {
+  partition: number;
+  offset: number;
+  timestamp: number;
+  key?: string;
+  keyIsBinary: boolean;
+  headers: Record<string, string>;
+  headerEntries: KafkaHeaderEntry[];
+  payloadBase64: string;
+  payloadText?: string;
+  size: number;
+  valueTruncated: boolean;
+}
+
+export interface KafkaScanPartitionRange {
+  partition: number;
+  fromOffset: number;
+  toOffset: number;
+}
+
+export interface KafkaScanCacheSummary {
+  enabled: boolean;
+  eligible: boolean;
+  reason: string;
+  hitMessages: number;
+  fetchedMessages: number;
+  evicted: number;
+  totalEntries: number;
+  totalBytes: number;
+  physicalBytes: number;
+  maxEntries: number;
+  maxBytes: number;
+}
+
+export interface KafkaScanResult {
+  scanId: string;
+  topic: string;
+  totalScanned: number;
+  matched: number;
+  matchedRaw?: number;
+  truncated: boolean;
+  cancelled: boolean;
+  warnings: string[];
+  elapsedMs: number;
+  messages: KafkaScannedMessage[];
+  partitionRanges: KafkaScanPartitionRange[];
+  skippedNonUtf8Key: number;
+  keyPartition?: number;
+  keyPartitionCount?: number;
+  servedFromCache: boolean;
+  cacheSummary?: KafkaScanCacheSummary;
+}
+
+export interface KafkaKeyPartitionResult {
+  topic: string;
+  key: string;
+  partition: number;
+  partitionCount: number;
+  algorithm: string;
+}
+
+export interface KafkaCacheConfig {
+  enabled: boolean;
+  maxEntries: number;
+  maxBytes: number;
+}
+
+export interface KafkaCacheStats {
+  enabled: boolean;
+  totalEntries: number;
+  totalBytes: number;
+  physicalBytes: number;
+  maxEntries: number;
+  maxBytes: number;
+  totalHits: number;
+  totalFetches: number;
+  totalEvicted: number;
+  topicCount: number;
+  corruptFiles: number;
+}
+
+export interface KafkaCacheClearResult {
+  freedBytes: number;
+  physicalBytesBefore: number;
+  physicalBytesAfter: number;
+  removedCorruptFiles: number;
+}
+
 // Policy scope
 export type PolicyScope = { level: "namespace"; tenant: string; namespace: string } | { level: "topic"; tenant: string; namespace: string; topic: string; persistent: boolean };
 

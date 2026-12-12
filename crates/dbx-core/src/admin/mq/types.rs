@@ -978,6 +978,209 @@ pub struct PeekMessagesOptions {
 }
 
 // ---------------------------------------------------------------------------
+// Kafka enhanced message scan & bounded segment cache types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KafkaScanMode {
+    #[default]
+    Last,
+    TimeWindow,
+    OffsetRange,
+    Earliest,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KafkaScanSortOrder {
+    #[default]
+    Newest,
+    Oldest,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScanFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_case: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expr: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScanRequest {
+    pub topic: String,
+    #[serde(default)]
+    pub mode: KafkaScanMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<Vec<i32>>,
+    #[serde(default)]
+    pub key_partition: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_per_partition: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_to: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<KafkaScanSortOrder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_result_messages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub no_cache: bool,
+    /// Optional client-supplied id for cooperative cancellation via `mq_cancel_kafka_scan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_scan_id: Option<String>,
+    #[serde(default)]
+    pub filter: KafkaScanFilter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaHeaderEntry {
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScannedMessage {
+    pub partition: i32,
+    pub offset: i64,
+    pub timestamp: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub key_is_binary: bool,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub header_entries: Vec<KafkaHeaderEntry>,
+    pub payload_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_text: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub value_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScanPartitionRange {
+    pub partition: i32,
+    pub from_offset: i64,
+    pub to_offset: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScanCacheSummary {
+    pub enabled: bool,
+    pub eligible: bool,
+    #[serde(default)]
+    pub reason: String,
+    pub hit_messages: u64,
+    pub fetched_messages: u64,
+    pub evicted: u64,
+    pub total_entries: u64,
+    pub total_bytes: u64,
+    pub physical_bytes: u64,
+    pub max_entries: u64,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaScanResult {
+    pub scan_id: String,
+    pub topic: String,
+    pub total_scanned: u64,
+    pub matched: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_raw: Option<u64>,
+    pub truncated: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub messages: Vec<KafkaScannedMessage>,
+    #[serde(default)]
+    pub partition_ranges: Vec<KafkaScanPartitionRange>,
+    #[serde(default)]
+    pub skipped_non_utf8_key: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_partition: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_partition_count: Option<i32>,
+    #[serde(default)]
+    pub served_from_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_summary: Option<KafkaScanCacheSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaKeyPartitionResult {
+    pub topic: String,
+    pub key: String,
+    pub partition: i32,
+    pub partition_count: i32,
+    pub algorithm: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaCacheConfig {
+    pub enabled: bool,
+    pub max_entries: u64,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaCacheStats {
+    pub enabled: bool,
+    pub total_entries: u64,
+    pub total_bytes: u64,
+    pub physical_bytes: u64,
+    pub max_entries: u64,
+    pub max_bytes: u64,
+    pub total_hits: u64,
+    pub total_fetches: u64,
+    pub total_evicted: u64,
+    pub topic_count: u64,
+    pub corrupt_files: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KafkaCacheClearResult {
+    pub freed_bytes: u64,
+    pub physical_bytes_before: u64,
+    pub physical_bytes_after: u64,
+    pub removed_corrupt_files: u64,
+}
+
+// ---------------------------------------------------------------------------
 // Policy scope (rate limits / quotas / permissions)
 // ---------------------------------------------------------------------------
 

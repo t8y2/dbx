@@ -3455,6 +3455,18 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_peek_messages,
             #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_scan_kafka_messages,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_cancel_kafka_scan,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_kafka_key_partition,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_kafka_cache_stats,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_kafka_cache_update_config,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_kafka_cache_clear,
+            #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_expire_messages,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_list_producers,

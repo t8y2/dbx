@@ -560,6 +560,170 @@ pub async fn mq_peek_messages_core(
     adapter.peek_messages(&topic, &sub, count, options.unwrap_or_default()).await
 }
 
+struct KafkaScanRegistryGuard {
+    registry: crate::mq::MqAdminRegistry,
+    conn_id: String,
+    slot_id: String,
+    cancel: tokio_util::sync::CancellationToken,
+    active: bool,
+}
+
+impl KafkaScanRegistryGuard {
+    fn new(
+        registry: crate::mq::MqAdminRegistry,
+        conn_id: String,
+        slot_id: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self { registry, conn_id, slot_id, cancel, active: true }
+    }
+
+    async fn finish(mut self) {
+        self.active = false;
+        self.registry.finish_kafka_scan(&self.conn_id, &self.slot_id).await;
+    }
+}
+
+impl Drop for KafkaScanRegistryGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.cancel.cancel();
+        let registry = self.registry.clone();
+        let conn_id = std::mem::take(&mut self.conn_id);
+        let slot_id = std::mem::take(&mut self.slot_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                registry.finish_kafka_scan(&conn_id, &slot_id).await;
+            });
+        }
+    }
+}
+
+pub async fn mq_scan_kafka_messages_core(
+    state: &AppState,
+    conn_id: &str,
+    req: KafkaScanRequest,
+) -> Result<KafkaScanResult, String> {
+    let (adapter, mqc) = get_adapter_and_config(state, conn_id).await?;
+    if adapter.system_kind() != MqSystemKind::Kafka {
+        return Err("Kafka message scanning is only supported for Kafka connections".to_string());
+    }
+    let slot_id = req
+        .client_scan_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("scan_{}", Uuid::new_v4().simple()));
+    let cancel_token = state.mq_registry.begin_kafka_scan(conn_id, slot_id.clone()).await?;
+    let guard = KafkaScanRegistryGuard::new(
+        state.mq_registry.clone(),
+        conn_id.to_string(),
+        slot_id.clone(),
+        cancel_token.clone(),
+    );
+    let data_dir = state.storage.data_dir().to_path_buf();
+    let result = crate::mq::kafka_scan::scanner::execute_kafka_scan(
+        adapter.as_ref(),
+        Some(&mqc),
+        Some(&data_dir),
+        req,
+        cancel_token,
+    )
+    .await;
+    guard.finish().await;
+    result
+}
+
+pub async fn mq_cancel_kafka_scan_core(
+    state: &AppState,
+    conn_id: &str,
+    scan_id: Option<String>,
+) -> Result<bool, String> {
+    Ok(state.mq_registry.cancel_kafka_scan(conn_id, scan_id.as_deref()).await)
+}
+
+pub async fn mq_kafka_key_partition_core(
+    state: &AppState,
+    conn_id: &str,
+    topic: String,
+    key: String,
+) -> Result<KafkaKeyPartitionResult, String> {
+    let topic_name = topic.trim();
+    if topic_name.is_empty() {
+        return Err("topic is required".to_string());
+    }
+    if key.is_empty() {
+        return Err("key is required".to_string());
+    }
+    let adapter = get_adapter(state, conn_id).await?;
+    if adapter.system_kind() != MqSystemKind::Kafka {
+        return Err("Kafka key partition lookup is only supported for Kafka connections".to_string());
+    }
+    let stats = adapter
+        .get_topic_stats(&TopicRef {
+            tenant: "_kafka".to_string(),
+            namespace: "_kafka".to_string(),
+            topic: topic_name.to_string(),
+            persistent: true,
+            ..Default::default()
+        })
+        .await?;
+    let partition_count = stats
+        .raw
+        .get("partitions")
+        .and_then(|v| v.as_u64().map(|n| n as i32).or_else(|| v.as_array().map(|a| a.len() as i32)))
+        .or_else(|| stats.raw.get("partitionOffsets").and_then(|v| v.as_array()).map(|a| a.len() as i32))
+        .unwrap_or(0);
+    if partition_count <= 0 {
+        return Err(format!("Topic '{topic_name}' has no partitions"));
+    }
+    let partition = crate::mq::kafka_scan::murmur2::key_partition(key.as_bytes(), partition_count);
+    Ok(KafkaKeyPartitionResult {
+        topic: topic_name.to_string(),
+        key,
+        partition,
+        partition_count,
+        algorithm: "murmur2 (Kafka default)".to_string(),
+    })
+}
+
+pub async fn mq_kafka_cache_stats_core(state: &AppState) -> Result<KafkaCacheStats, String> {
+    let data_dir = state.storage.data_dir().to_path_buf();
+    tokio::task::spawn_blocking(move || crate::mq::kafka_scan::cache::KafkaCacheStore::stats_readonly(&data_dir))
+        .await
+        .map_err(|e| format!("Kafka cache stats task failed: {e}"))?
+}
+
+pub async fn mq_kafka_cache_update_config_core(
+    state: &AppState,
+    cfg: KafkaCacheConfig,
+) -> Result<KafkaCacheStats, String> {
+    let data_dir = state.storage.data_dir().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if !cfg.enabled && !data_dir.join("kafka-cache.db").exists() {
+            crate::mq::kafka_scan::cache::save_cache_config(&data_dir, &cfg)?;
+            return crate::mq::kafka_scan::cache::KafkaCacheStore::stats_readonly(&data_dir);
+        }
+        let mut store = crate::mq::kafka_scan::cache::KafkaCacheStore::open(&data_dir)?;
+        store.update_config(cfg)
+    })
+    .await
+    .map_err(|e| format!("Kafka cache config update task failed: {e}"))?
+}
+
+pub async fn mq_kafka_cache_clear_core(state: &AppState) -> Result<KafkaCacheClearResult, String> {
+    let data_dir = state.storage.data_dir().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut store = crate::mq::kafka_scan::cache::KafkaCacheStore::open(&data_dir)?;
+        store.clear()
+    })
+    .await
+    .map_err(|e| format!("Kafka cache clear task failed: {e}"))?
+}
+
 pub async fn mq_expire_messages_core(
     state: &AppState,
     conn_id: &str,
@@ -882,10 +1046,18 @@ async fn get_adapter(
     state: &AppState,
     conn_id: &str,
 ) -> Result<std::sync::Arc<dyn crate::mq::port::MessageQueueAdmin>, String> {
+    get_adapter_and_config(state, conn_id).await.map(|(adapter, _)| adapter)
+}
+
+async fn get_adapter_and_config(
+    state: &AppState,
+    conn_id: &str,
+) -> Result<(std::sync::Arc<dyn crate::mq::port::MessageQueueAdmin>, MqAdminConfig), String> {
     let cfg = state.configs.read().await.get(conn_id).cloned().ok_or("Connection not found")?;
     let mqc = state.mq_admin_config_for_connection(conn_id, &cfg).await?;
     let agent_launch = resolve_mq_agent_launch_spec(&mqc, state);
-    state.mq_registry.get_or_build_config(conn_id, mqc, agent_launch).await.map(|build| build.adapter)
+    let adapter = state.mq_registry.get_or_build_config(conn_id, mqc.clone(), agent_launch).await?.adapter;
+    Ok((adapter, mqc))
 }
 
 /// Resolve the MQ agent launch spec for agent-backed systems (Kafka, RocketMQ, RabbitMQ).

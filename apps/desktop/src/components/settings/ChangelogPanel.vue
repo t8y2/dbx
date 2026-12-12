@@ -5,6 +5,7 @@ import { ChevronDown, CloudDownload, ExternalLink, Loader2, RefreshCw, Tag } fro
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { currentLocale } from "@/i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
@@ -30,9 +31,11 @@ const { t, locale } = useI18n();
 withDefaults(
   defineProps<{
     checkingUpdates?: boolean;
+    showCheckUpdates?: boolean;
   }>(),
   {
     checkingUpdates: false,
+    showCheckUpdates: true,
   },
 );
 
@@ -209,12 +212,12 @@ watch(changelogLang, (lang) => {
 <template>
   <div class="rounded-lg border p-4">
     <div class="settings-about-section-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="min-w-0 space-y-1">
+      <div class="settings-field-label">
         <Label>{{ t("settings.changelogTitle") }}</Label>
-        <p class="text-sm text-muted-foreground">{{ t("settings.changelogDescription") }}</p>
+        <HelpTooltip :label="t('settings.changelogTitle')">{{ t("settings.changelogDescription") }}</HelpTooltip>
       </div>
       <div class="settings-about-section-actions flex shrink-0 flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" :disabled="checkingUpdates" @click="emit('check-updates')">
+        <Button v-if="showCheckUpdates" type="button" variant="outline" size="sm" :disabled="checkingUpdates" @click="emit('check-updates')">
           <Loader2 v-if="checkingUpdates" class="mr-1 h-3.5 w-3.5 animate-spin" />
           <CloudDownload v-else class="mr-1 h-3.5 w-3.5" />
           {{ t("updates.check") }}
@@ -237,13 +240,7 @@ watch(changelogLang, (lang) => {
 
     <div v-else-if="error && !entries.length" class="mt-4 space-y-3">
       <p class="text-sm text-destructive">{{ t("settings.changelogLoadFailed") }}</p>
-      <div class="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" @click="load(true)">{{ t("settings.changelogRetry") }}</Button>
-        <Button type="button" variant="outline" size="sm" @click="openExternalUrl(changelogWebsiteUrl(changelogLang))">
-          <ExternalLink class="mr-1 h-3.5 w-3.5" />
-          {{ t("settings.changelogOpenWebsite") }}
-        </Button>
-      </div>
+      <Button type="button" variant="outline" size="sm" @click="load(true)">{{ t("settings.changelogRetry") }}</Button>
     </div>
 
     <p v-else-if="!entries.length" class="mt-4 text-sm text-muted-foreground">{{ t("settings.changelogEmpty") }}</p>
@@ -251,11 +248,11 @@ watch(changelogLang, (lang) => {
     <div v-else class="mt-4 space-y-2">
       <div v-for="release in visibleReleases" :key="release.tag" class="relative overflow-hidden rounded-md border bg-muted/20" :class="isLatestRelease(release.tag) ? 'border-primary/35' : ''">
         <button type="button" class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-expanded="isExpanded(release.tag)" @click="toggleRelease(release.tag)">
-          <Badge variant="secondary" class="shrink-0 gap-1 font-mono text-[11px]">
+          <Badge variant="secondary" class="shrink-0 gap-1 font-mono text-px-11">
             <Tag class="h-3 w-3" />
             {{ displayChangelogTag(release.tag).replace(/^v/, "") }}
           </Badge>
-          <span v-if="isLatestRelease(release.tag)" class="shrink-0 rounded-sm bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-wide text-primary-foreground">
+          <span v-if="isLatestRelease(release.tag)" class="shrink-0 rounded-sm bg-primary px-1.5 py-0.5 text-px-10 font-semibold leading-none tracking-wide text-primary-foreground">
             {{ t("settings.changelogNew") }}
           </span>
           <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">

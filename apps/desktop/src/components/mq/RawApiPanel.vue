@@ -301,7 +301,7 @@ async function executeRequest() {
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -352,7 +352,7 @@ async function executeRequest() {
 
 .preset-header span {
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .preset-header span:nth-child(2) {
@@ -361,7 +361,7 @@ async function executeRequest() {
 
 .preset-toggle {
   color: var(--color-primary) !important;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .preset-grid {
@@ -397,7 +397,7 @@ async function executeRequest() {
   background: var(--color-primary-alpha);
   color: var(--color-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -409,13 +409,13 @@ async function executeRequest() {
 }
 
 .preset-copy strong {
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
 .preset-copy small {
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   line-height: 1.35;
 }
 
@@ -431,7 +431,7 @@ label {
   gap: 6px;
   margin-bottom: 12px;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .field-header {
@@ -457,7 +457,7 @@ textarea {
 textarea,
 pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 textarea {
@@ -476,7 +476,7 @@ textarea:disabled {
 
 h4 {
   margin: 0 0 12px;
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -485,7 +485,7 @@ h4 {
   gap: 8px;
   margin-bottom: 8px;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 pre {
@@ -509,7 +509,7 @@ pre {
   padding: 12px 16px;
   margin-bottom: 12px;
   border-radius: var(--dbx-radius-fixed-6);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .panel-error {

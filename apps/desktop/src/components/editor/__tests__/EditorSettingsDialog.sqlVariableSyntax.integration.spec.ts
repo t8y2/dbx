@@ -255,6 +255,10 @@ describe("EditorSettingsDialog SQL variable syntax integration", () => {
     app.mount(host);
     mountedApps.push({ app, host });
     await settle();
+    const editing = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === "settings.editorThemeEditing");
+    expect(editing).toBeDefined();
+    editing!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
 
     // 4. In the dialog, select openGauss
     const ogOption = host.querySelector<HTMLButtonElement>('[data-item-value="opengauss"]');
@@ -344,6 +348,10 @@ describe("EditorSettingsDialog SQL variable syntax integration", () => {
     app.use(pinia);
     app.mount(host);
     mountedApps.push({ app, host });
+    await settle();
+    const editing = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === "settings.editorThemeEditing");
+    expect(editing).toBeDefined();
+    editing!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
 
     // 4. Select Kingbase

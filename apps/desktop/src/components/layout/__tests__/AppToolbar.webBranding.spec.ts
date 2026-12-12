@@ -40,9 +40,6 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipTrigger: { name: "TooltipTriggerStub", template: `<span><slot /></span>` },
   TooltipContent: { name: "TooltipContentStub", template: `<span><slot /></span>` },
 }));
-vi.mock("@/components/ui/LightDropdown.vue", () => ({
-  default: { name: "LightDropdownStub", template: `<div />` },
-}));
 vi.mock("@/components/layout/WindowControls.vue", () => ({
   default: { name: "WindowControlsStub", template: `<div />` },
 }));
@@ -102,10 +99,16 @@ function mount(props: Record<string, unknown> = {}) {
       fallbackWarn: false,
       messages: {
         en: {
+          common: { more: "More" },
           toolbar: {
             newConnection: "New Connection",
             newQuery: "New Query",
+            openSql: "Open SQL File",
+            driverManager: "Driver Manager",
+            pluginCenter: "Plugin Center",
           },
+          transfer: { dataTransfer: "Data Transfer" },
+          dataCompare: { title: "Compare Data" },
         },
       },
     }),
@@ -296,21 +299,92 @@ describe("AppToolbar web branding (#8703, #11053)", () => {
     unmount();
   });
 
-  it("moves primary actions into More when the whole row still overflows, and restores them on growth", async () => {
+  it("changes left labels in place and keeps button names, menu text, and right preferences", async () => {
+    localStorage.setItem("dbx-right-toolbar-labels", "true");
+    const settings = useSettingsStore();
+    settings.editorSettings.toolbarItems.pinnedMenuItems = ["openSql"];
+    const onNewConnection = vi.fn();
+    const { host, unmount } = mount({ canNewQuery: true, hasConnections: true, onNewConnection });
+    const buttons = [
+      ["newConnection", "New Connection"],
+      ["newQuery", "New Query"],
+      ["dataTransfer", "Data Transfer"],
+      ["driverManager", "Driver Manager"],
+      ["pluginCenter", "Plugin Center"],
+    ].map(([key, label]) => {
+      const button = host.querySelector<HTMLButtonElement>(`[data-toolbar-item="${key}"]:is(button), [data-toolbar-item="${key}"] button`)!;
+      expect(button.getAttribute("aria-label")).toBe(label);
+      expect(button.textContent?.trim()).toBe("");
+      return { button, label };
+    });
+    const more = host.querySelector<HTMLButtonElement>(".app-toolbar-more")!;
+    expect(more.getAttribute("aria-label")).toBe("More");
+    expect(more.getAttribute("title")).toBe("More");
+    expect(more.querySelector("svg.lucide-ellipsis")).not.toBeNull();
+    more.click();
+    await nextTick();
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("Compare Data");
+    more.click();
+
+    const pinned = host.querySelector<HTMLButtonElement>('[data-toolbar-item="openSql"]')!;
+    expect(pinned.getAttribute("aria-label")).toBe("Open SQL File");
+    expect(pinned.textContent?.trim()).toBe("");
+    const first = buttons[0]!.button;
+    first.focus();
+    settings.editorSettings.toolbarItems.showPrimaryLabels = true;
+    await nextTick();
+
+    for (const { button, label } of buttons) {
+      expect(button.isConnected).toBe(true);
+      expect(button.textContent?.trim()).toBe(label);
+      expect(button.getAttribute("aria-label")).toBe(label);
+    }
+    expect(document.activeElement).toBe(first);
+    first.click();
+    expect(onNewConnection).toHaveBeenCalledOnce();
+    expect(more.textContent?.trim()).toBe("More");
+    expect(more.querySelector("svg.lucide-ellipsis")).toBeNull();
+    expect(pinned.textContent?.trim()).toBe("");
+    expect(localStorage.getItem("dbx-right-toolbar-labels")).toBe("true");
+    unmount();
+  });
+
+  it("remeasures primary overflow when labels are changed and when the window grows", async () => {
     const { host, unmount } = mount();
     const toolbar = host.querySelector<HTMLElement>(".app-toolbar")!;
-    let width = 760;
+    const settings = useSettingsStore();
+    let width = 900;
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
       return this.matches(".app-toolbar") ? parseFloat(this.style.width) || width : 0;
     });
     vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.matches(".app-toolbar") && this.querySelector('[data-toolbar-item="dataTransfer"]') ? Math.max(this.clientWidth, 1000) : this.clientWidth;
+      if (!this.matches(".app-toolbar") || !this.querySelector('[data-toolbar-item="dataTransfer"]')) return this.clientWidth;
+      const hasLabels = this.querySelector('[data-toolbar-item="newConnection"]')?.textContent?.trim();
+      return Math.max(this.clientWidth, hasLabels ? 1000 : 800);
     });
     window.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).not.toBeNull());
+    settings.editorSettings.toolbarItems.showPrimaryLabels = true;
+    await vi.waitFor(() => expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).toBeNull());
+    settings.editorSettings.toolbarItems.showPrimaryLabels = false;
+    await vi.waitFor(() => expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).not.toBeNull());
+    settings.editorSettings.toolbarItems.showPrimaryLabels = true;
     await vi.waitFor(() => expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).toBeNull());
     width = 1200;
     window.dispatchEvent(new Event("resize"));
     await vi.waitFor(() => expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).not.toBeNull());
+    const newConnection = toolbar.querySelector('[data-toolbar-item="newConnection"]')!;
+    expect(newConnection.textContent?.trim()).toBe("New Connection");
+    width = 360;
+    window.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(newConnection.textContent?.trim()).toBe(""));
+    expect(newConnection.getAttribute("aria-label")).toBe("New Connection");
+    expect(toolbar.querySelector(".app-toolbar-more svg.lucide-ellipsis")).not.toBeNull();
+    expect(settings.editorSettings.toolbarItems.showPrimaryLabels).toBe(true);
+    width = 1200;
+    window.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(newConnection.textContent?.trim()).toBe("New Connection"));
+    expect(toolbar.querySelector('[data-toolbar-item="dataTransfer"]')).not.toBeNull();
     unmount();
   });
 });

@@ -32,6 +32,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
+import { uiMotionEnabled, uiScrollBehavior } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import {
   ArrowDown,
@@ -406,7 +407,7 @@ function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boo
   }
 }
 
-function revealActiveTabAfterLayout(behavior: ScrollBehavior = tabScrollBehavior.value) {
+function revealActiveTabAfterLayout(behavior: ScrollBehavior = uiScrollBehavior.value) {
   const activeTab = tabsContainerRef.value?.querySelector<HTMLElement>('[data-active-tab="true"]');
   if (!activeTab) return;
   activeTab.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
@@ -1122,7 +1123,7 @@ function revealExpandedTabGroupStartIfHidden(groupId: string) {
   const scrollDelta = scrollRight > 0 ? scrollRight : scrollLeft < 0 ? scrollLeft : 0;
   if (scrollDelta === 0) return;
 
-  scrollContainer.scrollBy({ left: scrollDelta, behavior: tabScrollBehavior.value });
+  scrollContainer.scrollBy({ left: scrollDelta, behavior: uiScrollBehavior.value });
 }
 
 function captureExpandedTabGroupWidths(groupIds: Set<string>) {
@@ -1147,7 +1148,7 @@ function cancelTabGroupCollapse(groupId: string) {
 }
 
 function beginTabGroupCollapse(groupIds: Set<string>) {
-  if (isWrapLayout.value) {
+  if (isWrapLayout.value || !uiMotionEnabled.value) {
     collapsedTabGroups.value = new Set([...collapsedTabGroups.value, ...groupIds]);
     nextTick(refreshHorizontalTabOverflow);
     return;
@@ -1190,6 +1191,23 @@ function handleTabGroupTransitionEnd(event: TransitionEvent) {
   refreshHorizontalTabOverflow();
 }
 
+function finishTabGroupLayout() {
+  if (!uiMotionEnabled.value) {
+    tabsContainerRef.value?.querySelectorAll<HTMLElement>(".tab-group-entry:not(.tab-group-entry--collapsed)").forEach((entry) => {
+      entry.style.removeProperty("--tab-group-entry-expanded-width");
+    });
+    const groupId = pendingExpandedTabGroupReveal.value;
+    if (groupId) revealExpandedTabGroupStartIfHidden(groupId);
+  }
+  refreshHorizontalTabOverflow();
+}
+
+watch(uiMotionEnabled, (active) => {
+  if (active) return;
+  [...tabGroupCollapseTimers.keys()].forEach(cancelTabGroupCollapse);
+  nextTick(finishTabGroupLayout);
+});
+
 function toggleTabGroupById(groupId: string) {
   preserveTabScrollPosition();
   if (collapsingTabGroups.value.has(groupId)) {
@@ -1200,7 +1218,7 @@ function toggleTabGroupById(groupId: string) {
     pendingExpandedTabGroupReveal.value = !isWrapLayout.value && !isVerticalLayout.value ? groupId : null;
     next.delete(groupId);
     collapsedTabGroups.value = next;
-    nextTick(refreshHorizontalTabOverflow);
+    nextTick(finishTabGroupLayout);
     return;
   }
   if (pendingExpandedTabGroupReveal.value === groupId) pendingExpandedTabGroupReveal.value = null;
@@ -1224,7 +1242,7 @@ function expandAllTabGroups() {
   preserveTabScrollPosition();
   [...tabGroupCollapseTimers.keys()].forEach(cancelTabGroupCollapse);
   collapsedTabGroups.value = new Set();
-  nextTick(refreshHorizontalTabOverflow);
+  nextTick(finishTabGroupLayout);
 }
 
 function expandTabGroupForTab(tabId: string | null) {
@@ -1238,6 +1256,7 @@ function expandTabGroupForTab(tabId: string | null) {
   const next = new Set(collapsedTabGroups.value);
   hidden.forEach((groupId) => next.delete(groupId));
   collapsedTabGroups.value = next;
+  if (!uiMotionEnabled.value) nextTick(finishTabGroupLayout);
 }
 
 function defaultTabGroupColor(tab: QueryTab) {
@@ -1969,7 +1988,7 @@ function createTabDragGhost(sourceEl: HTMLElement, x: number, y: number) {
   const textNode = sourceEl.querySelector(".truncate");
   const suffixNode = sourceEl.querySelector("[data-tab-title-suffix]");
   ghost.textContent = [textNode?.textContent, suffixNode?.textContent].filter(Boolean).join(" ");
-  ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 200px; height: 28px; padding: 0 12px; font-size: 12px; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
+  ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 200px; height: 28px; padding: 0 12px; font-size: calc(12px * var(--dbx-text-scale, 1)); line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
   document.body.appendChild(ghost);
   return ghost;
 }
@@ -2633,8 +2652,6 @@ onUnmounted(() => {
   tabGroupCollapseTimers.clear();
 });
 
-const tabScrollBehavior = ref<ScrollBehavior>("smooth");
-
 watch(
   () => props.activeTabId,
   (tabId, previousTabId) => {
@@ -2664,12 +2681,11 @@ watch(
             // the last regular tab pushed those trailing tabs off the right edge
             // (#12010). This also matches revealActiveTabAfterLayout and the
             // special-page watcher below.
-            activeEl.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+            activeEl.scrollIntoView({ behavior: uiScrollBehavior.value, block: "nearest", inline: "nearest" });
           }
         }
       }
       updateScrollButtons();
-      tabScrollBehavior.value = "smooth";
     });
   },
 );
@@ -2680,7 +2696,7 @@ watch(isVerticalLayout, (vertical) => {
 
 watch(twoRowSelectedKey, () => {
   nextTick(() => {
-    twoRowRailRef.value?.querySelector(".tab-group-header--active")?.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+    twoRowRailRef.value?.querySelector(".tab-group-header--active")?.scrollIntoView({ behavior: uiScrollBehavior.value, block: "nearest", inline: "nearest" });
     updateScrollButtons();
   });
 });
@@ -2876,7 +2892,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
             >
               <component :is="page.icon" class="h-3.5 w-3.5 shrink-0" :class="page.iconClass" />
               <span class="min-w-0 flex-1 truncate">{{ page.label }}</span>
-              <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
+              <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-px-10 font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                 {{ page.badge > 99 ? "99+" : page.badge }}
               </span>
               <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
@@ -3162,7 +3178,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     >
                       <Package class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                       <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("toolbar.driverManager") }}</span>
-                      <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
+                      <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-px-10 font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                         {{ (specialPageTabs?.driverUpdateCount ?? 0) > 99 ? "99+" : specialPageTabs?.driverUpdateCount }}
                       </span>
                       <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">

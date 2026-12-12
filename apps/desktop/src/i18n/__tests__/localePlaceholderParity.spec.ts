@@ -7,6 +7,7 @@ import id from "../locales/id";
 import itLocale from "../locales/it";
 import ja from "../locales/ja";
 import ko from "../locales/ko";
+import pl from "../locales/pl";
 import ptBR from "../locales/pt-BR";
 import ru from "../locales/ru";
 import tr from "../locales/tr";
@@ -31,6 +32,7 @@ const locales: Array<[string, Record<string, unknown>]> = [
   ["it", itLocale as Record<string, unknown>],
   ["ja", ja as Record<string, unknown>],
   ["ko", ko as Record<string, unknown>],
+  ["pl", pl as Record<string, unknown>],
   ["pt-BR", ptBR as Record<string, unknown>],
   ["fr", fr as Record<string, unknown>],
   ["ru", ru as Record<string, unknown>],

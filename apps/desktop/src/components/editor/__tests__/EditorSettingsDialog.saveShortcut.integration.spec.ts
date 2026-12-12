@@ -58,7 +58,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mountPage() {
+async function mountPage(initialTab: "editor" | "appearance" = "editor", theme = initialTab === "appearance" ? "settings.appearanceThemeFonts" : undefined) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -77,7 +77,7 @@ async function mountPage() {
               ref: page,
               variant: "page",
               open: true,
-              initialTab: "editor",
+              initialTab,
               "onUpdate:open": (value: boolean) => {
                 open.value = value;
               },
@@ -89,10 +89,17 @@ async function mountPage() {
   app.use(i18n);
   app.mount(host);
   await settle();
+  if (theme) {
+    const themeTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t(theme));
+    expect(themeTab).toBeDefined();
+    themeTab!.focus();
+    await settle();
+    expect(themeTab!.getAttribute("aria-selected")).toBe("true");
+  }
   const changeFontSize = async () => {
-    const input = host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')!;
+    const input = host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')!;
     input.value = "19";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
   };
   return { page, open, store, changeFontSize };
@@ -103,7 +110,7 @@ describe("Ctrl+S on the settings page (exposed apply entrypoint)", () => {
   // while the settings page owns the window, so a dirty draft must be persisted
   // without closing the page (#13020).
   it("persists a dirty draft without closing the page", async () => {
-    const { page, open, store, changeFontSize } = await mountPage();
+    const { page, open, store, changeFontSize } = await mountPage("appearance");
     const originalFontSize = store.editorSettings.fontSize;
     expect(originalFontSize).not.toBe(19);
     await changeFontSize();
@@ -114,7 +121,22 @@ describe("Ctrl+S on the settings page (exposed apply entrypoint)", () => {
     expect(store.editorSettings.fontSize).toBe(19);
     expect(backend.saves).toHaveBeenCalled();
     expect(open.value).toBe(true);
-    expect(host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')?.value).toBe("19");
+    expect(host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')?.value).toBe("19");
+  });
+
+  it("resets one typography category without changing the others", async () => {
+    const { page, store, changeFontSize } = await mountPage("appearance");
+    await changeFontSize();
+    const reading = host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-reading"] input[type="number"]')!;
+    reading.value = "17";
+    reading.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    const section = reading.closest("fieldset")!;
+    section.querySelector<HTMLButtonElement>("button[aria-label]")!.click();
+    await settle();
+    await page.value!.applySettingsFromShortcut();
+    await settle();
+    expect(store.editorSettings).toMatchObject({ fontSize: 19, aiFontSize: 12, tableFontSize: 13, sidebarFontSize: 14 });
   });
 
   it("does nothing at all when there is no draft change", async () => {
@@ -134,7 +156,7 @@ describe.each([
 ])("$key setting", ({ key, toggleId, defaultValue }) => {
   it("applies both toggle values and reloads them when old settings have no field", async () => {
     backend.saved = {};
-    const { store } = await mountPage();
+    const { store } = await mountPage("editor", key === "showConnectionGroupPath" ? "settings.editorThemeEditing" : "settings.editorThemeCompletion");
     const toggle = host.querySelector<HTMLButtonElement>(`#${toggleId}`)!;
     const apply = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("settings.apply"))!;
 

@@ -28,7 +28,7 @@ async function loadSystemFontOptions() {
 <template>
   <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
     <div class="min-w-0 flex items-center gap-2 font-medium">
-      <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[9px] font-semibold text-muted-foreground">Aa</span>
+      <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-px-9 font-semibold text-muted-foreground">Aa</span>
       <span>{{ t("grid.tableFontFamily") }}</span>
     </div>
     <SearchableSelect

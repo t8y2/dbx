@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Label } from "@/components/ui/label";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Loader2 } from "@lucide/vue";
 import { apiUrl } from "@/lib/common/webPath";
@@ -75,10 +76,10 @@ onMounted(() => {
 
 <template>
   <div class="space-y-3" data-settings-search-id="web-login-captcha">
-    <Label class="text-base">{{ t("settings.webCaptchaTitle") }}</Label>
-    <p class="text-sm text-muted-foreground">
-      {{ t("settings.webCaptchaDescription") }}
-    </p>
+    <div class="settings-field-label">
+      <Label class="text-base">{{ t("settings.webCaptchaTitle") }}</Label>
+      <HelpTooltip :label="t('settings.webCaptchaTitle')">{{ t("settings.webCaptchaDescription") }}</HelpTooltip>
+    </div>
     <div class="flex items-center gap-2" data-testid="web-captcha-mode">
       <Tabs :model-value="mode" class="w-fit" @update:model-value="(value) => select(String(value))">
         <TabsList class="h-9" :class="{ 'pointer-events-none opacity-60': envLocked || saving }">

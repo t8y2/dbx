@@ -7,18 +7,20 @@
  */
 
 import type { EChartsOption } from "echarts";
-import { chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
+import { axisLabelStyle, chartTextStyle, chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
 import type { AiChartTheme, FunnelAiChartSpec, PieAiChartSpec } from "@/lib/ai/richContent/aiChartShared";
 
 export function buildPieOption(spec: PieAiChartSpec, theme: AiChartTheme): EChartsOption {
   return {
     aria: { enabled: true },
-    tooltip: { trigger: "item" },
+    textStyle: chartTextStyle(theme),
+    tooltip: { trigger: "item", textStyle: chartTextStyle(theme, 14) },
     legend: { bottom: 0, textStyle: legendTextStyle(theme) },
     title: chartTitleOption(spec.title, theme),
     series: [
       {
         type: "pie",
+        label: axisLabelStyle(theme),
         radius: ["30%", "60%"],
         data: spec.data.map((entry) => ({ name: entry.name, value: entry.value })),
       },
@@ -29,7 +31,8 @@ export function buildPieOption(spec: PieAiChartSpec, theme: AiChartTheme): EChar
 export function buildFunnelOption(spec: FunnelAiChartSpec, theme: AiChartTheme): EChartsOption {
   return {
     aria: { enabled: true },
-    tooltip: { trigger: "item" },
+    textStyle: chartTextStyle(theme),
+    tooltip: { trigger: "item", textStyle: chartTextStyle(theme, 14) },
     legend: { bottom: 0, textStyle: legendTextStyle(theme) },
     title: chartTitleOption(spec.title, theme),
     series: [
@@ -42,6 +45,7 @@ export function buildFunnelOption(spec: FunnelAiChartSpec, theme: AiChartTheme):
         // order, so that order must win over the magnitude.
         sort: "none",
         gap: 2,
+        label: axisLabelStyle(theme),
         left: "10%",
         right: "10%",
         data: spec.data.map((entry) => ({ name: entry.name, value: entry.value })),

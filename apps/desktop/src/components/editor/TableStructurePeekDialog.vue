@@ -370,22 +370,22 @@ watch(
               <th class="w-8 px-3 py-2 text-left font-medium text-nowrap">#</th>
               <th class="px-3 py-2 text-left font-medium text-nowrap" :aria-sort="columnSortDirection('name') === 'asc' ? 'ascending' : columnSortDirection('name') === 'desc' ? 'descending' : 'none'">
                 <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('name')">
-                  {{ t("grid.columnName") }} <span class="text-[10px]">{{ columnSortIndicator("name") }}</span>
+                  {{ t("grid.columnName") }} <span class="text-px-10">{{ columnSortIndicator("name") }}</span>
                 </button>
               </th>
               <th class="px-3 py-2 text-left font-medium text-nowrap" :aria-sort="columnSortDirection('dataType') === 'asc' ? 'ascending' : columnSortDirection('dataType') === 'desc' ? 'descending' : 'none'">
                 <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('dataType')">
-                  {{ t("grid.columnType") }} <span class="text-[10px]">{{ columnSortIndicator("dataType") }}</span>
+                  {{ t("grid.columnType") }} <span class="text-px-10">{{ columnSortIndicator("dataType") }}</span>
                 </button>
               </th>
               <th class="px-3 py-2 text-left font-medium text-nowrap" :aria-sort="columnSortDirection('nullable') === 'asc' ? 'ascending' : columnSortDirection('nullable') === 'desc' ? 'descending' : 'none'">
                 <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('nullable')">
-                  {{ t("grid.tableInfoNullable") }} <span class="text-[10px]">{{ columnSortIndicator("nullable") }}</span>
+                  {{ t("grid.tableInfoNullable") }} <span class="text-px-10">{{ columnSortIndicator("nullable") }}</span>
                 </button>
               </th>
               <th class="px-3 py-2 text-left font-medium text-nowrap" :aria-sort="columnSortDirection('defaultValue') === 'asc' ? 'ascending' : columnSortDirection('defaultValue') === 'desc' ? 'descending' : 'none'">
                 <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('defaultValue')">
-                  {{ t("structureEditor.defaultValue") }} <span class="text-[10px]">{{ columnSortIndicator("defaultValue") }}</span>
+                  {{ t("structureEditor.defaultValue") }} <span class="text-px-10">{{ columnSortIndicator("defaultValue") }}</span>
                 </button>
               </th>
               <th class="px-3 py-2 text-left font-medium text-nowrap">{{ t("structureEditor.comment") }}</th>
@@ -400,7 +400,7 @@ watch(
                   {{ column.name }}
                 </span>
               </td>
-              <td data-structure-peek-cell="dataType" class="cursor-text select-text px-3 py-2 font-mono text-[11px] text-muted-foreground" :title="insertTitle(formatColumnType(column))" @dblclick.stop="onCellDblClick($event, formatColumnType(column), 'raw')">
+              <td data-structure-peek-cell="dataType" class="cursor-text select-text px-3 py-2 font-mono text-px-11 text-muted-foreground" :title="insertTitle(formatColumnType(column))" @dblclick.stop="onCellDblClick($event, formatColumnType(column), 'raw')">
                 {{ formatColumnType(column) }}
               </td>
               <td data-structure-peek-cell="nullable" class="cursor-text select-text px-3 py-2" :title="insertTitle(column.is_nullable ? 'YES' : 'NO')" @dblclick.stop="onCellDblClick($event, column.is_nullable ? 'YES' : 'NO', 'raw')">
@@ -408,7 +408,7 @@ watch(
               </td>
               <td
                 data-structure-peek-cell="defaultValue"
-                class="max-w-48 cursor-text select-text px-3 py-2 font-mono text-[11px]"
+                class="max-w-48 cursor-text select-text px-3 py-2 font-mono text-px-11"
                 :class="{ 'text-muted-foreground/70': !insertableColumn(column.column_default) }"
                 :title="insertTitle(column.column_default)"
                 @dblclick.stop="onCellDblClick($event, column.column_default, 'raw')"

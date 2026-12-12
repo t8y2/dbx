@@ -73,6 +73,7 @@ const connectionTransferItems = computed(() => [
   },
 ]);
 const connectionTransferLabel = computed(() => t("sidebar.importExport"));
+const showConnectionTransferLabel = computed(() => settingsStore.editorSettings.toolbarItems.showPrimaryLabels);
 const activeWindowConnection = computed(() => {
   const tab = queryStore.tabs.find((item) => item.id === queryStore.activeTabId);
   const connectionId = tab?.connectionId || connectionStore.activeConnectionId;
@@ -248,29 +249,29 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
       <div class="app-sidebar-toolbar flex items-center gap-px px-3 text-xs font-medium text-muted-foreground border-b bg-muted/20" :class="classicLayout ? 'h-9' : 'h-10'">
         <span v-if="showConnectionMultiSelectToolbar" class="flex min-w-0 self-stretch items-center" data-tauri-drag-region>
           <span class="truncate" data-tauri-drag-region>{{ t("sidebar.connections") }}</span>
-          <span class="ml-1.5 shrink-0 text-[11px] font-normal text-muted-foreground/80" data-connection-selection-count>
+          <span class="ml-1.5 shrink-0 text-px-11 font-normal text-muted-foreground/80" data-connection-selection-count>
             {{ t("connectionGroup.selectedConnections", { count: selectedConnectionCount }) }}
           </span>
         </span>
-        <LightDropdown
-          v-else
-          model-value=""
-          :items="connectionTransferItems"
-          :aria-label="connectionTransferLabel"
-          :trigger-title="connectionTransferLabel"
-          :trigger-icon="ArrowDownUp"
-          :trigger-label="connectionTransferLabel"
-          trigger-class="inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-1 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
-          trigger-icon-class="h-3.5 w-3.5 shrink-0"
-          item-icon-class="h-3.5 w-3.5"
-          content-class="w-48"
-          :show-trigger-label="true"
-          :show-chevron="true"
-          :highlight-selected="false"
-          check-position="none"
-          align="start"
-          @update:model-value="selectConnectionTransferAction"
-        />
+        <LightTooltip v-else :text="connectionTransferLabel" side="bottom" nowrap>
+          <LightDropdown
+            model-value=""
+            :items="connectionTransferItems"
+            :aria-label="connectionTransferLabel"
+            :trigger-icon="ArrowDownUp"
+            :trigger-label="connectionTransferLabel"
+            trigger-class="inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring [&>span]:truncate [&>svg]:shrink-0"
+            trigger-icon-class="h-3.5 w-3.5"
+            item-icon-class="h-3.5 w-3.5"
+            content-class="w-48"
+            :show-trigger-label="showConnectionTransferLabel"
+            :show-chevron="showConnectionTransferLabel"
+            :highlight-selected="false"
+            check-position="none"
+            align="start"
+            @update:model-value="selectConnectionTransferAction"
+          />
+        </LightTooltip>
         <span class="flex-1 self-stretch" data-tauri-drag-region />
         <template v-if="showConnectionMultiSelectToolbar">
           <LightTooltip :text="t('connectionGroup.createGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>
@@ -347,7 +348,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           @open-dependency-object="(context, target) => emit('open-dependency-object', context, target)"
         />
       </div>
-      <div v-if="activeConnectionEndpoint" data-sidebar-connection-endpoint class="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 py-1.5 text-[11px] leading-none text-muted-foreground" :title="activeWindowConnection?.name">
+      <div v-if="activeConnectionEndpoint" data-sidebar-connection-endpoint class="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 py-1.5 text-px-11 leading-none text-muted-foreground" :title="activeWindowConnection?.name">
         <Server class="h-3 w-3 shrink-0" />
         <span class="min-w-0 truncate font-mono">{{ activeConnectionEndpoint }}</span>
       </div>

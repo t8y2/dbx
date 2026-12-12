@@ -285,8 +285,8 @@ describe("settingsTransfer", () => {
     expect(rejected.error.detail).toContain("showColumnHeaderTooltips");
   });
 
-  it("rejects toolbar items whose known keys are not booleans", () => {
-    const result = parseSettingsTransferFile(fileWith({ toolbarItems: { dataTransfer: "yes" } }));
+  it.each(["dataTransfer", "showPrimaryLabels"])("rejects toolbar items whose known key %s is not a boolean", (key) => {
+    const result = parseSettingsTransferFile(fileWith({ toolbarItems: { [key]: "yes" } }));
     expect(result.ok).toBe(false);
     if (!result.ok) return;
     expect(result.error.detail).toContain("toolbarItems");
@@ -300,13 +300,23 @@ describe("settingsTransfer", () => {
   });
 
   it("keeps legacy toolbar objects partial during import", () => {
-    const fieldsAddedByToolbarCustomization = new Set(["newConnection", "newQuery", "openSql", "databaseBackups", "mcpSettings", "exportProgress", "settings", "logout"]);
+    const fieldsAddedByToolbarCustomization = new Set(["showPrimaryLabels", "newConnection", "newQuery", "openSql", "databaseBackups", "mcpSettings", "exportProgress", "settings", "logout"]);
     const legacyToolbarItems = Object.fromEntries(Object.entries(DEFAULT_EDITOR_SETTINGS.toolbarItems).filter(([key]) => !fieldsAddedByToolbarCustomization.has(key)));
     const result = parseSettingsTransferFile(fileWith({ toolbarItems: legacyToolbarItems }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.editorSettings.toolbarItems).toEqual(legacyToolbarItems);
     expect(result.value.editorSettings.toolbarItemOrder).toBeUndefined();
+  });
+
+  it.each([false, true])("transfers the left-toolbar text preference %s as an appearance setting", (showPrimaryLabels) => {
+    const file = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, toolbarItems: { ...DEFAULT_EDITOR_SETTINGS.toolbarItems, showPrimaryLabels } }, {}, {}, { omitToolbarItemKeys: ["alwaysOnTop"] });
+    const result = parseSettingsTransferFile(file);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.categories).toContain("appearance");
+    expect(result.value.editorSettings.toolbarItems?.showPrimaryLabels).toBe(showPrimaryLabels);
+    expect(result.value.editorSettings.toolbarItemOrder).not.toContain("showPrimaryLabels");
   });
 
   it("keeps omitted toolbar order entries in their current slots", () => {

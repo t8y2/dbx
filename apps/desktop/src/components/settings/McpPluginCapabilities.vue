@@ -228,9 +228,9 @@ function cardSummary(view: PluginMcpView): string {
 
 <template>
   <section ref="rootElement" class="min-w-0 space-y-2" data-mcp-plugins>
-    <div v-if="!inline && !listHidden" class="flex items-center justify-between gap-2">
+    <div v-if="!inline && !listHidden" class="settings-group-header justify-between">
       <div>
-        <p class="text-sm font-semibold">{{ t("settings.mcpPluginsTitle") }}</p>
+        <p class="settings-group-title">{{ t("settings.mcpPluginsTitle") }}</p>
         <p class="text-xs text-muted-foreground">{{ t("settings.mcpPluginsDescription") }}</p>
       </div>
       <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1.5 text-xs" :disabled="loading" data-mcp-plugins-refresh @click="emit('refresh')">
@@ -260,16 +260,16 @@ function cardSummary(view: PluginMcpView): string {
         <button type="button" class="min-w-0 flex-1 rounded-sm text-left focus-visible:ring-3 focus-visible:ring-ring/50" data-mcp-plugin-open @click="openDetail(view)">
           <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span class="break-words text-sm font-medium [overflow-wrap:anywhere]">{{ view.pluginName }}</span>
-            <span class="text-[11px] text-muted-foreground">v{{ view.version }}</span>
-            <span v-for="level in pluginMcpAccessLevels(view.tools)" :key="level" class="rounded border px-1.5 text-[10px] leading-4" :class="levelClass[level]">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
+            <span class="text-px-11 text-muted-foreground">v{{ view.version }}</span>
+            <span v-for="level in pluginMcpAccessLevels(view.tools)" :key="level" class="rounded border px-1.5 text-px-10 leading-4" :class="levelClass[level]">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
           </span>
-          <span class="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+          <span class="mt-0.5 flex flex-wrap gap-x-3 text-px-11 text-muted-foreground">
             <span class="font-mono">{{ view.pluginId }}</span>
             <span>{{ cardSummary(view) }}</span>
             <span v-if="pluginMcpEnabled(view)">{{ t("settings.mcpPluginCeilingSummary", { level: t(`settings.mcpAccessLevel.${view.grant.ceiling}`) }) }}</span>
           </span>
-          <span v-if="view.authorAllowsExternal && pluginMcpUndeclaredTools(view.tools).length" class="mt-1 block text-[11px] text-muted-foreground" data-mcp-plugin-undeclared>{{ t("settings.mcpPluginUndeclaredCount", { count: pluginMcpUndeclaredTools(view.tools).length }) }}</span>
-          <span v-if="pluginMcpEnabled(view) && pluginMcpPendingTools(view).length" class="mt-1 inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300" data-mcp-plugin-pending>
+          <span v-if="view.authorAllowsExternal && pluginMcpUndeclaredTools(view.tools).length" class="mt-1 block text-px-11 text-muted-foreground" data-mcp-plugin-undeclared>{{ t("settings.mcpPluginUndeclaredCount", { count: pluginMcpUndeclaredTools(view.tools).length }) }}</span>
+          <span v-if="pluginMcpEnabled(view) && pluginMcpPendingTools(view).length" class="mt-1 inline-flex items-center gap-1 text-px-11 text-amber-700 dark:text-amber-300" data-mcp-plugin-pending>
             <AlertTriangle class="size-3" />{{ t("settings.mcpPluginPendingTools", { count: pluginMcpPendingTools(view).length }) }}
           </span>
         </button>
@@ -287,14 +287,14 @@ function cardSummary(view: PluginMcpView): string {
         <component :is="inline ? 'header' : DialogHeader" class="min-w-0 space-y-2">
           <div class="flex items-start gap-3">
             <div class="min-w-0 flex-1">
-              <span class="mb-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Puzzle class="size-3.5" />{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span>
+              <span class="mb-1 inline-flex items-center gap-1 text-px-11 text-muted-foreground"><Puzzle class="size-3.5" />{{ t("settings.mcpCapabilitiesFilterPlugin") }}</span>
               <component :is="inline ? 'h2' : DialogTitle" class="break-words text-base font-semibold [overflow-wrap:anywhere]">{{ detail.pluginName }}</component>
-              <component :is="inline ? 'p' : DialogDescription" class="break-words text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{{ t("settings.mcpPluginDetailDescription", { id: detail.pluginId, version: detail.version }) }}</component>
+              <component :is="inline ? 'p' : DialogDescription" class="break-words text-px-11 text-muted-foreground [overflow-wrap:anywhere]">{{ t("settings.mcpPluginDetailDescription", { id: detail.pluginId, version: detail.version }) }}</component>
             </div>
             <Switch class="mt-1 shrink-0" :model-value="pluginMcpEnabled(detail)" :disabled="disabled || !detail.authorAllowsExternal || savingPluginIds.has(detail.pluginId)" :aria-label="detail.pluginName" data-mcp-plugin-master @update:model-value="onPluginSwitch(detail, $event === true)" />
           </div>
           <p class="text-xs text-muted-foreground" data-mcp-plugin-summary>{{ cardSummary(detail) }}</p>
-          <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpBrowser.pluginImmediate") }}</p>
+          <p class="text-px-11 text-muted-foreground">{{ t("settings.mcpBrowser.pluginImmediate") }}</p>
           <p v-if="savingPluginIds.has(detail.pluginId)" role="status" class="flex items-center gap-1.5 text-xs text-muted-foreground" data-mcp-plugin-saving><Loader2 class="size-3.5 animate-spin" />{{ t("settings.mcpBrowser.pluginSaving") }}</p>
           <p v-else-if="savedPluginIds.has(detail.pluginId)" role="status" class="text-xs text-muted-foreground" data-mcp-plugin-saved>{{ t("settings.mcpBrowser.pluginSaved") }}</p>
           <div v-if="pluginMcpEnabled(detail) && pluginMcpPendingTools(detail).length" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2" data-mcp-plugin-pending>
@@ -309,7 +309,7 @@ function cardSummary(view: PluginMcpView): string {
 
           <section class="space-y-1.5 rounded-md border p-3" data-mcp-plugin-ceiling>
             <p class="text-xs font-medium">{{ t("settings.mcpPluginCeilingTitle") }}</p>
-            <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpPluginCeilingDescription") }}</p>
+            <p class="text-px-11 text-muted-foreground">{{ t("settings.mcpPluginCeilingDescription") }}</p>
             <div class="flex flex-wrap gap-1.5">
               <button
                 v-for="level in PLUGIN_MCP_ACCESS_LEVELS"
@@ -325,13 +325,13 @@ function cardSummary(view: PluginMcpView): string {
                 {{ t(`settings.mcpPluginCeilingLevel.${level}`) }}
               </button>
             </div>
-            <p v-if="!pluginMcpEnabled(detail)" class="text-[11px] text-muted-foreground">{{ t("settings.mcpPluginEnableFirst") }}</p>
+            <p v-if="!pluginMcpEnabled(detail)" class="text-px-11 text-muted-foreground">{{ t("settings.mcpPluginEnableFirst") }}</p>
           </section>
 
           <section v-for="group in detailGroups" :key="group.id" class="min-w-0 space-y-1.5">
             <div>
               <p class="break-words text-xs font-semibold [overflow-wrap:anywhere]">{{ toolsetTitle(group.title) }}</p>
-              <p v-if="group.description" class="text-[11px] text-muted-foreground">{{ group.description }}</p>
+              <p v-if="group.description" class="text-px-11 text-muted-foreground">{{ group.description }}</p>
             </div>
             <ul class="divide-y rounded-md border">
               <li v-for="tool in group.tools" :key="tool.name" :data-mcp-plugin-tool="tool.name">
@@ -342,10 +342,10 @@ function cardSummary(view: PluginMcpView): string {
                     <span class="min-w-0 flex-1">
                       <span class="flex flex-wrap items-center gap-2">
                         <span class="break-words font-mono text-xs font-medium [overflow-wrap:anywhere]">{{ tool.name }}</span>
-                        <span v-if="tool.access" class="rounded border px-1.5 text-[10px] leading-4" :class="levelClass[tool.access]">{{ t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
-                        <span v-if="tool.exposure !== 'exposed'" class="text-[11px]" :class="tool.exposure === 'pendingApproval' ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'">{{ exposureText(tool) }}</span>
+                        <span v-if="tool.access" class="rounded border px-1.5 text-px-10 leading-4" :class="levelClass[tool.access]">{{ t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
+                        <span v-if="tool.exposure !== 'exposed'" class="text-px-11" :class="tool.exposure === 'pendingApproval' ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'">{{ exposureText(tool) }}</span>
                       </span>
-                      <span v-if="tool.description" class="mt-0.5 line-clamp-2 block text-[11px] text-muted-foreground">{{ tool.description }}</span>
+                      <span v-if="tool.description" class="mt-0.5 line-clamp-2 block text-px-11 text-muted-foreground">{{ tool.description }}</span>
                     </span>
                   </button>
                   <Switch
@@ -371,7 +371,7 @@ function cardSummary(view: PluginMcpView): string {
                   <p class="font-medium">{{ t("settings.mcpToolDetailParameters") }}</p>
                   <p v-if="tool.parameters.length === 0" class="text-muted-foreground">{{ t("settings.mcpToolDetailNoParameters") }}</p>
                   <div v-else class="max-w-full overflow-x-auto rounded border bg-background">
-                    <table class="w-full text-left text-[11px]">
+                    <table class="w-full text-left text-px-11">
                       <thead class="bg-muted/50 text-muted-foreground">
                         <tr>
                           <th class="px-2 py-1 font-medium">{{ t("settings.mcpToolDetailParameterName") }}</th>
@@ -439,15 +439,15 @@ function cardSummary(view: PluginMcpView): string {
             <ul class="divide-y rounded-md border">
               <li v-for="tool in pluginMcpDeclaredTools(authorizing.tools)" :key="tool.name" class="flex items-center gap-2 px-3 py-1.5" :data-mcp-plugin-authorize-tool="tool.name">
                 <span class="min-w-0 flex-1 truncate font-mono">{{ tool.name }}</span>
-                <span v-if="tool.exposure === 'pendingApproval'" class="text-[11px] text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginExposure.pendingApproval") }}</span>
-                <span class="rounded border px-1.5 text-[10px] leading-4" :class="levelClass[tool.access]">{{ t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
-                <span class="w-16 text-right text-[11px]" :class="pluginMcpLevelAtMost(tool.access, authorizeCeiling) ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'">
+                <span v-if="tool.exposure === 'pendingApproval'" class="text-px-11 text-amber-700 dark:text-amber-300">{{ t("settings.mcpPluginExposure.pendingApproval") }}</span>
+                <span class="rounded border px-1.5 text-px-10 leading-4" :class="levelClass[tool.access]">{{ t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
+                <span class="w-16 text-right text-px-11" :class="pluginMcpLevelAtMost(tool.access, authorizeCeiling) ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'">
                   {{ pluginMcpLevelAtMost(tool.access, authorizeCeiling) ? t("settings.mcpPluginAuthorizeIncluded") : t("settings.mcpPluginAuthorizeExcluded") }}
                 </span>
               </li>
             </ul>
           </section>
-          <p v-if="pluginMcpUndeclaredTools(authorizing.tools).length" class="rounded-md border border-dashed px-3 py-2 text-[11px] text-muted-foreground" data-mcp-plugin-authorize-undeclared>
+          <p v-if="pluginMcpUndeclaredTools(authorizing.tools).length" class="rounded-md border border-dashed px-3 py-2 text-px-11 text-muted-foreground" data-mcp-plugin-authorize-undeclared>
             {{
               t("settings.mcpPluginUndeclaredTools", {
                 count: pluginMcpUndeclaredTools(authorizing.tools).length,
@@ -457,7 +457,7 @@ function cardSummary(view: PluginMcpView): string {
               })
             }}
           </p>
-          <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpPluginAuthorizeFootnote") }}</p>
+          <p class="text-px-11 text-muted-foreground">{{ t("settings.mcpPluginAuthorizeFootnote") }}</p>
         </div>
         <div class="flex justify-end gap-2">
           <Button variant="outline" size="sm" :disabled="savingPluginIds.has(authorizing.pluginId)" @click="closeAuthorize(false)">{{ t("settings.mcpPluginAuthorizeCancel") }}</Button>

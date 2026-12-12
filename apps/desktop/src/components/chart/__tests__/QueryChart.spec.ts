@@ -2,8 +2,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref, type App } from "vue";
+import { createPinia, setActivePinia } from "pinia";
 import QueryChart from "../QueryChart.vue";
 import type { QueryResult } from "@/types/database";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { setUiAnimationsEnabled } from "@/lib/app/appMotion";
+import { MAX_GROUPED_CHART_SERIES } from "@/lib/dataGrid/chartData";
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -46,6 +50,7 @@ describe("QueryChart", () => {
   let container: HTMLDivElement | null = null;
 
   beforeEach(() => {
+    setActivePinia(createPinia());
     localStorage.clear();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -60,6 +65,7 @@ describe("QueryChart", () => {
       container.remove();
       container = null;
     }
+    setUiAnimationsEnabled(false);
     localStorage.clear();
   });
 
@@ -88,6 +94,18 @@ describe("QueryChart", () => {
     option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await flush();
   }
+
+  it("updates both axes when the shared data font changes", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    useSettingsStore().updateEditorSettings({ tableFontFamily: "Tahoma", tableFontSize: 18 });
+    await nextTick();
+    const chart = container!.querySelector("[data-chart-option]")!;
+    expect(JSON.parse(chart.getAttribute("data-chart-option")!)).toMatchObject({
+      xAxis: { axisLabel: { fontFamily: "Tahoma", fontSize: 17 } },
+      yAxis: { axisLabel: { fontFamily: "Tahoma", fontSize: 17 } },
+    });
+  });
 
   it("toggles showLabels from the settings dialog and updates chart option", async () => {
     app = createApp(QueryChart, { result: createQueryResult() });
@@ -138,6 +156,45 @@ describe("QueryChart", () => {
     const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
     const option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
     expect(option.xAxis.type).toBe("category");
+  });
+
+  it("updates motion on grouped results and still limits the number of series", async () => {
+    const result = ref<QueryResult>({
+      ...createQueryResult(),
+      columns: ["item", "amount", "team"],
+      rows: [
+        ["A", 100, "red"],
+        ["B", 200, "blue"],
+      ],
+    });
+    app = createApp({ render: () => h(QueryChart, { result: result.value }) });
+    app.mount(container!);
+    await nextTick();
+
+    async function groupByTeam() {
+      const select = container!.querySelector<HTMLElement>('[aria-label="chart.groupBy"]')!;
+      select.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      await flush();
+      const team = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((item) => item.textContent?.trim() === "team")!;
+      team.focus();
+      team.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flush();
+    }
+    const renderedOption = () => JSON.parse(container!.querySelector("[data-chart-option]")!.getAttribute("data-chart-option")!);
+    await groupByTeam();
+    const grouped = renderedOption();
+    expect(grouped.series).toHaveLength(2);
+    expect(grouped.animation).toBe(false);
+
+    setUiAnimationsEnabled(true);
+    await nextTick();
+    expect(renderedOption()).toEqual({ ...grouped, animation: true });
+
+    result.value = { ...result.value, rows: Array.from({ length: MAX_GROUPED_CHART_SERIES + 1 }, (_, index) => ["A", index, `team-${index}`]) };
+    await nextTick();
+    await groupByTeam();
+    expect(container!.querySelector("[data-chart-option]")).toBeNull();
+    expect(container!.textContent).toContain("chart.groupLimit");
   });
 
   it("warns and offers to go back to category when time axis has no valid data", async () => {

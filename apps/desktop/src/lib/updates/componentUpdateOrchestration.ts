@@ -5,6 +5,8 @@ const PENDING_COMPONENT_UPDATES_STORAGE_KEY = "dbx:updates:pending-components-af
 export const COMPONENT_UPDATE_CATEGORIES = ["drivers", "jdbc", "mcp", "plugins"] as const;
 
 export type ComponentUpdateCategory = (typeof COMPONENT_UPDATE_CATEGORIES)[number];
+export type UpdateCheckOutcome = "checked" | "failed";
+export type UpdateCheckOutcomes = Partial<Record<"app" | ComponentUpdateCategory, UpdateCheckOutcome>>;
 
 export type PendingComponentUpdatePlan = { kind: "auto" } | { kind: "manual"; categories: ComponentUpdateCategory[] };
 

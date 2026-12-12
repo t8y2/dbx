@@ -1343,8 +1343,8 @@ export function pluginUiKitCss(): string {
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
-  font-size: 13px;
+  font-family: var(--dbx-operation-font-family, var(--font-sans, system-ui, sans-serif));
+  font-size: var(--dbx-operation-font-size, 14px);
   line-height: 1.5;
   color: var(--color-foreground, #18181b);
   background: var(--color-background, #ffffff);
@@ -1356,7 +1356,7 @@ body {
   padding: 14px 16px;
 }
 .dbx-section-title {
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-operation-text-scale, 1));
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1368,13 +1368,13 @@ body {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
+  min-height: max(30px, calc(1.5em + 8px));
   padding: 0 12px;
   border-radius: var(--radius-md, 8px);
   border: 1px solid var(--color-border, #d4d4d8);
   background: var(--color-background, #ffffff);
   color: var(--color-foreground, #18181b);
-  font-size: 13px;
+  font: inherit;
   cursor: pointer;
 }
 .dbx-btn:hover { background: var(--color-muted, #f4f4f5); }
@@ -1383,33 +1383,40 @@ body {
 .dbx-btn--danger { background: var(--color-destructive, #dc2626); border-color: var(--color-destructive, #dc2626); color: var(--color-destructive-foreground, #ffffff); }
 .dbx-btn--ghost { border-color: transparent; background: transparent; }
 .dbx-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.dbx-label { display: inline-flex; font-size: 12px; font-weight: 500; color: var(--color-foreground, #18181b); }
+.dbx-label { display: inline-flex; font-size: calc(12px * var(--dbx-operation-text-scale, 1)); font-weight: 500; color: var(--color-foreground, #18181b); }
 .dbx-input, .dbx-select, .dbx-textarea {
   width: 100%;
-  height: 30px;
+  min-height: max(30px, calc(1.5em + 8px));
   padding: 0 10px;
   border-radius: var(--radius-md, 8px);
   border: 1px solid var(--color-input, #d4d4d8);
   background: var(--color-background, #ffffff);
   color: var(--color-foreground, #18181b);
-  font-size: 13px;
-  font-family: inherit;
+  font: inherit;
 }
 .dbx-textarea { height: auto; min-height: 64px; padding: 6px 10px; resize: vertical; }
 .dbx-input:focus, .dbx-select:focus, .dbx-textarea:focus { outline: 2px solid var(--color-ring, #93c5fd); outline-offset: 1px; border-color: var(--color-ring, #93c5fd); }
-.dbx-hint { font-size: 12px; color: var(--color-muted-foreground, #71717a); }
+.dbx-hint { font-family: var(--dbx-reading-font-family, inherit); font-size: var(--dbx-reading-font-size, 12px); line-height: 1.5; color: var(--color-muted-foreground, #71717a); }
+.dbx-card pre, .dbx-card code { font: var(--dbx-code-font-size, 13px)/1.5 var(--dbx-code-font-family, monospace); }
 .dbx-row { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 8px 12px; align-items: center; margin-bottom: 10px; }
-.dbx-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dbx-table { width: 100%; border-collapse: collapse; font-family: var(--dbx-data-font-family, inherit); font-size: var(--dbx-data-font-size, 13px); line-height: 1.5; }
 .dbx-table th { text-align: left; font-weight: 600; color: var(--color-muted-foreground, #71717a); border-bottom: 1px solid var(--color-border, #e4e4e7); padding: 6px 8px; }
 .dbx-table td { border-bottom: 1px solid var(--color-border, #e4e4e7); padding: 6px 8px; }
-.dbx-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--color-primary-alpha, rgba(37, 99, 235, 0.12)); color: var(--color-primary, #2563eb); font-size: 11px; font-weight: 500; }
+.dbx-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border-radius: 999px; background: var(--color-primary-alpha, rgba(37, 99, 235, 0.12)); color: var(--color-primary, #2563eb); font-size: calc(11px * var(--dbx-operation-text-scale, 1)); font-weight: 500; }
 .dbx-link { color: var(--color-primary, #2563eb); text-decoration: none; cursor: pointer; }
 .dbx-link:hover { text-decoration: underline; }
 `.trim();
 }
 
 export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
-  const safeTokens = Object.fromEntries(Object.entries(initialTheme?.tokens || {}).filter(([name, value]) => /^--[a-z0-9-]+$/i.test(name) && typeof value === "string" && !!value.trim() && /^[^"{}<>;]*$/.test(value)));
+  const safeTokens = Object.fromEntries(
+    Object.entries(initialTheme?.tokens || {}).filter(([name, value]) => {
+      if (!/^--[a-z0-9-]+$/i.test(name) || typeof value !== "string" || !value.trim() || !/^[^{}<>;]*$/.test(value)) return false;
+      // Font stacks can contain quoted family names. The SDK applies these
+      // structured values with setProperty instead of embedding them in CSS.
+      return !value.includes('"') || /^--(?:font-(?:sans|mono)|dbx-(?:operation|reading|code|data)-font-family)$/.test(name);
+    }),
+  );
   const safeInitialTheme = initialTheme && (initialTheme.appearance === "dark" || initialTheme.appearance === "light") ? { appearance: initialTheme.appearance, tokens: safeTokens } : null;
   const serializedInitialTheme = JSON.stringify(safeInitialTheme)
     .replace(/</g, "\\u003c")

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, onBeforeUnmount, nextTick } from "vue";
+import { computed, ref, watch, onBeforeUnmount, nextTick, shallowRef } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { Camera, FileDown, Loader2, Map, Maximize2, Minimize2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -364,6 +365,25 @@ function popupContent(feature: any): string {
   return `<div class="layer-preview-popup-details text-xs leading-relaxed" tabindex="0"><div class="mb-1 font-semibold text-[#ff6600]">${geom}</div><table>${rows.join("")}</table></div>`;
 }
 
+function createMap(leaflet: typeof L, container: HTMLDivElement, center: L.LatLngExpression, zoom: number) {
+  class PreviewMap extends leaflet.Map {
+    override panBy(offset: L.PointExpression, options?: L.PanOptions) {
+      // Leaflet's keyboard handler omits the pan options.
+      return super.panBy(offset, uiMotionEnabled.value ? options : { ...options, animate: false });
+    }
+  }
+  return new PreviewMap(container, {
+    zoomControl: true,
+    attributionControl: true,
+    zoomAnimation: uiMotionEnabled.value,
+    fadeAnimation: uiMotionEnabled.value,
+    markerZoomAnimation: uiMotionEnabled.value,
+    inertia: uiMotionEnabled.value,
+    center,
+    zoom,
+  });
+}
+
 async function initMap() {
   const container = mapContainer.value;
   if (!container) {
@@ -379,12 +399,7 @@ async function initMap() {
     const L = await loadLeaflet();
     if (generation !== mapGeneration || !props.open) return;
 
-    map = L.map(container, {
-      zoomControl: true,
-      attributionControl: true,
-      center: [35, 110],
-      zoom: 4,
-    });
+    map = createMap(L, container, [35, 110], 4);
     map.invalidateSize();
 
     addBasemapLayers(selectedBasemap.value);
@@ -504,7 +519,7 @@ async function renderLayer(generation: number) {
 
     const bounds = group.getBounds();
     if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 18 });
+      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 18, animate: uiMotionEnabled.value ? undefined : false });
     }
   } catch (err) {
     if (generation === mapGeneration) {
@@ -719,6 +734,24 @@ watch(
   { immediate: true },
 );
 
+watch(uiMotionEnabled, () => {
+  const container = mapContainer.value;
+  const leaflet = _L;
+  if (!map || !leaflet || !container) return;
+  // Leaflet fixes zoom and fade behavior when it creates the map.
+  const center = map.getCenter();
+  const zoom = map.getZoom();
+  const popups: L.Popup[] = [];
+  map.eachLayer((layer) => {
+    if (layer instanceof leaflet.Popup) popups.push(layer);
+  });
+  map.remove();
+  container.classList.remove("leaflet-fade-anim");
+  map = createMap(leaflet, container, center, zoom);
+  for (const layer of [tileLayer, overlayTileLayer, geoLayer.value, labelLayer]) layer?.addTo(map);
+  for (const popup of popups) popup.openOn(map);
+});
+
 onBeforeUnmount(() => cleanupMap());
 </script>
 
@@ -733,21 +766,21 @@ onBeforeUnmount(() => cleanupMap());
         </div>
 
         <!-- SRID selector (built-in shortlist + custom EPSG) -->
-        <select class="h-6 max-w-44 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" :value="showCustomSrid ? 'custom' : String(selectedSrid)" @change="onSridSelect(($event.target as HTMLSelectElement).value)">
+        <select class="h-6 max-w-44 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" :value="showCustomSrid ? 'custom' : String(selectedSrid)" @change="onSridSelect(($event.target as HTMLSelectElement).value)">
           <option v-for="opt in sridOptions" :key="opt.srid" :value="String(opt.srid)">{{ opt.label }}</option>
           <option v-if="!sridOptions.some((o) => o.srid === selectedSrid)" :value="String(selectedSrid)">
             {{ getSpatialReference(selectedSrid)?.label ?? `EPSG:${selectedSrid}` }}
           </option>
           <option value="custom">{{ t("grid.layerPreviewCustomCrs") }}</option>
         </select>
-        <input v-if="showCustomSrid" v-model="customSridInput" type="number" inputmode="numeric" :placeholder="t('grid.layerPreviewCustomCrsPlaceholder')" class="h-6 w-24 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" @keyup.enter="onCustomSridSubmit" />
-        <span class="shrink-0 text-[11px] text-muted-foreground">{{ spatialSourceLabel }}</span>
-        <span v-if="skippedFeatureCount > 0" class="shrink-0 text-[11px] text-amber-600">
+        <input v-if="showCustomSrid" v-model="customSridInput" type="number" inputmode="numeric" :placeholder="t('grid.layerPreviewCustomCrsPlaceholder')" class="h-6 w-24 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" @keyup.enter="onCustomSridSubmit" />
+        <span class="shrink-0 text-px-11 text-muted-foreground">{{ spatialSourceLabel }}</span>
+        <span v-if="skippedFeatureCount > 0" class="shrink-0 text-px-11 text-amber-600">
           {{ t("grid.layerPreviewSkipped", { count: skippedFeatureCount }) }}
         </span>
 
         <!-- Label property selector -->
-        <select v-if="labelProperties.length" v-model="labelProperty" class="h-6 max-w-40 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" @change="onLabelPropertyChange">
+        <select v-if="labelProperties.length" v-model="labelProperty" class="h-6 max-w-40 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" @change="onLabelPropertyChange">
           <option value="">{{ t("grid.layerPreviewLabel") }}</option>
           <option v-for="p in labelProperties" :key="p" :value="p">
             {{ p }}
@@ -761,15 +794,15 @@ onBeforeUnmount(() => cleanupMap());
             :aria-label="t('grid.layerPreviewAttributeFilter')"
             :placeholder="t('grid.layerPreviewAttributeFilter')"
             :disabled="isLoadingMap"
-            class="h-6 w-40 min-w-0 rounded border bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
+            class="h-6 w-40 min-w-0 rounded border bg-background px-1.5 text-px-11 outline-none focus-visible:border-ring"
           />
-          <Button type="submit" size="sm" variant="outline" :disabled="isLoadingMap" class="h-6 shrink-0 px-2 text-[11px]">{{ t("grid.filter") }}</Button>
+          <Button type="submit" size="sm" variant="outline" :disabled="isLoadingMap" class="h-6 shrink-0 px-2 text-px-11">{{ t("grid.filter") }}</Button>
         </form>
 
         <!-- Basemap selector -->
         <Popover v-model:open="customBasemapOpen">
           <PopoverAnchor as-child>
-            <select class="ml-auto h-6 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" :value="selectedBasemapId" @change="onBasemapSelect(($event.target as HTMLSelectElement).value)">
+            <select class="ml-auto h-6 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" :value="selectedBasemapId" @change="onBasemapSelect(($event.target as HTMLSelectElement).value)">
               <option v-for="bm in basemaps" :key="bm.id" :value="bm.id">
                 {{ bm.label }}
               </option>
@@ -874,7 +907,7 @@ onBeforeUnmount(() => cleanupMap());
 }
 .layer-preview-dialog .leaflet-popup-content-wrapper {
   border-radius: var(--dbx-radius-fixed-6);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 .layer-preview-dialog .leaflet-popup-content {
   margin: 8px 12px;
@@ -889,7 +922,7 @@ onBeforeUnmount(() => cleanupMap());
   display: inline-block;
   background: rgba(0, 0, 0, 0.65);
   color: #fff;
-  font-size: 10px;
+  font-size: calc(10px * var(--dbx-text-scale, 1));
   line-height: 1.3;
   padding: 1px 5px;
   border-radius: 3px;

@@ -34,11 +34,11 @@ const emit = defineEmits<{
         <li v-for="table in section.tables" :key="qualifiedTableKey(table)" class="flex flex-col gap-0.5 rounded border border-border bg-background px-2 py-1.5 transition-colors hover:bg-muted/40">
           <button type="button" class="flex w-full items-baseline gap-1.5 text-left" @click="emit('select', qualifiedTableKey(table))">
             <span class="font-mono text-xs font-medium text-foreground">{{ table.name }}</span>
-            <span v-if="table.kind !== 'TABLE'" class="text-[10px] uppercase text-muted-foreground">
+            <span v-if="table.kind !== 'TABLE'" class="text-px-10 uppercase text-muted-foreground">
               {{ table.kind.toLowerCase().replace(/_/g, " ") }}
             </span>
           </button>
-          <div v-if="table.note" class="line-clamp-2 text-[11px] text-muted-foreground" v-html="renderNote(table.note)"></div>
+          <div v-if="table.note" class="line-clamp-2 text-px-11 text-muted-foreground" v-html="renderNote(table.note)"></div>
         </li>
       </ul>
     </section>

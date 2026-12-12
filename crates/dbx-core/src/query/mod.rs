@@ -1060,7 +1060,9 @@ async fn connection_database_type_for_pool_key(state: &AppState, pool_key: &str)
 }
 
 fn normalize_execution_schema(schema: Option<&str>) -> Option<&str> {
-    schema.filter(|schema| !schema.trim().is_empty())
+    // Only treat `None` and legacy empty string `""` as absent; preserve
+    // explicit whitespace-only identifiers such as PostgreSQL `" "`.
+    schema.filter(|schema| !schema.is_empty())
 }
 
 fn schema_for_execution_context(db_type: Option<DatabaseType>, schema: Option<&str>) -> Option<&str> {
@@ -14475,20 +14477,23 @@ done
     }
 
     #[test]
-    fn execution_schema_context_drops_empty_and_whitespace_only_values() {
+    fn execution_schema_context_drops_only_empty_string_and_preserves_whitespace_names() {
         assert_eq!(normalize_execution_schema(None), None);
         assert_eq!(normalize_execution_schema(Some("")), None);
-        assert_eq!(normalize_execution_schema(Some("  \t\r\n ")), None);
+        assert_eq!(normalize_execution_schema(Some(" ")), Some(" "));
+        assert_eq!(normalize_execution_schema(Some("  \t\r\n ")), Some("  \t\r\n "));
         assert_eq!(normalize_execution_schema(Some("public")), Some("public"));
         assert_eq!(normalize_execution_schema(Some("\u{2003}app\u{2003}")), Some("\u{2003}app\u{2003}"));
         assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("")), None);
-        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("   ")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some(" ")), Some(" "));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("   ")), Some("   "));
         assert_eq!(schema_for_execution_context(Some(DatabaseType::Oracle), Some("")), None);
         assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("app")), Some("app"));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::SqlServer), Some(" ")), None);
     }
 
     #[tokio::test]
-    async fn postgres_pool_statement_and_tx_skip_search_path_for_empty_schema() {
+    async fn postgres_pool_statement_and_tx_handle_empty_and_quoted_whitespace_schemas() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         fn pg_error_response(message: &str) -> Vec<u8> {
@@ -14650,7 +14655,7 @@ done
         execute_postgres_pool_statement(
             &pool,
             Some(DatabaseType::Postgres),
-            Some("   "),
+            None,
             rename_sql,
             None,
             false,
@@ -14660,7 +14665,7 @@ done
             None,
         )
         .await
-        .expect("whitespace schema executes via pool statement without SET search_path");
+        .expect("missing schema executes via pool statement without SET search_path");
 
         exec_tx_pg_inner(
             pool.clone(),
@@ -14674,6 +14679,14 @@ done
         .await
         .expect("empty schema executes via PG transaction without SET/RESET search_path");
 
+        {
+            let client = pool.get().await.expect("checkout client for empty snapshot rotation");
+            let mut conn = TxnConnection::Postgres(Box::new(client));
+            rotate_clean_read_only_snapshot(&mut conn, Some(""))
+                .await
+                .expect("empty schema snapshot rotation skips SET LOCAL search_path");
+        }
+
         let statements: Vec<String> = recorded
             .lock()
             .unwrap()
@@ -14683,9 +14696,94 @@ done
             .collect();
         assert!(
             statements.iter().all(|sql| !sql.to_ascii_lowercase().contains("search_path")),
-            "empty/blank schema must never emit SET or RESET search_path: {statements:?}"
+            "empty/missing schema must never emit SET or RESET search_path: {statements:?}"
         );
         assert_eq!(statements.iter().filter(|sql| sql.as_str() == rename_sql).count(), 3);
+
+        // Quoted whitespace-only schema `" "` is a valid PostgreSQL schema and
+        // must remain active across ordinary queries, read-only transactions,
+        // batch transactions, and manual transaction snapshot rotation.
+        recorded.lock().unwrap().clear();
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(" "),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets and resets search_path in normal query");
+        let simple_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            simple_whitespace.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for quoted whitespace schema query: {simple_whitespace:?}"
+        );
+        assert!(
+            simple_whitespace.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema query: {simple_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(" "),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::PostgresReadOnlyTransaction,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets LOCAL search_path in read-only transaction");
+        let ro_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            ro_whitespace.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ", public"#),
+            "expected SET LOCAL search_path for read-only quoted whitespace schema: {ro_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &[rename_sql.to_string()],
+            Some(" "),
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets and resets search_path in PG transaction");
+        let tx_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            tx_whitespace.iter().any(|sql| sql == r#"SET search_path TO " ""#),
+            "expected SET search_path for quoted whitespace schema transaction: {tx_whitespace:?}"
+        );
+        assert!(
+            tx_whitespace.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema transaction: {tx_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        {
+            let client = pool.get().await.expect("checkout client for whitespace snapshot rotation");
+            let mut conn = TxnConnection::Postgres(Box::new(client));
+            rotate_clean_read_only_snapshot(&mut conn, Some(" "))
+                .await
+                .expect("quoted whitespace schema sets LOCAL search_path on snapshot rotation");
+        }
+        let rotate_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            rotate_whitespace.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ""#),
+            "expected SET LOCAL search_path on snapshot rotation for quoted whitespace schema: {rotate_whitespace:?}"
+        );
 
         drop(pool);
         stop.cancel();

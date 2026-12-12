@@ -9821,11 +9821,12 @@ struct PostgresSearchPathBaseline {
 type PostgresSearchPathBaselineEntry = (Weak<deadpool_postgres::StatementCache>, PostgresSearchPathBaseline);
 type PostgresSearchPathBaselineCache = Mutex<HashMap<usize, PostgresSearchPathBaselineEntry>>;
 
-/// Treats empty or whitespace-only schema values as absent so PostgreSQL
-/// execution never emits `SET search_path TO ""` (SQLSTATE 42601), while
-/// preserving real schema names that include Unicode whitespace characters.
+/// Treats `None` and legacy empty-string (`""`) schema values as absent so
+/// PostgreSQL execution never emits `SET search_path TO ""` (SQLSTATE 42601),
+/// while preserving explicit non-empty identifiers including quoted
+/// whitespace-only schema names such as `" "`.
 pub fn normalize_postgres_schema_context(schema: Option<&str>) -> Option<&str> {
-    schema.filter(|schema| !schema.trim().is_empty())
+    schema.filter(|schema| !schema.is_empty())
 }
 
 pub fn postgres_set_search_path_sql(schema: &str, context: PostgresSearchPathContext) -> String {
@@ -13556,13 +13557,38 @@ mod tests {
     }
 
     #[test]
-    fn postgres_schema_context_ignores_empty_and_whitespace_only_values() {
+    fn postgres_schema_context_drops_only_empty_string_and_preserves_whitespace_names() {
         assert_eq!(normalize_postgres_schema_context(None), None);
         assert_eq!(normalize_postgres_schema_context(Some("")), None);
-        assert_eq!(normalize_postgres_schema_context(Some("   \t\r\n ")), None);
+        assert_eq!(normalize_postgres_schema_context(Some(" ")), Some(" "));
+        assert_eq!(normalize_postgres_schema_context(Some("   \t\r\n ")), Some("   \t\r\n "));
         assert_eq!(normalize_postgres_schema_context(Some("public")), Some("public"));
         assert_eq!(normalize_postgres_schema_context(Some("MiXeD Name")), Some("MiXeD Name"));
         assert_eq!(normalize_postgres_schema_context(Some("\u{2003}tenant\u{2003}")), Some("\u{2003}tenant\u{2003}"));
+
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::Query),
+            r#"SET search_path TO " ", public"#
+        );
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::Transaction),
+            r#"SET search_path TO " ""#
+        );
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::LocalTransaction),
+            r#"SET LOCAL search_path TO " ""#
+        );
+        assert_eq!(
+            postgres_set_preserved_search_path_sql(
+                " ",
+                PostgresSearchPathContext::Query,
+                &PostgresSearchPathBaseline {
+                    configured: r#"" ", "$user", public"#.to_string(),
+                    existing_schemas: Some(vec![" ".to_string(), "public".to_string()]),
+                },
+            ),
+            r#"SET search_path TO " ", "public""#
+        );
     }
 
     async fn handle_recording_plaintext_postgres_connection(
@@ -13709,7 +13735,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_empty_schema_skips_search_path_statements_on_wire() {
+    async fn postgres_empty_schema_skips_search_path_and_preserves_quoted_whitespace_schema_on_wire() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -13732,12 +13758,12 @@ mod tests {
             assert_eq!(
                 set_postgres_search_path(
                     &client,
-                    "   ",
+                    "",
                     PostgresSearchPathContext::LocalTransaction,
                     Duration::from_secs(2),
                 )
                 .await
-                .expect("whitespace search_path is a no-op"),
+                .expect("empty local transaction search_path is a no-op"),
                 0
             );
         }
@@ -13750,7 +13776,7 @@ mod tests {
         execute_query_with_schema_and_max_rows_and_cancel(
             &pool,
             Some(DatabaseType::Postgres),
-            "   ",
+            "",
             rename_sql,
             None,
             None,
@@ -13759,7 +13785,18 @@ mod tests {
             false,
         )
         .await
-        .expect("whitespace schema executes DDL without SET search_path");
+        .expect("empty schema executes cancel-aware DDL without SET search_path");
+        execute_query_in_read_only_transaction_with_rollback(
+            &pool,
+            Some(""),
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes read-only transaction without SET LOCAL search_path");
 
         let empty_schema_statements: Vec<String> = recorded
             .lock()
@@ -13768,10 +13805,81 @@ mod tests {
             .filter(|sql| !sql.starts_with("SELECT pg_backend_pid()"))
             .cloned()
             .collect();
-        assert_eq!(empty_schema_statements, vec![rename_sql, rename_sql]);
         assert!(
             empty_schema_statements.iter().all(|sql| !sql.to_ascii_lowercase().contains("search_path")),
-            "empty/blank schema must not emit SET or RESET search_path: {empty_schema_statements:?}"
+            "empty schema must not emit SET or RESET search_path: {empty_schema_statements:?}"
+        );
+        assert_eq!(empty_schema_statements.iter().filter(|sql| sql.as_str() == rename_sql).count(), 3);
+
+        // Quoted whitespace-only schema identifiers (e.g. `CREATE SCHEMA " "`)
+        // are valid PostgreSQL schemas and must keep their explicit search_path.
+        recorded.lock().unwrap().clear();
+        {
+            let client = pool.get().await.expect("checkout client");
+            set_postgres_search_path(&client, " ", PostgresSearchPathContext::LocalTransaction, Duration::from_secs(2))
+                .await
+                .expect("quoted whitespace-only schema sets LOCAL search_path");
+        }
+        let local_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            local_whitespace_statements.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ""#),
+            "expected SET LOCAL search_path for quoted whitespace schema: {local_whitespace_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_with_schema(&pool, " ", rename_sql)
+            .await
+            .expect("quoted whitespace-only schema sets and resets search_path");
+        let whitespace_query_statements = recorded.lock().unwrap().clone();
+        assert!(
+            whitespace_query_statements.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for quoted whitespace schema: {whitespace_query_statements:?}"
+        );
+        assert!(
+            whitespace_query_statements.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema query: {whitespace_query_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_with_schema_and_max_rows_and_cancel(
+            &pool,
+            Some(DatabaseType::Postgres),
+            " ",
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+            false,
+        )
+        .await
+        .expect("cancel-aware query preserves quoted whitespace-only schema");
+        let cancel_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            cancel_whitespace_statements.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for cancel-aware quoted whitespace schema: {cancel_whitespace_statements:?}"
+        );
+        assert!(
+            cancel_whitespace_statements.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after cancel-aware quoted whitespace schema query: {cancel_whitespace_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_in_read_only_transaction_with_rollback(
+            &pool,
+            Some(" "),
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("read-only transaction preserves quoted whitespace-only schema");
+        let ro_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            ro_whitespace_statements.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ", public"#),
+            "expected SET LOCAL search_path for read-only quoted whitespace schema: {ro_whitespace_statements:?}"
         );
 
         recorded.lock().unwrap().clear();

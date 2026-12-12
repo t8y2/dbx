@@ -4543,9 +4543,10 @@ async function executeTreeNodeSqlWithProductionGuard(
 ) {
   if (!node.connectionId) return undefined;
   const database = options.database ?? node.database ?? "";
-  // Explicit `null` or blank schema clears `node.schema` without forwarding `""` to the backend.
+  // Explicit `null` clears `node.schema`; legacy `""` is also omitted while
+  // preserving explicit whitespace-only identifiers such as PostgreSQL `" "`.
   const rawSchema = options.schema === null ? undefined : (options.schema ?? node.schema);
-  const schema = rawSchema?.trim() ? rawSchema : undefined;
+  const schema = rawSchema === "" ? undefined : rawSchema;
   const config = connectionStore.getConfig(node.connectionId);
   // Always resolve the connection's configured timeout the same way the
   // main editor does — independent of whether this call also wires up

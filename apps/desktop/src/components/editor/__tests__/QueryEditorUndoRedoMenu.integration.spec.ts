@@ -6,7 +6,6 @@ import { createI18n } from "vue-i18n";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
@@ -20,9 +19,7 @@ afterEach(() => {
 async function mountEditor(modelValue: string, overrides: Partial<QueryEditorProps> = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
-  const settingsStore = useSettingsStore();
   useConnectionStore();
-  settingsStore.editorSettings.sidebarMenuLayout = "full";
   const props = reactive<QueryEditorProps>({ modelValue, tabId: "undo-redo-menu", databaseType: "mysql", dialect: "mysql", autoFocus: false, ...overrides });
   const host = document.createElement("div");
   document.body.append(host);

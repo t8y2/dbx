@@ -58,6 +58,7 @@ const editorSettings = reactive({
   sidebarIndent: 16,
   sidebarConnectionIconStyle: "default",
 });
+let resolvedPrefixes: string[] | undefined;
 
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => connectionStore,
@@ -70,6 +71,17 @@ vi.mock("@/stores/queryStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings }),
 }));
+
+vi.mock("@/lib/sidebar/sidebarNavigationPreferences", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/sidebar/sidebarNavigationPreferences")>();
+  return {
+    ...actual,
+    sidebarNavigationSettings(...args: Parameters<typeof actual.sidebarNavigationSettings>) {
+      const settings = actual.sidebarNavigationSettings(...args);
+      return { ...settings, sidebarHiddenTablePrefixes: resolvedPrefixes ?? settings.sidebarHiddenTablePrefixes };
+    },
+  };
+});
 
 vi.mock("@/composables/useToast", () => ({
   useToast: () => ({ toast: vi.fn() }),
@@ -127,6 +139,7 @@ async function mountTreeItem(node: TreeNode, query: string, options?: { regexMod
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.replaceChildren();
+  resolvedPrefixes = undefined;
   editorSettings.sidebarHiddenTablePrefixes = [];
   editorSettings.sidebarObjectInfoMode = "none";
   editorSettings.sidebarDensity = "default";
@@ -151,9 +164,13 @@ describe("TreeItem search highlighting", () => {
     expect(marks).toEqual(["m"]);
   });
 
-  it("maps highlights correctly when a hidden table prefix is stripped", async () => {
-    editorSettings.sidebarHiddenTablePrefixes = ["t_"];
+  it("uses the same resolved hidden prefixes for plain and highlighted labels", async () => {
+    editorSettings.sidebarHiddenTablePrefixes = ["global_"];
+    resolvedPrefixes = ["t_"];
     const node: TreeNode = { id: "t1", label: "t_sys_user", type: "table", connectionId: "connection-1", database: "app" };
+
+    const plainLabel = await mountTreeItem(node, "");
+    expect(plainLabel.querySelector(".tree-object-label")?.textContent).toBe("...sys_user");
 
     const visibleMatch = await mountTreeItem(node, "sys");
     expect(visibleMatch.querySelector(".tree-object-label")?.textContent).toBe("...sys_user");

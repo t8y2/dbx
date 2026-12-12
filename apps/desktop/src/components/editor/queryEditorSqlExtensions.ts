@@ -28,6 +28,7 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
+import { watch } from "vue";
 import type { EditorView as EditorViewType, Tooltip, ViewUpdate } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
@@ -425,48 +426,96 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   });
   const completionLoadingPlugin = ViewPlugin.fromClass(
     class {
+      private readonly label: HTMLElement;
+      private readonly stopWatchingMetadata: () => void;
+      private readonly stopWatchingScope: () => void;
       private timer: ReturnType<typeof setTimeout> | undefined;
+      private engineLoading = false;
+      private queued = false;
+      private destroyed = false;
 
-      private loading(view: EditorViewType) {
-        return view.hasFocus && options.modules.completionStatus(view.state) === "pending" && options.modules.currentCompletions(view.state).length === 0;
+      constructor(private editor: EditorViewType) {
+        this.label = this.loadingLabel("cm-completion-metadata-loading");
+        this.stopWatchingMetadata = watch(options.completion.metadataLoading, () => this.queueRefresh());
+        this.stopWatchingScope = watch(
+          () => (props.databaseType === "saphana" ? [props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion] : undefined),
+          (_scope, previousScope) => {
+            if (previousScope && this.emptyPending()) options.modules.closeCompletion(editor);
+          },
+        );
+        this.queueRefresh();
+      }
+
+      private loadingLabel(className: string) {
+        const dom = this.editor.dom.ownerDocument.createElement("div");
+        dom.className = className;
+        dom.setAttribute("role", "status");
+        dom.textContent = t("common.loading");
+        return dom;
+      }
+
+      private emptyPending() {
+        const { state } = this.editor;
+        return options.modules.completionStatus(state) === "pending" && options.modules.currentCompletions(state).length === 0;
+      }
+
+      private enginePending() {
+        return props.databaseType === "saphana" && this.editor.hasFocus && this.emptyPending();
       }
 
       update(update: ViewUpdate) {
-        const loading = this.loading(update.view);
-        if (update.docChanged || update.selectionSet || !loading) this.destroy();
-        if (this.timer !== undefined || loading === !!update.state.field(completionLoading)) return;
-
-        const { view } = update;
-        this.timer = setTimeout(
-          () => {
+        const pending = this.enginePending();
+        if (update.docChanged || update.selectionSet || !pending) this.clearTimer();
+        if (pending && this.timer === undefined && !this.engineLoading) {
+          this.timer = setTimeout(() => {
             this.timer = undefined;
-            const tooltip: Tooltip | null = this.loading(view)
-              ? {
-                  pos: view.state.selection.main.head,
-                  above: true,
-                  create: () => {
-                    const dom = view.dom.ownerDocument.createElement("div");
-                    dom.className = "cm-completion-loading";
-                    dom.setAttribute("role", "status");
-                    dom.textContent = t("common.loading");
-                    return { dom };
-                  },
-                }
-              : null;
-            view.dispatch({ effects: setCompletionLoading.of(tooltip) });
-          },
-          this.loading(view) ? 150 : 0,
-        );
+            this.engineLoading = this.enginePending();
+            this.queueRefresh();
+          }, 150);
+        }
+        this.queueRefresh();
+      }
+
+      private queueRefresh() {
+        if (this.queued) return;
+        this.queued = true;
+        queueMicrotask(() => {
+          this.queued = false;
+          if (this.destroyed) return;
+          const { editor } = this;
+          const metadataLoading = editor.hasFocus && !!options.modules.completionStatus(editor.state) && options.completion.metadataLoading.value;
+          const listId = editor.contentDOM.getAttribute("aria-controls");
+          const popup = listId ? editor.dom.ownerDocument.getElementById(listId)?.closest(".cm-tooltip-autocomplete") : null;
+          const showTop = !popup && (metadataLoading || (this.engineLoading && this.enginePending()));
+          if (!metadataLoading || !popup) this.label.remove();
+          if (showTop !== !!editor.state.field(completionLoading)) {
+            const tooltip = showTop ? { pos: editor.state.selection.main.head, above: true, create: () => ({ dom: this.loadingLabel("cm-completion-loading") }) } : null;
+            editor.dispatch({ effects: setCompletionLoading.of(tooltip) });
+          }
+          // Clear the top tooltip before attaching the footer outside the listbox.
+          if (metadataLoading && popup && this.label.parentElement !== popup) popup.append(this.label);
+        });
+      }
+
+      private clearTimer() {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        this.engineLoading = false;
       }
 
       destroy() {
-        clearTimeout(this.timer);
-        this.timer = undefined;
+        this.destroyed = true;
+        this.clearTimer();
+        this.stopWatchingMetadata();
+        this.stopWatchingScope();
+        this.label.remove();
       }
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
     ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+    ".cm-completion-metadata-loading": { padding: "4px 12px", color: "var(--muted-foreground)" },
+    ".cm-tooltip-autocomplete > .cm-completion-metadata-loading": { borderTop: "1px solid var(--border)" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
@@ -486,10 +535,21 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       addToOptions: [
         { position: 5, render: renderBatchColumnSelectionActionMarker },
         { position: 10, render: renderBatchColumnSelectionCheckbox },
+        {
+          position: 40,
+          render(completion) {
+            const prefix = (completion as QueryCompletionOption).dbxSourcePrefix;
+            if (!prefix) return null;
+            const label = document.createElement("span");
+            label.className = "dbx-completion-source-prefix";
+            label.textContent = prefix;
+            return label;
+          },
+        },
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
-    return props.databaseType === "saphana" ? [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme] : completionExtension;
+    return [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });

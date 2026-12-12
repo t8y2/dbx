@@ -31,6 +31,7 @@ tauri-build = { version = "2.5.6", features = [] }
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+rusqlite = { version = "0.32", default-features = false, features = ["backup"] }
 tempfile = "3"
 serde_yaml_ng = "0.10"
 base64 = "0.22"

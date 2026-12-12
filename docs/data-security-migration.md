@@ -23,6 +23,12 @@ Local keys are never written to a sync file. For installed builds, copying `dbx.
 
 Desktop builds use the platform credential store on macOS, Windows, and Linux.
 
+Desktop stores preferences and caches in `local-storage.db` beside `dbx.db`. When upgrading an existing profile, DBX copies the WebView’s `localStorage` entries in one transaction. The original entries remain available to older releases. After migration the two copies evolve independently. If the import fails, fix the storage error and select **Retry** on the startup screen.
+
+A new custom data directory starts with empty local storage. When DBX imports an existing profile between portable and installed editions on Windows, it also copies the source profile’s `local-storage.db` if available. An existing destination file takes precedence.
+
+Quit DBX before backing up or restoring the complete data directory, including `local-storage.db`. This file follows `DBX_DATA_DIR` and Windows portable mode. It can contain private data in plain text. Keep it out of diagnostics and shared archives. Selective exports and sync keep their existing scope. Web and Docker clients continue using each browser’s own storage.
+
 Windows portable builds instead use `data/.dbx/secret.key` so the complete data directory can move between computers. Existing portable ciphertext protected by Windows Credential Manager must be opened once by the new build on the original computer; DBX copies the old key only after verifying that it decrypts the data. If the original computer or key is unavailable, restore that key or a pre-migration backup. A replacement key cannot decrypt the ciphertext. Keeping the key beside the database trades protection against whole-drive copying or loss for portability.
 
 `dbx-web` uses `${DBX_DATA_DIR}/.dbx/secret.key` by default, whether it runs in Docker, under systemd, or directly from the binary. The key is created with restricted permissions only when migration starts or the first sensitive value is written. It is part of the same recovery unit as `dbx.db`; back up and restore both files together. A key stored in the data directory does not protect against disclosure of the entire data volume.

@@ -1,3 +1,4 @@
+import { flushDesktopLocalStorage, flushDesktopStorageForClose } from "./desktopLocalStorage";
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
@@ -1279,10 +1280,13 @@ export async function saveTransferTaskLibrary(library: unknown): Promise<void> {
 }
 
 export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string): Promise<void> {
+  if (action === "hide") void flushDesktopLocalStorage().catch(() => {});
+  else await flushDesktopStorageForClose();
   return invoke("complete_app_close", { action, ...(quitRequestId ? { quitRequestId } : {}) });
 }
 
 export async function completeWindowClose(): Promise<void> {
+  await flushDesktopStorageForClose();
   return invoke("complete_window_close");
 }
 
@@ -4007,11 +4011,13 @@ export async function discardDownloadedUpdate(cacheId: string): Promise<void> {
 }
 
 export async function installDownloadedUpdate(cacheId: string, expectedVersion: string): Promise<void> {
+  await flushDesktopLocalStorage();
   return invoke("install_downloaded_update", { cacheId, expectedVersion });
 }
 
 export async function relaunchApp(): Promise<void> {
   // macOS relaunches through LaunchServices so the new process keeps its local-network grant.
+  await flushDesktopLocalStorage();
   return invoke("relaunch_app");
 }
 

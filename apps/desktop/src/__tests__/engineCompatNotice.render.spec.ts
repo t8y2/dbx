@@ -123,7 +123,9 @@ function runProbe(options: ProbeOptions) {
     getComputedStyle: () => ({
       getPropertyValue: (name: string) => (name === "--dbx-layer-probe" && options.capabilities.layer ? "1" : ""),
     }),
-    addEventListener: () => {},
+    addEventListener: (name: string, listener: () => void) => {
+      if (name === "dbx:storage-ready") listener();
+    },
     dispatchEvent: () => {},
   };
   if (options.desktop) windowStub.__TAURI_INTERNALS__ = {};

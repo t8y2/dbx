@@ -2198,6 +2198,7 @@ dependencies = [
  "redis",
  "regex",
  "reqwest 0.12.28",
+ "rusqlite",
  "russh",
  "rust_decimal",
  "rustls 0.23.43",

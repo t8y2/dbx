@@ -99,6 +99,10 @@ function flushEntries() {
   safeLocalStorageSet(DEBUG_LOG_ENTRIES_KEY, serialized);
 }
 
+export function flushPendingDebugLogs() {
+  if (pendingFlushTimer !== null) flushEntries();
+}
+
 function scheduleEntriesFlush(immediate: boolean) {
   if (immediate) {
     flushEntries();
@@ -116,10 +120,10 @@ function installEntriesFlushHooks() {
   const host = globalThis as Record<string, unknown>;
   if (host[DEBUG_LOG_FLUSH_HOOK_INSTALLED_KEY]) return;
   host[DEBUG_LOG_FLUSH_HOOK_INSTALLED_KEY] = true;
-  if (typeof window !== "undefined") window.addEventListener("pagehide", () => flushEntries());
+  if (typeof window !== "undefined") window.addEventListener("pagehide", flushPendingDebugLogs);
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") flushEntries();
+      if (document.visibilityState === "hidden") flushPendingDebugLogs();
     });
   }
 }

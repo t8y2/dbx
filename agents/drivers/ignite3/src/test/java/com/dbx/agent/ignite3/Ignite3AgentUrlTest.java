@@ -151,6 +151,20 @@ class Ignite3AgentUrlTest {
     }
 
     @Test
+    void mergesCustomDriverPropertiesAlongsideIgniteCredentials() {
+        ConnectParams params = new ConnectParams("127.0.0.1", 10800, "PUBLIC", "admin", "secret", "", "", false);
+        params.setJdbc_driver_properties(Map.of(
+            " ignite.jdbc.sslEnabled ", "true",
+            "customProp", "value1"
+        ));
+        Properties properties = new Ignite3Agent().buildConnectionProperties(params);
+        Assertions.assertEquals("admin", properties.getProperty("ignite.jdbc.username"));
+        Assertions.assertEquals("secret", properties.getProperty("ignite.jdbc.password"));
+        Assertions.assertEquals("true", properties.getProperty("ignite.jdbc.sslEnabled"));
+        Assertions.assertEquals("value1", properties.getProperty("customProp"));
+    }
+
+    @Test
     void semicolonAdvancedParamsStayVerbatimAndAreNotSplitInQueryMode() throws Exception {
         String url = Ignite3Agent.buildUrl(new ConnectParams(
             "127.0.0.1", 10800, "PUBLIC", "", "",

@@ -1337,6 +1337,58 @@ describe("JDBC connection parameter entry and driver metadata", () => {
       }),
     );
   });
+
+  it("edits and saves custom JDBC driver properties table entries on a JDBC connection", async () => {
+    await mountDialog(
+      savedConnection({
+        db_type: "jdbc",
+        driver_profile: "jdbc",
+        driver_label: "JDBC",
+        host: "",
+        port: 0,
+        connection_string: "jdbc:dm://127.0.0.1:5236/MAIN",
+        jdbc_driver_class: "dm.jdbc.driver.DmDriver",
+        jdbc_driver_paths: ["/drivers/DmJdbcDriver18.jar"],
+        jdbc_driver_properties: { cipherPath: "/opt/sm/certs" },
+      }),
+    );
+
+    const existingKeys = [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-key]")];
+    const existingValues = [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-value]")];
+    expect(existingKeys.map((el) => el.value)).toEqual(["cipherPath"]);
+    expect(existingValues.map((el) => el.value)).toEqual(["/opt/sm/certs"]);
+
+    document.querySelector<HTMLButtonElement>("[data-jdbc-driver-property-add]")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>("[data-jdbc-driver-property-add]")!.click();
+    await settle();
+
+    const keyInputs = [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-key]")];
+    const valueInputs = [...document.querySelectorAll<HTMLInputElement>("[data-jdbc-driver-property-value]")];
+    keyInputs[1].value = "  sm4Mode  ";
+    keyInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    valueInputs[1].value = "CBC";
+    valueInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    // Leave row 2 key blank; it should be ignored on save.
+    keyInputs[2].value = "   ";
+    keyInputs[2].dispatchEvent(new Event("input", { bubbles: true }));
+    valueInputs[2].value = "ignored";
+    valueInputs[2].dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const saveButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Save")!;
+    saveButton.click();
+    await settle();
+
+    expect(store.updateConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jdbc_driver_properties: {
+          cipherPath: "/opt/sm/certs",
+          sm4Mode: "CBC",
+        },
+      }),
+    );
+  });
 });
 
 describe("ConnectionDialog plugin connection deep links", () => {

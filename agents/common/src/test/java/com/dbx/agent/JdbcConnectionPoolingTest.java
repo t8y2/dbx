@@ -38,6 +38,47 @@ class JdbcConnectionPoolingTest {
     private static final Gson GSON = new Gson();
 
     @Test
+    void separatesPooledConnectionsWhenDriverPropertiesChange() throws Exception {
+        AtomicInteger physicalOpens = new AtomicInteger();
+        String url = h2Url("driver_properties_pool_identity");
+        try (Connection setup = DriverManager.getConnection(url, "sa", "");
+             JdbcConnectionPoolRegistry registry = new JdbcConnectionPoolRegistry(poolSettings(4))) {
+            H2TestAgent agent = new H2TestAgent(url, physicalOpens);
+            agent.attachConnectionPoolRegistry(registry);
+            JsonRpcServer server = new JsonRpcServer(agent);
+
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\"alpha\":\"1\",\"beta\":\"2\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(1, physicalOpens.get());
+
+            // Same logical properties (reordered keys, extra whitespace, ignored blank key) reuse the pool entry.
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\" beta \":\"2\",\"alpha\":\"1\",\"   \":\"ignored\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(1, physicalOpens.get());
+
+            // Changing a custom driver property invalidates pool reuse and opens a fresh physical connection.
+            server.dispatchForRuntime(
+                AgentProtocol.METHOD_CONNECT,
+                JsonParser.parseString(
+                    "{\"database\":\"pooling\",\"username\":\"sa\",\"password\":\"\","
+                        + "\"jdbc_driver_properties\":{\"alpha\":\"1\",\"beta\":\"3\"}}"
+                ).getAsJsonObject()
+            );
+            assertEquals(2, physicalOpens.get());
+        }
+    }
+
+    @Test
     void unconfirmedRollbackCannotReturnItsTransactionToAnotherSession() throws Exception {
         for (String sqlState : List.of("HY000", "HYT00", "08006")) {
             AtomicInteger physicalOpens = new AtomicInteger();

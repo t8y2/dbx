@@ -217,6 +217,8 @@ export interface ConnectionConfig {
   connection_string?: string;
   jdbc_driver_class?: string;
   jdbc_driver_paths?: string[];
+  /** Custom key-value entries passed directly to Java `java.util.Properties` on JDBC connections. */
+  jdbc_driver_properties?: Record<string, string>;
   redis_connection_mode?: "standalone" | "sentinel" | "cluster";
   redis_sentinel_master?: string;
   redis_sentinel_nodes?: string;

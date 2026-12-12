@@ -186,6 +186,11 @@ fn credential_target(config: &ConnectionConfig) -> Value {
     ] {
         fields.insert(key.into(), serde_json::to_value(value.as_deref().filter(|value| !value.is_empty())).unwrap());
     }
+    // Driver property names are vendor-defined and can carry credentials or
+    // redirect the connection, so they belong in the target like url_params.
+    if !config.jdbc_driver_properties.is_empty() {
+        fields.insert("jdbc_driver_properties".into(), serde_json::to_value(&config.jdbc_driver_properties).unwrap());
+    }
     if let Some(external) = fields.get_mut("external_config").and_then(Value::as_object_mut) {
         for key in ["managedNamespaces", "managed_namespaces"] {
             external.remove(key);
@@ -438,6 +443,23 @@ mod tests {
         changed.password = reference(&original.id, "/host");
         assert!(restore(changed, &saved).is_err());
         assert!(restore(redact(&original), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn driver_properties_are_redacted_and_change_the_credential_target() {
+        let mut original = config();
+        original.jdbc_driver_properties.insert("cipherPath".into(), "/opt/sm".into());
+        original.jdbc_driver_properties.insert("keyStorePassword".into(), "keystore-secret".into());
+        let public = redact(&original);
+        let serialized = serde_json::to_string(&public).unwrap();
+        for secret in ["/opt/sm", "keystore-secret"] {
+            assert!(!serialized.contains(secret));
+        }
+        let saved = HashMap::from([(original.id.clone(), original.clone())]);
+        assert_eq!(restore(public.clone(), &saved).unwrap(), original);
+        let mut changed = public;
+        changed.jdbc_driver_properties.insert("socketFactory".into(), "attacker".into());
+        assert!(restore(changed, &saved).is_err());
     }
 
     #[test]

@@ -145,6 +145,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             params.getJdbc_driver_paths()
         );
         databaseParams.setGbase_server(getGbaseServer(params));
+        databaseParams.setJdbc_driver_properties(params.getJdbc_driver_properties());
         return databaseParams;
     }
 
@@ -186,6 +187,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             params.getJdbc_driver_paths()
         );
         localized.setGbase_server(getGbaseServer(params));
+        localized.setJdbc_driver_properties(params.getJdbc_driver_properties());
         return localized;
     }
 
@@ -248,6 +250,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             params.getJdbc_driver_paths()
         );
         copy.setGbase_server(params.getGbase_server());
+        copy.setJdbc_driver_properties(params.getJdbc_driver_properties());
         return copy;
     }
 
@@ -386,6 +389,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
                 base.getJdbc_driver_paths()
             );
             pinned.setGbase_server(base.getGbase_server());
+            pinned.setJdbc_driver_properties(base.getJdbc_driver_properties());
         }
         try (Connection connection = super.openConnection(pinned);
              Statement stmt = connection.createStatement()) {

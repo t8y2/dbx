@@ -218,15 +218,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
     @Override
     protected Connection openConnection(ConnectParams params) throws Exception {
         return withSuppressedStdout(() -> {
+            Properties properties = buildConnectionProperties(params);
             if (externalDriver == null) {
-                return DriverManager.getConnection(buildUrl(params), params.getUsername(), params.getPassword());
-            }
-            Properties properties = new Properties();
-            if (params.getUsername() != null) {
-                properties.setProperty("user", params.getUsername());
-            }
-            if (params.getPassword() != null) {
-                properties.setProperty("password", params.getPassword());
+                return DriverManager.getConnection(buildUrl(params), properties);
             }
             Connection connection = externalDriver.connect(buildUrl(params), properties);
             if (connection == null) {

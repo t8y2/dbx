@@ -139,6 +139,7 @@ describe("connectionConfigTransfer", () => {
         connection_string: "postgres://user:password@host/db",
         url_params: "applicationName=dbx&PASSWORD=url-password&sslmode=require",
         connection_secrets: { api_token: "plugin-token" },
+        jdbc_driver_properties: { cipherPath: "/opt/sm", keyStorePassword: "driver-password" },
         transport_layers: [{ type: "ssh", id: "layer", host: "bastion", port: 22, user: "root", password: "ssh-password", key_passphrase: "key-password" }],
         external_config: { auth: { password: "nested-password" }, safe: "value" },
       }),
@@ -146,7 +147,9 @@ describe("connectionConfigTransfer", () => {
     expect(exported.id).toBe("stable");
     expect(exported.password).toBe("");
     expect(exported.connection_secrets).toEqual({});
+    expect(exported.jdbc_driver_properties).toBeUndefined();
     expect(JSON.stringify(exported)).not.toContain("db-password");
+    expect(JSON.stringify(exported)).not.toContain("driver-password");
     expect(JSON.stringify(exported)).not.toContain("nested-password");
     expect(JSON.stringify(exported)).not.toContain("plugin-token");
     expect(exported.url_params).toBe("applicationName=dbx&PASSWORD=&sslmode=require");

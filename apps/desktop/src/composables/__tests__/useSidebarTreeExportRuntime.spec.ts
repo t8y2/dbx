@@ -38,7 +38,7 @@ vi.mock("vue-i18n", () => ({
 
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS } from "@/lib/dataGrid/dataGridCopyExtractor";
-import { isLoadingStructurePreview, showStructurePreviewDialog, structurePreviewDdlStorageType, structurePreviewDefaultFileName, structurePreviewError, structurePreviewSql, structurePreviewTitle } from "@/components/sidebar/sidebarTreeDialogState";
+import { isLoadingStructurePreview, showStructurePreviewDialog, structurePreviewDdlPreferences, structurePreviewDdlStorageType, structurePreviewDefaultFileName, structurePreviewError, structurePreviewSql, structurePreviewTitle } from "@/components/sidebar/sidebarTreeDialogState";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -86,6 +86,30 @@ function structureRuntimeFixture(databaseType: "mysql" | "oracle" | "oceanbase-o
 }
 
 describe("useSidebarTreeExportRuntime", () => {
+  it("keeps the structure preview's switches out of the editor defaults (#16698)", async () => {
+    const scope = effectScope();
+    const ddl = 'CREATE TABLE "T" ("ID" NUMBER) PCTFREE 20';
+    apiMock.getTableDdl.mockResolvedValue(ddl);
+    const node = { id: "ora-table", type: "table", label: "T", connectionId: "ora", database: "DB", schema: "APP" } as TreeNode;
+    const settingsStore = reactive({ editorSettings: { includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false } });
+    const connectionStore = { ensureConnected: vi.fn(), getConfig: () => ({ db_type: "oracle" }), treeNodes: [node], selectedTreeNodeIds: [] };
+    const runtime = scope.run(() => useSidebarTreeExportRuntime({ activeNode: shallowRef(node), connectionStore: connectionStore as never, settingsStore: settingsStore as never, acceptedSelectionIds: () => null }))!;
+    try {
+      await runtime.exportStructure();
+      expect(structurePreviewSql.value).not.toContain("PCTFREE");
+      // Flipping the editor default must not rewrite the preview the user is looking at.
+      settingsStore.editorSettings.includeDdlStorage = true;
+      await nextTick();
+      expect(structurePreviewSql.value).not.toContain("PCTFREE");
+      // The preview's own switch still does.
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
+      await nextTick();
+      expect(structurePreviewSql.value).toContain("PCTFREE 20");
+    } finally {
+      scope.stop();
+    }
+  });
+
   it("toggles OceanBase structure exports from the original DDL without querying again", async () => {
     const scope = effectScope();
     const ddl = 'CREATE TABLE "T" ("ID" NUMBER) REPLICA_NUM=1 PCTFREE=0 PARTITION BY HASH("ID") PARTITIONS 2';
@@ -98,10 +122,10 @@ describe("useSidebarTreeExportRuntime", () => {
       await runtime.exportStructure();
       expect(structurePreviewSql.value).not.toContain("REPLICA_NUM");
       expect(structurePreviewSql.value).toContain('PARTITION BY HASH("ID") PARTITIONS 2');
-      settingsStore.editorSettings.includeDdlStorage = !false;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
       await nextTick();
       expect(structurePreviewSql.value).toBe(ddl + ";\n");
-      settingsStore.editorSettings.includeDdlStorage = !true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
       expect(apiMock.getTableDdl).toHaveBeenCalledOnce();
@@ -144,12 +168,12 @@ describe("useSidebarTreeExportRuntime", () => {
   });
 
   it.each(["oracle", "oceanbase-oracle"])("reloads the captured %s export target when independent indexes change", async (databaseType) => {
-    const { scope, activeNode, secondNode, settingsStore, runtime } = structureRuntimeFixture(databaseType);
+    const { scope, activeNode, secondNode, runtime } = structureRuntimeFixture(databaseType);
     apiMock.getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id INT)").mockResolvedValueOnce("CREATE TABLE A(id INT);\nCREATE INDEX ix ON A(id)");
     try {
       await runtime.exportStructure();
       activeNode.value = secondNode;
-      settingsStore.editorSettings.separateDdlIndexes = true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
       await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledTimes(2));
       expect(apiMock.getTableDdl.mock.calls[1]).toEqual(["conn-1", "db", "app", "A", undefined, undefined, true, undefined, true, "app"]);
       await vi.waitFor(() => expect(isLoadingStructurePreview.value).toBe(false));
@@ -170,7 +194,7 @@ describe("useSidebarTreeExportRuntime", () => {
       expect(structurePreviewError.value).toBe("index metadata unavailable");
       expect(structurePreviewDdlStorageType.value).toBe("oracle");
       expect(structurePreviewSql.value).toBe("");
-      settingsStore.editorSettings.separateDdlIndexes = false;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: false };
       await vi.waitFor(() => expect(structurePreviewSql.value).toContain("CREATE TABLE A"));
       expect(structurePreviewError.value).toBe("");
     } finally {
@@ -180,13 +204,13 @@ describe("useSidebarTreeExportRuntime", () => {
   });
 
   it("retains the same object's preview when independent-index regeneration fails", async () => {
-    const { scope, settingsStore, runtime } = structureRuntimeFixture("oceanbase-oracle");
+    const { scope, runtime } = structureRuntimeFixture("oceanbase-oracle");
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     apiMock.getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id INT)").mockRejectedValueOnce(new Error("index metadata unavailable"));
     try {
       await runtime.exportStructure();
       const original = structurePreviewSql.value;
-      settingsStore.editorSettings.separateDdlIndexes = true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
       await vi.waitFor(() => expect(structurePreviewError.value).toBe("index metadata unavailable"));
       expect(structurePreviewSql.value).toBe(original);
     } finally {
@@ -233,7 +257,7 @@ describe("useSidebarTreeExportRuntime", () => {
     apiMock.getTableDdl.mockReturnValueOnce(old.promise).mockResolvedValueOnce("CREATE INDEX current_index ON A(id)");
     const first = runtime.exportStructure();
     await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledOnce());
-    settingsStore.editorSettings.separateDdlIndexes = true;
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: true };
     try {
       await vi.waitFor(() => expect(structurePreviewSql.value).toContain("current_index"));
       old.resolve("STALE");
@@ -326,12 +350,12 @@ describe("useSidebarTreeExportRuntime", () => {
     apiMock.getTableDdl.mockReturnValueOnce(pendingDdl.promise);
     const pendingRequest = runtime.exportStructure();
     await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledOnce());
-    settingsStore.editorSettings.includeDdlStorage = !false;
+    structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
     pendingDdl.resolve(ddl);
     try {
       await pendingRequest;
       expect(structurePreviewSql.value).toBe(ddl + ";\n");
-      settingsStore.editorSettings.includeDdlStorage = !true;
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
       expect(apiMock.getTableDdl).toHaveBeenCalledOnce();

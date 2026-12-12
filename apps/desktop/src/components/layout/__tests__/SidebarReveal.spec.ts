@@ -7,7 +7,7 @@ import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 let app: ReturnType<typeof createApp>;
 let host: HTMLDivElement;
 let mountedCount: number;
-const props = reactive({ pinned: false, enabled: true, classicLayout: false, hoverEnabled: true, hoverDelay: 300 });
+const props = reactive({ pinned: false, enabled: true, classicLayout: false, hoverEnabled: true, hoverDelay: 300, workspaceMinimums: false, overlayPinned: false });
 const edge = () => host.querySelector<HTMLElement>("[data-sidebar-reveal-edge]")!;
 const panel = () => host.querySelector<HTMLElement>("[data-sidebar-reveal-panel]")!;
 const preview = () => panel().hasAttribute("data-sidebar-preview");
@@ -25,7 +25,7 @@ async function reveal() {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  Object.assign(props, { pinned: false, enabled: true, classicLayout: false, hoverEnabled: true, hoverDelay: 300 });
+  Object.assign(props, { pinned: false, enabled: true, classicLayout: false, hoverEnabled: true, hoverDelay: 300, workspaceMinimums: false, overlayPinned: false });
   mountedCount = 0;
   host = document.createElement("div");
   document.body.append(host);
@@ -189,6 +189,24 @@ describe("sidebar hover preview", () => {
     props.pinned = false;
     await nextTick();
     expect(preview()).toBe(false);
+  });
+
+  it("keeps the pinned sidebar at its stored width unless the row enforces minimums", async () => {
+    props.pinned = true;
+    await nextTick();
+    expect(panel().classList.contains("shrink-0")).toBe(true);
+    expect(panel().classList.contains("min-w-[200px]")).toBe(false);
+    props.workspaceMinimums = true;
+    await nextTick();
+    expect(panel().classList.contains("shrink")).toBe(true);
+    expect(panel().classList.contains("min-w-[200px]")).toBe(true);
+  });
+
+  it("leaves the narrow-Web overlay unconstrained even when minimums are on", async () => {
+    Object.assign(props, { pinned: true, overlayPinned: true, workspaceMinimums: true });
+    await nextTick();
+    expect(panel().classList.contains("sidebar-reveal-overlay")).toBe(true);
+    expect(panel().classList.contains("min-w-[200px]")).toBe(false);
   });
 
   it("disables reveal and cancels pending opening in zen mode", async () => {

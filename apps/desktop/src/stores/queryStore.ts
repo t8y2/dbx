@@ -702,6 +702,7 @@ function createBatchSqlExecution(
       from: offset + statement.from,
       to: offset + statement.to,
       status: statementIndex === 0 ? "running" : "pending",
+      ...(statementIndex === 0 ? { startedAt: Date.now() } : {}),
     })),
   };
 }
@@ -751,7 +752,10 @@ function applyBatchSqlProgress(
   batch.completed = completed;
   if ((progress.success || continueOnError) && progress.completed < progress.total) {
     const next = batch.items[statementOffset + progress.completed];
-    if (next?.status === "pending") next.status = "running";
+    if (next?.status === "pending") {
+      next.status = "running";
+      next.startedAt = Date.now();
+    }
   }
 }
 
@@ -840,6 +844,11 @@ function postgresTransactionBoundary(statement: string): { action: "begin" | "co
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
   return /^ALTER\s+SESSION\s+SET\s+CURRENT_SCHEMA\s*=/i.test(sqlStatementWithoutLeadingComments(statement));
+}
+
+function damengSetSchemaTarget(statement: string | undefined): string | undefined {
+  const match = /^SET\s+SCHEMA\s+(?:"((?:[^"]|"")+)"|([\p{ID_Start}_][\p{ID_Continue}$#]*))\s*;?\s*$/iu.exec(sqlStatementWithoutLeadingComments(statement));
+  return match?.[1]?.replace(/""/g, '"') ?? match?.[2]?.toUpperCase();
 }
 
 function isSapHanaSetSchemaStatement(statement: string | undefined): boolean {
@@ -1974,12 +1983,20 @@ export const useQueryStore = defineStore("query", () => {
     return sqlServerQualifiesSqlWithTabSchema(connection) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
   }
 
+  const damengSessionSchemas = new WeakMap<QueryTab, { sessionId: string; connectionId: string; database: string; schema: string }>();
+  const damengResultSchemas = new WeakMap<QueryResult, { schema: string | undefined }>();
+
+  function queryResultSchema(tab: QueryTab, result = tab.result): string | undefined {
+    const captured = result && damengResultSchemas.get(toRaw(result));
+    return captured ? captured.schema : queryExecutionSchemaForTab(tab);
+  }
+
   function queryResultExecutionLocation(tab: QueryTab) {
     const target = activeResultExecutionTarget(tab.id);
     return {
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
-      schema: target?.schema ?? queryExecutionSchemaForTab(tab),
+      schema: target?.schema ?? queryResultSchema(tab),
       catalog: target?.catalog ?? tab.catalog,
     };
   }
@@ -2124,6 +2141,7 @@ export const useQueryStore = defineStore("query", () => {
 
   async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
     if (!tab?.connectionId) return;
+    damengSessionSchemas.delete(toRaw(tab));
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
@@ -4101,7 +4119,8 @@ export const useQueryStore = defineStore("query", () => {
     };
     const currentSeparateIndexes = () => {
       const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && settingsStore.editorSettings.separateDdlIndexes;
+      // #16698: the surface that opened the tab seeds its own switches; the editor settings are the fallback.
+      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && (ddlViewer.preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes);
     };
     let refresh = force ?? settingsStore.editorSettings.refreshDdlOnOpen;
     while (isCurrent()) {
@@ -4144,7 +4163,7 @@ export const useQueryStore = defineStore("query", () => {
           refresh = false;
           continue;
         }
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
         ddlViewer.displaySource = displaySource;
         ddlViewer.separateIndexes = separateIndexes;
         updateSql(id, displayed);
@@ -7981,10 +8000,9 @@ export const useQueryStore = defineStore("query", () => {
     // schema was selected instead of assuming public (or the database name).
     const useCurrentPostgresSchema = (dbType === "postgres" || dbType === "kwdb") && !source.schema && !tab.schema;
     const resolvedSchema = (dbType === "sqlserver" && !source.schema) || (ORACLE_LIKE_METADATA_TYPES.has(metadataDbType) && !schema) || resolveAgentSearchPathSchema || useCurrentPostgresSchema ? "" : metadataSchemaForConnection(conn, metadataDatabase, schema || undefined);
-    // DB2 switches the selected execution schema using a quoted identifier.
-    // That context already names a physical schema; only an explicit SQL
-    // schema token may need folding according to its quoting flag.
-    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2";
+    // DB2 and Dameng execution contexts already name a physical schema.
+    // Only an explicit SQL schema token can require identifier folding.
+    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2" || metadataDbType === "dameng";
     const metadataSchema = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, resolvedSchema || undefined, preserveSchemaCase) || "";
     const metadataTableName = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, foldUnquotedPostgresMetadataIdentifier(metadataDbType, source.tableName, source.tableNameQuoted)!, source.tableNameQuoted)!;
     // An unqualified source resolves in the tab's current external catalog on
@@ -8735,22 +8753,35 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   const pendingQueryMetadata = new WeakMap<QueryResult, Promise<QueryMetadataPatch | undefined>>();
+  const pendingQueryDisplayMetadata = new WeakMap<QueryResult, Promise<void>>();
+
+  async function waitForQueryDisplayMetadata(result: QueryResult): Promise<void> {
+    await pendingQueryDisplayMetadata.get(result);
+  }
 
   function analyzeQueryMetadataInBackground(tabId: string, sql: string, result: QueryResult, executionDatabase: string, traceId: string, elapsed: () => string, databaseType: DatabaseType | undefined, hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [], connection?: ConnectionConfig) {
     void (async () => {
       const tab = tabs.value.find((t) => t.id === tabId);
       if (!tab || tab.result !== result) return;
       queryExecutionLog("info", "metadata:start", { traceId, elapsed: elapsed() });
+      let finishDisplay!: () => void;
+      const pendingDisplay = new Promise<void>((resolve) => {
+        finishDisplay = resolve;
+      });
+      pendingQueryDisplayMetadata.set(result, pendingDisplay);
       const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
         const current = tabs.value.find((t) => t.id === tabId);
-        if (!current || current.result !== result) return;
-        applyQueryDisplayMetadata(current, display);
-        if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-        queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        if (current?.result === result) {
+          applyQueryDisplayMetadata(current, display);
+          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
+          queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        }
+        finishDisplay();
       };
       // Metadata requests outlive the displayed result when another query starts
       // or a retained run is selected. Analyze this result, not the live tab.
-      const pending = buildQueryMetadataPatch({ ...tab, result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
+      const schema = queryResultSchema(tab, result);
+      const pending = buildQueryMetadataPatch({ ...tab, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
       pendingQueryMetadata.set(result, pending);
       try {
         const patch = await pending;
@@ -8769,6 +8800,8 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("warn", "metadata:failed", { traceId, elapsed: elapsed(), error });
       } finally {
         if (pendingQueryMetadata.get(result) === pending) pendingQueryMetadata.delete(result);
+        finishDisplay();
+        if (pendingQueryDisplayMetadata.get(result) === pendingDisplay) pendingQueryDisplayMetadata.delete(result);
       }
     })();
   }
@@ -9102,6 +9135,18 @@ export const useQueryStore = defineStore("query", () => {
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
+    // Result-grid actions can replay the statement without its SQL preamble.
+    // Capture names before execution or a result-run switch can replace the payload.
+    const previousResultComments = new Map<number, { label: string; statement: string }>();
+    if (tab.mode === "query" && options?.refreshActiveResultRun === true) {
+      const previousGroup = options.replaceActiveResultInGroup ? undefined : tab.results;
+      const previousResults = previousGroup ?? (tab.result ? [tab.result] : []);
+      previousResults.forEach((result, index) => {
+        if (result.sourceLabelKind === "comment" && result.sourceLabel && result.sourceStatement) {
+          previousResultComments.set(previousGroup ? (result.statement_index ?? index) : 0, { label: result.sourceLabel, statement: result.sourceStatement });
+        }
+      });
+    }
     tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
@@ -10447,6 +10492,15 @@ export const useQueryStore = defineStore("query", () => {
       }
       const resultProcessingStartedAt = performance.now();
       const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      if (previousResultComments.size > 0) {
+        annotatedResults.results.forEach((result, index) => {
+          const previous = previousResultComments.get(result.statement_index ?? index);
+          if (previous && result.sourceStatement === previous.statement && result.sourceLabelKind !== "comment") {
+            result.sourceLabel = previous.label;
+            result.sourceLabelKind = "comment";
+          }
+        });
+      }
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.
@@ -10573,6 +10627,23 @@ export const useQueryStore = defineStore("query", () => {
           current.schema = resolvedSapHanaSchema;
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulSapHanaSchemaChanges;
         }
+        if (current.mode === "query" && effectiveDbType === "dameng" && !options?.pagination?.sessionId) {
+          const tabKey = toRaw(current);
+          const sessionId = current.autoCommit === false ? current.txnSessionId : executionClientSessionId;
+          const previousSchema = damengSessionSchemas.get(tabKey);
+          let sessionSchema = previousSchema && !usesExternalExecutionTarget && previousSchema.sessionId === sessionId && previousSchema.connectionId === executionConnectionId && previousSchema.database === executionDatabase ? previousSchema.schema : undefined;
+          for (const result of results) {
+            // An explicit execution schema applies to each statement. Otherwise a
+            // successful SET SCHEMA remains in effect for this query session.
+            const schema = executionSchema ?? sessionSchema;
+            damengResultSchemas.set(toRaw(result), { schema });
+            if (isQueryExecutionErrorResult(result)) continue;
+            sessionSchema = damengSetSchemaTarget(result.executedStatement ?? result.sourceStatement) ?? schema;
+          }
+          if (sessionId && sessionSchema && !usesExternalExecutionTarget) {
+            damengSessionSchemas.set(tabKey, { sessionId, connectionId: executionConnectionId, database: executionDatabase, schema: sessionSchema });
+          }
+        }
         if (sqlServerUseDatabase && !usesExternalExecutionTarget && current.database !== sqlServerUseDatabase) {
           rollbackTabTransaction(current);
           void closeClientConnectionSession(current);
@@ -10608,6 +10679,10 @@ export const useQueryStore = defineStore("query", () => {
           return producedResult;
         }
         for (const result of results) result.sourceExecutionId = executionId;
+        if (options?.pagination?.sessionId && current.result && results[0]) {
+          const damengSchema = damengResultSchemas.get(toRaw(current.result));
+          if (damengSchema) damengResultSchemas.set(toRaw(results[0]), damengSchema);
+        }
         if (batchResume) {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
@@ -10621,6 +10696,8 @@ export const useQueryStore = defineStore("query", () => {
             throw new Error("Ignoring a stale result segment whose offset no longer matches the loaded rows");
           }
           const appendedResult = appendQueryResultSegment(current.result!, results[0]!, options.appendResult!.maxRows);
+          const damengSchema = damengResultSchemas.get(toRaw(current.result!));
+          if (damengSchema) damengResultSchemas.set(toRaw(appendedResult), damengSchema);
           if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
             current.results = activeGroupResults.slice();
             current.results[activeGroupIndex] = appendedResult;
@@ -11598,6 +11675,8 @@ export const useQueryStore = defineStore("query", () => {
     const location = queryResultExecutionLocation(tab);
     const connection = useConnectionStore().getConfig(location.connectionId);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
+    const damengSchema = damengResultSchemas.get(toRaw(result));
+    if (damengSchema) location.schema = damengSchema.schema;
     if (result === tab.result) {
       let tableMeta = tab.tableMeta;
       if (tab.mode === "data") {
@@ -12901,6 +12980,7 @@ export const useQueryStore = defineStore("query", () => {
     clearQueryResults,
     setActiveResultIndex,
     resolveResultMetadataForBatch,
+    waitForQueryDisplayMetadata,
     captureResultLegacyValuesForExport,
     executeCurrentTab,
     executeCurrentSql,

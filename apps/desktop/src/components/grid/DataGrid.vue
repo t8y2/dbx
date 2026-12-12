@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -163,7 +164,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
-import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
+import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
 import {
   buildVisibleTransposeRows,
@@ -322,6 +323,7 @@ import {
   type CanvasDevicePixelSize,
 } from "@/lib/dataGrid/canvasDataGridRenderer";
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
+import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
 import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground } from "@/lib/dataGrid/dataGridPaintTheme";
 import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
@@ -364,6 +366,7 @@ import { dataGridFrameCoversRow, dataGridSelectionEdgeMask, dataGridSelectionFra
 import {
   createDataGridCellContextMenuItems,
   createDataGridColumnContextMenuItems,
+  createDataGridColumnFormatterSubmenu,
   createDataGridCompactColumnActionItems,
   createDataGridContextMenuItems,
   createDataGridFilterSubmenu,
@@ -374,6 +377,7 @@ import {
   type DataGridColumnSortState,
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
+import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
 import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
@@ -1199,7 +1203,7 @@ type ContextFilterTarget = {
   rowIndex: number;
   col: number;
   columnName: string;
-  columnInfo?: ColumnInfo;
+  columnInfo?: DataGridColumnInfo;
   sourceResult: QueryResult;
   sourceIndex?: number;
   sourceValue: CellValue;
@@ -1240,7 +1244,7 @@ function onGridContextMenuOpen() {
           rowIndex: cell.rowIndex,
           col: cell.col,
           columnName,
-          columnInfo: props.tableMeta?.columns.find((column) => column.name === columnName),
+          columnInfo: filterColumnInfoForGridColumn(cell.col, columnName),
           sourceResult: props.result,
           sourceIndex: sourceItem.sourceIndex,
           sourceValue: sourceItem.data[cell.col] ?? null,
@@ -1340,11 +1344,18 @@ const transposeViewportWidth = ref(0);
 const { sortColumn: sortCol, sortColumnIndex: sortColIndex, sortDirection: sortDir, sortMode: localSortMode, setSort, clearSort } = useDataGridSort();
 const queryControlsRef = ref<InstanceType<typeof DataGridQueryControls>>();
 const searchBarRef = ref<{ focus: (select?: boolean) => void } | null>(null);
+const searchTarget = ref<DataGridSearchTarget>("data");
 const replaceOpen = ref(false);
 const replacementText = ref("");
 const replaceScope = ref<DataGridReplaceScope>("loaded");
 const replaceCaseSensitive = ref(false);
 const replaceColumn = ref(-1);
+watch(searchTarget, (target) => {
+  if (target === "columns" && replaceOpen.value) replaceOpen.value = false;
+});
+watch(replaceOpen, (open) => {
+  if (open && searchTarget.value !== "data") searchTarget.value = "data";
+});
 const dataGridSearch = useDataGridSearch({
   columns: () => props.result.columns,
   suggestionColumns: () => props.tableMeta?.columns.map((column) => column.name) ?? props.result.columns,
@@ -1355,9 +1366,17 @@ const dataGridSearch = useDataGridSearch({
     return preview ?? rowLowerTextCache.get(row.data, columnIndex);
   },
   getCellRawSearchText: (row, columnIndex) => (typeof row.data[columnIndex] === "string" ? (row.data[columnIndex] as string) : replaceOpen.value ? "" : String(row.data[columnIndex] ?? "")),
-  caseSensitive: () => replaceOpen.value && replaceCaseSensitive.value,
-  literalQuery: replaceOpen,
-  includeColumnMatches: () => !replaceOpen.value,
+  caseSensitive: () => (replaceOpen.value || searchTarget.value === "columns") && replaceCaseSensitive.value,
+  literalQuery: () => replaceOpen.value && searchTarget.value === "data",
+  searchTarget,
+  columnCandidates: () =>
+    buildVisibleColumnSearchCandidates({
+      columns: props.result.columns,
+      displayColumnNames: displayColumnNames.value,
+      visibleColumnIndexes: visibleColumnIndexes.value,
+      sourceColumns: props.sourceColumns,
+      columnComments: allColumnComments.value,
+    }),
   isCellSearchable: (row, columnIndex) => transposeIncludesRow(row.id) && (!replaceOpen.value || (canReplaceGridCell(row, columnIndex) && replacementCellInScope(row.id, columnIndex))),
   onNavigate: () => nextTick(scrollToCurrentMatch),
   // Same key as useDataGridEditor below: table data tabs use the tab id, query
@@ -2473,6 +2492,7 @@ function focusSearch(target: Element | null = null): boolean {
 
 function closeSearch() {
   replaceOpen.value = false;
+  searchTarget.value = "data";
   dataGridSearch.close();
 }
 
@@ -2504,13 +2524,16 @@ function handleGridFindShortcut(event: KeyboardEvent): boolean {
 const PAIRS: Record<string, string> = { "'": "'", '"': '"', "(": ")" };
 
 function onSearchKeydown(e: KeyboardEvent) {
-  if (replaceOpen.value) {
+  if (replaceOpen.value || searchTarget.value === "columns") {
     if (isCancelSearchShortcut(e)) {
       e.preventDefault();
       closeSearch();
     } else if (e.key === "Enter") {
       e.preventDefault();
       navigateMatch(e.shiftKey ? -1 : 1);
+    } else if (searchTarget.value === "columns" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      navigateMatch(e.key === "ArrowDown" ? 1 : -1);
     }
     return;
   }
@@ -4637,8 +4660,9 @@ function effectiveOrderBy(): string | undefined {
   if (!dataGridOrderByVisible.value) {
     return columnOrderBy;
   }
-  const manualOrderBy = orderByInput.value.trim() || columnOrderBy;
-  return combineDataGridOrderByInputs(manualOrderBy, appliedStructuredOrderByInput.value);
+  // 列头排序会被导入结构化排序（orderByInput 随之清空），此时列头状态只是显式
+  // 排序的镜像。把它当兜底而不是第三个来源，否则同一列会拼接两次（#16782/#16758）。
+  return combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value) ?? columnOrderBy;
 }
 
 function executeServerPageJump(targetPage: number, updateCurrentPage = false) {
@@ -5825,6 +5849,15 @@ function resultColumnInfoForGridColumn(columnIndex: number): Pick<ColumnInfo, "d
   return dataType ? { data_type: dataType } : undefined;
 }
 
+function filterColumnInfoForGridColumn(columnIndex: number, columnName: string): DataGridColumnInfo | undefined {
+  const tableColumn = props.tableMeta?.columns.find((column) => column.name === columnName) ?? tableColumnForGridColumn(columnIndex);
+  const resultType = props.result.column_types?.[columnIndex]?.trim();
+  if (tableColumn) {
+    return tableColumn.data_type.trim() || !resultType ? tableColumn : { ...tableColumn, data_type: resultType };
+  }
+  return resultType ? { name: columnName, data_type: resultType, is_nullable: true } : undefined;
+}
+
 function temporalEditorConfigForColumn(columnIndex: number): TemporalCellEditorConfig | undefined {
   if (resolvedDatabaseType.value === "iotdb") {
     const resultType = props.result.column_types?.[columnIndex];
@@ -6601,7 +6634,7 @@ const clientFilteredRows = computed(() => {
 const sortedRows = computed(() => {
   let indices = clientFilteredRows.value;
   const q = deferredClientSearchText.value;
-  if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value) {
+  if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data") {
     // Preserve the legacy Ctrl+F behavior when the user chooses row filtering.
     const rows = props.result.rows;
     indices = indices.filter((sourceIndex) => {
@@ -6803,6 +6836,7 @@ const {
   closeColumnFormatter,
   handleColumnFormatterOpenChange,
   saveColumnFormatter,
+  applyQuickColumnFormatter,
   clearColumnFormatter,
   formatterDraftIsSavable,
   selectFormatterKind,
@@ -6885,6 +6919,15 @@ function cellIsCurrentMatch(displayRow: number, col: number): boolean {
 
 // Transpose view renders fields as rows; a column-name match (displayRow = -1)
 // maps to the field row header at the field's column index.
+function columnHeaderIsSearchMatch(col: number): boolean {
+  return searchMatchSet.value.has(dataGridSearchMatchKey(-1, col));
+}
+
+function columnHeaderIsCurrentMatch(col: number): boolean {
+  const m = currentSearchMatch.value;
+  return !!m && m.kind === "column" && m.col === col;
+}
+
 function transposeHeaderIsSearchMatch(fieldIndex: number): boolean {
   if (isScrolling.value) return false;
   return searchMatchSet.value.has(dataGridSearchMatchKey(-1, fieldIndex));
@@ -6927,6 +6970,47 @@ const columnHighlightMatches = computed(() => {
 const duplicateHighlightKeys = computed(() => columnHighlightMatches.value.duplicateKeys);
 const nullHighlightKeys = computed(() => columnHighlightMatches.value.nullKeys);
 
+// Structural column colors (Settings → Grid): primary-key and NOT NULL columns.
+// Resolved once per theme into a fill map shared by the canvas renderer, the DOM
+// cells and the DOM header.
+const columnColorFills = computed(() =>
+  resolveDataGridColumnColorFills({
+    columnCount: props.result.columns.length,
+    rules: {
+      primaryKeyEnabled: settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled,
+      primaryKeyColor: settingsStore.editorSettings.dataGridPrimaryKeyColumnColor,
+      notNullEnabled: settingsStore.editorSettings.dataGridNotNullColumnColorEnabled,
+      notNullColor: settingsStore.editorSettings.dataGridNotNullColumnColor,
+    },
+    isPrimaryKeyColumn: (actualColIdx) => primaryKeyColumnNames.value.includes(props.result.columns[actualColIdx] ?? ""),
+    isNotNullColumn: (actualColIdx) => isDataGridNotNullColumn(tableColumnForGridColumn(actualColIdx)),
+    isDark: isDark.value,
+  }),
+);
+
+function columnColorFor(actualColIdx: number): string | undefined {
+  return columnColorFills.value.get(actualColIdx);
+}
+
+/** DOM render mode: CSS variable for the column color layer, or nothing when a cell state owns the background. */
+function domCellColumnColorStyle(item: RowItem, actualColIdx: number, visibleColIdx: number): Record<string, string> | undefined {
+  const fill = columnColorFills.value.get(actualColIdx);
+  if (!fill) return undefined;
+  const show = domCellShowsColumnColor({
+    selected: cellIsSelected(item.displayIndex, visibleColIdx),
+    rowSelected: rowCellsUseSelectionVisual(item.id),
+    dirty: !!item.isDirtyCol[actualColIdx],
+    deleted: !!item.isDeleted,
+    editing: editingCell.value?.rowId === item.id && editingCell.value?.col === actualColIdx,
+    crosshairColumn: !!crosshairTarget.value?.columnCrosshair && crosshairTarget.value.visibleColIdx === visibleColIdx,
+    searchMatch: cellIsSearchMatch(item.displayIndex, actualColIdx),
+    currentSearchMatch: cellIsCurrentMatch(item.displayIndex, actualColIdx),
+    duplicateHighlight: cellIsDuplicateHighlight(item.displayIndex, actualColIdx),
+    nullHighlight: cellIsNullHighlight(item.displayIndex, actualColIdx),
+  });
+  return show ? { "--data-grid-column-color": fill } : undefined;
+}
+
 function columnHasHighlight(colIdx: number): boolean {
   return hasColumnHighlight(columnHighlightRules.value, colIdx);
 }
@@ -6959,17 +7043,11 @@ function scrollToCurrentMatch() {
     return;
   }
   const visibleColIdx = visibleColumnIndexes.value.indexOf(match.col);
-  if (visibleColIdx >= 0) scrollGridColumnIntoView(visibleColIdx);
   if (match.kind === "column") {
-    // Scroll to top so the column header is visible
-    const scrollEl = gridRef.value;
-    if (scrollEl) scrollEl.scrollTop = 0;
-    if (useCanvasGridRows.value) {
-      const scroller = canvasScrollerElement();
-      if (scroller) scroller.scrollTop = 0;
-    }
+    if (visibleColIdx >= 0) scrollGridColumnForSearch(visibleColIdx);
     return;
   }
+  if (visibleColIdx >= 0) scrollGridColumnIntoView(visibleColIdx);
   const scrollEl = gridRef.value;
   if (!scrollEl) return;
   if (useCanvasGridRows.value) {
@@ -7153,7 +7231,7 @@ const deleteRowDetails = computed(() => {
 });
 
 const hasVisibleRows = computed(() => displayRowCount.value > 0);
-const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
+const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data" && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
 const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : t("grid.noRows")));
 // A TDengine super table is never read without a condition (the SQL builder returns an empty
 // page), so an empty grid there means "add a condition", not "no data".
@@ -8603,7 +8681,7 @@ async function prefetchDetailSqlCondition() {
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
       columnName: detail.column,
-      columnInfo: props.tableMeta?.columns.find((column) => column.name === detail.column),
+      columnInfo: filterColumnInfoForGridColumn(detail.colIndex, detail.column),
       mode: "equals",
       value: detail.value,
     });
@@ -10245,6 +10323,7 @@ function drawCanvasGrid() {
     currentSearchMatch: currentSearchMatch.value,
     duplicateHighlightKeys: duplicateHighlightKeys.value,
     nullHighlightKeys: nullHighlightKeys.value,
+    columnColorFills: columnColorFills.value,
     formatCell: (_value, columnIndex, row) => formatGridItemCell(row, columnIndex, false),
     isNullValue: (value) => value === null || (usesMongoDocumentGridValues.value && value === MONGO_DOCUMENT_GRID_NULL),
     newRowCellPlaceholder,
@@ -10319,6 +10398,7 @@ watch(
     isSelectingAll,
     searchMatchSet,
     currentSearchMatch,
+    columnColorFills,
     isDark,
     canvasRenderStyleKey,
     canvasDevicePixelRatio,
@@ -10696,6 +10776,7 @@ const {
   sourceColumns: visibleSourceColumns,
   columnComments: visibleColumnComments,
   allColumnComments,
+  waitForColumnMetadata: () => queryStore.waitForQueryDisplayMetadata(props.result),
   displayValue: (value, index) => formatCell(value, index, undefined, false),
   captureColumnFormatterDisplay: () => {
     const formatters = resolvedColumnFormatters.value.map((formatter) => (formatter ? (JSON.parse(JSON.stringify(formatter)) as ColumnFormatterConfig) : undefined));
@@ -12523,6 +12604,27 @@ function scrollCellIntoView(rowIndex: number, colIndex: number, block: DataGridS
       });
     });
   });
+}
+
+function scrollGridColumnForSearch(visibleColIdx: number) {
+  const scroller = gridRef.value?.querySelector<HTMLElement>(".data-grid-scroller");
+  if (!scroller) return;
+  const frozenWidth = frozenColumnCount.value > 0 ? (renderedColumnOffsets.value[frozenColumnCount.value] ?? 0) : 0;
+  const targetLeft = computeColumnSearchScrollLeft({
+    visibleColIdx,
+    frozenColumnCount: frozenColumnCount.value,
+    colLeft: columnContentOffsetLeft(visibleColIdx),
+    colWidth: renderedColumnWidths.value[visibleColIdx] ?? 0,
+    pinnedLeftWidth: rowNumberWidth.value + frozenWidth,
+    currentScrollLeft: scroller.scrollLeft,
+    viewportWidth: scroller.clientWidth,
+    scrollWidth: scroller.scrollWidth,
+  });
+  if (targetLeft === null) return;
+  scroller.scrollLeft = targetLeft;
+  updateGridHorizontalViewport(scroller);
+  if (headerRef.value) headerRef.value.scrollLeft = scroller.scrollLeft;
+  if (useCanvasGridRows.value) syncCanvasViewport();
 }
 
 function scrollGridColumnIntoView(visibleColIdx: number) {
@@ -14715,19 +14817,23 @@ function clampCellDetailPanelSize(value: number, layout = cellDetailPanelLayout.
   const max = layout === "bottom" ? CELL_DETAIL_PANEL_MAX_HEIGHT : DRAWER_MAX_WIDTH;
   return Math.min(Math.max(value, min), max);
 }
-const tableInfoState = useTabUiState<{ open?: boolean; tab?: TableInfoTab }>({}, "tableInfoDrawer");
+const tableInfoState = useTabUiState<{ open?: boolean; tab?: TableInfoTab; ddlPreferences?: DdlTextPreferences }>({}, "tableInfoDrawer");
 const restoreTableInfo = props.context === "table-data" && tableInfoState.initialState.open === true;
 const showTableInfo = ref(restoreTableInfo);
 const { tableInfoHeaderRef, tableInfoActionLabelsCompact, observeTableInfoHeader, disconnectTableInfoHeader } = useTableInfoHeaderLayout();
 void tableInfoHeaderRef;
 const activeTableInfoTab = ref<TableInfoTab>((restoreTableInfo ? tableInfoState.initialState.tab : undefined) ?? settingsStore.editorSettings.tableInfoActiveTab);
-if (props.context === "table-data") {
-  tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined }));
-}
 const canPinTableInfo = computed(() => props.context === "table-data");
 const tableInfoDrawerPinned = computed(() => settingsStore.editorSettings.tableInfoDrawerPinned);
 const rawDdlContent = ref("");
-const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, settingsStore.editorSettings));
+// #16698: the table-info DDL page owns its switches; the editor settings only seed them.
+// The grid is remounted when the user leaves the tab, so the choice rides along in
+// the drawer's own UI state instead of the shared editor settings.
+const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+if (props.context === "table-data") {
+  tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
+}
+const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);
@@ -14997,7 +15103,7 @@ const canOpenTableStructureEditor = computed(() => !!props.connectionId && hasTa
 const tableInfoToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: "DDL",
   tooltip: t("contextMenu.viewDdl"),
-  visible: props.context === "results" && !props.queryMultiSource && !!props.connectionId && !!(props.tableMeta?.database || props.database) && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.ddl,
+  visible: props.context === "results" && !props.queryMultiSource && !!props.connectionId && hasTableStructureDatabaseContext(resolvedDatabaseType.value, tableStructureDatabase.value, props.tableMeta?.schema) && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.ddl,
   active: showTableInfo.value && activeTableInfoTab.value === "ddl",
   onTrigger: () => toggleTableInfo("ddl"),
 }));
@@ -15040,6 +15146,7 @@ async function probeTablePartitionStatus() {
 
 const metadataLoaders = useDataGridTableMetadataLoaders({
   props,
+  ddlPreferences,
   state: {
     ddlContent: rawDdlContent,
     ddlLoading,
@@ -15088,7 +15195,7 @@ const metadataLoaders = useDataGridTableMetadataLoaders({
 const { ddlError, fetchDdl, fetchTableInfoColumns, fetchTableOwner, currentIndexTableIdentity, fetchIndexes, refreshMongoIndexMetadataAfterMutation, currentForeignKeyTableIdentity, fetchForeignKeys: fetchForeignKeysMetadata, fetchTriggers, fetchConstraints, fetchPartitions } = metadataLoaders;
 
 watch(
-  () => settingsStore.editorSettings.separateDdlIndexes,
+  () => ddlPreferences.value.separateDdlIndexes,
   () => {
     if ((resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") && showTableInfo.value && activeTableInfoTab.value === "ddl") void fetchDdl(false);
   },
@@ -16321,6 +16428,30 @@ function highlightSubmenu(): ContextMenuItem {
   });
 }
 
+function columnFormatterContextMenuItem(): ContextMenuItem | undefined {
+  const columnIndex = contextHeaderColumnIndex.value;
+  if (columnIndex === null || !formatterKeyForColumn(columnIndex)) return undefined;
+  const active = columnFormatter(columnIndex);
+  return createDataGridColumnFormatterSubmenu({
+    label: t("grid.columnFormatter"),
+    icon: Code2,
+    clearIcon: Eraser,
+    activeKind: active?.kind,
+    canClear: !!active,
+    binaryFormats: canFormatBinaryColumn(columnIndex)
+      ? BINARY_COLUMN_FORMATS.map((kind) => ({
+          kind,
+          label: t(`grid.binaryColumnFormats.${kind}`),
+          action: () => applyQuickColumnFormatter(columnIndex, { kind }),
+        }))
+      : undefined,
+    openFormatterLabel: `${t("grid.columnFormatter")}...`,
+    clearLabel: t("grid.clearFormatter"),
+    openFormatter: () => openCompactColumnFormatter(columnIndex),
+    clear: () => clearColumnFormatter(columnIndex),
+  });
+}
+
 function buildExtractorContextItems(destination: "copy" | "export" = "copy"): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
   let separatorPending = false;
@@ -16736,6 +16867,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canDeleteColumn: canShowContextDeleteColumn ? !deleteColumnToolbarCapability.value.disabled : undefined,
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
+      formatterSubmenu: columnFormatterContextMenuItem(),
       highlightSubmenu: highlightSubmenu(),
     }),
     createDataGridCellContextMenuItems({
@@ -17379,6 +17511,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             <DataGridSearchBar
               ref="searchBarRef"
               v-model:text="searchText"
+              v-model:search-target="searchTarget"
               v-model:replace-open="replaceOpen"
               v-model:replacement-text="replacementText"
               v-model:replace-scope="replaceScope"
@@ -17764,7 +17897,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :visible-column-index="col.visibleColIdx"
                     :class="{ 'crosshair-column': !!crosshairTarget?.columnCrosshair && crosshairTarget.visibleColIdx === col.visibleColIdx }"
                     :selected="highlightedColumnIndex === col.actualColIdx || columnIsSelected(col.visibleColIdx)"
-                    :search-match="currentSearchMatch?.kind === 'column' && currentSearchMatch.col === col.actualColIdx"
+                    :search-match="columnHeaderIsSearchMatch(col.actualColIdx)"
+                    :search-current-match="columnHeaderIsCurrentMatch(col.actualColIdx)"
                     :dark="isDark"
                     :frozen="col.visibleColIdx < frozenColumnCount"
                     :frozen-separator="frozenColumnCount > 0 && col.visibleColIdx === frozenColumnCount - 1"
@@ -17798,6 +17932,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
+                    :column-color="columnColorFor(col.actualColIdx)"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"
@@ -18162,7 +18297,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                 <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterForeignKeyHint") }}</div>
                               </div>
 
-                              <div v-else class="space-y-2">
+                              <div v-else-if="formatterKind === 'custom-template'" class="space-y-2">
                                 <div v-if="savedCustomFormatters.length" class="space-y-1.5">
                                   <div class="text-xs font-medium text-muted-foreground">
                                     {{ t("grid.formatterSavedCustom") }}
@@ -18534,7 +18669,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-for="col in renderedGridColumns"
                           :key="col.actualColIdx"
                           class="data-grid-cell group/cell shrink-0 px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
-                          :style="renderedColumnStyle(col.visibleColIdx)"
+                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx)]"
                           :class="[
                             gridCellTextColorClass(item, col.actualColIdx, col.visibleColIdx),
                             selectionFrameEdgeClass(item.displayIndex, col.visibleColIdx),
@@ -18950,7 +19085,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             />
 
             <template v-else-if="activeTableInfoTab === 'ddl' && !ddlLoading">
-              <DdlStorageToggle :database-type="resolvedDatabaseType" class="border-b px-3 py-2" />
+              <DdlStorageToggle :database-type="resolvedDatabaseType" class="border-b px-3 py-2" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
               <pre
                 ref="ddlPreRef"
                 data-native-clipboard
@@ -19782,6 +19917,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-cell {
   background-color: var(--data-grid-cell-bg);
+}
+
+/* Structural column colors (DOM mode): a layer above the row background, like the
+ * canvas renderer. The script drops the variable while selection, pending edits,
+ * search hits, highlights or the crosshair own the cell; hover still wins here. */
+.data-grid-cell[style*="--data-grid-column-color"] {
+  background-image: linear-gradient(var(--data-grid-column-color), var(--data-grid-column-color));
+}
+
+.data-grid-cell[style*="--data-grid-column-color"][class*="hover:bg-"]:hover {
+  background-image: none;
 }
 
 /* 冻结列：不透明背景遮挡滚动的非冻结列；状态 class 的 !important 会覆盖此项 */

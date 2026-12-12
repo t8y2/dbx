@@ -15,6 +15,7 @@ import {
   resultGridInstanceKey,
   resultRunItems,
   resultSourceRange,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabColorStyle,
   tabConnectionColor,
@@ -1071,6 +1072,99 @@ describe("execution summary", () => {
       [1, undefined],
       [2, "third"],
     ]);
+  });
+
+  it("does not report the previous run's duration for a statement that is still running", () => {
+    // The previous result stays mounted while the replacement query runs (#10008),
+    // so `results` here is the stale payload from the last execution.
+    const staleResult = { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 43_400 };
+    const items = executionSummaryItems({
+      results: [staleResult],
+      batchSqlExecution: {
+        executionId: "run-2",
+        submittedSql: "SELECT SLEEP(120)",
+        editorFingerprint: "fingerprint",
+        sourceOffset: 0,
+        completed: 0,
+        total: 1,
+        startedAt: Date.now(),
+        items: [{ statementIndex: 0, sql: "SELECT SLEEP(120)", from: 0, to: 16, status: "running" }],
+      },
+    });
+
+    expect(items[0].status).toBe("running");
+    expect(items[0].executionTimeMs).toBe(0);
+  });
+
+  it("still falls back to the backend time for a settled statement without a progress event", () => {
+    const items = executionSummaryItems({
+      results: [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 12 }],
+      batchSqlExecution: {
+        executionId: "run-3",
+        submittedSql: "SELECT 1",
+        editorFingerprint: "fingerprint",
+        sourceOffset: 0,
+        completed: 1,
+        total: 1,
+        startedAt: 1,
+        items: [{ statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" }],
+      },
+    });
+
+    expect(items[0].executionTimeMs).toBe(12);
+  });
+});
+
+describe("running statement elapsed", () => {
+  // No statement records its own `startedAt` here, so these cases pin the
+  // batch-start fallback for state from before statements carried one.
+  const batch = {
+    startedAt: 1_000,
+    items: [
+      { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const, executionTimeMs: 400 },
+      { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const },
+    ],
+  };
+
+  it("counts from the batch start for the first statement", () => {
+    expect(runningStatementElapsedMs(batch, 0, 1_500)).toBe(500);
+  });
+
+  it("subtracts the settled statements' durations for a later statement", () => {
+    expect(runningStatementElapsedMs(batch, 1, 1_500)).toBe(100);
+  });
+
+  it("never reports a negative duration", () => {
+    expect(runningStatementElapsedMs(batch, 1, 900)).toBe(0);
+  });
+
+  it("counts a resumed statement from its own start, not from the first run", () => {
+    // prepareBatchSqlRecovery keeps the batch-level `startedAt` of the run that
+    // stopped, so deriving from it would add the first run to the retried statement.
+    const resumed = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const, executionTimeMs: 200 },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(resumed, 1, 10_100)).toBe(100);
+    expect(runningStatementElapsedMs(resumed, 1, 9_900)).toBe(0);
+  });
+
+  it("keeps the time of statements settled without a duration off the running one", () => {
+    // The backend coalesces consecutive successes, so such a statement carries no
+    // `executionTimeMs`; counted as zero, its time used to land on the next one.
+    const coalesced = {
+      startedAt: 1_000,
+      items: [
+        { statementIndex: 0, sql: "SELECT 1", from: 0, to: 8, status: "success" as const },
+        { statementIndex: 1, sql: "SELECT 2", from: 10, to: 18, status: "running" as const, startedAt: 10_000 },
+      ],
+    };
+
+    expect(runningStatementElapsedMs(coalesced, 1, 10_100)).toBe(100);
   });
 });
 

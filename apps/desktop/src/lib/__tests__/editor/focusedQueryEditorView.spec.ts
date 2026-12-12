@@ -11,7 +11,7 @@ import {
   queryEditorInsertContext,
   registerQueryEditorInsertContext,
   rememberFocusedQueryEditorView,
-  shouldPreserveEditorFocusOnPeekPointerDown,
+  rememberedQueryEditorView,
   unregisterQueryEditorInsertContext,
 } from "@/lib/editor/focusedQueryEditorView";
 
@@ -25,21 +25,6 @@ function mountEditor(): { root: HTMLElement; view: EditorView } {
   });
   return { root, view };
 }
-
-describe("shouldPreserveEditorFocusOnPeekPointerDown", () => {
-  it("preserves focus for table / chrome clicks", () => {
-    const td = document.createElement("td");
-    expect(shouldPreserveEditorFocusOnPeekPointerDown(td)).toBe(true);
-  });
-
-  it("allows native focus for editable controls", () => {
-    const input = document.createElement("input");
-    expect(shouldPreserveEditorFocusOnPeekPointerDown(input)).toBe(false);
-
-    const button = document.createElement("button");
-    expect(shouldPreserveEditorFocusOnPeekPointerDown(button)).toBe(false);
-  });
-});
 
 describe("focusedQueryEditorView", () => {
   afterEach(() => {
@@ -86,6 +71,31 @@ describe("focusedQueryEditorView", () => {
     peek.setAttribute("data-structure-peek-panel", "");
     document.body.appendChild(peek);
     expect(focusedQueryEditorView(peek)).toBeNull();
+  });
+});
+
+describe("rememberedQueryEditorView", () => {
+  afterEach(() => {
+    clearRememberedFocusedQueryEditorView();
+    document.body.replaceChildren();
+  });
+
+  it("returns the last editor even after focus left it for selectable peek text", () => {
+    const { view } = mountEditor();
+    rememberFocusedQueryEditorView(view);
+
+    // Clicking read-only cell text moves focus to the document body so the
+    // browser can select that text; the caret to insert at is still this view.
+    expect(focusedQueryEditorView(document.body)).toBeNull();
+    expect(rememberedQueryEditorView()).toBe(view);
+  });
+
+  it("drops a remembered editor that was disconnected", () => {
+    const { root, view } = mountEditor();
+    rememberFocusedQueryEditorView(view);
+    root.remove();
+
+    expect(rememberedQueryEditorView()).toBeNull();
   });
 });
 

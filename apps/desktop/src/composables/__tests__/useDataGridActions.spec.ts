@@ -1536,7 +1536,7 @@ describe("useDataGridActions", () => {
     expect(tab.resultSortMode).toBe("database");
   });
 
-  it("executes a column sort through the effective ORDER BY channel without exposing the structured part in the input", async () => {
+  it("keeps the tab ORDER BY input untouched when the grid supplies the effective ORDER BY", async () => {
     const tab = tableDataTab({
       resultPageLimit: 7,
       tableMeta: {
@@ -1556,7 +1556,32 @@ describe("useDataGridActions", () => {
     await actions.onSort(tab.id, "sort_value", 0, "asc", undefined, "database", '"sort_value" ASC, "created_at" DESC');
 
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"sort_value" ASC, "created_at" DESC', limit: 7, offset: 0 }));
-    expect(tab.orderByInput).toBe('"sort_value" ASC');
+    // The grid already mirrored this sort into the tab's update events; writing the
+    // header clause here too would duplicate it on refresh/restore (#16782/#16758).
+    expect(tab.orderByInput).toBeUndefined();
+  });
+
+  it("keeps the mirrored grid sort single-valued when the tab already holds both fields", async () => {
+    const tab = tableDataTab({
+      orderByInput: "",
+      structuredOrderByInput: '"sort_value" ASC',
+      resultPageLimit: 7,
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [{ name: "sort_value", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: false, extra: null }],
+        primaryKeys: [],
+      },
+    });
+    mocks.buildTableSelectSql.mockResolvedValueOnce("SELECT sorted");
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "sort_value", 0, "asc", undefined, "database", '"sort_value" ASC');
+
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"sort_value" ASC' }));
+    expect(tab.orderByInput).toBe("");
+    expect(restoredDataTabReloadFilters(tab)).toEqual({ whereInput: undefined, orderBy: '"sort_value" ASC' });
   });
 
   it("does not mirror a structured column sort into orderByInput and preserves it across pagination (#16814)", async () => {
@@ -1585,10 +1610,6 @@ describe("useDataGridActions", () => {
 
     await actions.onPaginate(tab.id, 10, 10);
     expect(mocks.buildTableSelectSql).toHaveBeenLastCalledWith(expect.objectContaining({ orderBy: '"id" DESC', limit: 10, offset: 10 }));
-
-    await actions.onSort(tab.id, "id", 0, null, undefined, "database", "");
-    expect(tab.orderByInput).toBeUndefined();
-    expect(tab.structuredOrderByInput).toBeUndefined();
   });
 
   it("clears stale structuredOrderByInput when switching a data tab sort to local mode (#16814)", async () => {

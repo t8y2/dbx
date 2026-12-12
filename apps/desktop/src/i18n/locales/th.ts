@@ -4591,6 +4591,7 @@ export default withEnglishFallback({
     homeRecentObjects: "ออบเจ็กต์ล่าสุด",
     homeRecentCommands: "คำสั่งล่าสุด",
     homeNoRecentWork: "ยังไม่มีงานล่าสุด เริ่มจากทางลัดด้านบน",
+    searchingRemote: "กำลังค้นหาออบเจ็กต์ฐานข้อมูล…",
   },
   explain: {
     copyRaw: "คัดลอก {format}",
@@ -13246,6 +13247,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "อ่านข้อความ Kafka / RabbitMQ",
     mcpToolSendMessage: "ส่งข้อความคิวข้อความ",
     mcpToolAddConnection: "เพิ่มการเชื่อมต่อ",
+    mcpToolUpdateConnection: "อัปเดตข้อมูลรับรองการเชื่อมต่อ",
     mcpToolDuplicateConnection: "ทำสำเนาการเชื่อมต่อ",
     mcpToolRemoveConnection: "นำการเชื่อมต่อออก",
     mcpToolOpenTable: "เปิดตารางใน DBX",
@@ -14526,6 +14528,7 @@ export default withEnglishFallback({
     totalLag: "Lag ทั้งหมด",
     partialData: "เมทริกบางรายการไม่พร้อมใช้งาน",
     partitionDetail: "รายละเอียด Lag ของพาร์ติชัน",
+    consumerHost: "โฮสต์ของคอนซูเมอร์",
     leaderHost: "โฮสต์ของลีดเดอร์",
     noCommittedOffsets: "ไม่มี Offset ที่ Commit หรือพาร์ติชันที่ Assign",
     topic: "Topic",

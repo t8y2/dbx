@@ -4258,6 +4258,7 @@ export default withEnglishFallback({
     homeRecentObjects: "최근 객체",
     homeRecentCommands: "최근 명령",
     homeNoRecentWork: "최근 작업이 없습니다. 위의 바로 가기에서 시작하세요",
+    searchingRemote: "데이터베이스 개체를 검색하는 중…",
   },
   explain: {
     copyRaw: "{format} 복사",
@@ -11386,6 +11387,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Kafka / RabbitMQ 메시지 읽기",
     mcpToolSendMessage: "메시지 큐 메시지 전송",
     mcpToolAddConnection: "연결 추가",
+    mcpToolUpdateConnection: "연결 자격 증명 업데이트",
     mcpToolDuplicateConnection: "연결 복제",
     mcpToolRemoveConnection: "연결 삭제",
     mcpToolOpenTable: "DBX에서 테이블 열기",
@@ -12652,6 +12654,7 @@ export default withEnglishFallback({
     totalLag: "총 지연",
     partialData: "일부 지표를 사용할 수 없습니다",
     partitionDetail: "파티션 지연 상세",
+    consumerHost: "컨슈머 호스트",
     leaderHost: "리더 호스트",
     noCommittedOffsets: "커밋된 오프셋 또는 할당된 파티션이 없습니다",
     topic: "토픽",

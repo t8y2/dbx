@@ -4462,6 +4462,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Objetos recentes",
     homeRecentCommands: "Comandos recentes",
     homeNoRecentWork: "Ainda não há atividade recente. Comece com um dos atalhos acima.",
+    searchingRemote: "Pesquisando objetos do banco de dados…",
   },
   explain: {
     copyRaw: "Copiar {format}",
@@ -11611,6 +11612,7 @@ export default withEnglishFallback({
     mcpToolPeekMessages: "Ler mensagens Kafka / RabbitMQ",
     mcpToolSendMessage: "Enviar mensagem da fila",
     mcpToolAddConnection: "Adicionar conexão",
+    mcpToolUpdateConnection: "Atualizar credenciais da conexão",
     mcpToolDuplicateConnection: "Duplicar conexão",
     mcpToolRemoveConnection: "Remover conexão",
     mcpToolOpenTable: "Abrir tabela no DBX",
@@ -13355,6 +13357,7 @@ export default withEnglishFallback({
     totalLag: "Atraso total",
     partialData: "Algumas métricas não estão disponíveis",
     partitionDetail: "Detalhes do atraso por partição",
+    consumerHost: "Host do consumidor",
     leaderHost: "Host do líder",
     noCommittedOffsets: "Nenhum offset confirmado ou partição atribuída",
     topic: "Tópico",

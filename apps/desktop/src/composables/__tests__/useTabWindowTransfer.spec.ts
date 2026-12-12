@@ -8,11 +8,16 @@ import { blockTabDragTextSelection, TAB_DRAG_SELECTION_CLASS } from "@/lib/tabs/
 
 const mocks = vi.hoisted(() => ({
   createWindow: vi.fn(async (_payload: TabWindowTransferPayload) => true),
-  accepted: vi.fn(async () => true),
+  register: vi.fn(async (_transferId: string, _tabs: readonly QueryTab[], _target?: string) => true),
+  waitForClaim: vi.fn(async () => {}),
+  resolveOwnership: vi.fn(async () => true),
   send: vi.fn(async (_target: string, _payload: TabWindowTransferPayload) => true),
   detach: vi.fn(),
+  transactionHandoffBlocked: vi.fn(() => false),
+  releaseSource: vi.fn(),
   importTabs: vi.fn(() => true),
-  markAccepted: vi.fn(),
+  claim: vi.fn(async (_transferId: string, _tabIds: string[]) => true),
+  waitForTransactionReports: vi.fn(async (_tabIds: string[]) => {}),
   clear: vi.fn(),
   requestClose: vi.fn(async () => {}),
   tabs: [] as QueryTab[],
@@ -63,8 +68,15 @@ vi.mock("@/stores/queryStore", () => ({
     get tabs() {
       return mocks.tabs;
     },
-    detachTabForTransfer: mocks.detach,
+    detachTabPreservingNewerDraft: mocks.detach,
+    reserveTabWindowTransfer: (sourceTabs: readonly QueryTab[]) => (sourceTabs.some(mocks.transactionHandoffBlocked) ? undefined : mocks.releaseSource),
     importTransferredTabs: mocks.importTabs,
+    waitForTabWindowTransactionReports: mocks.waitForTransactionReports,
+    receiveTabWindowTransfer: async (_ids: readonly string[], importTabs: () => boolean, _persist: undefined, claimOwnership: () => Promise<boolean>) => {
+      if (!importTabs()) return false;
+      await mocks.persist();
+      return claimOwnership();
+    },
     flushPendingPersist: mocks.persist,
     moveTabToGroup: mocks.moveToGroup,
     activateTab: mocks.activate,
@@ -73,9 +85,7 @@ vi.mock("@/stores/queryStore", () => ({
 vi.mock("@/lib/tabs/tabWindowTransfer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tabs/tabWindowTransfer")>()),
   createDetachedTabWindow: mocks.createWindow,
-  waitForTabWindowTransferAccepted: mocks.accepted,
   sendTabWindowTransfer: mocks.send,
-  markTabWindowTransferAccepted: mocks.markAccepted,
   clearTabWindowTransfer: mocks.clear,
   currentTabWindowLabel: async () => mocks.windowLabel,
   listOtherTabWindows: mocks.listWindows,
@@ -87,6 +97,8 @@ vi.mock("@/lib/tabs/tabWindowTransfer", async (importOriginal) => ({
   },
   listenForTabWindowInfoRequest: async () => () => {},
   listenForTabWindowInfoResponse: async () => () => {},
+  listenForTabWindowConsolidation: async () => () => {},
+  listenForTabWindowTransferAccepted: async () => () => {},
   listenForTabWindowDragPreview: async (handler: (payload: TabWindowDragPreviewPayload) => Promise<void>) => {
     mocks.preview = handler;
     return () => {};
@@ -94,6 +106,13 @@ vi.mock("@/lib/tabs/tabWindowTransfer", async (importOriginal) => ({
   listenForNativeTabDragPreviewRelease: async () => () => {},
   hideTabDragPreviewWebview: async () => {},
   storeDetachedTabTransfer: vi.fn(),
+}));
+vi.mock("@/lib/tabs/tabWindowOwnership", () => ({
+  beginTabWindowOwnershipTransfer: mocks.register,
+  claimTabWindowOwnership: mocks.claim,
+  waitForTabWindowOwnershipClaim: mocks.waitForClaim,
+  resolveTabWindowOwnershipTransfer: mocks.resolveOwnership,
+  finishTabWindowOwnershipTransfer: vi.fn(async () => {}),
 }));
 
 import { useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
@@ -120,7 +139,8 @@ async function mountCoordinator() {
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.accepted.mockResolvedValue(true);
+  mocks.waitForClaim.mockResolvedValue(undefined);
+  mocks.resolveOwnership.mockResolvedValue(true);
   mocks.importTabs.mockReturnValue(true);
   mocks.receive = undefined;
   mocks.windowChange = undefined;
@@ -132,7 +152,8 @@ beforeEach(async () => {
   mocks.windowLabel = "dbx-tab-source";
   mocks.canCloseEmptyWindow = true;
   mocks.detach.mockImplementation((id: string) => {
-    mocks.tabs = mocks.tabs.filter((tab) => tab.id !== id);
+    const index = mocks.tabs.findIndex((tab) => tab.id === id);
+    if (index >= 0) mocks.tabs.splice(index, 1);
   });
   await mountCoordinator();
 });
@@ -251,16 +272,96 @@ describe("group window transfer acknowledgement", () => {
     expect(payload.additionalTabs?.map((entry) => entry.tab.id)).toEqual(["tab-2"]);
     expect(payload.activeTabId).toBe("tab-2");
     expect(mocks.detach.mock.calls.map(([id]) => id)).toEqual(["tab-1", "tab-2"]);
-    expect(mocks.accepted.mock.invocationCallOrder[0]).toBeLessThan(mocks.detach.mock.invocationCallOrder[0]);
+    expect(mocks.resolveOwnership.mock.invocationCallOrder[0]).toBeLessThan(mocks.detach.mock.invocationCallOrder[0]);
+    expect(mocks.register).toHaveBeenCalledWith(payload.transferId, tabs, `dbx-tab-${payload.transferId}`);
     expect(mocks.requestClose).toHaveBeenCalledOnce();
     expect(mocks.detach.mock.invocationCallOrder[1]).toBeLessThan(mocks.requestClose.mock.invocationCallOrder[0]);
   });
 
-  it("keeps every source tab when the new window does not acknowledge the group", async () => {
-    mocks.accepted.mockResolvedValue(false);
+  it("keeps every source tab when cancellation wins before a new window claims the group", async () => {
+    mocks.resolveOwnership.mockResolvedValue(false);
     await transfer.openTabsInNewWindow(tabs);
     expect(mocks.detach).not.toHaveBeenCalled();
     expect(mocks.requestClose).not.toHaveBeenCalled();
+  });
+
+  it("removes the source when native ownership was granted even if delivery did not acknowledge it", async () => {
+    mocks.send.mockResolvedValueOnce(false);
+    await transfer.moveTabsToWindow(tabs, "dbx-tab-target");
+    expect(mocks.waitForClaim).not.toHaveBeenCalled();
+    expect(mocks.resolveOwnership).toHaveBeenCalledOnce();
+    expect(mocks.detach).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes the originally sent editor version to source completion after a later edit", async () => {
+    const before = mocks.tabs[0];
+    mocks.waitForClaim.mockImplementationOnce(async () => {
+      mocks.tabs[0] = { ...before, sql: "select 'edited while waiting'" };
+    });
+
+    await transfer.moveTabToWindow(before, "dbx-tab-target");
+
+    expect(mocks.detach).toHaveBeenCalledWith(before.id, { tab: expect.objectContaining({ sql: before.sql }), liveTab: expect.objectContaining({ sql: before.sql }) });
+  });
+
+  it("keeps the source reserved if it cannot confirm the native ownership decision", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.resolveOwnership.mockRejectedValueOnce(new Error("IPC interrupted"));
+    await transfer.moveTabsToWindow(tabs, "dbx-tab-target");
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(mocks.releaseSource).not.toHaveBeenCalled();
+    mocks.resolveOwnership.mockResolvedValue(false);
+    app.unmount();
+    await vi.waitFor(() => expect(mocks.releaseSource).toHaveBeenCalledOnce());
+  });
+
+  it("keeps the source reserved until the destination confirms or times out", async () => {
+    let finishWaiting!: () => void;
+    mocks.resolveOwnership.mockResolvedValue(false);
+    mocks.waitForClaim.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishWaiting = resolve;
+        }),
+    );
+    const moving = transfer.moveTabsToWindow(tabs, "dbx-tab-target");
+    await vi.waitFor(() => expect(mocks.waitForClaim).toHaveBeenCalledOnce());
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(mocks.releaseSource).not.toHaveBeenCalled();
+
+    finishWaiting();
+    await moving;
+    expect(mocks.releaseSource).toHaveBeenCalledOnce();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
+  it("waits for transaction receipts to reach the desktop process before registering a move", async () => {
+    let finishReport!: () => void;
+    mocks.waitForTransactionReports.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishReport = resolve;
+        }),
+    );
+    const moving = transfer.moveTabsToWindow(tabs, "dbx-tab-target");
+    await vi.waitFor(() => expect(mocks.waitForTransactionReports).toHaveBeenCalledExactlyOnceWith([tabs[0].id, tabs[1].id]));
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    finishReport();
+    await moving;
+    expect(mocks.register).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the entire source group when a transaction receipt is pending", async () => {
+    mocks.transactionHandoffBlocked.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await transfer.openTabsInNewWindow(tabs);
+    expect(mocks.createWindow).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+
+    mocks.transactionHandoffBlocked.mockReturnValueOnce(true);
+    await transfer.moveTabsToWindow(tabs, "workspace-target");
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
   });
 
   it("sends the whole group to an existing window as one transfer", async () => {
@@ -292,15 +393,16 @@ describe("group window transfer acknowledgement", () => {
     expect(mocks.requestClose).not.toHaveBeenCalled();
   });
 
-  it("acknowledges the incoming group only after all tabs are imported", async () => {
+  it("claims the incoming group only after all tabs are imported and persisted", async () => {
     mocks.receive!({ transferId: "group", sourceWindowLabel: "dbx-tab-other", tab: tabs[0], additionalTabs: [{ tab: tabs[1] }], activeTabId: tabs[1].id });
-    await vi.waitFor(() => expect(mocks.markAccepted).toHaveBeenCalledWith("group"));
+    await vi.waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("group", [tabs[0].id, tabs[1].id]));
+    expect(mocks.persist.mock.invocationCallOrder[0]).toBeLessThan(mocks.claim.mock.invocationCallOrder[0]);
     expect(mocks.importTabs).toHaveBeenCalledWith([{ tab: tabs[0], liveTab: undefined }, { tab: tabs[1] }], tabs[1].id);
-    mocks.markAccepted.mockClear();
+    mocks.claim.mockClear();
     mocks.importTabs.mockReturnValue(false);
     mocks.receive!({ transferId: "failed-group", sourceWindowLabel: "dbx-tab-other", tab: tabs[0] });
     await vi.waitFor(() => expect(mocks.importTabs).toHaveBeenCalledTimes(2));
-    expect(mocks.markAccepted).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
   });
 
   it("accepts a pointer drop into an empty editor workspace without a tab bar", async () => {
@@ -311,7 +413,7 @@ describe("group window transfer acknowledgement", () => {
     document.body.appendChild(editor);
     vi.spyOn(document, "elementFromPoint").mockReturnValue(editor);
     mocks.receive!({ transferId: "empty-drop", sourceWindowLabel: "main", tab: tabs[0], dropCursorPhysical: { x: 100, y: 100 } });
-    await vi.waitFor(() => expect(mocks.markAccepted).toHaveBeenCalledWith("empty-drop"));
+    await vi.waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("empty-drop", [tabs[0].id]));
     expect(mocks.moveToGroup).toHaveBeenCalledWith(tabs[0].id, "main", undefined);
     expect(mocks.activate).toHaveBeenCalledWith(tabs[0].id);
   });
@@ -325,7 +427,7 @@ describe("group window transfer acknowledgement", () => {
     await nextTick();
     await nextTick();
     expect(mocks.importTabs).not.toHaveBeenCalled();
-    expect(mocks.markAccepted).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
   });
 
   it("closes a loaded child workspace after the user closes its last tab", async () => {

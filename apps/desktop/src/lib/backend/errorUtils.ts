@@ -17,6 +17,8 @@ export interface SqlErrorPosition {
   offset: number;
 }
 
+export type MysqlSessionState = "open" | "idle" | "no_session" | "not_started" | "lost";
+
 export interface BackendError {
   version: 1;
   code: string;
@@ -26,6 +28,8 @@ export interface BackendError {
   source: string;
   operationOutcome: "not_started" | "unknown";
   transactionOutcome?: "committed" | "rolled_back" | "unknown";
+  /** Verified native MySQL session state, independent of the statement outcome. */
+  mysqlSessionState?: MysqlSessionState;
   origin?: {
     subsystem: string;
     adapter: string;
@@ -38,6 +42,10 @@ export interface BackendError {
 }
 
 export const MANUAL_TRANSACTION_SESSION_EXPIRED_CODE = "DBX-TXN-1001";
+
+export function isMysqlSessionState(value: unknown): value is MysqlSessionState {
+  return value === "open" || value === "idle" || value === "no_session" || value === "not_started" || value === "lost";
+}
 
 const MAX_FALLBACK_CHARS = 64 * 1024;
 const MAX_ERROR_PARSE_DEPTH = 16;
@@ -203,10 +211,18 @@ export function isManualTransactionSessionExpired(error: unknown): boolean {
 }
 
 export function isUnsupportedManualTransactionMethod(error: unknown): boolean {
+  const backend = normalizeBackendError(error);
+  if (backend) {
+    if (backend.code === "DBX-TXN-1002" && backend.operationOutcome === "not_started") return true;
+    if (backend.code !== LEGACY_BACKEND_ERROR_CODE || backend.source !== "legacyBackend" || backend.operationOutcome !== "unknown" || backend.origin?.subsystem !== "backend" || backend.origin.adapter !== "legacy") return false;
+    // Older desktop commands returned the Agent's method-dispatch failure as
+    // a string. invokeBackend wraps it in this legacy backend envelope.
+    return /^BEGIN manual transaction failed: Agent RPC error \(-(1|32601)\): (?:unknown method|method not found): begin_manual_transaction$/i.test(sanitizeBackendErrorMessage(backend.detail ?? "").trim());
+  }
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
   if (!message) return false;
-  const normalized = message.toLowerCase();
-  return normalized.includes("begin_manual_transaction") && (normalized.includes("unknown method") || normalized.includes("method not found"));
+  // Legacy Agent/desktop method-dispatch errors have this exact shape.
+  return /^(?:BEGIN manual transaction failed: Agent RPC error \(-(1|32601)\): )?(?:unknown method|method not found): begin_manual_transaction$/i.test(sanitizeBackendErrorMessage(message).trim());
 }
 
 function normalizeBackendErrorAtDepth(error: unknown, seen: WeakSet<object>, depth: number): BackendError | null {

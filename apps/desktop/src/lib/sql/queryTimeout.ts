@@ -12,8 +12,8 @@ export { DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeWriteT
  * script contains a PostgreSQL `CREATE INDEX CONCURRENTLY`.
  *
  * Concurrent builds scan the whole table while only taking `ShareUpdateExclusiveLock`,
- * so they routinely run far beyond the default 60s query timeout — the default
- * budget would cancel a legitimate build and leave an INVALID index behind.
+ * so a short configured timeout can cancel a legitimate build and leave an
+ * INVALID index behind.
  * PostgreSQL itself does not impose a build deadline
  * (https://www.postgresql.org/docs/current/sql-createindex.html). This is the
  * dedicated 30-minute floor used by `queryTimeoutSecsForConcurrentIndex` for

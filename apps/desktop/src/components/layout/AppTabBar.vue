@@ -5,7 +5,7 @@ import { AlertTriangle } from "@lucide/vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type WorkspaceDraftDiscard } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { GROUP_TAB_BAR_PORTAL } from "./groupTabBarPortal";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
@@ -37,9 +37,9 @@ const emit = defineEmits<{
   "close-settings-page": [];
   "activate-tab": [tabId: string];
   "save-tab": [tabId: string];
-  "discard-tab-close": [];
+  "discard-tab-close": [discard?: WorkspaceDraftDiscard];
   "save-all-tab-close": [];
-  "discard-all-tab-close": [];
+  "discard-all-tab-close": [discard?: WorkspaceDraftDiscard];
   "cancel-tab-close": [];
 }>();
 
@@ -225,6 +225,10 @@ function handleCloseConfirmOpenAutoFocus(event: Event) {
 }
 
 function handleDiscardAndClose() {
+  if (queryStore.closeConfirmContext === "app") {
+    emit("discard-tab-close", queryStore.stageWorkspaceDraftDiscard(false));
+    return;
+  }
   queryStore.forceClosePendingTab();
   emit("discard-tab-close");
 }
@@ -234,6 +238,10 @@ function handleSaveAllAndClose() {
 }
 
 function handleDiscardAllAndClose() {
+  if (queryStore.closeConfirmContext === "app") {
+    emit("discard-all-tab-close", queryStore.stageWorkspaceDraftDiscard(true));
+    return;
+  }
   queryStore.forceCloseAllPendingTabs();
   emit("discard-all-tab-close");
 }

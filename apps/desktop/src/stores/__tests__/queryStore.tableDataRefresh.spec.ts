@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from "pinia";
-import { effectScope, nextTick } from "vue";
+import { computed, effectScope, nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridStructuredFilterStates, loadDataGridStructuredFilterState, saveDataGridStructuredFilterState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
@@ -10,9 +10,12 @@ import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 
 const mocks = vi.hoisted(() => ({
   analyzeEditableQueryEditability: vi.fn(),
+  beginManualTransaction: vi.fn(),
   buildTableSelectSql: vi.fn(),
   closeClientConnectionSession: vi.fn(),
   closeQuerySession: vi.fn(),
+  ensureConnected: vi.fn(),
+  executeInManualTransaction: vi.fn(),
   executeMulti: vi.fn(),
   getConnectionConfig: vi.fn(),
   saveOpenTabsState: vi.fn(),
@@ -22,11 +25,20 @@ const mocks = vi.hoisted(() => ({
   metadataGeneration: 0,
 }));
 
+vi.mock("vue-i18n", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("vue-i18n")>()),
+  useI18n: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+
 vi.mock("@/lib/backend/api", () => ({
   analyzeEditableQueryEditability: mocks.analyzeEditableQueryEditability,
+  beginManualTransaction: mocks.beginManualTransaction,
   buildTableSelectSql: mocks.buildTableSelectSql,
   closeClientConnectionSession: mocks.closeClientConnectionSession,
   closeQuerySession: mocks.closeQuerySession,
+  executeInManualTransaction: mocks.executeInManualTransaction,
   executeMulti: mocks.executeMulti,
   prepareQueryPaginationExecutionPlan: mocks.prepareQueryPaginationExecutionPlan,
   saveOpenTabsState: mocks.saveOpenTabsState,
@@ -34,7 +46,7 @@ vi.mock("@/lib/backend/api", () => ({
 
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
-    ensureConnected: vi.fn().mockResolvedValue(undefined),
+    ensureConnected: mocks.ensureConnected,
     getConfig: mocks.getConnectionConfig,
     recordConnectionLostError: vi.fn(),
     metadataGenerationFor: () => mocks.metadataGeneration,
@@ -75,6 +87,9 @@ describe("queryStore table data refresh", () => {
     resetRowIdLocatorStateForTests();
     setActivePinia(createPinia());
     mocks.metadataGeneration = 0;
+    mocks.beginManualTransaction.mockReset();
+    mocks.ensureConnected.mockReset().mockResolvedValue(undefined);
+    mocks.executeInManualTransaction.mockReset();
     mocks.analyzeEditableQueryEditability.mockResolvedValue({ editable: false, reason: "complex-query" });
     mocks.prepareQueryPaginationExecutionPlan.mockResolvedValue({ useAgentResultSession: false });
     mocks.getConnectionConfig.mockReturnValue({
@@ -538,6 +553,324 @@ describe("queryStore table data refresh", () => {
 
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.not.objectContaining({ useDriverRowOffset: true }));
     expect(mocks.executeMulti).toHaveBeenCalledWith("yasdb-1", "app", "SELECT * FROM app.users", undefined, expect.any(String), expect.not.objectContaining({ rowOffset: expect.anything() }));
+  });
+
+  it("keeps an Oracle page without reusing its cursor after the originating transaction ends", async () => {
+    const connectionId = "oracle-manual-cursor";
+    const sql = "SELECT id FROM users";
+    const page = (rows: number[], cursor: string) => ({
+      columns: ["id"],
+      rows: rows.map((id) => [id]),
+      affected_rows: 0,
+      execution_time_ms: 1,
+      session_id: cursor,
+      has_more: true,
+    });
+    mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oracle", database: "app" });
+    mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: sql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: true,
+    }));
+    mocks.beginManualTransaction.mockResolvedValue("fresh-txn");
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce([page([1, 2], "original-cursor")])
+      .mockResolvedValueOnce([page([3, 4], "original-cursor")])
+      .mockRejectedValueOnce({
+        version: 1,
+        code: "DBX-TXN-1005",
+        messageKey: "backendErrors.transaction.connectionLost",
+        messageParams: {},
+        source: "legacyBackend",
+        origin: { subsystem: "database", adapter: "native" },
+        operationOutcome: "unknown",
+        transactionOutcome: "unknown",
+        detail: "ORA-03113: end-of-file on communication channel",
+        diagnostics: { sessionEnded: true },
+      })
+      .mockResolvedValueOnce([page([7, 8], "fresh-cursor")]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab(connectionId, "app", "users", "query");
+    const tab = store.tabs.find((candidate) => candidate.id === id)!;
+    tab.autoCommit = false;
+    tab.txnSessionId = "original-txn";
+    const firstPage = { pagination: { limit: 2, offset: 0 } };
+    await store.executeTabSql(id, sql, firstPage);
+    const appendPage = (offset: number) => ({
+      pagination: { limit: 2, offset, sessionId: "original-cursor" },
+      appendResult: { maxRows: 100 },
+      preserveResultDuringExecution: true,
+    });
+    await store.executeTabSql(id, sql, appendPage(2));
+    expect(mocks.executeInManualTransaction.mock.calls[1]?.[0]).toBe("original-txn");
+    expect(mocks.executeInManualTransaction.mock.calls[1]?.[7]).toBe("original-cursor");
+    const loadedResult = tab.result;
+    expect(loadedResult?.rows).toEqual([[1], [2], [3], [4]]);
+    expect(loadedResult?.manual_transaction_session_id).toBe("original-txn");
+
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    expect(tab.txnStatus).toBe("lost");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.result).toBe(loadedResult);
+    expect(tab.result?.session_id).toBe("original-cursor");
+    mocks.ensureConnected.mockClear();
+
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    tab.txnSessionId = "replacement-txn";
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    expect.soft(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect.soft(mocks.beginManualTransaction).not.toHaveBeenCalled();
+    expect.soft(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+    expect(tab.result).toBe(loadedResult);
+
+    tab.txnSessionId = undefined;
+    await store.executeTabSql(id, sql, firstPage);
+    expect(mocks.beginManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.executeInManualTransaction.mock.calls[3]?.[0]).toBe("fresh-txn");
+    expect(mocks.executeInManualTransaction.mock.calls[3]?.[7]).toBeUndefined();
+    expect(tab.result?.rows).toEqual([[7], [8]]);
+    expect(tab.result?.session_id).toBe("fresh-cursor");
+  });
+
+  it.each([
+    { waitingOn: "connect", selection: "statement" },
+    { waitingOn: "page", selection: "statement" },
+    { waitingOn: "error", selection: "statement" },
+    { waitingOn: "page", selection: "run" },
+  ] as const)("keeps the newly selected $selection result when an Oracle cursor page is waiting on $waitingOn", async ({ waitingOn, selection }) => {
+    const connectionId = "oracle-manual-cursor";
+    const sql = "SELECT id FROM first_table";
+    const page = (rows: number[], cursor: string) => ({
+      columns: ["id"],
+      rows: rows.map((id) => [id]),
+      affected_rows: 0,
+      execution_time_ms: 1,
+      session_id: cursor,
+      has_more: true,
+    });
+    mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oracle", database: "app" });
+    mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: sql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: true,
+    }));
+    const firstPageA = page([1, 2], "cursor-a");
+    const firstPageB = page([101, 102], "cursor-b");
+    const separateRuns = selection === "run";
+    if (separateRuns) mocks.executeInManualTransaction.mockResolvedValueOnce([firstPageB]).mockResolvedValueOnce([firstPageA]);
+    else mocks.executeInManualTransaction.mockResolvedValueOnce([firstPageA, firstPageB]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab(connectionId, "app", "users", "query");
+    const tab = store.tabs.find((candidate) => candidate.id === id)!;
+    tab.autoCommit = false;
+    tab.txnSessionId = "shared-txn";
+    const initialPage = { pagination: { limit: 2, offset: 0 }, openInNewResultTab: separateRuns };
+    await store.executeTabSql(id, sql, initialPage);
+    const nextRunId = tab.activeResultRunId;
+    if (separateRuns) {
+      expect(nextRunId).toBeTruthy();
+      await store.executeTabSql(id, sql, initialPage);
+      expect(tab.activeResultRunId).not.toBe(nextRunId);
+    } else {
+      expect(tab.results).toHaveLength(2);
+      store.setActiveResultIndex(id, 0);
+    }
+    const first = tab.result;
+    expect(first?.session_id).toBe("cursor-a");
+    expect(first?.manual_transaction_session_id).toBe("shared-txn");
+    const initialCallCount = separateRuns ? 2 : 1;
+
+    const connection = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<ReturnType<typeof page>[]>();
+    // Agent fetches are sequential. Reusing a cursor advances from the last
+    // fetched page even when DBX sends the same requested offset.
+    const remainingCursorRows = [
+      [3, 4],
+      [5, 6],
+    ];
+    const fetchNextCursorPage = () => {
+      const rows = remainingCursorRows.shift() ?? [];
+      return [{ ...page(rows, "cursor-a"), has_more: remainingCursorRows.length > 0 }];
+    };
+    let fetchedPage: ReturnType<typeof page>[] | undefined;
+    if (waitingOn === "connect") {
+      mocks.ensureConnected.mockImplementationOnce(() => connection.promise);
+      mocks.executeInManualTransaction.mockImplementation(async () => fetchNextCursorPage());
+    } else {
+      mocks.executeInManualTransaction.mockImplementationOnce(() => {
+        if (waitingOn === "page") fetchedPage = fetchNextCursorPage();
+        return reply.promise;
+      });
+      mocks.executeInManualTransaction.mockImplementation(async () => fetchNextCursorPage());
+    }
+    mocks.ensureConnected.mockClear();
+    const pagination = {
+      pagination: { limit: 2, offset: 2, sessionId: "cursor-a" },
+      ...(waitingOn !== "error" ? { appendResult: { maxRows: 100 } } : {}),
+      preserveResultDuringExecution: true,
+      preserveTotalRowCountDuringExecution: true,
+      refreshActiveResultRun: separateRuns,
+      replaceActiveResultInGroup: true,
+    };
+    const pending = store.executeTabSql(id, sql, pagination);
+    if (waitingOn === "connect") await vi.waitFor(() => expect(mocks.ensureConnected).toHaveBeenCalledOnce());
+    else await vi.waitFor(() => expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(initialCallCount + 1));
+    if (separateRuns) expect(await store.setActiveResultRun(id, nextRunId!, { evictInactive: false })).toBe(true);
+    else store.setActiveResultIndex(id, 1);
+    const selected = tab.result;
+    expect(selected?.rows).toEqual([[101], [102]]);
+    if (waitingOn === "connect") connection.resolve();
+    else if (waitingOn === "page") reply.resolve(fetchedPage!);
+    else reply.reject(new Error("Late cursor page failure"));
+
+    expect.soft(await pending).toBe(false);
+    expect.soft(mocks.executeInManualTransaction).toHaveBeenCalledTimes(initialCallCount + (waitingOn === "connect" ? 0 : 1));
+    expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+    expect(tab.result).toBe(selected);
+    expect(tab.result?.rows).toEqual([[101], [102]]);
+    expect(tab.result?.execution_error).toBeUndefined();
+    expect(store.needsManualCursorRefresh(tab)).toBe(false);
+    if (separateRuns) expect(tab.activeResultRunId).toBe(nextRunId);
+    else {
+      expect(tab.results?.[0]).toBe(first);
+      expect(tab.results?.[1]).toBe(selected);
+      expect(tab.activeResultIndex).toBe(1);
+    }
+    expect(tab.txnSessionId).toBe("shared-txn");
+    expect(tab.isExecuting).toBe(false);
+    if (separateRuns || waitingOn === "error") return;
+
+    store.setActiveResultIndex(id, 0);
+    expect(tab.result).toBe(first);
+    expect(store.needsManualCursorRefresh(tab)).toBe(waitingOn !== "connect");
+    if (waitingOn === "connect") {
+      expect(await store.executeTabSql(id, sql, pagination)).toBe(true);
+      expect(tab.result?.rows).toEqual([[1], [2], [3], [4]]);
+      expect(remainingCursorRows).toEqual([[5, 6]]);
+      return;
+    }
+
+    mocks.ensureConnected.mockClear();
+    expect.soft(await store.executeTabSql(id, sql, pagination)).toBe(false);
+    expect(tab.result?.rows).toEqual([[1], [2]]);
+    expect.soft(await store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 2 } })).toBe(false);
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect(remainingCursorRows).toEqual([[5, 6]]);
+    expect(tab.result?.rows).toEqual([[1], [2]]);
+    mocks.executeInManualTransaction.mockResolvedValueOnce([page([11, 12], "refreshed-cursor")]);
+    expect(await store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 0 } })).toBe(true);
+    expect(tab.result?.rows).toEqual([[11], [12]]);
+    expect(store.needsManualCursorRefresh(tab)).toBe(false);
+  });
+
+  it.each([true, false])("blocks a discarded Oracle page after default run eviction (reply before eviction: %s)", async (replyBeforeEviction) => {
+    const cache = new Map<string, string>();
+    const waitingForWrite = Promise.withResolvers<void>();
+    const allowWrite = Promise.withResolvers<void>();
+    let pausedCacheKey: string | undefined;
+    vi.stubEnv("VITE_DBX_RESULT_CACHE_BACKEND", "http");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, options?: RequestInit) => {
+        const url = new URL(input, "http://dbx.test");
+        if (url.pathname !== "/api/tab-runtime-cache") return new Response(null, { status: 404 });
+        if (options?.method === "POST") {
+          const { key, payloadBase64 } = JSON.parse(String(options.body)) as { key: string; payloadBase64: string };
+          if (key === pausedCacheKey) {
+            waitingForWrite.resolve();
+            await allowWrite.promise;
+          }
+          cache.set(key, payloadBase64);
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({ payloadBase64: cache.get(url.searchParams.get("key") ?? "") });
+      }),
+    );
+    try {
+      const connectionId = "oracle-cached-cursor";
+      const sql = "SELECT id FROM users";
+      const page = (ids: number[], cursor: string) => ({ columns: ["id"], rows: ids.map((id) => [id]), affected_rows: 0, execution_time_ms: 1, session_id: cursor, has_more: true });
+      mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oracle", database: "app" });
+      mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+        sqlToExecute: sql,
+        pageLimit: pagination.limit,
+        pageOffset: pagination.offset,
+        useAgentResultSession: true,
+      }));
+      const reply = Promise.withResolvers<ReturnType<typeof page>[]>();
+      mocks.executeInManualTransaction
+        .mockResolvedValueOnce([page([101, 102], "cursor-b")])
+        .mockResolvedValueOnce([page([1, 2], "cursor-a")])
+        .mockReturnValueOnce(reply.promise)
+        .mockResolvedValueOnce([page([11, 12], "fresh-cursor")]);
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const id = store.createTab(connectionId, "app", "users", "query");
+      const tab = store.tabs.find((candidate) => candidate.id === id)!;
+      const { useDataGridActions } = await import("@/composables/useDataGridActions");
+      const actions = useDataGridActions(computed(() => tab));
+      tab.autoCommit = false;
+      tab.txnSessionId = "shared-txn";
+      const initial = { pagination: { limit: 2, offset: 0 }, openInNewResultTab: true };
+      await store.executeTabSql(id, sql, initial);
+      const runB = tab.activeResultRunId!;
+      await store.executeTabSql(id, sql, initial);
+      const runA = tab.activeResultRunId!;
+      const originalResult = tab.result;
+      const cachedRunA = () => tab.resultRuns?.find((run) => run.id === runA);
+      const pagination = { pagination: { limit: 2, offset: 2, sessionId: "cursor-a" }, appendResult: { maxRows: 100 }, refreshActiveResultRun: true };
+      const pending = store.executeTabSql(id, sql, pagination);
+      await vi.waitFor(() => expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3));
+      if (replyBeforeEviction) pausedCacheKey = cachedRunA()?.resultCacheKey;
+      expect(await store.setActiveResultRun(id, runB)).toBe(true);
+      let selectedResult = tab.result;
+      expect(store.needsManualCursorRefresh(tab)).toBe(false);
+      if (replyBeforeEviction) {
+        expect(pausedCacheKey).toBeDefined();
+        await waitingForWrite.promise;
+        expect(cachedRunA()?.result).toBe(originalResult);
+      } else {
+        await vi.waitFor(() => expect(cachedRunA()?.resultCacheState).toBe("disk"));
+        expect(await store.setActiveResultRun(id, runA)).toBe(true);
+        expect(tab.result).not.toBe(originalResult);
+        expect(tab.result?.rows).toEqual([[1], [2]]);
+        await actions.onPaginate(id, 2, 2, undefined, undefined, true);
+        expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+        expect(await store.setActiveResultRun(id, runB)).toBe(true);
+        selectedResult = tab.result;
+      }
+      reply.resolve([page([3, 4], "cursor-a")]);
+      expect(await pending).toBe(false);
+      expect(tab.result).toBe(selectedResult);
+      expect(tab.result?.rows).toEqual([[101], [102]]);
+      allowWrite.resolve();
+      await vi.waitFor(() => expect(cachedRunA()?.resultCacheState).toBe("disk"));
+      expect(await store.setActiveResultRun(id, runA)).toBe(true);
+      expect(tab.result).not.toBe(originalResult);
+      expect(tab.result?.rows).toEqual([[1], [2]]);
+      expect(tab.result?.session_id).toBeUndefined();
+      expect(tab.result?.manual_transaction_session_id).toBeUndefined();
+      expect(tab.result?.sourceExecutionId).toBe(originalResult?.sourceExecutionId);
+      expect(store.needsManualCursorRefresh(tab)).toBe(true);
+
+      mocks.ensureConnected.mockClear();
+      expect.soft(await store.executeTabSql(id, sql, pagination)).toBe(false);
+      await actions.onPaginate(id, 2, 2, undefined, undefined, true);
+      await actions.onReloadData(id, sql, undefined, undefined, undefined, undefined, undefined, "auto-refresh");
+      expect(mocks.ensureConnected).not.toHaveBeenCalled();
+      expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+      expect(tab.result?.rows).toEqual([[1], [2]]);
+      await actions.onReloadData(id, sql, undefined, undefined, undefined, undefined, undefined, "refresh");
+      expect(tab.result?.rows).toEqual([[11], [12]]);
+      expect(store.needsManualCursorRefresh(tab)).toBe(false);
+    } finally {
+      allowWrite.resolve();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("continues and restarts Cassandra table cursors without duplicating page one", async () => {

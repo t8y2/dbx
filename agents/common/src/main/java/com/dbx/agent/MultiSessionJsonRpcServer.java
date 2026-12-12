@@ -9,6 +9,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,6 +50,7 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
     private boolean nativeJobSessions;
     private boolean nativeLegacyJobs;
     private boolean exactMetadataIdentity;
+    private boolean routineInspection;
     private boolean nativePlDebug;
     private boolean nativeValueOperationStatus;
     private boolean nativeBreakpointOperationStatus;
@@ -123,6 +125,11 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
         return this;
     }
 
+    public MultiSessionJsonRpcServer withRoutineInspection() {
+        routineInspection = true;
+        return this;
+    }
+
     /** Opt in only after implementing native calls, stable start IDs and no helper DDL. */
     public MultiSessionJsonRpcServer withNativePlDebug() {
         return withNativePlDebug(false);
@@ -188,11 +195,43 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
     }
 
     void executeRequest(JsonObject request, Consumer<JsonObject> responseConsumer) {
+        Runnable finish = () -> {};
+        String method = request.get("method").getAsString();
         try {
-            requests.execute(() -> responseConsumer.accept(handleRequest(request)));
+            if (AgentProtocol.METHOD_PL_ROUTINE_EXECUTE.equals(method)) {
+                if (!routineInspection) throw new IllegalArgumentException("Ordinary routines are unavailable");
+                JsonObject params = request.getAsJsonObject("params");
+                // Reserve the operation on intake. The request executor may run a
+                // later cancellation before it starts this execution worker.
+                finish = session(requiredSessionId(params)).acceptRoutine(requiredRoutineId(params));
+            }
+            Runnable accepted = finish;
+            requests.execute(() -> {
+                try {
+                    responseConsumer.accept(handleRequest(request));
+                } finally {
+                    accepted.run();
+                }
+            });
         } catch (RejectedExecutionException error) {
+            finish.run();
             responseConsumer.accept(errorResponse(request.get("id"), AgentRpcError.backpressure("request", error)));
+        } catch (Exception error) {
+            finish.run();
+            responseConsumer.accept(errorResponse(request.get("id"), error));
         }
+    }
+
+    private static String requiredRoutineId(JsonObject params) {
+        JsonElement value = params.get("routineExecutionId");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw new IllegalArgumentException("Routine execution requires an operation identity");
+        }
+        String id = value.getAsString();
+        if (id.isEmpty() || id.length() > 128) {
+            throw new IllegalArgumentException("Routine execution requires an operation identity");
+        }
+        return id;
     }
 
     private JsonObject handleRequest(JsonObject request) {
@@ -207,17 +246,25 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
         try {
             Object result;
             if (AgentProtocol.METHOD_HANDSHAKE.equals(method)) {
-                result = sessionHandlerFactory == null
-                    ? AgentProtocol.withExactMetadataIdentity(AgentProtocol.withNativePlDebug(
+                if (sessionHandlerFactory == null) {
+                    AgentProtocol.HandshakeResult handshake = AgentProtocol.withNativePlDebug(
                         AgentProtocol.multiSessionJdbcHandshakeResult(blobBindStatements, nativeJobSessions, nativeLegacyJobs),
-                        nativePlDebug, nativeValueOperationStatus, nativeBreakpointOperationStatus, nativeRetainedResults), exactMetadataIdentity)
-                    : customHandshake();
+                        nativePlDebug, nativeValueOperationStatus, nativeBreakpointOperationStatus, nativeRetainedResults);
+                    handshake = AgentProtocol.withExactMetadataIdentity(handshake, exactMetadataIdentity);
+                    result = AgentProtocol.withOrdinaryRoutines(handshake, routineInspection);
+                } else {
+                    result = customHandshake();
+                }
             } else if (AgentProtocol.METHOD_OPEN_SESSION.equals(method)) {
                 result = openSession(requiredSessionId(params), params);
             } else if (AgentProtocol.METHOD_CLOSE_SESSION.equals(method)) {
                 result = closeSession(requiredSessionId(params));
             } else if (AgentProtocol.METHOD_VALIDATE_SESSION.equals(method)) {
                 result = session(requiredSessionId(params)).handle("validate_connection", params);
+            } else if (AgentProtocol.METHOD_PL_ROUTINE_CANCEL.equals(method)) {
+                String operation = requiredRoutineId(params);
+                boolean requested = session(requiredSessionId(params)).cancelRoutine(operation);
+                result = Map.of("routineExecutionId", operation, "requested", requested);
             } else if (AgentProtocol.METHOD_CANCEL_SESSION.equals(method)) {
                 session(requiredSessionId(params)).cancel();
                 result = Collections.singletonMap("ok", true);
@@ -458,6 +505,7 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
         private final SessionRpcHandler handler;
         private final ReentrantLock lock = new ReentrantLock();
         private final AtomicReference<State> state = new AtomicReference<>(State.ACTIVE);
+        private final Map<String, JdbcExecutor.NativeOperation> routines = new ConcurrentHashMap<>();
         private final AtomicBoolean cleanupScheduled = new AtomicBoolean();
 
         private Session(JsonRpcServer server) {
@@ -468,6 +516,27 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
         private Session(SessionRpcHandler handler) {
             this.server = null;
             this.handler = handler;
+        }
+
+        private Runnable acceptRoutine(String id) {
+            requireActive();
+            if (server == null) throw new IllegalArgumentException("Ordinary routines require a JDBC logical session");
+            JdbcExecutor.NativeOperation operation = server.acceptRoutine();
+            if (routines.putIfAbsent(id, operation) != null) {
+                operation.close();
+                throw new IllegalArgumentException("Routine execution identity is already active");
+            }
+            return () -> {
+                routines.remove(id, operation);
+                operation.close();
+            };
+        }
+
+        private boolean cancelRoutine(String id) throws SQLException {
+            JdbcExecutor.NativeOperation operation = routines.get(id);
+            if (operation == null) return false;
+            operation.cancelRoutine();
+            return true;
         }
 
         private Object handle(String method, JsonObject params) throws Exception {
@@ -481,6 +550,11 @@ public final class MultiSessionJsonRpcServer implements AutoCloseable {
             lock.lock();
             try {
                 requireActive();
+                if (AgentProtocol.METHOD_PL_ROUTINE_EXECUTE.equals(method)) {
+                    JdbcExecutor.NativeOperation operation = routines.get(requiredRoutineId(params));
+                    if (operation == null) throw new IllegalArgumentException("Routine execution identity was not accepted");
+                    return server.runRoutine(params, operation);
+                }
                 return handler == null ? server.dispatchForRuntime(method, params) : handler.handle(method, params);
             } finally {
                 lock.unlock();

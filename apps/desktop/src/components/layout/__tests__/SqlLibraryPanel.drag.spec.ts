@@ -40,7 +40,6 @@ async function mountLibrary() {
   store.files = [makeFile("sql-1", "daily.sql", "f1"), makeFile("sql-2", "weekly.sql", "f1")];
 
   vi.spyOn(store, "ensureAllFilesLoaded").mockResolvedValue(undefined);
-  vi.spyOn(store, "ensureFileContent").mockImplementation(async (id) => store.files.find((entry) => entry.id === id) ?? null);
   vi.spyOn(store, "recordFileUsage").mockResolvedValue(undefined);
   const reorderFiles = vi.spyOn(store, "reorderFiles").mockResolvedValue(undefined);
   const moveFileToFolder = vi.spyOn(store, "moveFileToFolder").mockResolvedValue(undefined);

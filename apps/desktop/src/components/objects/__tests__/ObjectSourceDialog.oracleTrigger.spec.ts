@@ -487,7 +487,7 @@ describe("exact Oracle-family trigger in the existing source dialog", () => {
     expect(backend.executeQuery.mock.calls.every((call) => call[2].startsWith("SELECT"))).toBe(true);
     danger.confirm();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
-    expect(backend.executeQuery.mock.calls.filter((call) => !call[2].startsWith("SELECT"))).toEqual([["trigger-dialog", "service", definition, "Execution.Owner", undefined, { catalog: undefined, timeoutSecs: 60 }]]);
+    expect(backend.executeQuery.mock.calls.filter((call) => !call[2].startsWith("SELECT"))).toEqual([["trigger-dialog", "service", definition, "Execution.Owner", undefined, { catalog: undefined, timeoutSecs: 0 }]]);
   });
 
   it("preserves the actual CodeMirror draft after an unknown save and read-only refresh", async () => {

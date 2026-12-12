@@ -62,6 +62,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { formatShortcutDisplay, formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
+import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -395,6 +396,26 @@ const explainAnalyzeTooltip = computed(() => {
   return t("toolbar.autotrace");
 });
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
+const routineSourceForExport = computed(() => {
+  const source = props.activeTab.objectSource;
+  return source && ["PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE_BODY"].includes(source.objectType) ? source : undefined;
+});
+watch(
+  () => !!routineSourceForExport.value,
+  () => void nextTick(scheduleToolbarMeasurement),
+);
+
+async function exportRoutineSource() {
+  const tab = props.activeTab;
+  const source = routineSourceForExport.value;
+  if (!source || tab.sourceLoad || !tab.sql.trim() || isObjectDependencySection(tab)) return;
+  const name = source.objectType === "PACKAGE_BODY" ? `${source.name}.body` : source.name;
+  try {
+    if ((await exportSavedSqlFileContent(tab.sql, name)) === "saved") toast(t("sqlLibrary.exported"), 2000);
+  } catch (error) {
+    toast(t("sqlLibrary.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
 watch(showSaveRoutineToDatabase, () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
@@ -437,13 +458,15 @@ const showTxnActions = computed(() => {
   if (props.stickyProvenReadOnlyState) return isTransactionActive.value && props.txnPossiblyDirty === true;
   return isTransactionActive.value;
 });
-const canCommit = computed(() => supportsTransaction.value && showTxnActions.value && !props.activeTab.isExecuting && !props.activeTab.isCancelling && !props.activeTab.isExplaining && props.activeTab.txnStatus !== "ending" && props.activeTab.txnStatus !== "opening");
+const transactionActionBlocked = computed(() => props.activeTab.txnStatus === "ending" || props.activeTab.txnStatus === "opening" || props.activeTab.txnStatus === "unknown");
+const canCommit = computed(() => supportsTransaction.value && showTxnActions.value && !props.activeTab.isExecuting && !props.activeTab.isCancelling && !props.activeTab.isExplaining && !transactionActionBlocked.value);
 function commitFromToolbar() {
   if (!canCommit.value) return false;
   emit("commit");
   return true;
 }
 const transactionTooltip = computed(() => {
+  if (props.activeTab.txnStatus === "unknown") return t("toolbar.sqlserverTxnStatus.unknown");
   if (hasOpenAutoCommitTransaction.value) return t("settings.keepExplicitTransactionInAutoCommitDescription");
   if (props.activeConnection?.db_type === "sqlserver" && isManualTransactionMode.value) {
     const status = props.activeTab.txnStatus;
@@ -663,7 +686,7 @@ defineExpose({
             size="icon"
             class="h-6 w-6"
             :class="executeButtonClass"
-            :disabled="activeTab.isCancelling || activeTab.isExplaining || (!activeTab.isExecuting && !hasExecutableSql)"
+            :disabled="activeTab.isCancelling || activeTab.isExplaining || (!activeTab.isExecuting && (transactionActionBlocked || !hasExecutableSql))"
             @mousedown.prevent="onExecutePointerDown"
             @click="onExecuteClick"
           >
@@ -692,7 +715,16 @@ defineExpose({
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6" :class="executeAllButtonClass" :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasSqlText" :aria-label="t('toolbar.executeAllSql')" @click="onExecuteAllClick">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6"
+            :class="executeAllButtonClass"
+            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || transactionActionBlocked || !hasSqlText"
+            :aria-label="t('toolbar.executeAllSql')"
+            @mousedown.prevent
+            @click="onExecuteAllClick"
+          >
             <FastForward class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
@@ -903,6 +935,14 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="routineSourceForExport">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!!activeTab.sourceLoad || !activeTab.sql.trim()" :aria-label="t('toolbar.saveRoutineToFile')" @click="exportRoutineSource">
+            <Download class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("toolbar.saveRoutineToFile") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="isObjectSourceTab">
         <TooltipTrigger as-child>
           <Button
@@ -1037,7 +1077,7 @@ defineExpose({
               size="icon"
               class="h-6 w-8 px-1"
               :class="isManualTransactionMode ? 'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-300' : 'text-orange-600/70 hover:bg-orange-500/10 hover:text-orange-700 dark:text-orange-300/70 dark:hover:text-orange-200'"
-              :disabled="activeTab.isExecuting || activeTab.isExplaining || activeTab.txnStatus === 'opening' || activeTab.txnStatus === 'ending'"
+              :disabled="activeTab.isExecuting || activeTab.isExplaining || transactionActionBlocked"
               :aria-label="transactionTooltip"
               :aria-pressed="isManualTransactionMode || hasOpenAutoCommitTransaction"
               @click="emit('update:autoCommit', autoCommit === false)"
@@ -1064,14 +1104,7 @@ defineExpose({
         <!-- Rollback button (only when a transaction action is warranted) -->
         <Tooltip v-if="showTxnActions">
           <TooltipTrigger as-child>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-6 w-6 text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-300 dark:hover:text-red-200"
-              :disabled="activeTab.isExecuting || activeTab.txnStatus === 'ending' || activeTab.txnStatus === 'opening'"
-              :aria-label="t('toolbar.rollback')"
-              @click="emit('rollback')"
-            >
+            <Button variant="ghost" size="icon" class="h-6 w-6 text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-300 dark:hover:text-red-200" :disabled="activeTab.isExecuting || transactionActionBlocked" :aria-label="t('toolbar.rollback')" @click="emit('rollback')">
               <RotateCcw class="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>

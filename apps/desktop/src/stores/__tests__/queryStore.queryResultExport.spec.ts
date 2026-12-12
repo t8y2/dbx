@@ -738,6 +738,36 @@ describe("queryStore query result export", () => {
     expect(request?.txnSessionId).toBe(expected);
   });
 
+  it.each([
+    { connectionId: "source", queued: false, autoCommit: false },
+    { connectionId: "foreign", queued: false, autoCommit: false },
+    { connectionId: "foreign", queued: true, autoCommit: false },
+    { connectionId: "foreign", queued: true, autoCommit: true },
+    { connectionId: "source", queued: true, autoCommit: false, schema: "payroll" },
+  ])("scopes a frozen backend export for $connectionId (queued=$queued, autoCommit=$autoCommit, schema=$schema)", async ({ connectionId, queued, autoCommit, schema }) => {
+    mocks.getConfig.mockImplementation((id) => ({ id, db_type: "postgres", database: "app" }));
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("source", "app", "Query", "query", schema);
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.autoCommit = autoCommit;
+    tab.txnSessionId = "source-session";
+    tab.lastExecutedSql = "SELECT id FROM items";
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, truncated: true };
+    tab.resultRuns = [{ id: "frozen", multiDbExecution: { kind: "multi-db", target: { connectionId, database: "app" } } } as NonNullable<typeof tab.resultRuns>[number]];
+    tab.activeResultRunId = "frozen";
+
+    const build = store.captureQueryResultExportRequest(id, queued)!;
+    const request = build({ exportId: "frozen", filePath: "items.csv", format: "csv" });
+    if ((connectionId === "foreign" || schema) && !autoCommit) {
+      await expect(request).rejects.toThrow();
+      expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    } else {
+      await expect(request).resolves.toMatchObject({ connectionId, txnSessionId: autoCommit ? undefined : "source-session" });
+    }
+    expect(tab.txnSessionId).toBe("source-session");
+  });
+
   it("passes the selected SQL INSERT mode to the backend request", async () => {
     const { useQueryStore } = await import("@/stores/queryStore");
     const store = useQueryStore();

@@ -278,7 +278,11 @@ describe("VariablesPanel through the public debug boundary", () => {
     await mountPanel();
     const rows = [...root.querySelectorAll("tbody tr")];
     expect(rows.find((row) => row.textContent?.includes("SQL_NULL"))?.textContent).toContain("SQL NULL");
-    expect(rows.find((row) => row.textContent?.includes("TEXT_NULL"))?.textContent).toContain("NULL");
+    const textRow = rows.find((row) => row.textContent?.includes("TEXT_NULL"))!;
+    expect(textRow.textContent).toContain("'NULL'");
+    textRow.querySelector<HTMLButtonElement>('button[title="plDebug.variables.edit"]')!.click();
+    await nextTick();
+    expect(textRow.querySelector<HTMLInputElement>("[data-variable-editor]")?.value).toBe("'NULL'");
     expect(rows.find((row) => row.textContent?.includes("EMPTY"))?.textContent).toContain("plDebug.variables.emptyString");
     expect(rows.find((row) => row.textContent?.includes("ERROR"))?.textContent).toContain("native read refused");
   });

@@ -112,6 +112,7 @@ test("data reload executes before slow metadata refresh completes", async () => 
     assert.equal(executeBody.clientSessionId, tabId);
     assert.equal(executeBody.sql, "SELECT * FROM `users` LIMIT 51;");
     assert.equal(executeBody.maxRows, 51);
+    await waitFor(() => !!tab.result, 5_000);
     assert.deepEqual(tab.result?.rows, [[1]]);
 
     await waitFor(() => typeof resolveColumns === "function");
@@ -300,9 +301,7 @@ test("query toolbar refresh reruns the complete multi-result SQL and keeps the a
 });
 
 describe("multi-result preservation after submit", () => {
-  function withConnectionHealthMock(
-    handler: typeof fetch,
-  ): typeof fetch {
+  function withConnectionHealthMock(handler: typeof fetch): typeof fetch {
     return async (input, init) => {
       const url = String(input);
       if (url === "/api/connection/check-health") {
@@ -315,9 +314,7 @@ describe("multi-result preservation after submit", () => {
   test("submit edit on first result preserves the second result", async () => {
     const restoreStorage = installMemoryStorage();
     const originalFetch = globalThis.fetch;
-    const { useDataGridActions } = await import(
-      "../../apps/desktop/src/composables/useDataGridActions.ts",
-    );
+    const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
 
     globalThis.fetch = withConnectionHealthMock(async (input, init) => {
       const url = String(input);
@@ -352,13 +349,10 @@ describe("multi-result preservation after submit", () => {
         );
       }
       if (url === "/api/query/analyze-editability") {
-        return new Response(
-          JSON.stringify({ editable: false, reason: "complex-source" }),
-          {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
+        return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       return new Response("unexpected request: " + url, {
         status: 500,
@@ -420,9 +414,7 @@ describe("multi-result preservation after submit", () => {
   test("submit edit on second result preserves the first result", async () => {
     const restoreStorage = installMemoryStorage();
     const originalFetch = globalThis.fetch;
-    const { useDataGridActions } = await import(
-      "../../apps/desktop/src/composables/useDataGridActions.ts",
-    );
+    const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
 
     globalThis.fetch = withConnectionHealthMock(async (input, init) => {
       const url = String(input);
@@ -457,13 +449,10 @@ describe("multi-result preservation after submit", () => {
         );
       }
       if (url === "/api/query/analyze-editability") {
-        return new Response(
-          JSON.stringify({ editable: false, reason: "complex-source" }),
-          {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          },
-        );
+        return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       return new Response("unexpected request: " + url, {
         status: 500,
@@ -580,4 +569,3 @@ describe("multi-result preservation after submit", () => {
     }
   });
 });
-

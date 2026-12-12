@@ -2946,8 +2946,31 @@ async function openNewQuery(row: ObjectBrowserRow, forceNew = false) {
   );
 }
 
-function openProcedureExecution(row: ObjectBrowserRow) {
-  if (row.type !== "PROCEDURE") return;
+let routineOpen: object | undefined;
+async function openProcedureExecution(row: ObjectBrowserRow) {
+  const opening = {};
+  routineOpen = opening;
+  const connectionId = props.connection.id;
+  const database = props.database;
+  const schema = row.schema || selectedSchema.value;
+  const current = () => routineOpen === opening && props.connection.id === connectionId && props.database === database && (row.schema || selectedSchema.value) === schema;
+  if ((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci" && ["PROCEDURE", "FUNCTION"].includes(row.type)) {
+    try {
+      const supported = await api.plRoutineSupports(connectionId, database);
+      if (!current()) return;
+      if (supported) {
+        queryStore.openRoutineExecution({ connectionId, database, schema, objectType: row.type, objectName: row.name });
+        return;
+      }
+    } catch (error) {
+      if (current()) toast(String(error));
+      return;
+    }
+  }
+  if (row.type !== "PROCEDURE") {
+    toast(t("routineExecution.signatureUnavailable"));
+    return;
+  }
   procedureExecutionTarget.value = row;
   showProcedureExecutionConfirm.value = true;
 }
@@ -7091,7 +7114,9 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           },
         ]
       : []),
-    ...(item.type === "PROCEDURE" ? [{ label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
+    ...(item.type === "PROCEDURE" || (["oracle", "oceanbase-oracle"].includes(effectiveDatabaseType.value) && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci")
+      ? [{ label: t(item.type === "FUNCTION" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }]
+      : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },

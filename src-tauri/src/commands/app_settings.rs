@@ -612,12 +612,110 @@ pub async fn list_detached_tab_handoffs(state: State<'_, Arc<AppState>>) -> Resu
     Ok(load_detached_tabs_map(state.inner()).await?.into_values().collect())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachedTabHandoffVersion {
+    revision: u64,
+    updated_at: u64,
+    source_window_label: String,
+    ownership_transfer_id: Option<String>,
+}
+
+impl DetachedTabHandoffVersion {
+    fn matches(&self, tab_id: &str, record: &serde_json::Value) -> bool {
+        record.get("tabId").and_then(serde_json::Value::as_str) == Some(tab_id)
+            && record.get("revision").and_then(serde_json::Value::as_u64) == Some(self.revision)
+            && record.get("updatedAt").and_then(serde_json::Value::as_u64) == Some(self.updated_at)
+            && record.get("sourceWindowLabel").and_then(serde_json::Value::as_str)
+                == Some(self.source_window_label.as_str())
+            && record.get("ownershipTransferId").and_then(serde_json::Value::as_str)
+                == self.ownership_transfer_id.as_deref()
+    }
+}
+
 #[tauri::command]
-pub async fn delete_detached_tab_handoff(state: State<'_, Arc<AppState>>, tab_id: String) -> Result<(), String> {
+pub async fn delete_detached_tab_handoff(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    tab_id: String,
+    expected: Option<DetachedTabHandoffVersion>,
+    orphan: Option<bool>,
+) -> Result<bool, String> {
     let _guard = detached_tabs_lock().lock().await;
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
+    let Some(record) = tabs.get(&tab_id) else {
+        return Ok(false);
+    };
+    if let Some(version) = expected.as_ref() {
+        if !version.matches(&tab_id, record) {
+            return Ok(false);
+        }
+        if orphan == Some(true)
+            && (app.get_webview_window(&format!("detached-tab-{tab_id}")).is_some()
+                || (version.source_window_label != window.label()
+                    && app.get_webview_window(&version.source_window_label).is_some()))
+        {
+            return Ok(false);
+        }
+    } else if orphan == Some(true) {
+        return Ok(false);
+    }
     tabs.remove(&tab_id);
-    state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
+    state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await?;
+    Ok(true)
+}
+
+fn clear_matching_handoff_transaction(record: &mut serde_json::Value, expected: &serde_json::Value) -> bool {
+    // The complete record pins the physical target and session as well as the handoff version.
+    if &*record != expected {
+        return false;
+    }
+    let Some(runtime) = record.get_mut("runtime").and_then(serde_json::Value::as_object_mut) else {
+        return false;
+    };
+    for key in
+        ["txnSessionId", "txnAutoRolledBack", "txnPossiblyDirty", "oracleTxnPossiblyDirty", "autoCommitOpenTransaction"]
+    {
+        runtime.remove(key);
+    }
+    true
+}
+
+#[tauri::command]
+pub async fn clear_detached_handoff_transaction(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    expected: serde_json::Value,
+) -> Result<bool, String> {
+    let Some(tab_id) = expected.get("tabId").and_then(serde_json::Value::as_str) else {
+        return Ok(false);
+    };
+    let Some(source) = expected.get("sourceWindowLabel").and_then(serde_json::Value::as_str) else {
+        return Ok(false);
+    };
+    if expected.get("schemaVersion").and_then(serde_json::Value::as_u64) != Some(1)
+        || expected.pointer("/tab/id").and_then(serde_json::Value::as_str) != Some(tab_id)
+        || tab_id.starts_with("workspace-window:")
+    {
+        return Ok(false);
+    }
+    let _guard = detached_tabs_lock().lock().await;
+    let mut tabs = load_detached_tabs_map(state.inner()).await?;
+    if app.get_webview_window(&format!("detached-tab-{tab_id}")).is_some()
+        || (source != window.label() && app.get_webview_window(source).is_some())
+    {
+        return Ok(false);
+    }
+    let Some(record) = tabs.get_mut(tab_id) else {
+        return Ok(false);
+    };
+    if !clear_matching_handoff_transaction(record, &expected) {
+        return Ok(false);
+    }
+    state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1029,10 +1127,72 @@ fn load_native_debug_logs_from_dir(log_dir: PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        driver_store_migration_result, open_tabs_state_key, resolve_driver_store_dirs_from_settings, DesktopSettings,
+        clear_matching_handoff_transaction, driver_store_migration_result, open_tabs_state_key,
+        resolve_driver_store_dirs_from_settings, DesktopSettings, DetachedTabHandoffVersion,
         DEVELOPMENT_OPEN_TABS_STATE_KEY,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn detached_handoff_cleanup_matches_the_exact_version() {
+        let mut record = serde_json::json!({
+            "tabId": "draft",
+            "revision": 1,
+            "updatedAt": 1712345678901u64,
+            "sourceWindowLabel": "dbx-tab-source"
+        });
+        let legacy: DetachedTabHandoffVersion = serde_json::from_value(record.clone()).unwrap();
+        assert!(legacy.matches("draft", &record));
+        assert!(!legacy.matches("different-draft", &record));
+
+        record["ownershipTransferId"] = "new-move".into();
+        assert!(!legacy.matches("draft", &record));
+        let current: DetachedTabHandoffVersion = serde_json::from_value(record.clone()).unwrap();
+        assert!(current.matches("draft", &record));
+
+        record["revision"] = 2.into();
+        assert!(!current.matches("draft", &record));
+    }
+
+    #[test]
+    fn clearing_detached_handoff_transaction_preserves_draft_and_requires_the_observed_record() {
+        let expected = serde_json::json!({
+            "schemaVersion": 1,
+            "tabId": "draft",
+            "revision": 1,
+            "updatedAt": 1712345678901u64,
+            "sourceWindowLabel": "detached-tab-draft",
+            "tab": { "id": "draft", "connectionId": "a", "database": "db", "catalog": "cat", "schema": "schema", "sql": "select 1;" },
+            "runtime": {
+                "txnSessionId": "session",
+                "autoCommitOpenTransaction": true,
+                "txnAutoRolledBack": false,
+                "txnPossiblyDirty": true,
+                "oracleTxnPossiblyDirty": true,
+                "editorSelection": { "anchor": 3, "head": 3 }
+            }
+        });
+        for (path, replacement) in [
+            ("/revision", 2.into()),
+            ("/tab/connectionId", "b".into()),
+            ("/tab/database", "other-db".into()),
+            ("/tab/catalog", "other-catalog".into()),
+            ("/tab/schema", "other-schema".into()),
+            ("/tab/sql", "select 2;".into()),
+            ("/runtime/txnSessionId", "other-session".into()),
+        ] {
+            let mut replacement_record = expected.clone();
+            *replacement_record.pointer_mut(path).unwrap() = replacement;
+            let before_clear = replacement_record.clone();
+            assert!(!clear_matching_handoff_transaction(&mut replacement_record, &expected));
+            assert_eq!(replacement_record, before_clear);
+        }
+        let mut record = expected.clone();
+        assert!(clear_matching_handoff_transaction(&mut record, &expected));
+        let mut expected_cleared = expected;
+        expected_cleared["runtime"] = serde_json::json!({ "editorSelection": { "anchor": 3, "head": 3 } });
+        assert_eq!(record, expected_cleared);
+    }
 
     #[test]
     fn plugin_store_result_uses_selected_directory_without_agent_prefix() {

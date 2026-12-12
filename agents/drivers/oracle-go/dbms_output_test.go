@@ -442,6 +442,10 @@ func (c *oracleDBMSOutputConn) Begin() (driver.Tx, error) {
 	return oracleDBMSOutputTx{driver: c.driver}, nil
 }
 
+func (c *oracleDBMSOutputConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return c.Begin()
+}
+
 type oracleDBMSOutputTx struct{ driver *oracleDBMSOutputDriver }
 
 func (tx oracleDBMSOutputTx) Commit() error {

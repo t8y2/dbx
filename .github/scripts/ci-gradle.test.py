@@ -82,6 +82,23 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],
                          ["primary", "primary", "backup", "backup"])
 
+    def test_plugin_repository_disabled_after_central_rate_limit_uses_backup(self):
+        output = """* What went wrong:
+A problem occurred configuring root project 'dbx-agents'.
+> Could not resolve all artifacts for configuration 'classpath'.
+   > Could not resolve org.apache.logging.log4j:log4j-core:2.26.1.
+      > Repository Gradle Central Plugin Repository is disabled due to earlier error below:
+         > Could not resolve org.apache.ant:ant:1.10.17.
+            > Could not get resource 'https://plugins.gradle.org/m2/org/apache/ant/ant/1.10.17/ant-1.10.17.pom'.
+               > Could not GET 'https://repo.maven.apache.org/maven2/org/apache/ant/ant/1.10.17/ant-1.10.17.pom'.
+                  > Received status code 429 from server: Too Many Requests
+"""
+        limited = (1, output, False)
+        self.assertEqual(self.execute([OK, limited, limited, OK, OK]), 0)
+        self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],
+                         ["primary", "primary", "backup", "backup"])
+        self.assertEqual(self.calls[-1][1]["DBX_CI_GRADLE_PHASE"], "execute")
+
     def test_backup_failure_and_execution_failure_are_terminal(self):
         for responses, count in [([OK, failure(), failure(), failure()], 4),
                                  ([OK, OK, failure()], 3)]:

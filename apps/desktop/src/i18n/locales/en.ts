@@ -4297,6 +4297,7 @@ export default {
     pinTableInfo: "Pin table info panel",
     unpinTableInfo: "Unpin table info panel",
     tableInfoColumns: "Columns",
+    tableInfoInlineColumnComments: "Show column names and comments on the same line",
     tableInfoIndexes: "Indexes",
     columnPrimaryIndex: "Primary key index",
     columnUniqueIndex: "Unique index",

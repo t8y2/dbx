@@ -10947,6 +10947,9 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "Inclure le schéma dès qu’il est disponible dans les métadonnées.",
     autoAliasTables: "Ajouter automatiquement des alias de table",
     autoAliasTablesDescription: "Lors de la sélection d’une complétion de table dans FROM ou JOIN, insérer un alias généré tel que order_items AS oi.",
+    autoKeywordCase: "Convertir automatiquement la casse des mots-clés pendant la saisie",
+    autoKeywordCaseDescription:
+      "Déclenché lorsque vous tapez un espace, un signe de ponctuation isolé (virgule, parenthèse, …) ou un saut de ligne : le mot qui vient d’être saisi est remis dans la casse des mots-clés (majuscules/minuscules) définie dans les paramètres du formateur SQL s’il s’agit d’un mot-clé. Aucune reformatation de l’instruction, et les identifiants, chaînes ou commentaires ne sont jamais modifiés.",
     sqlServerSpaceConfirmsCompletion: "L’espace confirme la complétion (style SQL Server)",
     sqlServerSpaceConfirmsCompletionDescription: "Lorsque la liste de complétion est ouverte, appuyer sur Espace accepte le mot-clé, la table ou la colonne sélectionné et conserve l’espace final. Entrée et Tab se comportent comme avant.",
     functionCompletionIncludeParams: "Inclure des exemples de paramètres dans la complétion des fonctions",

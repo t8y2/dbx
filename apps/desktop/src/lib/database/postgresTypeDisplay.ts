@@ -9,7 +9,7 @@ import type { DatabaseType } from "@/types/database";
  * to MySQL-style names on purpose, and Redshift keeps its information_schema
  * spelling on its own catalog.
  */
-const POSTGRES_DISPLAY_TYPE_DATABASES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "opengauss", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c"]);
+const POSTGRES_DISPLAY_TYPE_DATABASES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "opengauss", "ograc", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c"]);
 
 /** Canonical (format_type) base names that differ from their pg_type.typname. */
 const POSTGRES_UDT_TYPE_NAMES: Readonly<Record<string, string>> = {

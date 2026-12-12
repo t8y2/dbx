@@ -311,7 +311,7 @@ export function usesPostgresLikeStructureCopy(dbType?: DatabaseType): boolean {
  * (`list_table_roots_page_core`). GaussDB's external M/JDBC driver still pages
  * rows itself, so it keeps the row-based cursor.
  */
-const PARTITION_ROOT_PAGED_TABLE_TYPES: ReadonlySet<DatabaseType> = new Set(["postgres", "redshift", "gaussdb", "kwdb", "opengauss"]);
+const PARTITION_ROOT_PAGED_TABLE_TYPES: ReadonlySet<DatabaseType> = new Set(["postgres", "redshift", "gaussdb", "kwdb", "opengauss", "ograc"]);
 
 export function pagesTablePartitionsWithRootPage(connection?: Pick<ConnectionConfig, "db_type" | "driver_profile"> | null): boolean {
   if (!connection || !PARTITION_ROOT_PAGED_TABLE_TYPES.has(connection.db_type)) return false;
@@ -327,7 +327,7 @@ export function loadsChildTablesOnDemand(connection?: Pick<ConnectionConfig, "db
   return connection?.db_type === "tdengine";
 }
 
-const TRANSACTION_SUPPORTED_TYPES: readonly string[] = ["postgres", "gaussdb", "opengauss", "mysql", "oracle", "jdbc", "oceanbase-oracle", "dameng", "sqlserver", "kingbase", "highgo"];
+const TRANSACTION_SUPPORTED_TYPES: readonly string[] = ["postgres", "gaussdb", "opengauss", "ograc", "mysql", "oracle", "jdbc", "oceanbase-oracle", "dameng", "sqlserver", "kingbase", "highgo"];
 
 /** Oracle-family databases, kept ONLY for the Oracle-specific ALTER SESSION SET
  *  CURRENT_SCHEMA compensation in queryStore. Do not use for toolbar/dirty-bit
@@ -344,7 +344,7 @@ const ORACLE_STICKY_TRANSACTION_TYPES: ReadonlySet<string> = new Set(["oracle", 
  *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier;
  *  Dameng shares the Oracle-like proof but fails closed on unparseable SQL.
  *  Family members like doris join only when their transaction support lands. */
-const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase", "dameng"]);
+const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "ograc", "kingbase", "dameng"]);
 
 /**
  * Returns true if the given database type supports explicit transaction control
@@ -372,6 +372,7 @@ const HAVING_ALIAS_REJECTED_DATABASE_TYPES: ReadonlySet<string> = new Set([
   "vastbase",
   "gaussdb",
   "opengauss",
+  "ograc",
   "kwdb",
   "sqlserver",
   "db2",

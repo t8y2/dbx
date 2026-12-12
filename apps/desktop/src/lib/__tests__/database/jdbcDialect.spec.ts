@@ -310,11 +310,18 @@ describe("jdbc dialect inference", () => {
       connection_string: "jdbc:opengauss://localhost:5432/postgres",
       jdbc_driver_class: "org.opengauss.Driver",
     };
+    const ogracConnection = {
+      db_type: "jdbc" as const,
+      connection_string: "jdbc:oGRAC://localhost:1611?database=postgres",
+      jdbc_driver_class: "org.opengauss.Driver",
+    };
 
     expect(inferJdbcDialect(gaussdbConnection)).toBe("gaussdb");
     expect(connectionUsesDatabaseObjectTreeMode(gaussdbConnection)).toBe(false);
     expect(inferJdbcDialect(opengaussConnection)).toBe("opengauss");
     expect(connectionUsesDatabaseObjectTreeMode(opengaussConnection)).toBe(false);
+    expect(inferJdbcDialect(ogracConnection)).toBe("ograc");
+    expect(connectionUsesDatabaseObjectTreeMode(ogracConnection)).toBe(false);
   });
 
   it("loads driver-reported identifier quotes for compatible JDBC connections", () => {

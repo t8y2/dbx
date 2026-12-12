@@ -14,7 +14,7 @@ type PropertyEditConnection = (Pick<ConnectionConfig, "db_type" | "driver_profil
 type DatabaseNode = Pick<{ type: TreeNodeType; database?: string | null }, "type" | "database">;
 type SchemaNode = Pick<{ type: TreeNodeType; database?: string | null; schema?: string | null }, "type" | "database" | "schema">;
 
-const POSTGRES_COMMENT_TYPES = new Set<DatabaseType>(["postgres", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "opengauss", "yashandb"]);
+const POSTGRES_COMMENT_TYPES = new Set<DatabaseType>(["postgres", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "opengauss", "ograc", "yashandb"]);
 
 export const DATABASE_PROPERTY_EDITING_MATRIX = {
   mysql: { database: ["charsetCollation"] },
@@ -67,6 +67,7 @@ export const DATABASE_PROPERTY_EDITING_MATRIX = {
   gbase: { deferred: "schema properties need product-specific handling" },
   gbase8s: { deferred: "schema properties need product-specific handling" },
   gbase8c: { deferred: "database and schema comment editing not verified for first pass" },
+  ograc: { deferred: "database and schema comment editing not verified for first pass" },
   access: { deferred: "file-backed database properties are not edited in-place" },
   h2: { deferred: "schema properties need product-specific handling" },
   snowflake: { deferred: "database/schema properties need Snowflake-specific options" },

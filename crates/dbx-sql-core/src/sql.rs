@@ -359,7 +359,7 @@ impl SqlDialectProfile {
                 | DatabaseType::Kingbase
                 | DatabaseType::Highgo
                 | DatabaseType::Uxdb
-                | DatabaseType::Gbase8c
+                | DatabaseType::Gbase8c | DatabaseType::Ograc
                 | DatabaseType::Kwdb
         )
     }

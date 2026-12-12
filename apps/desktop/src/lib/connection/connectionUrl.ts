@@ -85,6 +85,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   "informix-sqli": { type: "informix", profile: "informix", label: "Informix", defaultPort: 9088 },
   yashandb: { type: "yashandb", profile: "yashandb", label: "YashanDB", defaultPort: 1688 },
   opengauss: { type: "opengauss", profile: "opengauss", label: "openGauss", defaultPort: 5432 },
+  ograc: { type: "ograc", profile: "ograc", label: "oGRAC", defaultPort: 1611 },
   questdb: { type: "questdb", profile: "questdb", label: "QuestDB", defaultPort: 8812 },
   tdengine: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
   taosws: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
@@ -249,7 +250,7 @@ function dynamodbRegionFromHost(hostname: string): string | undefined {
 }
 
 function parseOpenGaussAuthority(source: string): { url: string; host: string; port: number } | undefined {
-  const match = /^(opengauss:\/\/)([^/?#]+)(.*)$/i.exec(source);
+  const match = /^((?:opengauss|ograc):\/\/)([^/?#]+)(.*)$/i.exec(source);
   if (!match) return undefined;
 
   const [, scheme, authority, suffix] = match;
@@ -259,7 +260,7 @@ function parseOpenGaussAuthority(source: string): { url: string; host: string; p
 
   const hosts = endpoints.map((endpoint) => {
     const url = new URL(`${scheme}${endpoint.trim()}`);
-    const port = url.port ? Number(url.port) : SCHEME_PROFILES.opengauss!.defaultPort;
+    const port = url.port ? Number(url.port) : SCHEME_PROFILES[scheme.split(":")[0].toLowerCase() as "opengauss" | "ograc"]!.defaultPort;
     if (!url.hostname || url.username || url.password || port === 0) throw new Error("Invalid connection URL");
     return { host: url.hostname.replace(/^\[(.*)]$/, "$1"), port };
   });
@@ -388,6 +389,19 @@ function stripConnectionNameParam(params: string): string {
     .join("&");
 }
 
+function stripQueryParam(params: string, key: string): string {
+  if (!params) return params;
+  const wanted = key.toLowerCase();
+  return params
+    .split("&")
+    .filter((part) => {
+      if (!part) return true;
+      const [rawKey] = part.split("=");
+      return decodeUrlPart(rawKey).trim().toLowerCase() !== wanted;
+    })
+    .join("&");
+}
+
 function extractJdbcCredentialParams(params: string, trimValues = true): { username?: string; password?: string; urlParams: string } {
   let username: string | undefined;
   let password: string | undefined;
@@ -432,7 +446,7 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
     return ["true", "1", "yes", "on"].includes(jdbcRequireSsl) || ["true", "1", "yes", "on"].includes(jdbcVerifyServerCertificate);
   }
 
-  if (dbType === "opengauss") {
+  if (dbType === "opengauss" || dbType === "ograc") {
     const mode = (queryParamValue(params, "sslmode") || "").toLowerCase();
     const ssl = (queryParamValue(params, "ssl") || "").toLowerCase();
     return mode === "require" || mode === "verify-ca" || mode === "verify-full" || (!mode && ssl === "true");
@@ -908,9 +922,11 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   const redisPath = profile.type === "redis" ? parseRedisUrlPath(databaseFromPath(parsed.pathname) || "") : null;
   const redisInsecure = redisPath?.insecure || normalizedSource.redisInsecure;
   const parsedUrlParams = profile.type === "redis" && redisInsecure && !/(^|&)insecure=/i.test(urlParamsWithoutName) ? [urlParamsWithoutName, "insecure=true"].filter(Boolean).join("&") : urlParamsWithoutName;
-  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle" || profile.type === "opengauss") ? extractJdbcCredentialParams(parsedUrlParams, profile.type !== "opengauss") : undefined;
+  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle" || profile.type === "opengauss" || profile.type === "ograc") ? extractJdbcCredentialParams(parsedUrlParams, profile.type !== "opengauss" && profile.type !== "ograc") : undefined;
   const databendOptions = profile.type === "databend" ? databendUrlOptions(parsedUrlParams, isJdbcUrl) : undefined;
-  const effectiveUrlParams = databendOptions?.urlParams ?? jdbcCredentials?.urlParams ?? parsedUrlParams;
+  const jdbcUrlParams = jdbcCredentials?.urlParams ?? parsedUrlParams;
+  const ogracJdbcDatabase = isJdbcUrl && profile.type === "ograc" ? queryParamValue(jdbcUrlParams, "database") : undefined;
+  const effectiveUrlParams = databendOptions?.urlParams ?? (ogracJdbcDatabase ? stripQueryParam(jdbcUrlParams, "database") : jdbcUrlParams);
   if (profile.type === "mongodb") {
     return {
       dbType: profile.type,
@@ -963,7 +979,7 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
     ...(profile.type === "sqlserver" && parsed.port ? { portExplicit: true } : {}),
     username: influxCredentials?.username ?? jdbcCredentials?.username ?? decodeUrlPart(parsed.username),
     password: influxCredentials?.password ?? jdbcCredentials?.password ?? decodeUrlPart(parsed.password),
-    database: profile.type === "victoriametrics" ? "metrics" : profile.type === "dynamodb" ? dynamodbRegionFromHost(parsed.hostname) : isMeilisearch || profile.type === "solr" || profile.type === "influxdb" || profile.type === "influxdb3" ? undefined : pathDatabase,
+    database: profile.type === "victoriametrics" ? "metrics" : profile.type === "dynamodb" ? dynamodbRegionFromHost(parsed.hostname) : isMeilisearch || profile.type === "solr" || profile.type === "influxdb" || profile.type === "influxdb3" ? undefined : ogracJdbcDatabase || pathDatabase,
     urlParams: effectiveUrlParams,
     ssl: databendOptions?.ssl ?? (scheme === "rediss" || scheme === "https" || scheme === "taoswss" || (redisPath?.tls ?? false) || urlParamsRequireTls(profile.type, effectiveUrlParams) || (profile.type === "mysql" && isTidbCloudHost(parsed.hostname))),
     ...(profile.type === "victoriametrics" ? { apiPath: parsed.pathname.replace(/\/+$/, "") } : {}),

@@ -54,6 +54,7 @@ const BRIDGE_REQUIRED_TYPES: &[&str] = &[
     "firebird",
     "exasol",
     "opengauss",
+    "ograc",
     "oceanbase-oracle",
     "gbase",
     "tdengine",

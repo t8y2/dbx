@@ -338,6 +338,13 @@ profiles:
     port: 5432
     user: gaussdb
     category: domestic
+  - id: ograc
+    dbType: ograc
+    label: oGRAC
+    icon: ograc
+    port: 1611
+    user: ogracdba
+    category: domestic
   - id: gaussdb
     dbType: gaussdb
     label: GaussDB

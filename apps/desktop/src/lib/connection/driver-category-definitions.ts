@@ -35,6 +35,7 @@ export const AGENT_DRIVER_CATEGORY_MAP: Readonly<Record<string, DriverCategoryKe
   firebird: "sql",
   gbase8a: "domestic",
   gbase8c: "domestic",
+  ograc: "domestic",
   gbase8s: "domestic",
   goldendb: "domestic",
   h2: "lightweight",

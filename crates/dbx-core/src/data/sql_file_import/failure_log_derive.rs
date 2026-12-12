@@ -20,6 +20,11 @@ use std::path::Path;
 use dbx_formats::csv_export::{push_formula_guard, write_csv_text_row, CsvQuoteMode};
 use serde::Deserialize;
 
+use crate::models::connection::DatabaseType;
+use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
+
+use super::StreamingSqlFileSplitter;
+
 /// Clipboard guard: pasting multiple megabytes of SQL into a clipboard is
 /// already unhelpful, so anything larger must go through the file export.
 pub const SQL_FILE_FAILURE_LOG_CLIPBOARD_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -157,6 +162,10 @@ struct MetaLine {
     connection_id: String,
     #[serde(default)]
     connection_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_database_type")]
+    database_type: Option<DatabaseType>,
+    #[serde(default)]
+    sql_compatibility_mode: Option<String>,
     database: String,
     #[serde(default)]
     schema: Option<String>,
@@ -165,6 +174,20 @@ struct MetaLine {
     files: Vec<MetaFile>,
     max_statement_bytes: usize,
     max_total_bytes: u64,
+}
+
+#[derive(Debug, Default)]
+struct SqlExportDialect {
+    database_type: Option<DatabaseType>,
+    compatibility_mode: Option<String>,
+}
+
+fn deserialize_optional_database_type<'de, D>(deserializer: D) -> Result<Option<DatabaseType>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,6 +215,8 @@ struct FailureLine {
     sql_bytes: Option<usize>,
     #[serde(default)]
     sql_truncated: bool,
+    #[serde(default)]
+    sql_compatibility_mode: Option<String>,
     error: String,
 }
 
@@ -244,6 +269,7 @@ fn derive_sql_file_failure_log(
     let mut reader = BufReader::new(file);
     let mut writer = CountingWriter { destination, bytes: 0, cap };
     let mut summary = SqlFileFailureLogDeriveSummary::default();
+    let mut dialect = SqlExportDialect::default();
 
     if format == SqlFileFailureLogFormat::Csv {
         write_csv_header(&mut writer)?;
@@ -270,7 +296,7 @@ fn derive_sql_file_failure_log(
             Err(_) if !buffer.ends_with('\n') => break,
             Err(_) => return Err(SqlFileFailureLogDeriveError::Corrupt { line: line_number }),
         };
-        write_log_record(&mut writer, &mut summary, parsed, format, selection)?;
+        write_log_record(&mut writer, &mut summary, &mut dialect, parsed, format, selection)?;
     }
 
     if !summary.run_summary_present {
@@ -310,16 +336,21 @@ fn write_sql_missing_run_summary_notice(writer: &mut CountingWriter<'_>) -> SqlF
 fn write_log_record(
     writer: &mut CountingWriter<'_>,
     summary: &mut SqlFileFailureLogDeriveSummary,
+    dialect: &mut SqlExportDialect,
     record: LogLine,
     format: SqlFileFailureLogFormat,
     selection: Option<&HashSet<SqlFileFailureLogKey>>,
 ) -> SqlFileFailureLogDeriveResult<()> {
     match record {
-        LogLine::Meta(meta) => match format {
-            SqlFileFailureLogFormat::Txt => write_txt_header(writer, &meta)?,
-            SqlFileFailureLogFormat::Sql => write_sql_header(writer, &meta)?,
-            SqlFileFailureLogFormat::Csv => {}
-        },
+        LogLine::Meta(meta) => {
+            dialect.database_type = meta.database_type;
+            dialect.compatibility_mode = meta.sql_compatibility_mode.clone();
+            match format {
+                SqlFileFailureLogFormat::Txt => write_txt_header(writer, &meta)?,
+                SqlFileFailureLogFormat::Sql => write_sql_header(writer, &meta)?,
+                SqlFileFailureLogFormat::Csv => {}
+            }
+        }
         LogLine::Failure(failure) => {
             if let Some(selection) = selection {
                 let key =
@@ -335,7 +366,7 @@ fn write_log_record(
             match format {
                 SqlFileFailureLogFormat::Txt => write_txt_failure(writer, &failure)?,
                 SqlFileFailureLogFormat::Csv => write_csv_failure(writer, &failure)?,
-                SqlFileFailureLogFormat::Sql => write_sql_failure(writer, &failure)?,
+                SqlFileFailureLogFormat::Sql => write_sql_failure(writer, &failure, dialect)?,
             }
         }
         LogLine::Summary(run) => {
@@ -480,6 +511,14 @@ fn write_sql_header(writer: &mut CountingWriter<'_>, meta: &MetaLine) -> SqlFile
         Some(name) => push_sql_comment_lines(&mut text, "Connection: ", &format!("{name} ({})", meta.connection_id)),
         None => push_sql_comment_lines(&mut text, "Connection: ", &meta.connection_id),
     }
+    if let Some(database_type) = meta.database_type {
+        match meta.sql_compatibility_mode.as_deref() {
+            Some(mode) => {
+                push_sql_comment_lines(&mut text, "Dialect: ", &format!("{} ({mode})", database_type.as_str()))
+            }
+            None => push_sql_comment_lines(&mut text, "Dialect: ", database_type.as_str()),
+        }
+    }
     match meta.schema.as_deref() {
         Some(schema) => {
             push_sql_comment_lines(&mut text, "Database: ", &format!("{} / Schema: {schema}", meta.database))
@@ -500,7 +539,11 @@ fn write_sql_header(writer: &mut CountingWriter<'_>, meta: &MetaLine) -> SqlFile
     writer.write_all(text.as_bytes())
 }
 
-fn write_sql_failure(writer: &mut CountingWriter<'_>, failure: &FailureLine) -> SqlFileFailureLogDeriveResult<()> {
+fn write_sql_failure(
+    writer: &mut CountingWriter<'_>,
+    failure: &FailureLine,
+    dialect: &SqlExportDialect,
+) -> SqlFileFailureLogDeriveResult<()> {
     let mut text = String::new();
     text.push('\n');
     let heading = match failure.file_name.as_deref() {
@@ -546,12 +589,9 @@ fn write_sql_failure(writer: &mut CountingWriter<'_>, failure: &FailureLine) -> 
     } else {
         let body = failure.sql.trim_end();
         if !body.is_empty() {
-            text.push_str(body);
-            match sql_tail_state(body) {
-                SqlTailState::Terminated => text.push('\n'),
-                SqlTailState::NeedsSemicolon => text.push_str(";\n"),
-                SqlTailState::NeedsNewlineSemicolon => text.push_str("\n;\n"),
-            }
+            let compatibility_mode =
+                failure.sql_compatibility_mode.as_deref().or(dialect.compatibility_mode.as_deref());
+            append_dialect_terminated_sql(&mut text, body, dialect.database_type, compatibility_mode);
         }
     }
     writer.write_all(text.as_bytes())
@@ -644,172 +684,155 @@ fn split_comment_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SqlTailState {
-    Terminated,
-    NeedsSemicolon,
-    NeedsNewlineSemicolon,
-}
+/// Appends one failed SQL statement together with the boundary delimiter that
+/// DBX's dialect SQL file splitter (and native tools such as SSMS / SQL*Plus /
+/// mysql) expect when re-running the exported `.sql` file.
+fn append_dialect_terminated_sql(
+    out: &mut String,
+    body: &str,
+    database_type: Option<DatabaseType>,
+    compatibility_mode: Option<&str>,
+) {
+    let options = database_type
+        .map(|db_type| SqlParsingOptions::for_database_type_and_compatibility(db_type, compatibility_mode))
+        .unwrap_or_default();
 
-/// Determines how to terminate a failed SQL statement so re-executing the
-/// exported `.sql` file splits every statement cleanly.
-fn sql_tail_state(sql: &str) -> SqlTailState {
-    let chars: Vec<char> = sql.chars().collect();
-    let mut index = 0usize;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
-    let mut in_backtick = false;
-    let mut in_line_comment = false;
-    let mut in_block_comment = false;
-    let mut dollar_quote_tag: Option<Vec<char>> = None;
-    let mut last_significant_char: Option<char> = None;
-
-    while index < chars.len() {
-        let ch = chars[index];
-        let next = chars.get(index + 1).copied();
-
-        if in_line_comment {
-            if ch == '\n' || ch == '\r' {
-                in_line_comment = false;
-            }
-            index += 1;
-            continue;
-        }
-        if in_block_comment {
-            if ch == '*' && next == Some('/') {
-                in_block_comment = false;
-                index += 2;
-            } else {
-                index += 1;
-            }
-            continue;
-        }
-        if let Some(tag) = dollar_quote_tag.as_ref() {
-            if chars[index..].starts_with(tag.as_slice()) {
-                index += tag.len();
-                dollar_quote_tag = None;
-                last_significant_char = Some('$');
-                continue;
-            }
-            index += 1;
-            continue;
-        }
-        if in_single_quote {
-            if ch == '\\' && matches!(next, Some('\\' | '\'')) {
-                index += 2;
-                continue;
-            }
-            if ch == '\'' {
-                if next == Some('\'') {
-                    index += 2;
-                    continue;
-                }
-                in_single_quote = false;
-                last_significant_char = Some('\'');
-            }
-            index += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == '"' {
-                if next == Some('"') {
-                    index += 2;
-                    continue;
-                }
-                in_double_quote = false;
-                last_significant_char = Some('"');
-            }
-            index += 1;
-            continue;
-        }
-        if in_backtick {
-            if ch == '`' {
-                if next == Some('`') {
-                    index += 2;
-                    continue;
-                }
-                in_backtick = false;
-                last_significant_char = Some('`');
-            }
-            index += 1;
-            continue;
-        }
-
-        if ch == '-' && next == Some('-') {
-            in_line_comment = true;
-            index += 2;
-            continue;
-        }
-        if ch == '/' && next == Some('*') {
-            in_block_comment = true;
-            index += 2;
-            continue;
-        }
-        if ch == '\'' {
-            in_single_quote = true;
-            last_significant_char = Some('\'');
-            index += 1;
-            continue;
-        }
-        if ch == '"' {
-            in_double_quote = true;
-            last_significant_char = Some('"');
-            index += 1;
-            continue;
-        }
-        if ch == '`' {
-            in_backtick = true;
-            last_significant_char = Some('`');
-            index += 1;
-            continue;
-        }
-        if ch == '$' {
-            let prev_is_ident = index > 0 && is_sql_ident_char(chars[index - 1]);
-            if !prev_is_ident {
-                if let Some(tag) = parse_dollar_quote_tag(&chars, index) {
-                    index += tag.len();
-                    dollar_quote_tag = Some(tag);
-                    last_significant_char = Some('$');
-                    continue;
-                }
-            }
-        }
-        if !ch.is_whitespace() {
-            last_significant_char = Some(ch);
-        }
-        index += 1;
+    if database_type == Some(DatabaseType::SqlServer) {
+        append_sqlserver_batch(out, body, options);
+        return;
     }
 
-    if last_significant_char == Some(';') {
-        SqlTailState::Terminated
-    } else if in_line_comment {
-        SqlTailState::NeedsNewlineSemicolon
+    append_statement_splitter_sql(out, body, options);
+}
+
+fn append_sqlserver_batch(out: &mut String, body: &str, options: SqlParsingOptions) {
+    let mut splitter = StreamingSqlFileSplitter::new(Some(DatabaseType::SqlServer), options, false);
+    let _ = splitter.push_chunk(body);
+    let _ = splitter.push_chunk("\n");
+    if let Some(reason) = splitter.incomplete_tail_reason() {
+        write_unterminated_sql_fallback(out, body, reason);
+        return;
+    }
+    if splitter.is_at_file_directive_boundary() {
+        // Already ended with a standalone `GO` separator (or contains only comments).
+        out.push_str(body);
+        out.push('\n');
+        return;
+    }
+    let _ = splitter.push_chunk("GO\n");
+    debug_assert!(splitter.is_at_file_directive_boundary());
+    out.push_str(body);
+    out.push_str("\nGO\n");
+}
+
+fn append_statement_splitter_sql(out: &mut String, body: &str, options: SqlParsingOptions) {
+    let mut splitter = SqlStatementSplitter::with_options(options);
+    let _ = splitter.push_chunk(body);
+    if let Some(reason) = splitter.incomplete_tail_reason() {
+        write_unterminated_sql_fallback(out, body, reason);
+        return;
+    }
+
+    if options.requires_slash_block_terminator(body) {
+        if body.lines().last().is_some_and(|line| line.trim() == "/") {
+            if probe_clean_statement_split(body, "\n", options) {
+                out.push_str(body);
+                out.push('\n');
+                return;
+            }
+        } else if probe_clean_statement_split(body, "\n/\n", options) {
+            out.push_str(body);
+            out.push_str("\n/\n");
+            return;
+        }
+    }
+
+    if options.requires_mysql_delimiter_wrapper(body) {
+        if let Some(wrapped) = wrap_with_custom_delimiter(body, options) {
+            out.push_str(&wrapped);
+            return;
+        }
+    }
+
+    if splitter.is_in_line_comment() {
+        let _ = splitter.push_chunk("\n");
+        if splitter.is_at_file_directive_boundary() {
+            out.push_str(body);
+            out.push('\n');
+            return;
+        }
+        let _ = splitter.push_chunk(";\n");
+        if splitter.is_at_file_directive_boundary() {
+            out.push_str(body);
+            out.push_str("\n;\n");
+            return;
+        }
+    } else if splitter.is_at_file_directive_boundary() {
+        out.push_str(body);
+        out.push('\n');
+        return;
     } else {
-        SqlTailState::NeedsSemicolon
+        let _ = splitter.push_chunk(";\n");
+        if splitter.is_at_file_directive_boundary() {
+            out.push_str(body);
+            out.push_str(";\n");
+            return;
+        }
+        // Retry with `;` on a new line when the trailing token absorbs an
+        // inline semicolon (e.g. an XML entity suffix like `&gt`).
+        if probe_clean_statement_split(body, "\n;\n", options) {
+            out.push_str(body);
+            out.push_str("\n;\n");
+            return;
+        }
     }
+
+    if options.supports_slash_line_block_delimiter() && probe_clean_statement_split(body, "\n/\n", options) {
+        out.push_str(body);
+        out.push_str("\n/\n");
+        return;
+    }
+    if options.supports_custom_delimiter_commands() {
+        if let Some(wrapped) = wrap_with_custom_delimiter(body, options) {
+            out.push_str(&wrapped);
+            return;
+        }
+    }
+
+    write_unterminated_sql_fallback(out, body, "incomplete block or statement");
 }
 
-fn is_sql_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+fn probe_clean_statement_split(body: &str, suffix: &str, options: SqlParsingOptions) -> bool {
+    let mut splitter = SqlStatementSplitter::with_options(options);
+    let _ = splitter.push_chunk(body);
+    let _ = splitter.push_chunk(suffix);
+    splitter.incomplete_tail_reason().is_none() && splitter.is_at_file_directive_boundary()
 }
 
-fn parse_dollar_quote_tag(chars: &[char], start: usize) -> Option<Vec<char>> {
-    let mut end = start + 1;
-    if end < chars.len() && chars[end] == '$' {
-        return Some(chars[start..=end].to_vec());
+fn wrap_with_custom_delimiter(body: &str, options: SqlParsingOptions) -> Option<String> {
+    const CANDIDATES: [&str; 6] = [";;", ";;;", "//", "///", "$$", "$$$"];
+    for delimiter in CANDIDATES {
+        if body.contains(delimiter) {
+            continue;
+        }
+        let wrapped = format!("DELIMITER {delimiter}\n{body}\n{delimiter}\nDELIMITER ;\n");
+        let mut splitter = SqlStatementSplitter::with_options(options);
+        let emitted = splitter.push_chunk(&wrapped);
+        if emitted.len() == 1 && splitter.incomplete_tail_reason().is_none() && splitter.is_at_file_directive_boundary()
+        {
+            return Some(wrapped);
+        }
     }
-    if end >= chars.len() || !(chars[end].is_ascii_alphabetic() || chars[end] == '_') {
-        return None;
-    }
-    end += 1;
-    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
-        end += 1;
-    }
-    if end < chars.len() && chars[end] == '$' {
-        Some(chars[start..=end].to_vec())
-    } else {
-        None
-    }
+    None
+}
+
+fn write_unterminated_sql_fallback(out: &mut String, body: &str, reason: &str) {
+    push_sql_comment_lines(
+        out,
+        "NOTE: ",
+        &format!("Statement ends inside an {reason}; commented out below so later statements remain valid SQL."),
+    );
+    push_sql_comment_lines(out, "", body);
 }
 
 fn format_timestamp(timestamp_ms: i64) -> String {
@@ -1323,5 +1346,311 @@ mod tests {
         let mut statements = splitter.push_chunk(&text);
         statements.extend(splitter.finish());
         assert_eq!(statements.len(), 2, "injected metadata newline must remain commented:\n{text}");
+    }
+
+    fn meta_line_for_dialect(db_type: &str, compatibility_mode: Option<&str>) -> String {
+        let mut value = serde_json::json!({
+            "type": "meta",
+            "executionId": "exec-dialect",
+            "connectionId": "conn-dialect",
+            "connectionName": "DialectConn",
+            "databaseType": db_type,
+            "database": "app",
+            "startedAtMs": 1_760_000_000_000_i64,
+            "files": [{ "index": 0, "name": "migration.sql", "path": "/tmp/migration.sql", "sizeBytes": 128 }],
+            "maxStatementBytes": 262_144,
+            "maxTotalBytes": 209_715_200_u64
+        });
+        if let Some(mode) = compatibility_mode {
+            value.as_object_mut().unwrap().insert("sqlCompatibilityMode".to_string(), serde_json::json!(mode));
+        }
+        value.to_string()
+    }
+
+    fn re_split_with_import_splitter(
+        sql: &str,
+        db_type: Option<DatabaseType>,
+        compatibility_mode: Option<&str>,
+    ) -> Vec<String> {
+        let options = db_type
+            .map(|db_type| SqlParsingOptions::for_database_type_and_compatibility(db_type, compatibility_mode))
+            .unwrap_or_default();
+        let mut splitter = StreamingSqlFileSplitter::new(db_type, options, false);
+        let mut statements = splitter.push_chunk(sql);
+        assert_eq!(splitter.incomplete_tail_reason(), None, "exported SQL left incomplete tail:\n{sql}");
+        statements.extend(splitter.finish());
+        statements.into_iter().map(|statement| statement.sql).collect()
+    }
+
+    #[test]
+    fn sql_export_sqlserver_preserves_two_go_create_view_batches_for_ssms_and_reimport() {
+        let dir = tempfile::tempdir().unwrap();
+        let view_one = "CREATE VIEW dbo.v_first AS\nSELECT id FROM dbo.missing_first;";
+        let view_two = "CREATE VIEW dbo.v_second AS\nSELECT id FROM dbo.missing_second";
+        let trailing_comment_batch = "DECLARE @x INT = 1;\nINSERT INTO dbo.missing_items VALUES (@x) -- trailing note";
+        let log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n{}\n{}\n",
+                meta_line_for_dialect("sqlserver", None),
+                failure_line(1, view_one, "Invalid object name 'dbo.missing_first'."),
+                failure_line(2, view_two, "Invalid object name 'dbo.missing_second'."),
+                failure_line(3, trailing_comment_batch, "Invalid object name 'dbo.missing_items'."),
+                summary_line(0, 0, false),
+            ),
+        );
+
+        let text = derive_text(&log, SqlFileFailureLogFormat::Sql);
+
+        assert!(text.contains("-- Dialect: sqlserver\n"), "{text}");
+        assert!(text.contains(&format!("{view_one}\nGO\n")), "{text}");
+        assert!(text.contains(&format!("{view_two}\nGO\n")), "{text}");
+        assert!(text.contains(&format!("{trailing_comment_batch}\nGO\n")), "{text}");
+        assert!(
+            !text.contains("dbo.missing_second;\n"),
+            "SQL Server batch should delimit with GO, not inject ;\n{text}"
+        );
+
+        // Streaming SQL file importer must split the exported file back into the
+        // exact 3 separate batches with no comment-only trailing footer batch.
+        let streaming_batches = re_split_with_import_splitter(&text, Some(DatabaseType::SqlServer), None);
+        assert_eq!(streaming_batches.len(), 3, "expected 3 SQL Server GO batches:\n{text}");
+        assert!(streaming_batches[0].ends_with(view_one));
+        assert!(streaming_batches[1].ends_with(view_two));
+        assert!(streaming_batches[2].ends_with(trailing_comment_batch));
+
+        // Non-streaming SSMS-equivalent `split_sql_batches` must yield the exact
+        // same 3 batches in original order (preserving leading DDL comments).
+        let batches = crate::sql::split_sql_batches(&text);
+        assert_eq!(batches.len(), 3, "expected 3 split_sql_batches results:\n{text}");
+        assert!(batches[0].ends_with(view_one) && !batches[0].contains("v_second"));
+        assert!(batches[1].ends_with(view_two) && !batches[1].contains("v_first"));
+        assert!(batches[2].ends_with(trailing_comment_batch) && !batches[2].contains("v_second"));
+    }
+
+    #[test]
+    fn sql_export_sqlserver_handles_brackets_strings_with_go_nested_comments_and_unterminated_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let bracket_batch = "SELECT [col--name] FROM dbo.missing_t";
+        let go_in_string = "SELECT 'line1\nGO\nline2' FROM dbo.missing_t";
+        let trailing_backslash = "SELECT 'C:\\' FROM dbo.missing_t";
+        let nested_comment = "SELECT /* outer /* inner */ still */ 1 FROM dbo.missing_t";
+        let already_has_go = "SELECT 5 FROM dbo.missing_t\nGO";
+        let unclosed_nested = "SELECT /* outer /* inner */ unclosed FROM dbo.missing_t";
+        let log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+                meta_line_for_dialect("sqlserver", None),
+                failure_line(1, bracket_batch, "e1"),
+                failure_line(2, go_in_string, "e2"),
+                failure_line(3, trailing_backslash, "e3"),
+                failure_line(4, nested_comment, "e4"),
+                failure_line(5, already_has_go, "e5"),
+                failure_line(6, unclosed_nested, "e6"),
+                failure_line(7, "SELECT 7 FROM dbo.missing_t", "e7"),
+            ),
+        );
+
+        let text = derive_text(&log, SqlFileFailureLogFormat::Sql);
+
+        assert!(text.contains(&format!("{bracket_batch}\nGO\n")), "{text}");
+        assert!(text.contains(&format!("{go_in_string}\nGO\n")), "{text}");
+        assert!(text.contains(&format!("{trailing_backslash}\nGO\n")), "{text}");
+        assert!(text.contains(&format!("{nested_comment}\nGO\n")), "{text}");
+        assert!(!text.contains("SELECT 5 FROM dbo.missing_t\nGO\nGO"), "must not duplicate GO:\n{text}");
+        assert!(text.contains("-- NOTE: Statement ends inside an unclosed block comment;"), "{text}");
+        assert!(text.contains(&format!("-- {unclosed_nested}\n")), "{text}");
+
+        let streaming_batches = re_split_with_import_splitter(&text, Some(DatabaseType::SqlServer), None);
+        assert_eq!(streaming_batches.len(), 6, "unclosed batch must be commented out without eating batch #7:\n{text}");
+        assert!(streaming_batches[0].ends_with(bracket_batch));
+        assert!(streaming_batches[1].ends_with(go_in_string));
+        assert!(streaming_batches[2].ends_with(trailing_backslash));
+        assert!(streaming_batches[3].ends_with(nested_comment));
+        assert!(streaming_batches[4].ends_with("SELECT 5 FROM dbo.missing_t"));
+        assert!(streaming_batches[5].ends_with("SELECT 7 FROM dbo.missing_t"));
+    }
+
+    #[test]
+    fn sql_export_mysql_respects_hash_comments_dash_spacing_escapes_and_routine_delimiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc_sql = "CREATE PROCEDURE p_bad()\nBEGIN\n  INSERT INTO missing_t VALUES (1);\n  INSERT INTO missing_t VALUES (2);\nEND";
+        let proc_with_double_semi =
+            "CREATE PROCEDURE p_semi()\nBEGIN\n  SELECT ';;';\n  INSERT INTO missing_t VALUES (3);\nEND";
+        let log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+                meta_line_for_dialect("mysql", None),
+                failure_line(1, "INSERT INTO t VALUES (1) # trailing hash comment", "e1"),
+                failure_line(2, "INSERT INTO t VALUES (2); # already terminated", "e2"),
+                failure_line(3, "SELECT 1--2", "e3"),
+                failure_line(4, "INSERT INTO t VALUES ('it\\'s')", "e4"),
+                failure_line(5, proc_sql, "e5"),
+                failure_line(6, proc_with_double_semi, "e6"),
+            ),
+        );
+
+        let text = derive_text(&log, SqlFileFailureLogFormat::Sql);
+
+        assert!(text.contains("-- Dialect: mysql\n"), "{text}");
+        assert!(text.contains("INSERT INTO t VALUES (1) # trailing hash comment\n;\n"), "{text}");
+        assert!(text.contains("INSERT INTO t VALUES (2); # already terminated\n"), "{text}");
+        assert!(!text.contains("# already terminated\n;"), "{text}");
+        assert!(text.contains("SELECT 1--2;\n"), "MySQL --2 is subtraction, not a comment:\n{text}");
+        assert!(text.contains("INSERT INTO t VALUES ('it\\'s');\n"), "{text}");
+        assert!(text.contains(&format!("DELIMITER ;;\n{proc_sql}\n;;\nDELIMITER ;\n")), "{text}");
+        assert!(text.contains(&format!("DELIMITER ;;;\n{proc_with_double_semi}\n;;;\nDELIMITER ;\n")), "{text}");
+
+        let re_split = re_split_with_import_splitter(&text, Some(DatabaseType::Mysql), None);
+        assert_eq!(re_split.len(), 6, "exported MySQL SQL should re-split into 6 statements:\n{text}");
+        assert!(re_split[0].contains("INSERT INTO t VALUES (1)"));
+        assert!(re_split[1].contains("INSERT INTO t VALUES (2)"));
+        assert!(re_split[2].contains("SELECT 1--2"));
+        assert!(re_split[3].contains("INSERT INTO t VALUES ('it\\'s')"));
+        assert_eq!(re_split[4], proc_sql);
+        assert_eq!(re_split[5], proc_with_double_semi);
+    }
+
+    #[test]
+    fn sql_export_postgres_respects_standard_conforming_strings_escape_strings_and_nested_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let dollar_fn = "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql";
+        let log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+                meta_line_for_dialect("postgres", None),
+                failure_line(1, "INSERT INTO t VALUES ('C:\\')", "e1"),
+                failure_line(2, "INSERT INTO t VALUES ('C:\\');", "e2"),
+                failure_line(3, "INSERT INTO t VALUES (E'it\\'s')", "e3"),
+                failure_line(4, dollar_fn, "e4"),
+                failure_line(5, "SELECT /* outer /* inner */ still */ 1", "e5"),
+                failure_line(6, "SELECT /* outer /* inner */ unclosed", "e6"),
+                failure_line(7, "SELECT 1--2", "e7"),
+            ),
+        );
+
+        let text = derive_text(&log, SqlFileFailureLogFormat::Sql);
+
+        assert!(text.contains("-- Dialect: postgres\n"), "{text}");
+        assert!(text.contains("INSERT INTO t VALUES ('C:\\');\n"), "{text}");
+        assert!(!text.contains("INSERT INTO t VALUES ('C:\\');;"), "must not misread \\' as escaped in PG:\n{text}");
+        assert!(text.contains("INSERT INTO t VALUES (E'it\\'s');\n"), "{text}");
+        assert!(text.contains(&format!("{dollar_fn};\n")), "{text}");
+        assert!(!text.contains(&format!("{dollar_fn}\n/\n")), "PG dollar-quoted function uses ; not /:\n{text}");
+        assert!(text.contains("SELECT /* outer /* inner */ still */ 1;\n"), "{text}");
+        assert!(text.contains("-- NOTE: Statement ends inside an unclosed block comment;"), "{text}");
+        assert!(text.contains("SELECT 1--2\n;\n"), "PostgreSQL treats --2 as a line comment:\n{text}");
+
+        let re_split = re_split_with_import_splitter(&text, Some(DatabaseType::Postgres), None);
+        assert_eq!(re_split.len(), 6, "unclosed nested comment should be skipped cleanly:\n{text}");
+        assert!(re_split[0].contains("INSERT INTO t VALUES ('C:\\')"));
+        assert!(re_split[1].contains("INSERT INTO t VALUES ('C:\\')"));
+        assert!(re_split[2].contains("INSERT INTO t VALUES (E'it\\'s')"));
+        assert!(re_split[3].contains(dollar_fn));
+        assert!(re_split[4].contains("SELECT /* outer /* inner */ still */ 1"));
+        assert!(re_split[5].contains("SELECT 1--2"));
+    }
+
+    #[test]
+    fn sql_export_oracle_uses_slash_for_plsql_and_semicolon_for_regular_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        let q_quote_sql = "INSERT INTO t VALUES (q'[don't; split]')";
+        let plsql_proc = "CREATE OR REPLACE PROCEDURE p1 AS\nBEGIN\n  INSERT INTO missing_t VALUES (1);\nEND;";
+        let broken_plsql = "CREATE OR REPLACE PROCEDURE p2 AS\nBEGIN\n  INSERT INTO missing_t VALUES (2);";
+        let trailing_sql = "INSERT INTO t VALUES (4)";
+        let log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n{}\n{}\n",
+                meta_line_for_dialect("oracle", None),
+                failure_line(1, q_quote_sql, "e1"),
+                failure_line(2, plsql_proc, "e2"),
+                failure_line(3, broken_plsql, "e3"),
+                failure_line(4, trailing_sql, "e4"),
+            ),
+        );
+
+        let text = derive_text(&log, SqlFileFailureLogFormat::Sql);
+
+        assert!(text.contains("-- Dialect: oracle\n"), "{text}");
+        assert!(text.contains(&format!("{q_quote_sql};\n")), "{text}");
+        assert!(!text.contains(&format!("{q_quote_sql};\n/\n")), "regular Oracle SQL must not emit /:\n{text}");
+        assert!(text.contains(&format!("{plsql_proc}\n/\n")), "{text}");
+        assert!(text.contains(&format!("{broken_plsql}\n/\n")), "{text}");
+        assert!(text.contains(&format!("{trailing_sql};\n")), "{text}");
+
+        let re_split = re_split_with_import_splitter(&text, Some(DatabaseType::Oracle), None);
+        assert_eq!(re_split.len(), 4, "exported Oracle SQL must keep broken PL/SQL isolated:\n{text}");
+        assert!(re_split[0].contains(q_quote_sql));
+        assert!(re_split[1].contains(plsql_proc));
+        assert!(re_split[2].contains(broken_plsql));
+        assert!(re_split[3].contains(trailing_sql));
+    }
+
+    #[test]
+    fn sql_export_clickhouse_gaussdb_kingbase_compat_and_unknown_database_type() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // ClickHouse `//` and `# ` line comments
+        let ch_log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n",
+                meta_line_for_dialect("clickhouse", None),
+                failure_line(1, "SELECT 1 // ch comment", "e1"),
+                failure_line(2, "SELECT 2 # ch hash comment", "e2"),
+            ),
+        );
+        let ch_text = derive_text(&ch_log, SqlFileFailureLogFormat::Sql);
+        assert!(ch_text.contains("SELECT 1 // ch comment\n;\n"), "{ch_text}");
+        assert!(ch_text.contains("SELECT 2 # ch hash comment\n;\n"), "{ch_text}");
+        assert_eq!(re_split_with_import_splitter(&ch_text, Some(DatabaseType::ClickHouse), None).len(), 2);
+
+        // GaussDB distinguishes PG dollar-quoted routines (`;`) from Oracle-style PL/SQL (`/`)
+        let gauss_dollar = "CREATE FUNCTION f_pg() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql";
+        let gauss_plsql = "CREATE OR REPLACE PROCEDURE p_ora AS\nBEGIN\n  NULL;\nEND;";
+        let gauss_log = write_log(
+            dir.path(),
+            &format!(
+                "{}\n{}\n{}\n",
+                meta_line_for_dialect("gaussdb", None),
+                failure_line(1, gauss_dollar, "e1"),
+                failure_line(2, gauss_plsql, "e2"),
+            ),
+        );
+        let gauss_text = derive_text(&gauss_log, SqlFileFailureLogFormat::Sql);
+        assert!(gauss_text.contains(&format!("{gauss_dollar};\n")), "{gauss_text}");
+        assert!(gauss_text.contains(&format!("{gauss_plsql}\n/\n")), "{gauss_text}");
+        assert_eq!(re_split_with_import_splitter(&gauss_text, Some(DatabaseType::Gaussdb), None).len(), 2);
+
+        // Kingbase with runtime MySQL compatibility mode attached on failure record
+        let kb_failure = serde_json::json!({
+            "type": "failure",
+            "fileIndex": 0,
+            "fileName": "a.sql",
+            "fileStatementIndex": 1,
+            "statementIndex": 1,
+            "sql": "INSERT INTO t VALUES (1) # mysql-mode comment",
+            "sqlTruncated": false,
+            "sqlCompatibilityMode": "mysql",
+            "error": "e1",
+            "recordedAtMs": 1_760_000_000_100_i64
+        })
+        .to_string();
+        let kb_log = write_log(dir.path(), &format!("{}\n{}\n", meta_line_for_dialect("kingbase", None), kb_failure));
+        let kb_text = derive_text(&kb_log, SqlFileFailureLogFormat::Sql);
+        assert!(kb_text.contains("INSERT INTO t VALUES (1) # mysql-mode comment\n;\n"), "{kb_text}");
+        assert_eq!(re_split_with_import_splitter(&kb_text, Some(DatabaseType::Kingbase), Some("mysql")).len(), 1);
+
+        // Forward compatibility: unknown future databaseType falls back cleanly instead of Corrupt
+        let unknown_log = write_log(
+            dir.path(),
+            &format!("{}\n{}\n", meta_line_for_dialect("future_engine_v9", None), failure_line(1, "SELECT 1", "e1")),
+        );
+        let unknown_text = derive_text(&unknown_log, SqlFileFailureLogFormat::Sql);
+        assert!(unknown_text.contains("SELECT 1;\n"), "{unknown_text}");
     }
 }

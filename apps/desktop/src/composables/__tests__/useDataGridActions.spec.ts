@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
+  createI18n: () => ({ install: () => {}, global: { t: (key: string) => key, locale: { value: "en" } } }),
 }));
 
 vi.mock("@/lib/backend/api", () => ({
@@ -1968,6 +1969,45 @@ describe("useDataGridActions", () => {
       "SELECT * FROM orders WHERE status = 'paid'",
       expect.objectContaining({
         pagination: { offset: 149_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+      }),
+    );
+  });
+
+  it("forwards an explicit per-query max-rows override only when confirmed (#16273)", async () => {
+    mocks.infiniteScroll = false;
+    mocks.queryResultMaxRowsEnabled = true;
+    mocks.queryResultMaxRows = 100_000;
+    mocks.getConfig.mockReturnValue({ id: "kb-1", db_type: "kingbase" });
+    const tab = {
+      id: "tab-kb",
+      connectionId: "kb-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT * FROM large_table",
+      resultBaseSql: "SELECT * FROM large_table",
+      resultPageLimit: 100,
+      resultPageOffset: 0,
+      result: { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 0, 200_000);
+    await actions.onPaginate(tab.id, 0, 200_000, undefined, undefined, false, 200_000);
+
+    expect(mocks.executeTabSql.mock.calls[0]?.[2]).not.toHaveProperty("queryResultMaxRowsOverride");
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      2,
+      "tab-kb",
+      "SELECT * FROM large_table",
+      expect.objectContaining({
+        pagination: { offset: 0, limit: 200_000, sessionId: undefined, clientSessionId: undefined },
+        queryResultMaxRowsOverride: 200_000,
       }),
     );
   });

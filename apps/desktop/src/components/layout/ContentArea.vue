@@ -242,6 +242,7 @@ import { sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import type { CustomSaveHandler } from "@/composables/useDataGridEditor";
 import type { QueryMessage, QueryResult, QueryTab, RedisResultViewMode, TableInfoTab, TableStructureEditorDraft, TabOutputView, TreeNode, VectorCollectionMeta } from "@/types/database";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
@@ -1882,6 +1883,10 @@ function onHandleEditTableStructure(target: SqlObjectNavigationTarget) {
   emit("editTableStructure", props.activeTab.id, target);
 }
 
+function onHandleImportTableData(target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) {
+  emit("importTableData", origin?.tabId ?? props.activeTab.id, target, origin);
+}
+
 function onHandleOpenObjectSource(target: SqlObjectNavigationTarget, initialEditing: boolean) {
   emit("openObjectSource", props.activeTab.id, target, initialEditing);
 }
@@ -2655,6 +2660,7 @@ defineExpose({
                   @click-table="onHandleClickTable"
                   @view-table-data="onHandleViewTableData"
                   @edit-table-structure="onHandleEditTableStructure"
+                  @import-table-data="onHandleImportTableData"
                   @view-table-ddl="onHandleViewTableDdl"
                   @open-object-source="onHandleOpenObjectSource"
                   @click-column="onHandleClickColumn"
@@ -3425,6 +3431,7 @@ defineExpose({
                 :page-limit="activeTab.resultPageLimit"
                 :executed-page-offset="activeTab.resultExecutedPageOffset"
                 :executed-page-limit="activeTab.resultExecutedPageLimit"
+                :query-result-max-rows-override="activeTab.resultQueryResultMaxRowsOverride"
                 :count-sql="activeTab.resultCountSql"
                 :count-total-rows="activeTab.resultCountSql ? () => queryStore.countTabResultRows(activeTab.id) : undefined"
                 :total-row-count="activeTab.resultTotalRowCount"
@@ -3460,7 +3467,7 @@ defineExpose({
                 @update:order-by-input="(v: string) => (activeTab.orderByInput = v)"
                 @local-column-filters-change="(filters: Record<string, string[]>) => queryStore.updateDataGridLocalColumnFilters(activeTab.id, filters)"
                 @reload="(sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) => emit('reload', activeTab.id, sql, searchText, whereInput, orderBy, limit, offset, intent)"
-                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
+                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean, queryResultMaxRowsOverride?: number) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride)"
                 @sort="sortQueryGrid"
                 @change-query-timeout="(connectionId: string) => emit('openConnectionSettings', connectionId, 'advanced')"
               >

@@ -248,6 +248,7 @@ import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTarg
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -1329,6 +1330,7 @@ const {
   dangerSql,
   showResultChangesDialog,
   onResultChangesConfirm,
+  confirmReplaceResultGroupChanges,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1594,7 +1596,9 @@ async function requestMultiDbExecute() {
 const dialogs = useDialogSources();
 const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
-const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab);
+const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
+  confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+});
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
   openSqlFilePath,
@@ -3974,6 +3978,28 @@ function onEditTableStructure(table: SqlObjectNavigationTarget) {
   queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, undefined, undefined, target.catalog);
 }
 
+let importTableDataRequestSeq = 0;
+
+async function onImportTableData(table: SqlObjectNavigationTarget, tabId?: string, origin?: SqlImportTableOriginContext) {
+  const requestId = ++importTableDataRequestSeq;
+  await runQueryTabTableImport({
+    table,
+    tabId,
+    origin,
+    findTab: (candidateTabId) => queryStore.tabs.find((candidate) => candidate.id === candidateTabId),
+    getConnection: (connectionId) => connectionStore.getConfig(connectionId),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+    listTables: (connectionId, database, schema, filter, catalog) => (catalog ? api.listTables(connectionId, database, schema, filter, undefined, undefined, undefined, catalog) : api.listTables(connectionId, database, schema, filter)),
+    isCurrentRequest: () => requestId === importTableDataRequestSeq,
+    onVerified: (verifiedTarget) => {
+      connectionStore.tableImportSource = verifiedTarget;
+    },
+    onRejected: (failure) => {
+      toast(editorTableImportFailureMessage(failure, t, table.name), 4000);
+    },
+  });
+}
+
 function onOpenDependencyObject(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) {
   return onClickTable(target, context);
 }
@@ -6257,12 +6283,13 @@ onUnmounted(() => {
                     @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"
                     @reload="(tabId: string, sql: any, searchText: any, whereInput: any, orderBy: any, limit: any, offset: any, intent: any) => onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent)"
-                    @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult)"
+                    @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean, queryResultMaxRowsOverride?: number) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride)"
                     @sort="(tabId: string, column: string, columnIndex: number, direction: 'asc' | 'desc' | null, whereInput?: string, mode?: DataGridSortMode, effectiveOrderBy?: string) => onSort(tabId, column, columnIndex, direction, whereInput, mode, effectiveOrderBy)"
                     @execute-sql="(tabId: string, sql: string) => onExecuteSql(tabId, sql)"
                     @click-table="(_tabId: string, target: SqlObjectNavigationTarget) => onClickTable(target)"
                     @view-table-data="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableData(target)"
                     @edit-table-structure="(_tabId: string, target: SqlObjectNavigationTarget) => onEditTableStructure(target)"
+                    @import-table-data="(tabId: string, target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) => void onImportTableData(target, tabId, origin)"
                     @view-table-ddl="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableDdl(target)"
                     @open-object-source="(_tabId: string, target: SqlObjectNavigationTarget, initialEditing: boolean) => onOpenObjectSource(target, initialEditing)"
                     @open-dependency-object="onOpenDependencyObject"

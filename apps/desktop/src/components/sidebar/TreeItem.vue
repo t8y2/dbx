@@ -57,7 +57,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
-import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
+import type { ColumnInfo, DatabaseType, ObjectBrowserFilter, TreeNode, TriggerInfo } from "@/types/database";
 import {
   alignedCommentLeadingWidth,
   canTreeNodePin,
@@ -126,7 +126,7 @@ import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
+import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy, objectBrowserFilterForGroupNode } from "@/lib/sidebar/treeNodeClick";
 
 const { t } = useI18n();
 
@@ -1028,6 +1028,16 @@ const connectionIconStyle = computed(() => settingsStore.editorSettings.sidebarC
 const treeIconSize = computed(() => sidebarTreeIconSize(activeNode.value.type, iconConnection.value, connectionIconStyle.value));
 
 const isConnectionReadonly = computed(() => activeNode.value.type === "connection" && !!activeNode.value.connectionId && (mysqlDataCharsetEnabled(connectionStore.getConfig(activeNode.value.connectionId)) || (connectionStore.getConfig(activeNode.value.connectionId)?.read_only ?? false)));
+
+/** 行内「浏览对象」按钮：对象分组行按下表跳转到对应分类。 */
+function rowObjectBrowserFilter(node: TreeNode): ObjectBrowserFilter | undefined {
+  if (node.type === "database" || node.type === "schema") return undefined;
+  return objectBrowserFilterForGroupNode(node.type, node.tableName);
+}
+
+function showsObjectBrowserButton(node: TreeNode): boolean {
+  return node.type === "database" || node.type === "schema" || rowObjectBrowserFilter(node) !== undefined;
+}
 
 const databaseOpenVisual = computed(() => {
   const databaseOpen = isSidebarDatabaseOpenForVisual(activeNode.value, connectionStore.isTreeNodeChildrenLoaded, queryStore.openDatabaseKeys);
@@ -1936,7 +1946,7 @@ function onKeydown(event: KeyboardEvent) {
                   node.type === 'type-methods') &&
                 node.objectCount != null
               "
-              class="text-muted-foreground text-[10px] shrink-0"
+              class="ml-auto text-muted-foreground text-[10px] shrink-0 tabular-nums text-right"
               >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
             <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
@@ -2015,6 +2025,23 @@ function onKeydown(event: KeyboardEvent) {
           <Check v-if="connectionGroupSelectionState === 'all'" class="h-3 w-3 text-primary" />
           <Minus v-else-if="connectionGroupSelectionState === 'partial'" class="h-3 w-3 text-primary" />
           <Square v-else class="h-3 w-3 stroke-[1.7]" />
+        </button>
+        <!-- 行内「浏览对象」按钮固定贴住行尾，使各行的按钮与右侧信息（计数/大小）保持同一条右对齐列。 -->
+        <button
+          v-if="showsObjectBrowserButton(node)"
+          type="button"
+          data-sidebar-open-object-browser="true"
+          class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
+          :class="{
+            'ml-auto': node.objectCount == null && !formattedObjectStorage() && !showProductionRowMarker,
+            'opacity-100': node.type === 'database' && databaseOpenVisual.showsIndicator,
+          }"
+          :aria-label="t('contextMenu.openObjectBrowser')"
+          :title="t('contextMenu.openObjectBrowser')"
+          @mousedown.stop
+          @click.stop="treeRuntime.openObjectBrowserForNode?.(node)"
+        >
+          <TableProperties class="h-3 w-3" />
         </button>
       </div>
       <template v-if="detailTooltip" #content>

@@ -929,3 +929,53 @@ describe("withoutTableTreeLoadMoreNodes", () => {
     expect(withoutTableTreeLoadMoreNodes(undefined)).toEqual([]);
   });
 });
+
+describe("table identifier stability", () => {
+  // Identifiers only differ from their normalized form when the server reported
+  // surrounding whitespace, so every dialect must agree on the node ids: the id
+  // carries the expanded/collapsed state and the merge bucket of the sidebar.
+  const dialects = ["mysql", "doris", "starrocks", "goldendb", "postgres", "oracle", "oceanbase-oracle", "sqlite", "dameng"] as const;
+  const tables: ObjectInfo[] = [
+    { name: "orders", object_type: "TABLE", schema: "app" },
+    { name: "Orders", object_type: "TABLE", schema: "app" },
+    { name: " orders", object_type: "TABLE", schema: "app" },
+  ];
+  const expectedIds = ["connection:db:__tables:app:orders", "connection:db:__tables:app:Orders", "connection:db:__tables:app: orders"];
+
+  function groupedTableIds(databaseType: (typeof dialects)[number]) {
+    return (
+      buildGroupedObjectTreeNodes({ ...context, schema: "app", objects: tables, databaseType })
+        .find((node) => node.type === "group-tables")
+        ?.children?.map((node) => node.id) ?? []
+    );
+  }
+
+  it.each(dialects)("builds one node per identifier with the same ids in %s", (databaseType) => {
+    const ids = groupedTableIds(databaseType);
+
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids)).toEqual(new Set(expectedIds));
+  });
+
+  it("keeps every table node id when the same page is rebuilt", () => {
+    const firstPage = buildSimpleObjectTreeNodes({ ...context, schema: "app", objects: tables, databaseType: "postgres" });
+    const rebuilt = buildSimpleObjectTreeNodes({ ...context, schema: "app", objects: tables, databaseType: "postgres" });
+
+    expect(rebuilt.map((node) => node.id)).toEqual(firstPage.map((node) => node.id));
+    expect(firstPage.map((node) => node.id)).toHaveLength(3);
+    expect(new Set(firstPage.map((node) => node.id))).toEqual(new Set(["connection:db:app:orders", "connection:db:app:Orders", "connection:db:app: orders"]));
+  });
+
+  it.each(["mysql", "postgres"] as const)("keeps an expanded table node across a paginated refresh in %s", (databaseType) => {
+    const page = () => buildSimpleObjectTreeNodes({ ...context, schema: "app", objects: tables, databaseType });
+    const firstPage = page();
+    const padded = firstPage.find((node) => node.label === " orders")!;
+    padded.isExpanded = true;
+
+    const merged = mergeTableTreePageChildren(firstPage, page(), context.connectionId, context.database);
+
+    expect(merged).toHaveLength(3);
+    expect(merged.find((node) => node.label === " orders")).toBe(padded);
+    expect(padded.isExpanded).toBe(true);
+  });
+});

@@ -2248,8 +2248,8 @@ async function confirmDeleteSavedSqlFile() {
   releaseActiveNodeReference([node.id]);
 }
 
-async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter) {
-  const node = activeNode.value;
+async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, nodeOverride?: TreeNode) {
+  const node = nodeOverride ?? activeNode.value;
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
@@ -2283,6 +2283,13 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(e?.message || String(e));
   }
+}
+
+// 侧边栏行内按钮：为指定节点打开对象浏览器，不依赖当前激活行。
+// 对象分组行（表/视图/存储过程/函数/触发器/事件）直接跳到对应分类。
+function openObjectBrowserForNode(node: TreeNode) {
+  const filter = objectBrowserFilterForGroupNode(node.type, node.tableName);
+  void openObjectBrowser(false, false, false, filter, node);
 }
 
 function isSchemaIndexNode(node: TreeNode): boolean {
@@ -10041,6 +10048,7 @@ defineExpose({
   handleRowKeydown,
   openPrimaryVisibleFilter,
   openDataInNewTab,
+  openObjectBrowserForNode,
   openDdlForSelection,
   openStructureEditorForSelection,
   createTableForSelection,

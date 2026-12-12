@@ -2981,6 +2981,7 @@ export default withEnglishFallback({
     pluginTabs: "插件",
     expandTabBar: "展开标签栏",
     switcherTitle: "切换标签页",
+    recentTabsTitle: "最近标签页",
     recentClosedTitle: "最近关闭的标签页",
     recentClosedSearch: "搜索标题、连接、数据库或 SQL 预览",
     recentTablesTitle: "近期打开的表",

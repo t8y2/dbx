@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import { tabSwitcherOrder } from "@/lib/tabs/tabSwitcher";
@@ -10,7 +11,7 @@ import type { QueryTab } from "@/types/database";
 import { connectionDisplayName, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { useQueryStore, type ClosedTabHistoryEntry } from "@/stores/queryStore";
 
-const props = defineProps<{ open: boolean; tablesOnly?: boolean }>();
+const props = defineProps<{ open: boolean; tablesOnly?: boolean; includeOpenTabs?: boolean }>();
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 const queryStore = useQueryStore();
@@ -18,14 +19,16 @@ const search = ref("");
 const selectedIndex = ref(0);
 const inputRef = ref<InstanceType<typeof Input>>();
 const listRef = ref<HTMLElement>();
+let navigated = false;
 type RecentTabChoice = { tab: QueryTab; closed?: ClosedTabHistoryEntry };
-const dialogTitle = computed(() => t(props.tablesOnly ? "tabs.recentTablesTitle" : "tabs.recentClosedTitle"));
+const dialogTitle = computed(() => t(props.tablesOnly ? "tabs.recentTablesTitle" : props.includeOpenTabs ? "tabs.recentTabsTitle" : "tabs.recentClosedTitle"));
 const searchLabel = computed(() => t(props.tablesOnly ? "tabs.recentTablesSearch" : "tabs.recentClosedSearch"));
 const entries = computed<RecentTabChoice[]>(() => {
   const closed = [...queryStore.closedTabsHistory].reverse().map((entry) => ({ tab: entry.tab, closed: entry }));
-  if (!props.tablesOnly) return closed;
+  if (!props.tablesOnly && !props.includeOpenTabs) return closed;
 
   const opened = tabSwitcherOrder(queryStore.tabs, queryStore.recentTabIds).map((tab) => ({ tab }));
+  if (!props.tablesOnly) return [...opened, ...closed];
   const identities = new Set<string>();
   // Prefer an already-open table to an older closed snapshot of the same object.
   return [...opened, ...closed].filter(({ tab }) => {
@@ -66,6 +69,7 @@ watch(
   () => props.open,
   async (open) => {
     if (!open) return;
+    navigated = false;
     search.value = "";
     selectedIndex.value = 0;
     await nextTick();
@@ -80,9 +84,28 @@ watch(selectedIndex, async () => {
   listRef.value?.querySelectorAll("[data-recent-closed-tab]")[selectedIndex.value]?.scrollIntoView({ block: "nearest" });
 });
 
+const splitCandidate = computed(() => {
+  const row = rows.value[selectedIndex.value];
+  if (!props.includeOpenTabs || !row || row.entry.closed || queryStore.groups.length >= 4) return undefined;
+  const tabId = row.entry.tab.id;
+  return queryStore.groups.some((group) => group.tabIds.length > 1 && group.tabIds.includes(tabId)) ? tabId : undefined;
+});
+
+function splitSelectedTab() {
+  if (!splitCandidate.value || !queryStore.splitTabRight(splitCandidate.value)) return;
+  navigated = true;
+  emit("update:open", false);
+}
+
+function onCloseAutoFocus(event: Event) {
+  // Focusing the old editor would focus its group again after a switch or split.
+  if (navigated) event.preventDefault();
+}
+
 function select(entry: RecentTabChoice): void {
   if (entry.closed) queryStore.reopenClosedTabEntry(entry.closed);
   else queryStore.switchTab(entry.tab.id);
+  navigated = props.includeOpenTabs === true;
   emit("update:open", false);
 }
 
@@ -102,7 +125,7 @@ function handleKeyDown(event: KeyboardEvent): void {
 
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="max-w-lg">
+    <DialogContent class="max-w-lg" @close-auto-focus="onCloseAutoFocus">
       <DialogHeader
         ><DialogTitle>{{ dialogTitle }}</DialogTitle></DialogHeader
       >
@@ -128,9 +151,12 @@ function handleKeyDown(event: KeyboardEvent): void {
             >
             <span v-if="row.preview" class="block truncate font-mono text-xs text-muted-foreground">{{ row.preview }}</span>
           </span>
-          <span v-if="tablesOnly" class="shrink-0 text-xs text-muted-foreground">{{ t(row.entry.closed ? "tabs.recentTableClosed" : "tabs.recentTableOpen") }}</span>
+          <span v-if="tablesOnly || includeOpenTabs" class="shrink-0 text-xs text-muted-foreground">{{ t(row.entry.closed ? "tabs.recentTableClosed" : "tabs.recentTableOpen") }}</span>
         </button>
         <p v-if="!rows.length" class="p-4 text-center text-sm text-muted-foreground">{{ t("tabs.noMatchingTabs") }}</p>
+      </div>
+      <div v-if="includeOpenTabs" class="flex justify-end">
+        <Button variant="outline" size="sm" :disabled="!splitCandidate" @click="splitSelectedTab">{{ t("contextMenu.splitRight") }}</Button>
       </div>
     </DialogContent>
   </Dialog>

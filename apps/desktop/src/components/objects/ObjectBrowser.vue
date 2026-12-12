@@ -7,6 +7,7 @@ import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
 import FirebirdObjectManager from "@/components/objects/FirebirdObjectManager.vue";
@@ -308,6 +309,8 @@ const props = defineProps<{
   initialViewRequestId?: number;
   selectedObjectFilter?: ObjectFilter;
   initialSearchQuery?: string;
+  /** Per-tab DDL switches; the editor settings only seed them when the tab has none. */
+  initialDdlPreferences?: DdlTextPreferences;
   viewport?: ObjectBrowserViewport;
   propertyRequest?: QueryTab["objectPropertiesRequest"];
 }>();
@@ -318,6 +321,7 @@ const emit = defineEmits<{
   schemaChange: [schema: string | undefined];
   viewportChange: [viewport: ObjectBrowserViewport];
   searchChange: [query: string];
+  ddlPreferencesChange: [preferences: DdlTextPreferences];
   filterChange: [filter: ObjectFilter];
   indexRequestConsumed: [kind: "create" | "view"];
   addToAi: [tables: Array<{ name: string; schema?: string }>];
@@ -487,7 +491,10 @@ const tableColumns = ref<ColumnInfo[]>([]);
 const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
 const rawTableDdlContent = ref("");
-const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, settingsStore.editorSettings));
+// #16698: this panel owns its DDL switches; the editor settings only seed them.
+const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
+const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;
@@ -2195,7 +2202,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
   const epoch = sidePanelGuard.capture();
   const requestId = ++tableDdlRequestId;
   const request = tableMetadataRequest(row);
-  if (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") request.separateIndexes = settingsStore.editorSettings.separateDdlIndexes;
+  if (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") request.separateIndexes = ddlPreferences.value.separateDdlIndexes;
   tableDdlLoading.value = true;
   let loadedSuccessfully = false;
   try {
@@ -2217,7 +2224,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
 }
 
 watch(
-  () => settingsStore.editorSettings.separateDdlIndexes,
+  () => ddlPreferences.value.separateDdlIndexes,
   () => {
     if (effectiveDatabaseType.value !== "oracle" && effectiveDatabaseType.value !== "oceanbase-oracle") return;
     tableDdlRequestId++;
@@ -3545,15 +3552,29 @@ async function confirmDrop() {
       target: row.name,
     }).catch((err) => console.warn("[DBX] failed to record drop history", err));
     successRecorded = true;
-    const successKey = row.type === "VIEW" ? "contextMenu.dropViewSuccess" : row.type === "PROCEDURE" ? "contextMenu.dropProcedureSuccess" : row.type === "FUNCTION" ? "contextMenu.dropFunctionSuccess" : row.type === "EVENT" ? "contextMenu.dropEventSuccess" : "contextMenu.dropTableSuccess";
+    const successKey =
+      row.type === "TABLE"
+        ? "contextMenu.dropTableSuccess"
+        : row.type === "VIEW" || row.type === "MATERIALIZED_VIEW"
+          ? "contextMenu.dropViewSuccess"
+          : row.type === "PROCEDURE"
+            ? "contextMenu.dropProcedureSuccess"
+            : row.type === "FUNCTION"
+              ? "contextMenu.dropFunctionSuccess"
+              : row.type === "EVENT"
+                ? "contextMenu.dropEventSuccess"
+                : "contextMenu.dropTableChildObjectSuccess";
     toast(t(successKey, { name: row.name }));
-    const cacheSchema = row.schema || selectedSchema.value || props.database;
+    const dropSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value);
+    const cacheSchema = dropSchema || props.database;
     await Promise.all([invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })]);
     invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema });
+    if (sourceRow.value?.id === row.id) closeSource();
     closeDroppedTableObjectTabsForRow(row);
     removePinnedObjectBrowserRows([row]);
     await reload();
-    await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, row.schema || selectedSchema.value);
+    if (props.catalog) await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, dropSchema, props.catalog);
+    else await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, dropSchema);
   } catch (e: any) {
     if (executedSql && !successRecorded) {
       await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -3584,8 +3605,8 @@ async function buildDropSqlForRow(row: ObjectBrowserRow, options?: { cascade?: b
   return buildDropObjectSql({
     databaseType: effectiveDatabaseType.value,
     objectType: row.type,
-    schema: row.schema || selectedSchema.value,
-    name: row.name,
+    schema: row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value),
+    name: row.postgresSequenceIdentity?.name ?? row.name,
     signature: row.signature,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
   });
@@ -3621,24 +3642,25 @@ async function refreshDropPreviewSql() {
 function dropConfirmTitle(): string {
   if (!dropTarget.value) return "";
   const type = dropTarget.value.type;
+  if (type === "TABLE") return t("contextMenu.confirmDropTableTitle");
   if (type === "TRIGGER") return t("contextMenu.confirmDropTriggerTitle");
   if (type === "VIEW" || type === "MATERIALIZED_VIEW") return t("contextMenu.confirmDropViewTitle");
   if (type === "PROCEDURE") return t("contextMenu.confirmDropProcedureTitle");
   if (type === "FUNCTION") return t("contextMenu.confirmDropFunctionTitle");
   if (type === "EVENT") return t("contextMenu.confirmDropEventTitle");
-  return t("contextMenu.confirmDropTableTitle");
+  return t("contextMenu.confirmDropObjectTitle");
 }
 
 function dropConfirmMessage(): string {
   if (!dropTarget.value) return "";
   const name = dropTarget.value.name;
   const type = dropTarget.value.type;
-  if (type === "TRIGGER") return t("contextMenu.confirmDropObjectMessage", { name });
+  if (type === "TABLE") return t("contextMenu.confirmDropTableMessage", { name });
   if (type === "VIEW" || type === "MATERIALIZED_VIEW") return t("contextMenu.confirmDropViewMessage", { name });
   if (type === "PROCEDURE") return t("contextMenu.confirmDropProcedureMessage", { name });
   if (type === "FUNCTION") return t("contextMenu.confirmDropFunctionMessage", { name });
   if (type === "EVENT") return t("contextMenu.confirmDropEventMessage", { name });
-  return t("contextMenu.confirmDropTableMessage", { name });
+  return t("contextMenu.confirmDropObjectMessage", { name });
 }
 
 function closeSource() {
@@ -4165,15 +4187,28 @@ async function confirmBatchDropTables() {
       target: targets.map((t) => t.name).join(", "),
     }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
+    const tablesOnly = hasSelectedTablesOnly.value;
     for (const row of result.succeeded) closeDroppedTableObjectTabsForRow(row);
     if (result.succeeded.length > 0) {
+      if (sourceRow.value && result.succeeded.some((row) => row.id === sourceRow.value?.id)) closeSource();
+      const cacheSchemas = [...new Set(result.succeeded.map((row) => row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value || props.database)))];
+      await Promise.all(
+        result.succeeded.flatMap((row) => {
+          const cacheSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value || props.database);
+          return [invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })];
+        }),
+      );
+      for (const cacheSchema of cacheSchemas) {
+        invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema });
+      }
       removePinnedObjectBrowserRows(result.succeeded);
       await reload();
-      await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, selectedSchema.value);
+      const treeSchemas = [...new Set(result.succeeded.map((row) => row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value)))];
+      await Promise.all(treeSchemas.map((schema) => (props.catalog ? connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema, props.catalog) : connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema))));
     }
 
     if (result.failed) throw result.failed;
-    toast(hasSelectedTablesOnly.value ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
+    toast(tablesOnly ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
   } catch (e: any) {
     if (!batchDropRecorded && batchSql) {
       await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -4378,10 +4413,9 @@ async function confirmBatchEmptyTables() {
 async function exportStructure(row: ObjectBrowserRow) {
   try {
     const schema = row.schema || selectedSchema.value || props.database;
-    const indexOptions: [boolean?, boolean?, string?] =
-      (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && row.type === "TABLE" && settingsStore.editorSettings.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
+    const indexOptions: [boolean?, boolean?, string?] = (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && row.type === "TABLE" && ddlPreferences.value.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
     const ddl = await api.getTableDdl(props.connection.id, props.database, schema, row.name, tableDdlObjectType(row.type), props.catalog, true, ...indexOptions);
-    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, effectiveDatabaseType.value, settingsStore.editorSettings)), `${row.name}.sql`, "SQL", "sql");
+    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, effectiveDatabaseType.value, ddlPreferences.value)), `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
   }
@@ -7150,12 +7184,24 @@ function getEventMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 
 function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   const sequenceTarget = postgresSequenceTargetForRow(item);
+  const useBatchActions = supportsBatchTableActions.value && isSelectedBatchTableContext(item);
   return [
     ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+    ...(item.type === "SEQUENCE"
+      ? [
+          { label: "", separator: true },
+          {
+            label: useBatchActions ? selectedBatchTableCountLabel("batchDrop") : t("contextMenu.dropObject"),
+            action: useBatchActions ? requestBatchDropTables : () => requestDrop(item),
+            icon: Trash2,
+            variant: "destructive" as const,
+          },
+        ]
+      : []),
     { label: "", separator: true },
     { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
@@ -8172,7 +8218,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </template>
           </div>
           <div v-if="tableInfoTab === 'ddl' && (effectiveDatabaseType === 'oracle' || effectiveDatabaseType === 'oceanbase-oracle')" class="border-b px-3 py-2">
-            <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" />
+            <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
           </div>
           <p v-if="propertyFocus && (tableInfoTab === 'indexes' || tableInfoTab === 'relations')" class="break-all border-b px-3 py-2 font-mono text-sm text-muted-foreground">{{ propertyFocus.owner }}.{{ propertyFocus.name }}</p>
           <div v-if="probingTableInfo" role="status" class="flex flex-1 items-center justify-center">

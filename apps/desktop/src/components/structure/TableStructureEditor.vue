@@ -10,6 +10,7 @@ import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -405,13 +406,17 @@ const ddlDraft = ref<string | null>(null);
  */
 const ddlEditingEnabled = computed(() => !isCreateMode.value && !ddlLoading.value && !ddlLoadError.value && !!ddlContent.value.trim());
 const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim() !== ddlContent.value.trim());
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, ddlDirty], ([include, compact, separate, dirty]) => {
-  if (!dirty && (ddlStorageIncluded.value !== include || ddlCompacted.value !== compact || ddlIndexesSeparated.value !== separate)) {
-    const indexesChanged = ddlIndexesSeparated.value !== separate;
-    ddlDraft.value = null;
-    ddlStorageIncluded.value = include;
-    ddlCompacted.value = compact;
-    ddlIndexesSeparated.value = separate;
+// #16698: the DDL tab owns the three switches. They used to mirror the global
+// editor settings, so flipping a switch in another DDL surface (dialog, sidebar
+// panel, data grid) silently changed this tab, and the other way round.
+const ddlPreferences = computed<DdlTextPreferences>({
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  set: (next) => {
+    const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
+    if (!ddlDirty.value) ddlDraft.value = null;
+    ddlStorageIncluded.value = next.includeDdlStorage;
+    ddlCompacted.value = next.compactDdlSql;
+    ddlIndexesSeparated.value = next.separateDdlIndexes;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -420,7 +425,7 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
       ddlFetched.value = false;
       if (structureEditorReady && activeTab.value === "ddl") void fetchDdl();
     }
-  }
+  },
 });
 
 function ddlEditorDocument(): string {
@@ -776,7 +781,7 @@ async function probePartitionsTabVisibility() {
   const connectionId = props.connectionId;
   const database = props.database;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) {
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) {
     partitionStatusResolved.value = true;
     return;
   }
@@ -6525,6 +6530,17 @@ function toggleIndexColumn(index: EditableStructureIndex, col: string) {
   refreshAutoIndexName(index);
 }
 
+function moveIndexColumn(index: EditableStructureIndex, name: string, direction: -1 | 1) {
+  if (databaseType.value !== "mysql" || !canEditIndexDraft(index) || new Set(index.columns).size !== index.columns.length) return;
+  const from = index.columns.indexOf(name);
+  const to = from + direction;
+  if (from < 0 || to < 0 || to >= index.columns.length) return;
+  [index.columns[from], index.columns[to]] = [index.columns[to], index.columns[from]];
+  if (index.columnOpclasses?.length) {
+    [index.columnOpclasses[from], index.columnOpclasses[to]] = [index.columnOpclasses[to], index.columnOpclasses[from]];
+  }
+}
+
 function indexColumnsIssue(index: EditableStructureIndex, names = index.columns, indexType = index.indexType, isUnique = index.isUnique) {
   if (!canIndexTypeHaveSpecialIssue(structureDialect.value, indexType)) return null;
   const fields = names.flatMap((name) => {
@@ -8590,7 +8606,7 @@ watch(draftTargetIdentity, () => {
 });
 
 const tableStatisticsScope = computed(() => {
-  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
+  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !hasStructureDatabaseContext.value || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
   const config = connection.value;
   const type = databaseType.value;
   // The backend recognizes Dameng and Kingbase JDBC statistics by URL prefix.
@@ -10154,7 +10170,16 @@ watch(
                     </div>
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
-                    <StructureIndexColumnPicker v-if="canEditIndexDraft(index)" :selected="index.columns" :options="indexColumnPickerOptions(index)" :placeholder="t('structureEditor.indexColumnsPlaceholder')" :trigger-class="structureMonoControlClass" @toggle="toggleIndexColumn(index, $event)">
+                    <StructureIndexColumnPicker
+                      v-if="canEditIndexDraft(index)"
+                      :reorderable="databaseType === 'mysql'"
+                      :selected="index.columns"
+                      :options="indexColumnPickerOptions(index)"
+                      :placeholder="t('structureEditor.indexColumnsPlaceholder')"
+                      :trigger-class="structureMonoControlClass"
+                      @toggle="toggleIndexColumn(index, $event)"
+                      @move="(name, direction) => moveIndexColumn(index, name, direction)"
+                    >
                       <template #type="{ column }">
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
@@ -10892,7 +10917,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="{ includeDdlStorage: ddlStorageIncluded, compactDdlSql: ddlCompacted, separateDdlIndexes: ddlIndexesSeparated }" />
+                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}
@@ -11321,7 +11346,9 @@ watch(
 .structure-ddl-editor :deep(.cm-scroller::-webkit-scrollbar-thumb:hover) {
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
+  /* Full-track thickness on hover, as the card scrollers do (#15585). Keeping an
+     inset here left the DDL thumb visibly thinner than the fields/indexes tabs. */
+  border-width: 0;
   background-clip: padding-box;
 }
 

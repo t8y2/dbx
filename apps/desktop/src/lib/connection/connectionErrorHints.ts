@@ -111,7 +111,15 @@ function appendHint(message: string, hint: string): string {
  */
 export function appendConnectionErrorHints(config: ConnectionConfig | undefined, message: string, t: Translate): string {
   if (!config) return message;
-  return appendTransportRouteHint(config, appendDriverErrorHints(config, message, t), t);
+  let result = appendDriverErrorHints(config, message, t);
+  if (config.db_type === "mysql" && config.driver_profile === "oceanbase" && /\bERROR (?:1045\b|\d{5} \(1045\))/i.test(message)) {
+    const account = /access denied for user '([^']+)'\s*@\s*'/i.exec(message)?.[1];
+    if (account && config.username.startsWith(`${account}@`) && config.username.length > account.length + 1) {
+      // The server may display only the account, without the OceanBase routing suffix.
+      result = appendHint(result, t("connection.oceanbaseLoginUsernameHint", { username: config.username }));
+    }
+  }
+  return appendTransportRouteHint(config, result, t);
 }
 
 /**

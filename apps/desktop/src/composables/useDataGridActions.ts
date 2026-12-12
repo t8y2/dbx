@@ -21,6 +21,7 @@ import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy
 import { applyMongoFindSort } from "@/lib/mongo/mongoShellCommand";
 import { uuid } from "@/lib/common/utils";
 import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
@@ -727,11 +728,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
 
     if (!tableMetaForDataTab(tab)) return;
     tab.whereInput = whereInput ?? "";
+    const resolvedOrderBy = orderBy ?? combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput);
     const sql = await buildTableSql(tab, {
       limit,
       offset,
       whereInput,
-      orderBy: orderBy ?? tab.orderByInput,
+      orderBy: resolvedOrderBy,
       previewPageSize: tableDataPreviewRowBudget({
         limit,
         offset,
@@ -757,7 +759,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           limit,
           offset,
           whereInput,
-          orderBy: orderBy ?? tab.orderByInput,
+          orderBy: resolvedOrderBy,
           includeRowId: false,
           previewPageSize: tableDataPreviewRowBudget({
             limit,
@@ -784,6 +786,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       if (tab.mode === "data") {
         tab.whereInput = whereInput ?? "";
         tab.orderByInput = undefined;
+        tab.structuredOrderByInput = undefined;
       }
       queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
       return;

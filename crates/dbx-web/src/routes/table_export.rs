@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::routes::export_download::{attachment_content_disposition, export_download_filename};
+use crate::sse::{TransferProgressChannel, TransferReplayEventKind};
 use crate::state::{WebExportFile, WebState};
 
 #[derive(Deserialize)]
@@ -29,6 +30,23 @@ pub struct StartExportRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CancelExportRequest {
     pub export_id: String,
+}
+
+// Older web clients subscribe before starting the export. Both requests must
+// use the same channel regardless of which arrives first.
+async fn table_export_channel(state: &WebState, key: &str) -> Arc<TransferProgressChannel> {
+    let mut channels = state.transfer_progress_channels.write().await;
+    channels.entry(key.to_string()).or_insert_with(|| Arc::new(TransferProgressChannel::new())).clone()
+}
+
+fn send_table_export_progress(channel: &TransferProgressChannel, progress: &TableExportProgress) {
+    if let Ok(json) = serde_json::to_string(progress) {
+        let kind = match progress.status {
+            ExportStatus::Done | ExportStatus::Error | ExportStatus::Cancelled => TransferReplayEventKind::Terminal,
+            _ => TransferReplayEventKind::Progress,
+        };
+        channel.send(json, kind);
+    }
 }
 
 pub async fn start_table_export(
@@ -65,10 +83,8 @@ pub async fn start_table_export(
         .await
         .insert(export_id.clone(), WebExportFile { file_path, download_filename, format: ext.to_string() });
 
-    let tx = {
-        let mut channels = state.sse_channels.write().await;
-        channels.entry(export_id.clone()).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
-    };
+    let channel_key = format!("table-export:{export_id}");
+    let tx = table_export_channel(&state, &channel_key).await;
 
     let app = state.app.clone();
     let state_clone = state.clone();
@@ -82,9 +98,7 @@ pub async fn start_table_export(
             if matches!(progress.status, ExportStatus::Cancelled) {
                 cancelled_progress.store(true, Ordering::SeqCst);
             }
-            if let Ok(json) = serde_json::to_string(&progress) {
-                let _ = tx.send(json);
-            }
+            send_table_export_progress(&tx, &progress);
         })
         .await;
 
@@ -99,17 +113,21 @@ pub async fn start_table_export(
                 status: ExportStatus::Error,
                 error_message: Some(e),
             };
-            if let Ok(json) = serde_json::to_string(&progress) {
-                let _ = tx.send(json);
-            }
+            send_table_export_progress(&tx, &progress);
         } else if cancelled.load(Ordering::SeqCst) {
             let _ = tokio::fs::remove_file(&req.file_path).await;
             state_clone.export_files.write().await.remove(&req.export_id);
         }
 
         dbx_core::database_export::clear_export_cancelled(&req.export_id).await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        state_clone.remove_sse_channel(&req.export_id).await;
+        // A small export may finish before the browser opens its progress stream.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut channels = state_clone.transfer_progress_channels.write().await;
+            if channels.get(&channel_key).is_some_and(|current| Arc::ptr_eq(current, &tx)) {
+                channels.remove(&channel_key);
+            }
+        });
     });
 
     Ok(Json(serde_json::json!({ "exportId": export_id })))
@@ -119,12 +137,8 @@ pub async fn table_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>>, AppError> {
-    let tx = {
-        let mut channels = state.sse_channels.write().await;
-        channels.entry(export_id).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
-    };
-    let rx = tx.subscribe();
-    Ok(crate::sse::sse_from_channel(rx))
+    let channel = table_export_channel(&state, &format!("table-export:{export_id}")).await;
+    Ok(crate::sse::sse_from_transfer_channel(channel))
 }
 
 pub async fn cancel_table_export(
@@ -172,9 +186,51 @@ pub async fn table_export_download(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+    use axum::response::IntoResponse;
     use dbx_core::connection::AppState;
+    use futures::StreamExt;
 
     use crate::state::WebExportFile;
+
+    async fn subscribe(state: &Arc<WebState>, id: &str) -> axum::body::BodyDataStream {
+        table_export_progress(State(state.clone()), Path(id.to_string()))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message))
+            .into_response()
+            .into_body()
+            .into_data_stream()
+    }
+
+    #[tokio::test]
+    async fn table_export_reports_the_same_error_to_early_and_late_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(WebState::for_tests(Arc::new(AppState::new(storage)), dir.path().into()));
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = serde_json::from_value(serde_json::json!({
+            "exportId": id, "connectionId": "missing", "database": "test",
+            "tableName": "orders", "filePath": "orders.csv", "format": "csv"
+        }))
+        .unwrap();
+        // A cached web client can still open its progress stream before the POST.
+        let mut early = subscribe(&state, &id).await;
+        let Json(started) = start_table_export(State(state.clone()), Json(StartExportRequest { request }))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(started["exportId"], id);
+
+        let chunk = tokio::time::timeout(Duration::from_secs(5), early.next()).await.unwrap().unwrap().unwrap();
+        let data = std::str::from_utf8(&chunk).unwrap().strip_prefix("data: ").unwrap();
+        let progress: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(progress["exportId"], id);
+        assert_eq!(progress["status"], "Error");
+        assert!(!state.export_files.read().await.contains_key(&id));
+
+        // The new client may subscribe after the export already failed.
+        let mut late = subscribe(&state, &id).await;
+        let replay = tokio::time::timeout(Duration::from_secs(1), late.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(replay, chunk);
+    }
 
     #[tokio::test]
     async fn table_export_download_uses_the_requested_web_filename() {

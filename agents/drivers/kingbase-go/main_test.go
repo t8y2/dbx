@@ -5544,7 +5544,7 @@ func TestExecuteProcedureCallsFetchRowsAndPaged(t *testing.T) {
 	if !reflect.DeepEqual(res.Columns, expectedCols) {
 		t.Fatalf("expected columns %v, got %v", expectedCols, res.Columns)
 	}
-	expectedTypes := []string{"INT4", "VARCHAR"}
+	expectedTypes := []string{"integer", "character varying"}
 	if !reflect.DeepEqual(res.ColumnTypes, expectedTypes) {
 		t.Fatalf("expected column types %v, got %v", expectedTypes, res.ColumnTypes)
 	}
@@ -5767,7 +5767,7 @@ func TestExecuteProcedureMultiResultSetDMLFirst(t *testing.T) {
 	if !reflect.DeepEqual(res.Columns, expectedCols) {
 		t.Fatalf("expected columns %v, got %v", expectedCols, res.Columns)
 	}
-	expectedTypes := []string{"INT4", "VARCHAR"}
+	expectedTypes := []string{"integer", "character varying"}
 	if !reflect.DeepEqual(res.ColumnTypes, expectedTypes) {
 		t.Fatalf("expected column types %v, got %v", expectedTypes, res.ColumnTypes)
 	}
@@ -5929,7 +5929,7 @@ func TestExecuteProcedureMultipleEmptyResultSetsBeforeSELECT(t *testing.T) {
 	if !reflect.DeepEqual(res.Columns, []string{"report_id", "total"}) {
 		t.Fatalf("unexpected columns: %v", res.Columns)
 	}
-	if !reflect.DeepEqual(res.ColumnTypes, []string{"INT8", "NUMERIC"}) {
+	if !reflect.DeepEqual(res.ColumnTypes, []string{"bigint", "NUMERIC"}) {
 		t.Fatalf("unexpected column types: %v", res.ColumnTypes)
 	}
 	if len(res.Rows) != 1 || res.Rows[0][1] != "123.45" {
@@ -5943,7 +5943,7 @@ func TestExecuteProcedureMultipleEmptyResultSetsBeforeSELECT(t *testing.T) {
 	if !reflect.DeepEqual(page.Columns, []string{"report_id", "total"}) {
 		t.Fatalf("unexpected page columns: %v", page.Columns)
 	}
-	if !reflect.DeepEqual(page.ColumnTypes, []string{"INT8", "NUMERIC"}) {
+	if !reflect.DeepEqual(page.ColumnTypes, []string{"bigint", "NUMERIC"}) {
 		t.Fatalf("unexpected page column types: %v", page.ColumnTypes)
 	}
 	if len(page.Rows) != 1 || page.Rows[0][1] != "123.45" {
@@ -6024,5 +6024,48 @@ func TestExecuteQueryRetriesOnceAfterGokbProtocolDesync(t *testing.T) {
 	state.mu.Unlock()
 	if count != 2 {
 		t.Fatalf("expected one retry (2 queries), got %d", count)
+	}
+}
+
+func TestKingbaseResultTypeNameUsesTheDdlSpelling(t *testing.T) {
+	cases := map[string]string{
+		"int8":    "bigint",
+		"INT4":    "integer",
+		"int2":    "smallint",
+		"float8":  "double precision",
+		"float4":  "real",
+		"bool":    "boolean",
+		"varchar": "character varying",
+		"bpchar":  "character",
+		"varbit":  "bit varying",
+		// Arrays arrive as _elem (driver) or elem[] (catalog); both become the
+		// DDL spelling with the array marker kept.
+		"_int4":       "integer[]",
+		"int8[]":      "bigint[]",
+		"_varchar":    "character varying[]",
+		"_text":       "text[]",
+		"timestamptz": "timestamp with time zone",
+		"timetz":      "time with time zone",
+		// Names normalizeValue keys on, and names with no DDL alias, must pass
+		// through untouched.
+		"date":      "date",
+		"time":      "time",
+		"timestamp": "timestamp",
+		"numeric":   "numeric",
+		"jsonb":     "jsonb",
+		"text":      "text",
+	}
+	for input, want := range cases {
+		if got := kingbaseResultTypeName(input); got != want {
+			t.Errorf("kingbaseResultTypeName(%q) = %q, want %q", input, got, want)
+		}
+	}
+
+	// Every mapped name has to be a type the DDL view can print, otherwise the
+	// two views would still disagree.
+	for input, mapped := range kingbaseResultTypeNames {
+		if !containsString(kingbaseDataTypes, mapped) {
+			t.Errorf("kingbaseResultTypeNames[%q] = %q is not one of kingbaseDataTypes", input, mapped)
+		}
 	}
 }

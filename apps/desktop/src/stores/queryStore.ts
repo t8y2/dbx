@@ -1108,6 +1108,7 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
         ...(column.sourceQualifier ? { sourceQualifier: column.sourceQualifier } : {}),
         sourceKey: source.key,
         resultName: tableColumn.name,
+        resultNameQuoted: true,
         expression: column.sourceQualifier ? `${column.sourceQualifier}.${tableColumn.name}` : tableColumn.name,
       }));
     }),
@@ -4119,7 +4120,8 @@ export const useQueryStore = defineStore("query", () => {
     };
     const currentSeparateIndexes = () => {
       const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && settingsStore.editorSettings.separateDdlIndexes;
+      // #16698: the surface that opened the tab seeds its own switches; the editor settings are the fallback.
+      return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && (ddlViewer.preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes);
     };
     let refresh = force ?? settingsStore.editorSettings.refreshDdlOnOpen;
     while (isCurrent()) {
@@ -4162,7 +4164,7 @@ export const useQueryStore = defineStore("query", () => {
           refresh = false;
           continue;
         }
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
         ddlViewer.displaySource = displaySource;
         ddlViewer.separateIndexes = separateIndexes;
         updateSql(id, displayed);
@@ -8405,7 +8407,7 @@ export const useQueryStore = defineStore("query", () => {
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
-    const dbType = conn?.db_type || "";
+    const dbType = effectiveDatabaseTypeForConnection(conn) || conn?.db_type || "";
     const flattenedSql = flattenSimpleDerivedTablesForDisplay(sql);
     let analysis = analyzeSelectStructureForDisplay(flattenedSql);
     // Derived tables the plain parse cannot handle (e.g. UNION ALL branches
@@ -8468,7 +8470,7 @@ export const useQueryStore = defineStore("query", () => {
       if (displayStructure) return readOnlyPatch;
       // Flattened derived-table queries are display-only: comments resolve
       // through the base tables, but the editing surface must stay unchanged.
-      if (!allowMysqlEditing || flattenedSql !== sql || dbType !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
+      if (!allowMysqlEditing || flattenedSql !== sql || conn?.db_type !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
       // Mutation safety boundary: the FROM root must remain on the preserved
       // side of the join tree, and GROUP BY must resolve to exactly that table's
       // declared primary key. This makes every editable result row identify one
@@ -8592,7 +8594,7 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
-    const dbType = conn?.db_type || "";
+    const dbType = effectiveDatabaseTypeForConnection(conn) || conn?.db_type || "";
     const sources = editableQuerySources(analysis);
     try {
       const loadedSources = await loadEditableSourcesWithEarlyDisplay(tab, analysis, sources, conn, dbType, executionDatabase, traceId, elapsed, onDisplayReady);

@@ -1874,6 +1874,7 @@ export interface SqlCompletionContext {
   tableCompletionTargetAliasUnsafe?: boolean;
   tableAliasAfterCursor?: boolean;
   suppressSqlServerTableAliasCompletion?: boolean;
+  showCreateTableTarget?: "table" | "complete";
   openingParenAfterCursor: boolean;
   followingKeyword?: string;
   contextKind: SqlCompletionContextKind;
@@ -2114,7 +2115,7 @@ class SqlCompletionProvider {
 
   build(): SqlCompletionItem[] {
     const { context } = this;
-    if (context.suppressSqlServerTableAliasCompletion) return [];
+    if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return [];
     const pendingJoinKeyword = isPendingJoinKeywordContext(context);
     const completionTables = [
       ...this.input.tables.map((table) => {
@@ -2146,7 +2147,7 @@ class SqlCompletionProvider {
     }
 
     const preferReferencedColumns = hasMatchingReferencedColumnPrefix(context, this.columnsByTable, this.matchMode);
-    if (!context.dataTypeContext) {
+    if (!context.dataTypeContext && !context.showCreateTableTarget) {
       this.items.push(...customSnippetItems);
     }
     this.items.push(...buildLocalVariableItems(context, this.matchMode));
@@ -2276,7 +2277,7 @@ class SqlCompletionProvider {
       if (isOracleLikeDatabase(this.databaseType)) {
         this.items.push(...buildOracleTableFunctionItems(context.prefix, this.input.keywordCase, this.input.functionCase, this.input.functionCompletionIncludeParams, this.matchMode));
       }
-      if (this.input.schemas && this.input.schemas.length > 0) {
+      if (!context.showCreateTableTarget && this.input.schemas && this.input.schemas.length > 0) {
         this.items.push(...buildSchemaItems(context.prefix, this.input.schemas, this.dialect, this.matchMode));
       }
     }
@@ -2335,7 +2336,7 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (isAfterJoinModifierContext(beforeCursor, options.databaseType, options.parameterOptions)) return true;
   if (/\bcall\s+(?:[A-Za-z_][\w$]*\.)?$/i.test(beforeCursor)) return true;
   const context = precomputedContext ?? getSqlCompletionContext(sql, cursor, options);
-  if (context.suppressSqlServerTableAliasCompletion) return false;
+  if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return false;
   if (previousChar === "(" && (context.insertTable || context.preferredValueKeywords?.length)) return true;
   if (/[,;()[\]]/.test(previousChar)) return false;
   if (context.exclusiveTableSuggestions || context.exclusiveRoutineSuggestions || context.suggestTables) {
@@ -2358,7 +2359,7 @@ const WHITESPACE_PROJECTION_BOUNDARIES = new Set(["from", "where", "group", "ord
  * before the full semantic analysis so ordinary `WHERE `/indentation spaces stay
  * free of schema work.
  */
-export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | null {
+export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | "show-create-table" | null {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
   if (!/\s/.test(sql[safeCursor - 1] ?? "")) return null;
   if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
@@ -2366,6 +2367,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
   const dialectId = resolveSqlDialectId(options);
   const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
+  const statementPrefix = sql.slice(window.from, safeCursor);
+  if (showCreateTableTarget(statementPrefix, statementPrefix.length, options) === "table") return "show-create-table";
   const tokens = tokenizeSqlSemantic(windowSql, dialectId, {
     mysqlDashCommentRequiresWhitespace: !!options.databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(options.databaseType),
     // Backslash escaping is a database-type trait, not a dialect-id one (Doris/StarRocks/ClickHouse do not resolve to "mysql");
@@ -3500,6 +3503,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const qualifierParts = trailingIdentifier?.qualifierParts;
   const bareStart = trailingIdentifier?.start ?? beforeCursor.length;
   const beforeToken = beforeCursor.slice(0, Math.max(0, bareStart)).trimEnd();
+  const showCreateTarget = showCreateTableTarget(beforeCursor, bareStart, options);
   let lastWordStart = beforeToken.length;
   while (lastWordStart > 0 && /[\w$]/.test(beforeToken[lastWordStart - 1] ?? "")) {
     lastWordStart -= 1;
@@ -3563,8 +3567,9 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   // tokenizeSqlSemantic pass, so the duplicate work is worth avoiding.
   const inTableListContext = isInTableListContext(beforeToken, options.databaseType, options.parameterOptions);
   const applyTableTrigger = isApplyOperatorTrigger(lastWord, beforeToken, options.databaseType, options.parameterOptions);
-  const afterTableTrigger = isTableTriggerKeyword(lastWord, options) || isAfterDropTableIfExists(beforeToken, options.databaseType, options.parameterOptions) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
-  const exclusiveTableSuggestions = EXCLUSIVE_TABLE_TRIGGER_KEYWORDS.has(lastWord) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
+  const showCreateTableSlot = showCreateTarget === "table";
+  const afterTableTrigger = showCreateTableSlot || isTableTriggerKeyword(lastWord, options) || isAfterDropTableIfExists(beforeToken, options.databaseType, options.parameterOptions) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
+  const exclusiveTableSuggestions = showCreateTableSlot || EXCLUSIVE_TABLE_TRIGGER_KEYWORDS.has(lastWord) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
   const scopedReferences = exclusiveTableSuggestions ? undefined : scopedQueryCompletionReferences(fullStatement, cursorInStatement, referencedTables, cteDefs, options);
   if (scopedReferences) referencedTables = scopedReferences;
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
@@ -3584,7 +3589,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const inCallRoutineContext = isCallRoutineContext(beforeCursor);
   const inPotentialPackageMemberContext = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !updateInfo?.inSetClause && !oracleTableFunctionContext;
   const dataTypeContext = isColumnDataTypeContext(beforeToken, options.databaseType, options.parameterOptions);
-  const suggestColumns = !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
+  const suggestColumns = !showCreateTarget && !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const statementKind = detectStatementKind(beforeCursor || fullStatement);
@@ -3659,6 +3664,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     autoAliasTableCompletions,
     tableAliasAfterCursor,
     ...(suppressSqlServerTableAliasCompletion ? { suppressSqlServerTableAliasCompletion } : {}),
+    ...(showCreateTarget ? { showCreateTableTarget: showCreateTarget } : {}),
     openingParenAfterCursor: /^\s*\(/.test(sql.slice(cursor)),
     followingKeyword: getFollowingKeywordAfterCursor(sql, cursor, statementSpan.end),
     contextKind,
@@ -4353,6 +4359,16 @@ function preferredKeywordsForCompletion(
 }
 
 const DROP_TABLE_NAME_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table\s+if\s+exists$/i;
+
+function showCreateTableTarget(sql: string, nameStart: number, options: SqlSemanticBuildOptions): SqlCompletionContext["showCreateTableTarget"] {
+  if (!/\bshow\b/i.test(sql)) return undefined;
+  const dialect = resolveSqlDialectId(options);
+  if (dialect !== "mysql" && dialect !== "doris") return undefined;
+  const beforeName = maskSqlLiteralsAndComments(sql.slice(0, nameStart), options.databaseType, options.parameterOptions);
+  if (/^\s*show\s+create\s+table\s+$/i.test(beforeName)) return "table";
+  if (/^\s*show\s+create\s+table(?:\s|$)/i.test(beforeName)) return "complete";
+  return undefined;
+}
 const DROP_TABLE_IF_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table$/i;
 const DROP_TABLE_EXISTS_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table\s+if$/i;
 

@@ -2963,7 +2963,12 @@ watch(
 watch(
   () => (props.connectionId ? connectionStore.connectedIds.has(props.connectionId) : false),
   (connected) => {
-    if (connected) warmActiveTabConnection();
+    if (!connected) return;
+    warmActiveTabConnection();
+    // The setup-time prefetch ran while the tab's connection was still down and
+    // failed silently; retry now that connecting succeeded so the first
+    // keystroke sees warm table metadata instead of an empty local index.
+    prefetchCompletionTablesIfEnabled();
   },
 );
 

@@ -9641,6 +9641,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "Veritabanlarını listele",
     mcpToolListTables: "Tabloları listele",
     mcpToolDescribeTable: "Tabloyu tanımla",
+    mcpToolListIndexes: "Dizinleri listele",
+    mcpToolGetTableDdl: "Tablo DDL'i",
     mcpToolListRoutines: "Yordamları listele",
     mcpToolGetRoutineSource: "Yordam kaynağı",
     mcpToolGetSchemaContext: "Şema bağlamı",

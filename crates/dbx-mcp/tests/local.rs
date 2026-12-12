@@ -90,6 +90,144 @@ async fn local_backend_reads_dbx_storage_without_desktop_process() {
 }
 
 #[tokio::test]
+async fn sqlite_metadata_denies_a_missing_attachment_even_when_it_is_allowed() {
+    let directory = tempdir().unwrap();
+    let alias = "missing-fixture.sqlite";
+    let client = sqlite_metadata_client(&directory, alias, None).await;
+
+    for tool in ["dbx_list_indexes", "dbx_get_table_ddl"] {
+        let result = call_sqlite_metadata(&client, tool, alias).await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(result.content[0].as_text().unwrap().text.contains("DATABASE_OUT_OF_SCOPE"));
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_metadata_uses_the_authorized_path_like_attachment_alias() {
+    let directory = tempdir().unwrap();
+    let alias = "fixtures/reports.sqlite";
+    let client = sqlite_metadata_client(&directory, alias, Some(alias)).await;
+    let requested = alias.to_ascii_uppercase();
+
+    let ddl = call_sqlite_metadata(&client, "dbx_get_table_ddl", &requested).await;
+    assert_ne!(ddl.is_error, Some(true), "{ddl:?}");
+    assert!(ddl.structured_content.unwrap()["ddl"].as_str().unwrap().contains("attachment_only"));
+    let indexes = call_sqlite_metadata(&client, "dbx_list_indexes", &requested).await;
+    assert_ne!(indexes.is_error, Some(true), "{indexes:?}");
+    let indexes = indexes.structured_content.unwrap();
+    assert_eq!(indexes["indexes"].as_array().unwrap().len(), 1);
+    assert_eq!(indexes["indexes"][0]["name"], "attachment_index");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_metadata_preserves_expression_keys_and_partial_predicates() {
+    let directory = tempdir().unwrap();
+    let client = sqlite_metadata_client(&directory, "main", None).await;
+
+    let result = call_sqlite_metadata(&client, "dbx_list_indexes", "main").await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let content = result.structured_content.unwrap();
+    let indexes = content["indexes"].as_array().unwrap();
+    let complex = indexes.iter().find(|index| index["name"] == "complex_index").unwrap();
+    assert_eq!(complex["columns"], json!(["lower(name)", "status"]));
+    assert_eq!(complex["key_is_expression"], json!([true, false]));
+    assert_eq!(complex["key_directions"], json!(["ASC", "DESC"]));
+    assert_eq!(complex["filter"], "active = 1");
+    let plain = indexes.iter().find(|index| index["name"] == "plain_index").unwrap();
+    assert_eq!(plain["columns"], json!(["status"]));
+    assert!(plain["filter"].is_null());
+    client.cancel().await.unwrap();
+}
+
+async fn sqlite_metadata_client(
+    directory: &tempfile::TempDir,
+    allowed_database: &str,
+    attached_alias: Option<&str>,
+) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+    let main_path = directory.path().join("main.sqlite");
+    let main = dbx_core::db::sqlite::connect_path_create_if_missing(main_path.to_str().unwrap()).await.unwrap();
+    main.with_connection(|connection| {
+        connection
+            .execute_batch(
+                "CREATE TABLE records(name TEXT, status TEXT, active INTEGER);
+                 CREATE INDEX plain_index ON records(status);
+                 CREATE INDEX complex_index ON records(lower(name), status DESC) WHERE active = 1;",
+            )
+            .map_err(|error| error.to_string())
+    })
+    .unwrap();
+    drop(main);
+
+    let mut connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-metadata",
+        "name": "SQLite metadata fixture",
+        "db_type": "sqlite",
+        "host": main_path,
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .unwrap();
+    if let Some(alias) = attached_alias {
+        let path = directory.path().join("attached.sqlite");
+        let attached = dbx_core::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        attached
+            .with_connection(|connection| {
+                connection
+                    .execute_batch(
+                        "CREATE TABLE records(attachment_only INTEGER);
+                         CREATE INDEX attachment_index ON records(attachment_only);",
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        connection.attached_databases.push(dbx_core::models::connection::AttachedDatabaseConfig {
+            name: alias.to_string(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    storage.save_connections(&[connection]).await.unwrap();
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy {
+            read_only: true,
+            connection_policies: vec![serde_json::from_value(json!({
+                "connectionId": "sqlite-metadata",
+                "databaseScope": "selected",
+                "allowedDatabases": [allowed_database]
+            }))
+            .unwrap()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.unwrap());
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    tokio::spawn(async move { server.serve(server_transport).await.unwrap().waiting().await.unwrap() });
+    ().serve(client_transport).await.unwrap()
+}
+
+async fn call_sqlite_metadata(
+    client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    tool: &'static str,
+    database: &str,
+) -> rmcp::model::CallToolResult {
+    let arguments = json!({ "connection_id": "sqlite-metadata", "database": database, "table": "records" });
+    client
+        .peer()
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone()))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
 async fn duplicate_connection_preserves_secrets_ssh_and_sidebar_group() {
     let directory = tempdir().expect("temporary data directory");
     let db_path = directory.path().join("dbx.db");

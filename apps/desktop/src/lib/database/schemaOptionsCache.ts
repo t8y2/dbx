@@ -11,7 +11,6 @@ import { ref } from "vue";
  */
 export const schemaOptionsByKey = ref<Record<string, string[]>>({});
 export const loadingSchemaOptionsByKey = ref<Record<string, boolean>>({});
-export const schemaOptionMetadata = new Map<string, { selection: string | undefined; oracleMaintainedSchemas?: ReadonlySet<string>; revision: number }>();
 
 /**
  * In-flight list requests and the generation they were started under. They are
@@ -35,7 +34,6 @@ export function invalidateSchemaOptionsCache(connectionId: string, database?: st
     if (!key.startsWith(prefix)) continue;
     delete schemaOptionsByKey.value[key];
     delete loadingSchemaOptionsByKey.value[key];
-    schemaOptionMetadata.delete(key);
     schemaOptionRequests.delete(key);
     schemaOptionRequestGenerations.set(key, (schemaOptionRequestGenerations.get(key) ?? 0) + 1);
   }

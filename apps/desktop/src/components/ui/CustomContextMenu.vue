@@ -58,13 +58,11 @@ let subGraceArea: GraceAreaPoint[] | null = null;
 let hoveredRow: { index: number; trigger: HTMLElement } | null = null;
 let contextMenuRegistration: ContextMenuRegistration | null = null;
 let contextTriggerTarget: Node | null = null;
-let contextTriggerFocus: HTMLElement | null = null;
 let menuRevision = 0;
 
 function close() {
   if (!show.value) return;
   contextTriggerTarget = null;
-  contextTriggerFocus = null;
   menuRevision += 1;
   activeSubIndex.value = null;
   subAnchorRect = null;
@@ -122,45 +120,8 @@ function onScroll(e: Event) {
   close();
 }
 
-function onFocusIn(event: FocusEvent) {
-  if (!show.value) return;
-  const target = event.target;
-  if (target instanceof Node && (menuRef.value?.contains(target) || subRef.value?.contains(target))) return;
-  close();
-}
-
 function onKeydown(e: KeyboardEvent) {
   if (["Alt", "Control", "Meta", "Shift"].includes(e.key)) return;
-  const target = e.target;
-  const inSubmenu = target instanceof Node && subRef.value?.contains(target);
-  const inside = inSubmenu || (target instanceof Node && menuRef.value?.contains(target));
-  if ((inside || target === contextTriggerFocus) && ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-    const panel = inSubmenu ? subRef.value : menuRef.value;
-    const items = [...(panel?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
-    if (!items.length) return;
-    const current = items.findIndex((item) => item === target);
-    let next = 0;
-    if (e.key === "End") next = items.length - 1;
-    if (e.key === "ArrowDown") next = (current + 1) % items.length;
-    if (e.key === "ArrowUp") next = current > 0 ? current - 1 : items.length - 1;
-    e.preventDefault();
-    e.stopPropagation();
-    items[next]?.focus();
-    return;
-  }
-  if (inside && e.key === "Escape") {
-    e.preventDefault();
-    e.stopPropagation();
-    if (inSubmenu) {
-      focusSubmenuParent();
-    } else {
-      const previousFocus = contextTriggerFocus;
-      close();
-      previousFocus?.focus({ preventScroll: true });
-    }
-    return;
-  }
-  if (inside && ["ArrowLeft", "ArrowRight", "Tab", "Enter", " "].includes(e.key)) return;
   close();
 }
 
@@ -173,7 +134,6 @@ watch(show, (val) => {
   if (val) {
     document.addEventListener("pointerdown", onPointerDownOutside, true);
     document.addEventListener("keydown", onKeydown, true);
-    document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("scroll", onScroll, true);
     // Tracked on the document, in the capture phase, so the trigger-to-submenu
     // journey is observed even where neither panel is under the cursor.
@@ -182,7 +142,6 @@ watch(show, (val) => {
   } else {
     document.removeEventListener("pointerdown", onPointerDownOutside, true);
     document.removeEventListener("keydown", onKeydown, true);
-    document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("scroll", onScroll, true);
     document.removeEventListener("pointermove", onDocumentPointerMove, true);
     window.removeEventListener("resize", onResize);
@@ -196,11 +155,6 @@ onMounted(() => {
 function handleItemClick(item: ContextMenuItem, index: number, event: MouseEvent) {
   if (itemIsDisabled(item)) return;
   if (item.children?.length) {
-    const first = item.children[0];
-    if (item.executeFirstChild && first?.action && first.visible !== false && !first.separator && !itemIsDisabled(first)) {
-      handleSubItemClick(first);
-      return;
-    }
     const trigger = event.currentTarget as HTMLElement;
     hoveredRow = { index, trigger };
     openSubmenu(index, trigger);
@@ -208,21 +162,6 @@ function handleItemClick(item: ContextMenuItem, index: number, event: MouseEvent
   }
   if (item.closeOnSelect !== false) close();
   runItemAction(item);
-}
-
-async function handleItemKeydown(item: ContextMenuItem, index: number, event: KeyboardEvent) {
-  if (event.key !== "ArrowRight" || !item.children?.length || itemIsDisabled(item)) return;
-  event.preventDefault();
-  event.stopPropagation();
-  openSubmenu(index, event.currentTarget as HTMLElement);
-  await nextTick();
-  subRef.value?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-}
-
-function focusSubmenuParent() {
-  const index = activeSubIndex.value;
-  menuRef.value?.querySelector<HTMLButtonElement>('[data-menu-index="' + index + '"]')?.focus();
-  closeSubmenu();
 }
 
 function handleSubItemClick(item: ContextMenuItem) {
@@ -275,7 +214,6 @@ function onContextMenu(event: MouseEvent, itemsOverride?: ContextMenuItem[]) {
   x.value = event.clientX;
   y.value = event.clientY;
   contextTriggerTarget = event.target instanceof Node ? event.target : null;
-  contextTriggerFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   // The pointer direction is only meaningful from the point the menu opened at.
   pointerSamples = [{ x: event.clientX, y: event.clientY }];
   contextMenuRegistration?.activate(contextTriggerTarget);
@@ -545,7 +483,6 @@ onBeforeUnmount(() => {
   contextMenuRegistration = null;
   document.removeEventListener("pointerdown", onPointerDownOutside, true);
   document.removeEventListener("keydown", onKeydown, true);
-  document.removeEventListener("focusin", onFocusIn, true);
   document.removeEventListener("scroll", onScroll, true);
   document.removeEventListener("pointermove", onDocumentPointerMove, true);
   window.removeEventListener("resize", onResize);
@@ -574,10 +511,8 @@ onBeforeUnmount(() => {
             :aria-pressed="item.checkedStyle === 'switch' ? !!item.checked : undefined"
             :title="item.title"
             :data-menu-action="item.sidebarActionId"
-            :data-menu-index="index"
             :class="[...itemButtonClass(item.variant), activeSubmenuTriggerClass(item, index)]"
             @click="(event) => handleItemClick(item, index, event)"
-            @keydown="(event) => handleItemKeydown(item, index, event)"
             @mouseenter="(e) => onItemMouseEnter(index, e)"
             @mouseleave="onItemMouseLeave"
           >
@@ -602,7 +537,6 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="show && activeSubIndex !== null && activeItems[activeSubIndex]?.children?.length"
-      @keydown.left.stop.prevent="focusSubmenuParent"
       ref="subRef"
       data-dbx-context-menu
       :style="{ position: 'fixed', left: subX + 'px', top: subY + 'px', zIndex: 10000, maxHeight: 'min(420px, calc(100vh - 16px))' }"
@@ -618,7 +552,6 @@ onBeforeUnmount(() => {
           <button
             v-else
             :disabled="itemIsDisabled(child)"
-            :data-menu-action="child.sidebarActionId"
             :aria-pressed="child.checkedStyle === 'switch' ? !!child.checked : undefined"
             :title="child.title"
             :class="itemButtonClass(child.variant)"

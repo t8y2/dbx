@@ -13,7 +13,6 @@ const props = defineProps<{
   description: string;
   model: ReturnType<typeof createMenuPreferenceModel<Id>>;
   preferences: MenuPreferences<Id>;
-  groupLabel?: string;
   labelForAction?: (id: Id) => string;
   savePreferences: (preferences: MenuPreferences<Id>) => Promise<void>;
 }>();
@@ -50,10 +49,6 @@ const placementKeys = {
   group: "contextMenu.menuPreferencesInGroup",
   hidden: "contextMenu.menuPreferencesHidden",
 } satisfies Record<MenuPlacement, string>;
-
-function placementLabel(placement: MenuPlacement) {
-  return placement === "group" && props.groupLabel ? props.groupLabel : t(placementKeys[placement]);
-}
 
 function setPlacement(id: Id, placement: unknown) {
   if (placement !== "top" && placement !== "group" && placement !== "hidden") return;
@@ -139,13 +134,13 @@ async function save() {
               <Button type="button" variant="ghost" size="icon" class="size-6" :disabled="saving || index === 0" :aria-label="t('sidebarMenu.moveUp', { name: actionLabel(id) })" @click="move(index, index - 1)"><ArrowUp class="size-3.5" /></Button>
               <Button type="button" variant="ghost" size="icon" class="size-6" :disabled="saving || index === section.ids.length - 1" :aria-label="t('sidebarMenu.moveDown', { name: actionLabel(id) })" @click="move(index, index + 1)"><ArrowDown class="size-3.5" /></Button>
             </div>
-            <span v-if="model.isFixed(id)" class="w-28 shrink-0 px-2 text-xs text-muted-foreground">{{ placementLabel(model.placement(id, draft)) }}</span>
+            <span v-if="model.isFixed(id)" class="w-28 shrink-0 px-2 text-xs text-muted-foreground">{{ t(placementKeys[model.placement(id, draft)]) }}</span>
             <Select v-else :model-value="model.placement(id, draft)" :disabled="saving" @update:model-value="setPlacement(id, $event)">
               <SelectTrigger size="sm" class="h-7 w-28 shrink-0 text-xs" :aria-label="actionLabel(id)">
-                <SelectValue>{{ placementLabel(model.placement(id, draft)) }}</SelectValue>
+                <SelectValue>{{ t(placementKeys[model.placement(id, draft)]) }}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="placement in MENU_PLACEMENTS" :key="placement" :value="placement" class="text-xs">{{ placementLabel(placement) }}</SelectItem>
+                <SelectItem v-for="placement in MENU_PLACEMENTS" :key="placement" :value="placement" class="text-xs">{{ t(placementKeys[placement]) }}</SelectItem>
               </SelectContent>
             </Select>
           </div>

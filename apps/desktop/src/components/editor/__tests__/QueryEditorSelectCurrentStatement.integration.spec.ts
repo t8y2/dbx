@@ -31,6 +31,7 @@ async function mountEditor(modelValue: string, overrides: Partial<QueryEditorPro
   settingsStore.editorSettings.showExecutionTargetPicker = false;
   settingsStore.editorSettings.executeMode = "current";
   settingsStore.editorSettings.executeAllOnBlankLine = false;
+  settingsStore.editorSettings.sidebarMenuLayout = "full";
   // 快捷键用显式修饰键（而不是 Mod）书写，让用例在所有平台上确定性地触发，
   // 与 QueryEditorSearchKeymap.spec.ts 的做法一致。
   settingsStore.editorSettings.shortcuts.selectCurrentStatement = "Ctrl+Shift+E";
@@ -119,13 +120,6 @@ describe("QueryEditor select current statement", () => {
     // happy-dom has no layout, so the click position resolves to the caret.
     vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(null);
     document.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
-    const copyMenu = await vi.waitFor(() => {
-      const found = document.querySelector<HTMLButtonElement>('[data-menu-action="menu.editor.copyInfo"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    copyMenu.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true, clientX: 10, clientY: 10 }));
-    await nextTick();
     const copyButton = await vi.waitFor(() => {
       const found = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((b) => b.textContent?.includes("editor.contextMenu.copyCurrentStatement"));
       expect(found).toBeDefined();

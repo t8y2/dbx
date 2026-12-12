@@ -1435,6 +1435,7 @@ export default withEnglishFallback({
     promptPasswordCancel: "取消",
     promptRememberPassword: "記住密碼",
     rememberPasswordSaveFailed: "連線成功，但 DBX 無法記住密碼：{message}",
+    oceanbaseLoginUsernameHint: "本次登入使用者名稱：{username}",
     mysqlMissingPasswordHint: "本次連線沒有攜帶資料庫密碼，請填寫密碼後重試。",
     database: "資料庫",
     databasePlaceholder: "可選",

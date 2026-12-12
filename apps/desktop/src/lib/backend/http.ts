@@ -4342,11 +4342,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return post("/api/redis/key-metadata-batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 

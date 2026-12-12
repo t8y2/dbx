@@ -7791,6 +7791,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Correspondência aproximada: pesquisa chaves por texto contido",
     valueSearchPlaceholder: "o valor contém...",
     allSearchPlaceholder: "a chave ou o valor contém...",
+    keyGrid: "Tabela de chaves e valores",
+    keyGridHint: "Apenas as chaves carregadas que correspondem ao filtro são exibidas. A prévia lê o início de até 20 strings por página. Para outros tipos, abra os detalhes da chave.",
     searchByKey: "Chave",
     searchByValue: "Valor",
     searchByAll: "Tudo",

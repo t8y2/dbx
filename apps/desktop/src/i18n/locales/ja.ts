@@ -7854,6 +7854,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "あいまい検索: プレーンテキストの部分一致でキーを検索",
     valueSearchPlaceholder: "値を含む...",
     allSearchPlaceholder: "キーまたは値を含む...",
+    keyGrid: "キーと値の一覧",
+    keyGridHint: "読み込み済みでフィルターに一致するキーのみを表示します。1 ページにつき最大 20 件の文字列の先頭を読み取ります。他の型はキーの詳細で確認してください。",
     searchByKey: "キー",
     searchByValue: "値",
     searchByAll: "すべて",

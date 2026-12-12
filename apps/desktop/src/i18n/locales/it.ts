@@ -7497,6 +7497,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Corrispondenza fuzzy: cerca le chiavi per testo semplice contenuto",
     valueSearchPlaceholder: "il valore contiene...",
     allSearchPlaceholder: "la chiave o il valore contiene...",
+    keyGrid: "Tabella chiavi e valori",
+    keyGridHint: "Sono mostrate solo le chiavi caricate che corrispondono al filtro. Viene letto l’inizio di un massimo di 20 stringhe per pagina. Per gli altri tipi, apri i dettagli della chiave.",
     searchByKey: "Chiave",
     searchByValue: "Valore",
     searchByAll: "Tutto",

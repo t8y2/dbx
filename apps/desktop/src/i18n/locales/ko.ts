@@ -7438,6 +7438,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "퍼지 일치: 일반 텍스트 포함으로 키 검색",
     valueSearchPlaceholder: "값에 포함된...",
     allSearchPlaceholder: "키 또는 값에 포함된...",
+    keyGrid: "키와 값 표",
+    keyGridHint: "불러온 키 중 필터에 맞는 키만 표시합니다. 페이지당 최대 20개 문자열의 앞부분을 읽습니다. 다른 유형은 키 상세 정보에서 확인하세요.",
     searchByKey: "키",
     searchByValue: "값",
     searchByAll: "전체",

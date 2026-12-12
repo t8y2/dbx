@@ -7700,6 +7700,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Coincidencia difusa: busca claves que contengan texto plano",
     valueSearchPlaceholder: "el valor contiene...",
     allSearchPlaceholder: "la clave o el valor contiene...",
+    keyGrid: "Tabla de claves y valores",
+    keyGridHint: "Solo se muestran las claves cargadas que coinciden con el filtro. Se lee el inicio de hasta 20 cadenas por página. Para otros tipos, abre los detalles de la clave.",
     searchByKey: "Clave",
     searchByValue: "Valor",
     searchByAll: "Todo",

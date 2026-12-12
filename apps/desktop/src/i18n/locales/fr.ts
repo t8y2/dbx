@@ -7894,6 +7894,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Correspondance approximative : rechercher les clés contenant le texte brut",
     valueSearchPlaceholder: "la valeur contient...",
     allSearchPlaceholder: "la clé ou la valeur contient...",
+    keyGrid: "Tableau des clés et valeurs",
+    keyGridHint: "Seules les clés chargées correspondant au filtre sont affichées. L’aperçu lit le début de 20 chaînes au maximum par page. Pour les autres types, consultez les détails de la clé.",
     searchByKey: "Clé",
     searchByValue: "Valeur",
     searchByAll: "Tout",

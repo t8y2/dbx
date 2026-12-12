@@ -5963,6 +5963,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Bulanık eşleşme: anahtarları düz metin içeriğine göre ara",
     valueSearchPlaceholder: "değer şunu içerir...",
     allSearchPlaceholder: "anahtar veya değer şunu içerir...",
+    keyGrid: "Anahtar ve değer tablosu",
+    keyGridHint: "Yalnızca filtreye uyan yüklü anahtarlar gösterilir. Önizleme sayfa başına en fazla 20 dizenin başını okur. Diğer türler için anahtar ayrıntılarını açın.",
     searchByKey: "Anahtar",
     searchByValue: "Değer",
     searchByAll: "Tümü",

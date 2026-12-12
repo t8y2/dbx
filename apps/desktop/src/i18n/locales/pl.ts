@@ -6758,6 +6758,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Dopasowanie przybliżone: szukaj kluczy po zawartości tekstu",
     valueSearchPlaceholder: "wartość zawiera...",
     allSearchPlaceholder: "klucz lub wartość zawiera...",
+    keyGrid: "Tabela kluczy i wartości",
+    keyGridHint: "Wyświetlane są tylko wczytane klucze zgodne z filtrem. Podgląd odczytuje początek maksymalnie 20 ciągów na stronę. Pozostałe typy można sprawdzić w szczegółach klucza.",
     searchByKey: "Klucz",
     searchByValue: "Wartość",
     searchByAll: "Wszystkie",

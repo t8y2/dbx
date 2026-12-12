@@ -1,5 +1,7 @@
 import { DEFAULT_SQL_INSERT_DIALECT, DEFAULT_SQL_INSERT_MODE, type SqlInsertDialect, type SqlInsertMode } from "./sqlInsertMode";
 
+export type DatabaseExportOrganization = "single" | "objects" | "split" | "table";
+
 export interface DatabaseExportSavedOptions {
   includeStructure: boolean;
   includeData: boolean;
@@ -13,6 +15,10 @@ export interface DatabaseExportSavedOptions {
   preserveOriginalLanguage: boolean;
   splitSqlOutput: boolean | "table";
   splitSqlPartMaxMb: number;
+  outputOrganization: DatabaseExportOrganization;
+  objectDestination: "directory" | "zip";
+  mergePackageBody: boolean;
+  omitSourceSchema: boolean;
   limitRowsPerTable: boolean;
   rowsPerTableLimit: number;
   rowLimitSortColumn: string;
@@ -52,6 +58,10 @@ export const DEFAULT_DATABASE_EXPORT_OPTIONS: DatabaseExportSavedOptions = {
   preserveOriginalLanguage: false,
   splitSqlOutput: false,
   splitSqlPartMaxMb: 100,
+  outputOrganization: "single",
+  objectDestination: "directory",
+  mergePackageBody: false,
+  omitSourceSchema: false,
   limitRowsPerTable: false,
   rowsPerTableLimit: MIN_ROWS_PER_TABLE_LIMIT,
   rowLimitSortColumn: "",
@@ -71,6 +81,8 @@ export function loadSavedDatabaseExportOptions(storage?: Pick<Storage, "getItem"
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return { ...DEFAULT_DATABASE_EXPORT_OPTIONS };
 
+    const outputOrganization =
+      parsed.outputOrganization === "single" || parsed.outputOrganization === "objects" || parsed.outputOrganization === "split" || parsed.outputOrganization === "table" ? parsed.outputOrganization : parsed.splitSqlOutput === "table" ? "table" : parsed.splitSqlOutput === true ? "split" : "single";
     return {
       includeStructure: typeof parsed.includeStructure === "boolean" ? parsed.includeStructure : DEFAULT_DATABASE_EXPORT_OPTIONS.includeStructure,
       includeData: typeof parsed.includeData === "boolean" ? parsed.includeData : DEFAULT_DATABASE_EXPORT_OPTIONS.includeData,
@@ -82,8 +94,12 @@ export function loadSavedDatabaseExportOptions(storage?: Pick<Storage, "getItem"
       omitAutoIncrement: typeof parsed.omitAutoIncrement === "boolean" ? parsed.omitAutoIncrement : DEFAULT_DATABASE_EXPORT_OPTIONS.omitAutoIncrement,
       omitDatabaseQualifier: typeof parsed.omitDatabaseQualifier === "boolean" ? parsed.omitDatabaseQualifier : DEFAULT_DATABASE_EXPORT_OPTIONS.omitDatabaseQualifier,
       preserveOriginalLanguage: typeof parsed.preserveOriginalLanguage === "boolean" ? parsed.preserveOriginalLanguage : DEFAULT_DATABASE_EXPORT_OPTIONS.preserveOriginalLanguage,
-      splitSqlOutput: typeof parsed.splitSqlOutput === "boolean" || parsed.splitSqlOutput === "table" ? parsed.splitSqlOutput : DEFAULT_DATABASE_EXPORT_OPTIONS.splitSqlOutput,
+      splitSqlOutput: outputOrganization === "table" ? "table" : outputOrganization === "split",
       splitSqlPartMaxMb: typeof parsed.splitSqlPartMaxMb === "number" && Number.isFinite(parsed.splitSqlPartMaxMb) ? Math.min(MAX_SPLIT_SQL_PART_MB, Math.max(MIN_SPLIT_SQL_PART_MB, Math.round(parsed.splitSqlPartMaxMb))) : DEFAULT_DATABASE_EXPORT_OPTIONS.splitSqlPartMaxMb,
+      outputOrganization,
+      objectDestination: parsed.objectDestination === "zip" ? "zip" : DEFAULT_DATABASE_EXPORT_OPTIONS.objectDestination,
+      mergePackageBody: parsed.mergePackageBody === true,
+      omitSourceSchema: parsed.omitSourceSchema === true,
       limitRowsPerTable: typeof parsed.limitRowsPerTable === "boolean" ? parsed.limitRowsPerTable : DEFAULT_DATABASE_EXPORT_OPTIONS.limitRowsPerTable,
       rowsPerTableLimit: parsed.rowsPerTableLimit === undefined ? DEFAULT_DATABASE_EXPORT_OPTIONS.rowsPerTableLimit : normalizeRowsPerTableLimit(parsed.rowsPerTableLimit),
       // An empty sort column keeps the existing read order (review on #14799).
@@ -101,9 +117,12 @@ export function saveDatabaseExportOptions(options: Partial<DatabaseExportSavedOp
     if (!store) return;
 
     const current = loadSavedDatabaseExportOptions(store);
+    const outputOrganization = options.outputOrganization ?? (options.splitSqlOutput === undefined ? current.outputOrganization : options.splitSqlOutput === "table" ? "table" : options.splitSqlOutput ? "split" : "single");
     const updated: DatabaseExportSavedOptions = {
       ...current,
       ...options,
+      outputOrganization,
+      splitSqlOutput: outputOrganization === "table" ? "table" : outputOrganization === "split",
     };
     store.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify(updated));
   } catch {

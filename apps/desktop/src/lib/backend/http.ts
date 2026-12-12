@@ -255,6 +255,7 @@ import type {
   MongoExportSummary,
   DatabaseBackupSnapshot,
   DatabaseExportRequest,
+  PlannedDatabaseExportFile,
   ExportProgress,
   TableExportRequest,
   TableExportProgress,
@@ -3989,6 +3990,10 @@ export async function beginDatabaseBackupSnapshot(_connectionId: string, _databa
   throw new Error("Consistent database backup snapshots are only available in the desktop app.");
 }
 
+export function planDatabaseObjectExport(request: DatabaseExportRequest): Promise<PlannedDatabaseExportFile[]> {
+  return post("/api/export/database/plan", { request });
+}
+
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void): Promise<void> {
   // 1. POST to start the export
   const res = await fetch(apiUrl("/api/export/database"), {
@@ -4045,49 +4050,76 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 // --- Table Export ---
 
-export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const { exportId } = request;
-  // A proxy may hold the SSE response until the first progress event. The server
-  // replays the latest event even if a small table finishes before we subscribe.
-  await post("/api/export/table", { request });
+type WebDataExportKind = "table" | "query-result";
+type WebDataExportProgress = TableExportProgress & { generation?: string };
+type WebDataExportAccepted = { generation: string };
+const activeWebDataExports = new Map<string, Promise<WebDataExportAccepted>>();
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const eventSource = new EventSource(apiUrl(`/api/export/table/progress/${exportId}`));
+async function startWebDataExport(kind: WebDataExportKind, request: TableExportRequest | QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
+  const base = `/api/export/${kind}`;
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) return Promise.reject(new Error("An export with this ID is already running"));
 
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      eventSource.close();
-      callback();
-    };
-
-    eventSource.onmessage = (event) => {
-      const progress: TableExportProgress = JSON.parse(event.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        if (progress.status === "Error") {
-          finish(() => reject(new Error(progress.errorMessage || "Export failed")));
-        } else if (progress.status === "Done") {
-          // Trigger browser download
-          downloadTableExportFile(exportId);
-          finish(() => resolve(progress));
-        } else {
-          finish(() => resolve(progress));
-        }
-      }
-    };
-
-    eventSource.onerror = () => {
-      finish(() => reject(new Error("Export progress connection lost")));
-    };
+  // Proxies can buffer the SSE headers until the first event. Start the job
+  // first and rely on the server replaying the latest progress, even for tiny exports.
+  const accepted = post<WebDataExportAccepted>(base, { request }).then((response) => {
+    if (typeof response?.generation !== "string" || !response.generation) throw new Error("Export start did not return a task generation");
+    return response;
   });
+  activeWebDataExports.set(key, accepted);
+
+  try {
+    const { generation } = await accepted;
+    return await new Promise<TableExportProgress>((resolve, reject) => {
+      let settled = false;
+      const eventSource = new EventSource(apiUrl(`${base}/progress/${id}`));
+
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        eventSource.close();
+        callback();
+      };
+
+      eventSource.onmessage = (event) => {
+        const progress: WebDataExportProgress = JSON.parse(event.data);
+        if (settled || progress.exportId !== request.exportId) return;
+        if (progress.generation !== generation) return;
+        onProgress(progress);
+        if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
+          if (progress.status === "Error") {
+            finish(() => reject(new Error(progress.errorMessage || "Export failed")));
+          } else if (progress.status === "Done") {
+            finish(() => {
+              const download = document.createElement("a");
+              download.href = apiUrl(`${base}/download/${id}?generation=${encodeURIComponent(generation)}`);
+              download.click();
+              resolve(progress);
+            });
+          } else {
+            finish(() => resolve(progress));
+          }
+        }
+      };
+      eventSource.onerror = () => finish(() => reject(new Error("Export progress connection lost")));
+    });
+  } finally {
+    activeWebDataExports.delete(key);
+  }
 }
 
-function downloadTableExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/table/download/${exportId}`);
-  a.click();
+async function cancelWebDataExport(kind: WebDataExportKind, exportId: string): Promise<void> {
+  const base = `/api/export/${kind}`;
+  const operation = activeWebDataExports.get(`${base}/${encodeURIComponent(exportId)}`);
+  if (!operation) return;
+  const accepted = await operation.catch(() => null);
+  if (!accepted) return;
+  return post(`${base}/cancel`, { exportId, generation: accepted.generation });
+}
+
+export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
+  return startWebDataExport("table", request, onProgress);
 }
 
 // Native dexp/dimp tools only exist next to a local Dameng client install, so
@@ -4130,64 +4162,15 @@ export async function dropOracleDatapumpDirectory(_connectionId: string, _databa
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
-  return post("/api/export/table/cancel", { exportId });
+  return cancelWebDataExport("table", exportId);
 }
 
 export async function startQueryResultExport(request: QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const { exportId } = request;
-
-  return new Promise((resolve, reject) => {
-    let started = false;
-    let settled = false;
-    const eventSource = new EventSource(apiUrl(`/api/export/query-result/progress/${exportId}`));
-
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      eventSource.close();
-      callback();
-    };
-
-    eventSource.onopen = () => {
-      if (started) return;
-      started = true;
-      post("/api/export/query-result", { request }).catch((error) => {
-        finish(() => reject(error));
-      });
-    };
-
-    eventSource.onmessage = (event) => {
-      const progress: TableExportProgress = JSON.parse(event.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        if (progress.status === "Error") {
-          finish(() => reject(new Error(progress.errorMessage || "Export failed")));
-        } else if (progress.status === "Done") {
-          downloadQueryResultExportFile(exportId);
-          finish(() => resolve(progress));
-        } else {
-          finish(() => resolve(progress));
-        }
-      }
-    };
-
-    eventSource.onerror = () => {
-      finish(() => reject(new Error("Export progress connection lost")));
-    };
-  });
+  return startWebDataExport("query-result", request, onProgress);
 }
 
-function downloadQueryResultExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/query-result/download/${exportId}`);
-  a.click();
-}
-
-export async function cancelQueryResultExport(exportId: string, executionId?: string): Promise<void> {
-  return post("/api/export/query-result/cancel", {
-    exportId,
-    ...(executionId ? { executionId } : {}),
-  });
+export async function cancelQueryResultExport(exportId: string, _executionId?: string): Promise<void> {
+  return cancelWebDataExport("query-result", exportId);
 }
 
 export async function createQueryResultTempFile(_extension = "xlsx"): Promise<string> {

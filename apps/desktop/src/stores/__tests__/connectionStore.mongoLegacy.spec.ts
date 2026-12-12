@@ -102,7 +102,6 @@ describe("connectionStore MongoDB Legacy fallback", () => {
     await store.addConnection(config);
     const connectPromise = store.connect(config);
     await vi.waitFor(() => expect(loadConnections).toHaveBeenCalledOnce());
-    const revision = store.connectionStateRevision(config.id);
 
     const replacement = {
       ...config,
@@ -110,7 +109,6 @@ describe("connectionStore MongoDB Legacy fallback", () => {
       host: "replacement.example.com",
     };
     await store.updateConnection(replacement);
-    expect(store.connectionStateRevision(config.id)).toBeGreaterThan(revision);
     resolveLoadConnections([legacyConfig]);
     await connectPromise;
 

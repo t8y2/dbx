@@ -159,10 +159,8 @@ const (
 // timeout 绑定为 0（立即返回当前状态），轮询节奏由 Go 侧的 sleep 控制。
 //
 // 字段名已于 2026-11-14 在 19c 真机核对（dba_source 的类型定义）：
-//
-//	ku$_Status1020.job_status → ku$_JobStatus1020{percent_done, phase, state, ...}
-//	ku$_Status1020.error      → ku$_LogEntry1010 = TABLE OF ku$_LogLine1010{LogText, ...}
-//
+//   ku$_Status1020.job_status → ku$_JobStatus1020{percent_done, phase, state, ...}
+//   ku$_Status1020.error      → ku$_LogEntry1010 = TABLE OF ku$_LogLine1010{LogText, ...}
 // 注意是 percent_done（不是 percent），别"顺手"改回去。
 func buildDatapumpStatusScript(timeoutSecs int) (string, func(values *datapumpStatusValues, handle float64, oci bool) []any) {
 	// fmt.Sprintf ≈ String.format：把条数上限和长度上限填进 %d 占位符。
@@ -174,8 +172,7 @@ func buildDatapumpStatusScript(timeoutSecs int) (string, func(values *datapumpSt
   err_text  VARCHAR2(32767);
   err_count PLS_INTEGER;
 BEGIN
-  -- Receive WIP messages as well so Oracle can finish draining job notifications.
-  SYS.DBMS_DATAPUMP.GET_STATUS(handle => h, mask => SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_ERROR + SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_STATUS + SYS.DBMS_DATAPUMP.KU$_STATUS_WIP, timeout => :timeout_secs, job_state => js, status => st);
+  SYS.DBMS_DATAPUMP.GET_STATUS(handle => h, mask => SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_DESC + SYS.DBMS_DATAPUMP.KU$_STATUS_JOB_STATUS, timeout => :timeout_secs, job_state => js, status => st);
   :job_state := js;                       -- destructure the object into scalars
   -- NVL guards: with a nonzero GET_STATUS timeout and no state change, the
   -- returned status object can be empty (job_status NULL) and the binds would
@@ -230,18 +227,14 @@ const (
 	// 当前用户对该目录的 READ/WRITE 权限数（直接授予 + 授予 PUBLIC + 经角色授予，合计 = 2 才算齐）。
 	// GRANTEE 过滤不可省：USER_TAB_PRIVS 也会列出"我作为授权人/属主授出去的"记录，
 	// 不过滤会把别人拿到的权限误算成自己的。
-	datapumpPreflightDirectoryPrivSQL = `SELECT COUNT(DISTINCT PRIVILEGE)
-FROM (
-  SELECT PRIVILEGE FROM SYS.USER_TAB_PRIVS WHERE OWNER = 'SYS' AND TABLE_NAME = UPPER(:directory)
-    AND PRIVILEGE IN ('READ','WRITE') AND GRANTEE IN (USER, 'PUBLIC')
-  UNION ALL
-  SELECT PRIVILEGE FROM SYS.ROLE_TAB_PRIVS WHERE OWNER = 'SYS' AND TABLE_NAME = UPPER(:directory)
-    AND PRIVILEGE IN ('READ','WRITE') AND ROLE IN (SELECT ROLE FROM SYS.SESSION_ROLES)
-)`
+	datapumpPreflightDirectoryPrivSQL = `SELECT
+  (SELECT COUNT(DISTINCT PRIVILEGE) FROM SYS.USER_TAB_PRIVS WHERE TABLE_NAME = UPPER(:directory) AND PRIVILEGE IN ('READ','WRITE') AND GRANTEE IN (USER, 'PUBLIC')) +
+  (SELECT COUNT(DISTINCT PRIVILEGE) FROM SYS.ROLE_TAB_PRIVS WHERE TABLE_NAME = UPPER(:directory) AND PRIVILEGE IN ('READ','WRITE') AND ROLE IN (SELECT GRANTED_ROLE FROM SYS.USER_ROLE_PRIVS))
+FROM SYS.DUAL`
 
 	// 是否持有导出/导入对应的 full 角色（跨 schema 操作需要），按操作类型分开查。
-	datapumpPreflightExportRoleSQL = `SELECT COUNT(*) FROM SYS.SESSION_ROLES WHERE ROLE = 'DATAPUMP_EXP_FULL_DATABASE'`
-	datapumpPreflightImportRoleSQL = `SELECT COUNT(*) FROM SYS.SESSION_ROLES WHERE ROLE = 'DATAPUMP_IMP_FULL_DATABASE'`
+	datapumpPreflightExportRoleSQL = `SELECT COUNT(*) FROM SYS.USER_ROLE_PRIVS WHERE GRANTED_ROLE = 'EXP_FULL_DATABASE'`
+	datapumpPreflightImportRoleSQL = `SELECT COUNT(*) FROM SYS.USER_ROLE_PRIVS WHERE GRANTED_ROLE = 'IMP_FULL_DATABASE'`
 
 	// 数据库版本（如 "19.0.0.0.0"），v1 要求 ≥ 11g。
 	datapumpPreflightVersionSQL = `SELECT VERSION FROM SYS.PRODUCT_COMPONENT_VERSION WHERE PRODUCT LIKE 'Oracle Database%'`
@@ -249,15 +242,16 @@ FROM (
 	// 当前登录用户（跨 schema 权限判断用）。
 	datapumpPreflightUserSQL = `SELECT SYS_CONTEXT('USERENV','SESSION_USER') FROM SYS.DUAL`
 
-	// Each preflight owns its probe file, even when jobs use the same directory.
+	// 写探针：往目录里写一个临时文件再删掉。19c 的 ADD_FILE 对"数据库进程
+	// 实际写不进去"的路径只会抛误导性的 ORA-39001；这里提前用 UTL_FILE
+	// 探出真正原因（路径不存在 / oracle 系统用户无写权限）。
 	datapumpPreflightProbeWriteSQL = `DECLARE
   f UTL_FILE.FILE_TYPE;
-  probe_name VARCHAR2(64) := 'dbx_dp_probe_' || RAWTOHEX(SYS_GUID()) || '.tmp';
 BEGIN
-  f := UTL_FILE.FOPEN(UPPER(:directory), probe_name, 'W', 128);
+  f := UTL_FILE.FOPEN(UPPER(:directory), 'dbx_dp_probe.tmp', 'W', 128);
   UTL_FILE.PUT_LINE(f, 'dbx data pump preflight probe');
   UTL_FILE.FCLOSE(f);
-  UTL_FILE.FREMOVE(UPPER(:directory), probe_name);
+  UTL_FILE.FREMOVE(UPPER(:directory), 'dbx_dp_probe.tmp');
 END;`
 )
 

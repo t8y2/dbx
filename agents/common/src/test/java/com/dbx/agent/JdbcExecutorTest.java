@@ -552,16 +552,6 @@ class JdbcExecutorTest {
     }
 
     @Test
-    void executeReportsMissingResultSetWithoutResending() {
-        Connection connection = executionConnection(true, -1, null, new AtomicInteger(), null, null);
-        RuntimeException thrown = assertThrows(RuntimeException.class, () -> JdbcExecutor.INSTANCE.execute(
-            connection, "SELECT * FROM events", "", schema -> ""
-        ));
-        assertTrue(thrown.getCause() instanceof SQLException);
-        assertEquals("HY000", ((SQLException) thrown.getCause()).getSQLState());
-    }
-
-    @Test
     void schemaSwitcherPrefersDriverSpecificSql() throws Exception {
         List<String> calls = new ArrayList<>();
 
@@ -571,42 +561,12 @@ class JdbcExecutorTest {
     }
 
     @Test
-    void schemaSwitcherReturnsTheSchemaSqlErrorWithoutChangingCatalog() {
+    void schemaSwitcherFallsBackToSetSchemaWhenSqlFails() throws Exception {
         List<String> calls = new ArrayList<>();
 
-        SQLException error = assertThrows(
-            SQLException.class, () -> JdbcSchemaSwitcher.apply(schemaConnection(calls, true), "APP", schema -> "SET SCHEMA " + schema)
-        );
+        JdbcSchemaSwitcher.apply(schemaConnection(calls, true), "APP", schema -> "USE " + schema);
 
-        assertEquals("42501", error.getSQLState());
-        assertEquals(Arrays.asList("execute:SET SCHEMA APP"), calls);
-    }
-
-    @Test
-    void schemaSwitcherRespectsDriverManagedContext() throws Exception {
-        List<String> calls = new ArrayList<>();
-        JdbcSchemaSwitcher.apply(schemaConnection(calls, false), "APP", schema -> "");
-        assertTrue(calls.isEmpty());
-    }
-
-    @Test
-    void schemaSwitcherUsesAndRestoresAnExplicitNativeSetter() throws Exception {
-        List<String> calls = new ArrayList<>();
-        Connection connection = schemaConnection(calls, false);
-        JdbcSchemaSwitcher.apply(connection, "APP", schema -> null);
-        assertTrue(JdbcSchemaSwitcher.resetBeforeReturn(connection));
-        assertEquals(Arrays.asList("setSchema:APP", "setSchema:ORIGINAL"), calls);
-    }
-
-    @Test
-    void nativeSchemaFailureAbortsTheQueryWithoutChangingCatalog() {
-        List<String> calls = new ArrayList<>();
-        Connection connection = schemaConnection(calls, true);
-        RuntimeException error = assertThrows(RuntimeException.class, () ->
-            JdbcExecutor.INSTANCE.execute(connection, "DELETE FROM entries", "APP", schema -> null)
-        );
-        assertEquals("42501", ((SQLException) error.getCause()).getSQLState());
-        assertEquals(Arrays.asList("setSchema:APP"), calls);
+        assertEquals(Arrays.asList("execute:USE APP", "setSchema:APP"), calls);
     }
 
     @Test
@@ -629,16 +589,8 @@ class JdbcExecutorTest {
             switch (method.getName()) {
                 case "createStatement":
                     return schemaStatement(calls, failSchemaSql);
-                case "getSchema":
-                    return "ORIGINAL";
                 case "setSchema":
                     calls.add("setSchema:" + args[0]);
-                    if (failSchemaSql && "APP".equals(args[0])) {
-                        throw new SQLException("schema permission denied", "42501");
-                    }
-                    return null;
-                case "setCatalog":
-                    calls.add("setCatalog:" + args[0]);
                     return null;
                 default:
                     return defaultValue(method.getReturnType());
@@ -653,7 +605,7 @@ class JdbcExecutorTest {
                 case "execute":
                     calls.add("execute:" + args[0]);
                     if (failSchemaSql) {
-                        throw new SQLException("schema permission denied", "42501");
+                        throw new SQLException("unsupported schema SQL");
                     }
                     return false;
                 case "close":
@@ -838,8 +790,6 @@ class JdbcExecutorTest {
                         throw executeFailure;
                     }
                     return hasResultSet;
-                case "executeQuery":
-                    throw new AssertionError("The submitted statement must not be executed again");
                 case "getResultSet":
                     return resultSet;
                 case "getUpdateCount":

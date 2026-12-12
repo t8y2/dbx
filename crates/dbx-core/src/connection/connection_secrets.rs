@@ -1,4 +1,4 @@
-use crate::models::connection::{ConnectionConfig, DatabaseType, RedisAuthMode, TransportLayerConfig};
+use crate::models::connection::{ConnectionConfig, DatabaseType, TransportLayerConfig};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,73 +10,6 @@ pub const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 pub const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
 pub const PROXY_PASSWORD_KEY: &str = "proxy_password";
 pub const REDIS_SENTINEL_PASSWORD_KEY: &str = "redis_sentinel_password";
-
-pub fn redis_sentinel_password_is_transient(config: &ConnectionConfig) -> bool {
-    config.db_type == DatabaseType::Redis
-        && !config.save_password
-        && (config.redis_auth_mode.is_some() || config.redis_sentinel_auth_mode.is_some())
-}
-
-/// Which Redis groups can use a password supplied by this session. A missing
-/// explicit group can use a transient password alongside a saved password in
-/// the other group. A saved empty password is already provided.
-pub fn redis_session_credential_groups(config: &ConnectionConfig) -> (bool, bool) {
-    if config.db_type != DatabaseType::Redis {
-        return (false, false);
-    }
-    let sentinel = config.uses_redis_sentinel();
-    if !config.save_password {
-        return (
-            config.redis_auth_mode != Some(RedisAuthMode::None),
-            sentinel
-                && redis_sentinel_password_is_transient(config)
-                && config.redis_sentinel_auth_mode != Some(RedisAuthMode::None),
-        );
-    }
-    let requires_password = |mode| matches!(mode, Some(RedisAuthMode::Password | RedisAuthMode::UsernamePassword));
-    (
-        requires_password(config.redis_auth_mode) && !config.redis_password_provided && config.password.is_empty(),
-        sentinel
-            && requires_password(config.redis_sentinel_auth_mode)
-            && !config.redis_sentinel_password_provided
-            && config.redis_sentinel_password.is_empty(),
-    )
-}
-
-pub fn redis_transient_passwords(config: &ConnectionConfig) -> (Option<&str>, Option<&str>) {
-    if config.db_type != DatabaseType::Redis || config.save_password {
-        return (None, None);
-    }
-    let data = (config.redis_auth_mode != Some(RedisAuthMode::None)
-        && ((config.redis_auth_mode.is_some() && config.redis_password_provided) || !config.password.is_empty()))
-    .then_some(config.password.as_str());
-    let sentinel = (redis_sentinel_password_is_transient(config)
-        && config.redis_sentinel_auth_mode != Some(RedisAuthMode::None)
-        && ((config.redis_sentinel_auth_mode.is_some() && config.redis_sentinel_password_provided)
-            || !config.redis_sentinel_password.is_empty()))
-    .then_some(config.redis_sentinel_password.as_str());
-    (data, sentinel)
-}
-
-pub fn redis_transient_passwords_for_runtime<'a>(
-    input: &'a ConnectionConfig,
-    runtime: &ConnectionConfig,
-) -> (Option<&'a str>, Option<&'a str>) {
-    let (data, sentinel) = redis_transient_passwords(input);
-    let (allow_data, allow_sentinel) = redis_session_credential_groups(runtime);
-    (data.filter(|_| allow_data), sentinel.filter(|_| allow_sentinel))
-}
-
-pub fn clear_redis_transient_credentials(config: &mut ConnectionConfig) {
-    if config.db_type == DatabaseType::Redis && !config.save_password {
-        config.password.clear();
-        config.redis_password_provided = false;
-        config.redis_sentinel_password_provided = false;
-        if redis_sentinel_password_is_transient(config) {
-            config.redis_sentinel_password.clear();
-        }
-    }
-}
 pub const CONNECTION_STRING_KEY: &str = "connection_string";
 pub const INIT_SCRIPT_KEY: &str = "init_script";
 pub const MQ_AUTH_SECRET_PREFIX: &str = "mq.auth.";
@@ -235,7 +168,6 @@ pub fn save_connections_to_file(
     let mut normalized = configs.to_vec();
     for config in &mut normalized {
         normalize_rocketmq_credentials(config);
-        clear_redis_transient_credentials(config);
     }
     let configs = normalized.as_slice();
     delete_removed_connection_secrets(path, configs, store)?;
@@ -281,11 +213,7 @@ pub fn load_connections_from_file(
     let mut needs_rewrite = false;
     for config in &mut configs {
         needs_rewrite |= normalize_rocketmq_credentials(config);
-        let redis_data_transient = config.db_type == DatabaseType::Redis && !config.save_password;
-        let redis_sentinel_transient = redis_sentinel_password_is_transient(config);
-        if redis_data_transient {
-            store.delete_secret(&config.id, MAIN_PASSWORD_KEY)?;
-        } else if config.password.is_empty() {
+        if config.password.is_empty() {
             if let Some(secret) = store.get_secret(&config.id, MAIN_PASSWORD_KEY)? {
                 config.password = secret;
             }
@@ -296,22 +224,13 @@ pub fn load_connections_from_file(
 
         hydrate_transport_layer_secrets(store, config, &mut needs_rewrite)?;
 
-        if redis_sentinel_transient {
-            store.delete_secret(&config.id, REDIS_SENTINEL_PASSWORD_KEY)?;
-        } else if config.redis_sentinel_password.is_empty() {
+        if config.redis_sentinel_password.is_empty() {
             if let Some(secret) = store.get_secret(&config.id, REDIS_SENTINEL_PASSWORD_KEY)? {
                 config.redis_sentinel_password = secret;
             }
         } else {
             store.set_secret(&config.id, REDIS_SENTINEL_PASSWORD_KEY, &config.redis_sentinel_password)?;
             needs_rewrite = true;
-        }
-        if redis_data_transient {
-            needs_rewrite |= config.redis_password_provided
-                || !config.password.is_empty()
-                || config.redis_sentinel_password_provided
-                || (redis_sentinel_transient && !config.redis_sentinel_password.is_empty());
-            clear_redis_transient_credentials(config);
         }
 
         match config.connection_string.as_deref().filter(|secret| !secret.is_empty()) {
@@ -1069,9 +988,6 @@ fn sanitize_connections(configs: &[ConnectionConfig]) -> Vec<ConnectionConfig> {
         .cloned()
         .map(|mut config| {
             normalize_rocketmq_credentials(&mut config);
-            clear_redis_transient_credentials(&mut config);
-            config.redis_password_provided &= config.password.is_empty();
-            config.redis_sentinel_password_provided &= config.redis_sentinel_password.is_empty();
             config.password.clear();
             for layer in &mut config.transport_layers {
                 match layer {
@@ -1229,10 +1145,6 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),

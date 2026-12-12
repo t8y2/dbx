@@ -9,8 +9,8 @@ use sqlparser::dialect::MySqlDialect;
 use sqlparser::parser::Parser;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-#[cfg(test)]
 use std::future::Future;
+use std::net::IpAddr;
 use std::ops::ControlFlow;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -23,7 +23,10 @@ use crate::models::connection::{
     is_mysql_jdbc_tls_param, mysql_jdbc_tls_mode, ConnectionConfig, DatabaseConnectionInfo, DatabaseType,
     MysqlJdbcTlsMode,
 };
-use crate::sql::{contains_ascii_case_insensitive, starts_with_executable_sql_keyword_for_database};
+use crate::sql::{
+    contains_ascii_case_insensitive, starts_with_executable_sql_keyword,
+    starts_with_executable_sql_keyword_for_database,
+};
 use crate::types::{
     is_opaque_aggregate_state_type, ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate,
     CompletionAssistantCandidateKind, CompletionAssistantMatchMode, CompletionAssistantObjectKind,
@@ -193,6 +196,7 @@ impl MySqlMetadataCapabilities {
 #[derive(Debug, Clone)]
 pub struct MySqlPool {
     inner: mysql_async::Pool,
+    opts: mysql_async::Opts,
     max_connections: usize,
     data_charset: Option<MySqlDataCharset>,
     checkout_verifications: std::sync::Arc<MySqlCheckoutVerifications>,
@@ -222,8 +226,10 @@ impl MySqlPool {
         mysql_async::Opts: TryFrom<O>,
         <mysql_async::Opts as TryFrom<O>>::Error: std::error::Error,
     {
+        let opts = mysql_async::Opts::try_from(opts).unwrap();
         Self {
-            inner: mysql_async::Pool::new(opts),
+            inner: mysql_async::Pool::new::<mysql_async::Opts>(opts.clone()),
+            opts,
             max_connections: max_connections.max(1),
             data_charset: None,
             checkout_verifications: Default::default(),
@@ -231,6 +237,10 @@ impl MySqlPool {
             checkout_timeout: checkout_timeout.max(Duration::from_secs(1)),
             stateless_http_tunnel: false,
         }
+    }
+
+    pub fn opts(&self) -> &mysql_async::Opts {
+        &self.opts
     }
 
     /// Pre-seed metadata query compatibility for Doris/SelectDB connections so
@@ -329,6 +339,10 @@ pub trait MySqlPoolAccess {
     fn record_mariadb_quoted_defaults(&self, _value: bool) {}
 
     fn mariadb_version_probe_lock(&self) -> Option<&tokio::sync::Mutex<()>> {
+        None
+    }
+
+    fn resolved_dns_host(&self) -> Option<(&str, &[IpAddr])> {
         None
     }
 }
@@ -449,6 +463,14 @@ impl MySqlPoolAccess for MySqlPool {
 
     fn mariadb_version_probe_lock(&self) -> Option<&tokio::sync::Mutex<()>> {
         Some(&self.metadata_capabilities.mariadb_version_probe_lock)
+    }
+
+    fn resolved_dns_host(&self) -> Option<(&str, &[IpAddr])> {
+        if self.opts.socket().is_some() {
+            return None;
+        }
+        let ips = self.opts.resolved_ips().as_deref()?;
+        Some((mysql_async_tcp_host(self.opts.ip_or_hostname()), ips))
     }
 }
 
@@ -842,6 +864,14 @@ pub enum MySqlQueryStreamItem {
 
 pub(super) fn quote_value(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+fn quote_value_for_sql_mode(s: &str, no_backslash_escapes: bool) -> String {
+    if no_backslash_escapes {
+        format!("'{}'", s.replace('\'', "''"))
+    } else {
+        quote_value(s)
+    }
 }
 
 pub(super) fn quote_identifier(s: &str) -> String {
@@ -1845,7 +1875,6 @@ pub async fn connect_with_ca_cert_pool_limit_idle_and_setup(
         extra_setup_queries,
     )
     .await
-    .map_err(String::from)
 }
 
 pub async fn connect_with_ca_cert_pool_limit_idle_and_setup_database(
@@ -1856,7 +1885,7 @@ pub async fn connect_with_ca_cert_pool_limit_idle_and_setup_database(
     idle_timeout_secs: Option<u64>,
     setup_database: Option<&str>,
     extra_setup_queries: &[String],
-) -> Result<MySqlPool, MySqlConnectError> {
+) -> Result<MySqlPool, String> {
     connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
         url,
         ca_cert_path,
@@ -1888,7 +1917,6 @@ pub async fn connect_compatible_with_ca_cert_pool_limit_idle_and_setup(
         extra_setup_queries,
     )
     .await
-    .map_err(String::from)
 }
 
 pub async fn connect_compatible_with_ca_cert_pool_limit_idle_and_setup_database(
@@ -1899,7 +1927,7 @@ pub async fn connect_compatible_with_ca_cert_pool_limit_idle_and_setup_database(
     idle_timeout_secs: Option<u64>,
     setup_database: Option<&str>,
     extra_setup_queries: &[String],
-) -> Result<MySqlPool, MySqlConnectError> {
+) -> Result<MySqlPool, String> {
     connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
         url,
         ca_cert_path,
@@ -1922,7 +1950,7 @@ async fn connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
     setup_database: Option<&str>,
     extra_setup_queries: &[String],
     setup_mode: MySqlSetupMode,
-) -> Result<MySqlPool, MySqlConnectError> {
+) -> Result<MySqlPool, String> {
     let timeout = super::parse_connect_timeout_with_fallback(url, fallback_timeout);
     let mut retry_url = url.to_string();
     let mut retry_ca_cert_path = ca_cert_path;
@@ -1941,10 +1969,10 @@ async fn connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
     )
     .await;
 
-    if result.as_ref().err().is_some_and(|error| error.allows_retry(mysql_error_should_retry_without_ssl)) {
+    if result.as_ref().err().is_some_and(|error| mysql_error_should_retry_without_ssl(error)) {
         if let Some(fallback_url) = ssl_fallback_url(url) {
             log::info!("SSL handshake failed, retrying with ssl-mode=disabled");
-            tls_error = result.as_ref().err().map(ToString::to_string);
+            tls_error = result.as_ref().err().cloned();
             retry_url = fallback_url;
             retry_ca_cert_path = None;
             result = connect_pool_attempt(
@@ -1962,9 +1990,9 @@ async fn connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
         }
     }
 
-    if let Some(previous_error) = result.as_ref().err().filter(|error| {
-        eof_mode == MySqlEofMode::Deprecate && error.allows_retry(mysql_error_should_retry_with_legacy_eof)
-    }) {
+    if eof_mode == MySqlEofMode::Deprecate
+        && result.as_ref().err().is_some_and(|error| mysql_error_should_retry_with_legacy_eof(error))
+    {
         log::info!("MySQL proxy returned legacy EOF packets; retrying with CLIENT_DEPRECATE_EOF disabled");
         result = connect_pool_attempt(
             &retry_url,
@@ -1977,21 +2005,14 @@ async fn connect_with_ca_cert_pool_limit_idle_setup_database_with_mode(
             setup_mode,
             MySqlEofMode::Legacy,
         )
-        .await
-        .map_err(|error| {
-            error
-                .with_authentication_context("MySQL connection before legacy EOF retry failed", &previous_error.message)
-        });
+        .await;
     }
 
-    result.map_err(|mut error| {
+    result.map_err(|error| match tls_error {
         // MySQL also uses 1045 for REQUIRE SSL accounts, so the final error
         // alone can conceal why a Preferred connection could not use TLS.
-        if let Some(tls_error) = tls_error {
-            error.message =
-                format!("MySQL TLS attempt failed: {tls_error}\n\nMySQL plaintext fallback failed: {error}");
-        }
-        error
+        Some(tls_error) => format!("MySQL TLS attempt failed: {tls_error}\n\nMySQL plaintext fallback failed: {error}"),
+        None => error,
     })
 }
 
@@ -2006,7 +2027,7 @@ async fn connect_pool_attempt(
     extra_setup_queries: &[String],
     setup_mode: MySqlSetupMode,
     eof_mode: MySqlEofMode,
-) -> Result<MySqlPool, MySqlConnectError> {
+) -> Result<MySqlPool, String> {
     let result = connect_pool_attempt_with_keepalive(
         url,
         ca_cert_path,
@@ -2020,9 +2041,7 @@ async fn connect_pool_attempt(
         MySqlTcpKeepaliveMode::Enabled,
     )
     .await;
-    if let Some(error) =
-        result.as_ref().err().filter(|error| error.allows_retry(mysql_error_should_retry_without_tcp_keepalive))
-    {
+    if result.as_ref().err().is_some_and(|error| mysql_error_should_retry_without_tcp_keepalive(error)) {
         log::info!("MySQL connection returned EBADF; retrying with TCP keepalive disabled");
         return connect_pool_attempt_with_keepalive(
             url,
@@ -2036,13 +2055,79 @@ async fn connect_pool_attempt(
             eof_mode,
             MySqlTcpKeepaliveMode::Disabled,
         )
-        .await
-        .map_err(|fallback_error| {
-            fallback_error
-                .with_authentication_context("MySQL connection before TCP keepalive retry failed", &error.message)
-        });
+        .await;
     }
     result
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedMySqlHost {
+    host: String,
+    port: u16,
+    ips: Vec<IpAddr>,
+    from_cache: bool,
+}
+
+async fn system_lookup_mysql_host_ips(host: String, port: u16) -> std::io::Result<Vec<IpAddr>> {
+    let resolved = tokio::net::lookup_host((host.as_str(), port)).await?;
+    Ok(resolved.map(|addr| addr.ip()).collect())
+}
+
+fn mysql_url_tcp_endpoint(url: &str) -> Result<Option<(String, u16)>, String> {
+    let tls_url = mysql_tls_url(url)?;
+    let opts =
+        mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
+    if opts.socket().is_some() {
+        return Ok(None);
+    }
+    let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
+    if dbx_driver_support::dns_cache::parse_ip_literal(&tcp_host).is_some() {
+        return Ok(None);
+    }
+    Ok(Some((tcp_host, opts.tcp_port())))
+}
+
+async fn resolve_mysql_host_with_cache<F, Fut>(
+    url: &str,
+    remaining: Duration,
+    display_timeout: Duration,
+    cache: &dbx_driver_support::dns_cache::DnsCache,
+    lookup: F,
+) -> Result<Option<ResolvedMySqlHost>, String>
+where
+    F: FnOnce(String, u16) -> Fut + Send + 'static,
+    Fut: Future<Output = std::io::Result<Vec<IpAddr>>> + Send + 'static,
+{
+    let Some((host, port)) = mysql_url_tcp_endpoint(url)? else {
+        return Ok(None);
+    };
+    if remaining.is_zero() {
+        return Err(format!("MySQL connection timed out after {} seconds", display_timeout.as_secs()));
+    }
+    let resolved = tokio::time::timeout(remaining, cache.resolve_ips_with(&host, port, lookup))
+        .await
+        .map_err(|_| format!("MySQL connection timed out after {} seconds", display_timeout.as_secs()))?
+        .map_err(|err| format!("MySQL connection failed: {err}"))?;
+    Ok(Some(ResolvedMySqlHost { host, port, ips: resolved.ips, from_cache: resolved.from_cache }))
+}
+
+fn mysql_error_is_transport_connect(error: &mysql_async::Error) -> bool {
+    match error {
+        mysql_async::Error::Io(mysql_async::IoError::Io(io_err)) => {
+            if matches!(io_err.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe) {
+                return false;
+            }
+            let message = io_err.to_string();
+            !mysql_error_should_retry_without_tcp_keepalive(&message) && !mysql_error_should_retry_without_ssl(&message)
+        }
+        _ => false,
+    }
+}
+
+fn invalidate_mysql_pool_dns_cache<P: MySqlPoolAccess + ?Sized>(pool: &P) {
+    if let Some((host, ips)) = pool.resolved_dns_host() {
+        dbx_driver_support::dns_cache::invalidate_host_if_matches(host, ips);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2057,24 +2142,11 @@ async fn connect_pool_attempt_with_keepalive(
     setup_mode: MySqlSetupMode,
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
-) -> Result<MySqlPool, MySqlConnectError> {
-    let pool = create_pool(
+) -> Result<MySqlPool, String> {
+    connect_pool_attempt_with_keepalive_and_dns(
         url,
         ca_cert_path,
-        max_connections,
-        idle_timeout_secs,
         timeout,
-        setup_database,
-        extra_setup_queries,
-        setup_mode,
-        eof_mode,
-        tcp_keepalive_mode,
-    )?;
-    verify_pool_connection_with_setup_fallback(
-        pool,
-        timeout,
-        url,
-        ca_cert_path,
         max_connections,
         idle_timeout_secs,
         setup_database,
@@ -2082,8 +2154,135 @@ async fn connect_pool_attempt_with_keepalive(
         setup_mode,
         eof_mode,
         tcp_keepalive_mode,
+        dbx_driver_support::dns_cache::global_dns_cache(),
+        system_lookup_mysql_host_ips,
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connect_pool_attempt_with_keepalive_and_dns<F, Fut>(
+    url: &str,
+    ca_cert_path: Option<&str>,
+    timeout: Duration,
+    max_connections: usize,
+    idle_timeout_secs: Option<u64>,
+    setup_database: Option<&str>,
+    extra_setup_queries: &[String],
+    setup_mode: MySqlSetupMode,
+    eof_mode: MySqlEofMode,
+    tcp_keepalive_mode: MySqlTcpKeepaliveMode,
+    cache: &dbx_driver_support::dns_cache::DnsCache,
+    lookup: F,
+) -> Result<MySqlPool, String>
+where
+    F: Fn(String, u16) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = std::io::Result<Vec<IpAddr>>> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let resolved = resolve_mysql_host_with_cache(url, timeout, timeout, cache, lookup.clone()).await?;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let pool = create_pool_with_reset_mode_and_resolved_ips(
+        url,
+        ca_cert_path,
+        max_connections,
+        idle_timeout_secs,
+        timeout,
+        setup_database,
+        extra_setup_queries,
+        setup_mode,
+        eof_mode,
+        tcp_keepalive_mode,
+        MySqlResetMode::Auto,
+        resolved.as_ref().map(|entry| entry.ips.as_slice()),
+    )?;
+    let first_err = match verify_pool_connection_with_setup_fallback(
+        pool,
+        remaining,
+        timeout,
+        url,
+        ca_cert_path,
+        max_connections,
+        idle_timeout_secs,
+        setup_database,
+        extra_setup_queries,
+        setup_mode,
+        eof_mode,
+        tcp_keepalive_mode,
+        resolved.as_ref().map(|entry| entry.ips.as_slice()),
+    )
+    .await
+    {
+        Ok(verified) => return Ok(verified),
+        Err(MySqlVerifyError::TransportConnect(err)) => err,
+        Err(err) => return Err(err.into_message()),
+    };
+
+    let Some(stale) = resolved else {
+        return Err(first_err);
+    };
+    cache.invalidate_if_matches(&stale.host, &stale.ips);
+    if !stale.from_cache {
+        return Err(first_err);
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(first_err);
+    }
+
+    let fresh = match resolve_mysql_host_with_cache(url, remaining, timeout, cache, lookup).await {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) | Err(_) => return Err(first_err),
+    };
+    if fresh.ips == stale.ips {
+        cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+        return Err(first_err);
+    }
+
+    let retry_remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if retry_remaining.is_zero() {
+        return Err(first_err);
+    }
+
+    let retry_pool = create_pool_with_reset_mode_and_resolved_ips(
+        url,
+        ca_cert_path,
+        max_connections,
+        idle_timeout_secs,
+        timeout,
+        setup_database,
+        extra_setup_queries,
+        setup_mode,
+        eof_mode,
+        tcp_keepalive_mode,
+        MySqlResetMode::Auto,
+        Some(&fresh.ips),
+    )?;
+    match verify_pool_connection_with_setup_fallback(
+        retry_pool,
+        retry_remaining,
+        timeout,
+        url,
+        ca_cert_path,
+        max_connections,
+        idle_timeout_secs,
+        setup_database,
+        extra_setup_queries,
+        setup_mode,
+        eof_mode,
+        tcp_keepalive_mode,
+        Some(&fresh.ips),
+    )
+    .await
+    {
+        Ok(verified) => Ok(verified),
+        Err(MySqlVerifyError::TransportConnect(err)) => {
+            cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+            Err(err)
+        }
+        Err(err) => Err(err.into_message()),
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -2152,82 +2351,16 @@ async fn disconnect_conn_best_effort(conn: mysql_async::Conn) {
     let _ = tokio::time::timeout(MYSQL_DISCARD_POOL_DISCONNECT_TIMEOUT, conn.disconnect()).await;
 }
 
-/// Retains an explicit server authentication denial across connection fallbacks.
-#[derive(Debug)]
-pub struct MySqlConnectError {
-    message: String,
-    authentication_denied: bool,
-}
-
-impl MySqlConnectError {
-    fn driver(context: &str, error: mysql_async::Error) -> Self {
-        let authentication_denied = is_mysql_authentication_denial(&error);
-        Self { message: format!("{context}: {error}"), authentication_denied }
-    }
-
-    pub fn is_authentication_denial(&self) -> bool {
-        self.authentication_denied
-    }
-
-    pub fn is_password_expired(&self) -> bool {
-        is_mysql_password_expired_error(&self.message)
-    }
-
-    fn allows_retry(&self, predicate: impl FnOnce(&str) -> bool) -> bool {
-        !self.authentication_denied && predicate(&self.message)
-    }
-
-    fn with_authentication_context(mut self, context: &str, previous_error: &str) -> Self {
-        if self.authentication_denied {
-            self.message = format!("{context}: {previous_error}\n\n{}", self.message);
-        }
-        self
-    }
-}
-
-impl std::fmt::Display for MySqlConnectError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl From<String> for MySqlConnectError {
-    fn from(message: String) -> Self {
-        Self { message, authentication_denied: false }
-    }
-}
-
-impl From<MySqlConnectError> for String {
-    fn from(error: MySqlConnectError) -> Self {
-        error.message
-    }
-}
-
-fn is_mysql_authentication_denial(error: &mysql_async::Error) -> bool {
-    matches!(
-        error,
-        mysql_async::Error::Server(error) if matches!(error.code, 1045 | 1698 | 1862 | 3118 | 4151)
-    )
-}
-
 enum MySqlVerifyError {
-    Connect(MySqlConnectError),
+    TransportConnect(String),
+    Connect(String),
     ResetUnsupported(String),
 }
 
 impl MySqlVerifyError {
-    fn into_connect_error(self) -> MySqlConnectError {
+    fn into_message(self) -> String {
         match self {
-            Self::Connect(error) => error,
-            Self::ResetUnsupported(error) => error.into(),
-        }
-    }
-
-    fn from_reset(error: mysql_async::Error) -> Self {
-        if is_mysql_authentication_denial(&error) {
-            Self::Connect(MySqlConnectError::driver("MySQL connection reset failed", error))
-        } else {
-            Self::ResetUnsupported(error.to_string())
+            Self::TransportConnect(error) | Self::Connect(error) | Self::ResetUnsupported(error) => error,
         }
     }
 }
@@ -2302,6 +2435,7 @@ impl MySqlSetupMode {
 async fn verify_or_retry_without_reset(
     pool: MySqlPool,
     timeout: Duration,
+    display_timeout: Duration,
     url: &str,
     ca_cert_path: Option<&str>,
     max_connections: usize,
@@ -2311,39 +2445,40 @@ async fn verify_or_retry_without_reset(
     setup_mode: MySqlSetupMode,
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
-) -> Result<MySqlPool, MySqlConnectError> {
+    resolved_ips: Option<&[IpAddr]>,
+) -> Result<MySqlPool, MySqlVerifyError> {
     let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
-    match verify_pool_connection_for_mode(&pool, timeout, probe_reset).await {
+    match verify_pool_connection_for_mode_with_display(&pool, timeout, display_timeout, probe_reset).await {
         Ok(()) => Ok(pool),
         Err(MySqlVerifyError::ResetUnsupported(reason)) => {
             disconnect_pool_best_effort(pool).await;
             log::info!(
                 "MySQL server/proxy rejected pooled connection reset ({reason}); retrying with COM_RESET_CONNECTION disabled"
             );
-            let replacement = create_pool_with_reset_mode(
+            let replacement = create_pool_with_reset_mode_and_resolved_ips(
                 url,
                 ca_cert_path,
                 max_connections,
                 idle_timeout_secs,
-                timeout,
+                display_timeout,
                 setup_database,
                 extra_setup_queries,
                 setup_mode,
                 eof_mode,
                 tcp_keepalive_mode,
                 MySqlResetMode::Disabled,
-            )?;
-            match verify_pool_connection_for_mode(&replacement, timeout, false).await {
+                resolved_ips,
+            )
+            .map_err(MySqlVerifyError::Connect)?;
+            match verify_pool_connection_for_mode_with_display(&replacement, timeout, display_timeout, false).await {
                 Ok(()) => Ok(replacement),
                 Err(error) => {
                     disconnect_pool_best_effort(replacement).await;
-                    Err(error
-                        .into_connect_error()
-                        .with_authentication_context("MySQL connection reset was rejected before retry", &reason))
+                    Err(error)
                 }
             }
         }
-        Err(MySqlVerifyError::Connect(error)) => {
+        Err(error @ (MySqlVerifyError::TransportConnect(_) | MySqlVerifyError::Connect(_))) => {
             disconnect_pool_best_effort(pool).await;
             Err(error)
         }
@@ -2354,6 +2489,7 @@ async fn verify_or_retry_without_reset(
 fn verify_pool_connection_with_setup_fallback<'a>(
     pool: MySqlPool,
     timeout: Duration,
+    display_timeout: Duration,
     url: &'a str,
     ca_cert_path: Option<&'a str>,
     max_connections: usize,
@@ -2363,7 +2499,8 @@ fn verify_pool_connection_with_setup_fallback<'a>(
     setup_mode: MySqlSetupMode,
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MySqlPool, MySqlConnectError>> + Send + 'a>> {
+    resolved_ips: Option<&'a [IpAddr]>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MySqlPool, MySqlVerifyError>> + Send + 'a>> {
     Box::pin(async move {
         // The retry URL only changes when a fallback was actually applied, so a
         // connection that works on the first attempt never pays for the extra pool.
@@ -2371,6 +2508,7 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         let mut error = match verify_or_retry_without_reset(
             pool,
             timeout,
+            display_timeout,
             &retry_url,
             ca_cert_path,
             max_connections,
@@ -2380,33 +2518,42 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             setup_mode,
             eof_mode,
             tcp_keepalive_mode,
+            resolved_ips,
         )
         .await
         {
             Ok(verified) => return Ok(verified),
-            Err(err) => err,
+            Err(err @ MySqlVerifyError::TransportConnect(_)) => return Err(err),
+            Err(err) => err.into_message(),
         };
-        if error.is_authentication_denial() || error.is_password_expired() {
-            return Err(error);
+
+        // An expired password rejection (1862 / 1820) cannot be resolved by charset or
+        // setup-statement fallbacks; fail fast so the caller can prompt for a password reset.
+        if is_mysql_password_expired_error(&error) {
+            return Err(MySqlVerifyError::Connect(error));
         }
 
-        if let Some(charset_url) = mysql_legacy_charset_fallback_url(&retry_url, &error.message) {
+        if let Some(charset_url) = mysql_legacy_charset_fallback_url(&retry_url, &error) {
             log::info!("MySQL server does not support the built-in utf8mb4 charset; retrying with charset=utf8");
-            let charset_pool = create_pool(
+            let charset_pool = create_pool_with_reset_mode_and_resolved_ips(
                 &charset_url,
                 ca_cert_path,
                 max_connections,
                 idle_timeout_secs,
-                timeout,
+                display_timeout,
                 setup_database,
                 extra_setup_queries,
                 setup_mode,
                 eof_mode,
                 tcp_keepalive_mode,
-            )?;
+                MySqlResetMode::Auto,
+                resolved_ips,
+            )
+            .map_err(MySqlVerifyError::Connect)?;
             match verify_or_retry_without_reset(
                 charset_pool,
                 timeout,
+                display_timeout,
                 &charset_url,
                 ca_cert_path,
                 max_connections,
@@ -2416,34 +2563,28 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                 setup_mode,
                 eof_mode,
                 tcp_keepalive_mode,
+                resolved_ips,
             )
             .await
             {
                 Ok(verified) => return Ok(verified),
                 Err(charset_error) => {
-                    if charset_error.is_authentication_denial() {
-                        return Err(charset_error.with_authentication_context(
-                            "MySQL connection before charset retry failed",
-                            &error.message,
-                        ));
-                    }
                     retry_url = charset_url;
-                    error = charset_error;
+                    error = charset_error.into_message();
                 }
             }
         }
 
-        let recognized_mode = mysql_group_concat_setup_fallback_mode(setup_mode, &error.message);
+        let recognized_mode = mysql_group_concat_setup_fallback_mode(setup_mode, &error);
         // An unrecognized wording (a server whose rejection text dbx does not know yet) is
         // retried on the strength of the retry actually connecting. See
         // [`mysql_setup_probe_fallback_mode`].
         let probed = recognized_mode.is_none();
-        let fallback =
-            recognized_mode.or_else(|| mysql_setup_probe_fallback_mode(setup_mode, &retry_url, &error.message));
+        let fallback = recognized_mode.or_else(|| mysql_setup_probe_fallback_mode(setup_mode, &retry_url, &error));
         let Some(fallback_mode) = fallback else {
-            return Err(error);
+            return Err(MySqlVerifyError::Connect(error));
         };
-        let ladder = mysql_setup_fallback_ladder(fallback_mode, &error.message);
+        let ladder = mysql_setup_fallback_ladder(fallback_mode, &error);
         if probed {
             log::info!(
                 "MySQL connection failed with a server error while the optional group_concat_max_len setup was in place; \
@@ -2457,18 +2598,21 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         let retries_literal_floor = ladder.contains(&MySqlSetupMode::LiteralFloor);
         let probe_reset = MySqlResetMode::Auto.reset_connection(max_connections);
         for mode in ladder {
-            let ladder_pool = create_pool(
+            let ladder_pool = create_pool_with_reset_mode_and_resolved_ips(
                 &retry_url,
                 ca_cert_path,
                 max_connections,
                 idle_timeout_secs,
-                timeout,
+                display_timeout,
                 setup_database,
                 extra_setup_queries,
                 mode,
                 eof_mode,
                 tcp_keepalive_mode,
-            )?;
+                MySqlResetMode::Auto,
+                resolved_ips,
+            )
+            .map_err(MySqlVerifyError::Connect)?;
             // The rung without dbx's built-in statement is the reliable one, and it reports the
             // value the server uses. The literal rung that follows cannot express the standard
             // `greatest(...)` guard, so it may only be applied when the server *reports* a value
@@ -2483,40 +2627,40 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                         log::info!(
                             "MySQL server/proxy rejected pooled connection reset ({reason}); retrying with COM_RESET_CONNECTION disabled"
                         );
-                        let replacement = create_pool_with_reset_mode(
+                        let replacement = create_pool_with_reset_mode_and_resolved_ips(
                             &retry_url,
                             ca_cert_path,
                             max_connections,
                             idle_timeout_secs,
-                            timeout,
+                            display_timeout,
                             setup_database,
                             extra_setup_queries,
                             mode,
                             eof_mode,
                             tcp_keepalive_mode,
                             MySqlResetMode::Disabled,
-                        )?;
+                            resolved_ips,
+                        )
+                        .map_err(MySqlVerifyError::Connect)?;
                         match verify_pool_connection_reporting_group_concat_max_len(&replacement, timeout, false).await
                         {
                             Ok(value) => Ok((replacement, value)),
                             Err(err) => {
                                 disconnect_pool_best_effort(replacement).await;
-                                Err(err.into_connect_error().with_authentication_context(
-                                    "MySQL connection reset was rejected before retry",
-                                    &reason,
-                                ))
+                                Err(err.into_message())
                             }
                         }
                     }
-                    Err(MySqlVerifyError::Connect(err)) => {
+                    Err(err @ (MySqlVerifyError::TransportConnect(_) | MySqlVerifyError::Connect(_))) => {
                         disconnect_pool_best_effort(ladder_pool).await;
-                        Err(err)
+                        Err(err.into_message())
                     }
                 }
             } else {
                 verify_or_retry_without_reset(
                     ladder_pool,
                     timeout,
+                    display_timeout,
                     &retry_url,
                     ca_cert_path,
                     max_connections,
@@ -2526,9 +2670,11 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                     mode,
                     eof_mode,
                     tcp_keepalive_mode,
+                    resolved_ips,
                 )
                 .await
                 .map(|pool| (pool, None))
+                .map_err(MySqlVerifyError::into_message)
             };
             match verified {
                 // Every rung but the value-reporting one only has to connect.
@@ -2566,15 +2712,6 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                     }
                 }
                 Err(ladder_error) => {
-                    if ladder_error.is_authentication_denial() {
-                        if let Some(previous) = verified_without_floor.take() {
-                            disconnect_pool_best_effort(previous).await;
-                        }
-                        return Err(ladder_error.with_authentication_context(
-                            "MySQL connection before setup retry failed",
-                            &error.message,
-                        ));
-                    }
                     log::info!("MySQL retry with {mode:?} mode did not connect: {ladder_error}");
                     last_error = Some(ladder_error);
                 }
@@ -2589,9 +2726,9 @@ fn verify_pool_connection_with_setup_fallback<'a>(
         // first answer otherwise so an unrelated failure is not reported as a setup
         // rejection.
         match (probed, last_error) {
-            (true, _) => Err(error),
-            (false, Some(ladder_error)) => Err(ladder_error),
-            (false, None) => Err(error),
+            (true, _) => Err(MySqlVerifyError::Connect(error)),
+            (false, Some(ladder_error)) => Err(MySqlVerifyError::Connect(ladder_error)),
+            (false, None) => Err(MySqlVerifyError::Connect(error)),
         }
     })
 }
@@ -2621,26 +2758,16 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
         let mut conn = pool
             .get_conn()
             .await
-            .map_err(|error| MySqlVerifyError::Connect(MySqlConnectError::driver("MySQL connection failed", error)))?;
+            .map_err(|error| MySqlVerifyError::Connect(format!("MySQL connection failed: {error}")))?;
         if let Err(error) = conn.ping().await {
             disconnect_conn_best_effort(conn).await;
-            return Err(MySqlVerifyError::Connect(MySqlConnectError::driver("MySQL ping failed", error)));
+            return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {error}")));
         }
-        let value = match query_first_column::<u64>(&mut conn, "SELECT @@session.group_concat_max_len").await {
-            Ok(value) => value,
-            Err(error) if is_mysql_authentication_denial(&error) => {
-                disconnect_conn_best_effort(conn).await;
-                return Err(MySqlVerifyError::Connect(MySqlConnectError::driver(
-                    "MySQL connection verification query failed",
-                    error,
-                )));
-            }
-            Err(_) => None,
-        };
+        let value = query_first_column::<u64>(&mut conn, "SELECT @@session.group_concat_max_len").await.ok().flatten();
         if probe_reset {
             if let Err(error) = probe_pool_connection_reset(&mut conn).await {
                 disconnect_conn_best_effort(conn).await;
-                return Err(MySqlVerifyError::from_reset(error));
+                return Err(MySqlVerifyError::ResetUnsupported(error.to_string()));
             }
         }
         Ok(value)
@@ -2648,9 +2775,9 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
     .await
     {
         Ok(result) => result,
-        Err(_) => Err(MySqlVerifyError::Connect(
-            format!("MySQL connection timed out after {} seconds", timeout.as_secs()).into(),
-        )),
+        Err(_) => {
+            Err(MySqlVerifyError::Connect(format!("MySQL connection timed out after {} seconds", timeout.as_secs())))
+        }
     }
 }
 
@@ -2852,6 +2979,7 @@ fn mysql_setup_probe_fallback_mode(setup_mode: MySqlSetupMode, url: &str, error:
     error.to_ascii_lowercase().contains("server error").then_some(MySqlSetupMode::Compatible)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn create_pool(
     url: &str,
@@ -2865,7 +2993,7 @@ fn create_pool(
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
 ) -> Result<MySqlPool, String> {
-    create_pool_with_reset_mode(
+    create_pool_with_reset_mode_and_resolved_ips(
         url,
         ca_cert_path,
         max_connections,
@@ -2877,11 +3005,12 @@ fn create_pool(
         eof_mode,
         tcp_keepalive_mode,
         MySqlResetMode::Auto,
+        None,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_pool_with_reset_mode(
+fn create_pool_with_reset_mode_and_resolved_ips(
     url: &str,
     ca_cert_path: Option<&str>,
     max_connections: usize,
@@ -2893,6 +3022,7 @@ fn create_pool_with_reset_mode(
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
     reset_mode: MySqlResetMode,
+    resolved_ips: Option<&[IpAddr]>,
 ) -> Result<MySqlPool, String> {
     let tls_url = mysql_tls_url(url)?;
     let data_charset = data_charset_from_url(url)?;
@@ -2921,6 +3051,9 @@ fn create_pool_with_reset_mode(
         }
         (None, mode) => mysql_setup_queries_with_mode(url, extra_setup_queries, mode),
     };
+    // Keep `ip_or_hostname` set to the original hostname so TLS SNI and
+    // certificate hostname verification still validate against it while
+    // `resolved_ips` bypasses repeated DNS lookups on TCP dial.
     let mut builder = mysql_async::OptsBuilder::from_opts(opts)
         .ip_or_hostname(tcp_host)
         .stmt_cache_size(0)
@@ -2929,6 +3062,9 @@ fn create_pool_with_reset_mode(
         .tcp_keepalive(tcp_keepalive_mode.duration())
         .deprecate_eof(eof_mode.deprecate_eof())
         .setup(setup_queries);
+    if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
+        builder = builder.resolved_ips(Some(ips.to_vec()));
+    }
     if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.files)? {
         builder = builder.ssl_opts(ssl_opts);
     }
@@ -3151,89 +3287,57 @@ pub async fn select_session_database(conn: &mut mysql_async::Conn, database: &st
         .map_err(|error| format!("Failed to select query database: {error}"))
 }
 
-type MysqlProcessSchema = (String, String, u64, u64, String, String, Option<String>);
-
-/// The server, TCP peer and default schema of a checked-out tab connection.
-#[derive(Clone, Debug)]
-pub struct MysqlSessionSchema {
-    process: MysqlProcessSchema,
-    server_identity: (String, String),
+fn should_enable_explicit_timestamp_defaults(sql: &str) -> bool {
+    if !starts_with_executable_sql_keyword(sql, &["CREATE", "ALTER"]) {
+        return false;
+    }
+    let lower = sql.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    lower.contains("timestamp") && lower.contains("default null")
 }
 
-const MYSQL_SERVER_IDENTITY_SQL: &str = "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('server_uuid', 'server_uid')";
-
-const MYSQL_SESSION_SCHEMA_SQL: &str = concat!(
-    "HEX(@@hostname), @@port, @@GLOBAL.server_id, HEX(USER), HOST, HEX(DB) ",
-    "FROM information_schema.PROCESSLIST WHERE ID = ",
-);
-
-pub async fn snapshot_session_schema(conn: &mut mysql_async::Conn) -> Result<Option<MysqlSessionSchema>, String> {
-    let identity = match conn.query_first::<mysql_async::Row, _>(MYSQL_SERVER_IDENTITY_SQL).await {
-        Ok(Some(row)) => mysql_async::from_row_opt::<(String, String)>(row)
-            .map_err(|_| "Invalid MySQL server identity metadata".to_string())?,
-        Ok(None) => return Ok(None),
-        Err(mysql_async::Error::Server(error)) if matches!(error.code, 1044 | 1064 | 1142 | 1227) => return Ok(None),
-        Err(error) => return Err(format!("Failed to read MySQL server identity: {error}")),
-    };
-    if identity.1.is_empty() || !matches!(identity.0.as_str(), "server_uuid" | "server_uid") {
-        return Ok(None);
+fn explicit_timestamp_defaults_sql(enabled: bool) -> &'static str {
+    if enabled {
+        "SET SESSION explicit_defaults_for_timestamp = ON"
+    } else {
+        "SET SESSION explicit_defaults_for_timestamp = OFF"
     }
-    let query = format!("SELECT HEX(@@GLOBAL.{}), {MYSQL_SESSION_SCHEMA_SQL}CONNECTION_ID()", identity.0);
-    let row = match conn.query_first::<mysql_async::Row, _>(query).await {
-        Ok(Some(row)) => Some(
-            mysql_async::from_row_opt::<MysqlProcessSchema>(row)
-                .map_err(|_| "Invalid MySQL session database metadata".to_string())?,
-        ),
-        Ok(None) => None,
-        Err(mysql_async::Error::Server(error))
-            if matches!(error.code, 1044 | 1054 | 1064 | 1109 | 1142 | 1193 | 1227) =>
-        {
-            return Ok(None);
+}
+
+async fn enable_explicit_timestamp_defaults_for_query(conn: &mut mysql_async::Conn, sql: &str) -> Option<bool> {
+    if !should_enable_explicit_timestamp_defaults(sql) {
+        return None;
+    }
+
+    let previous = match query_first_column::<u8>(conn, "SELECT @@SESSION.explicit_defaults_for_timestamp").await {
+        Ok(Some(value)) => value != 0,
+        Ok(None) => {
+            log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: variable was empty");
+            return None;
         }
-        Err(error) => return Err(format!("Failed to read MySQL session database: {error}")),
+        Err(err) => {
+            log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: {err}");
+            return None;
+        }
     };
-    // A backend that hides the TCP endpoint does not offer a usable session identity.
-    Ok(row
-        .filter(|row| {
-            row.6.is_some()
-                && row.5.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok_and(|port| port != 0))
-        })
-        .map(|process| MysqlSessionSchema { process, server_identity: identity }))
+
+    if previous {
+        return None;
+    }
+
+    if let Err(err) = conn.query_drop(explicit_timestamp_defaults_sql(true)).await {
+        log::debug!("Skipping MySQL explicit timestamp defaults compatibility setting: {err}");
+        return None;
+    }
+
+    Some(previous)
 }
 
-pub async fn session_schema_still_matches(
-    opts: &mysql_async::Opts,
-    connection_id: u32,
-    expected: &MysqlSessionSchema,
-    timeout: Duration,
-) -> Result<bool, String> {
-    let query =
-        format!("SELECT HEX(@@GLOBAL.{}), {MYSQL_SESSION_SCHEMA_SQL}{connection_id}", expected.server_identity.0);
-    let opts = mysql_async::OptsBuilder::from_opts(opts.clone()).db_name(None::<String>).setup(Vec::<String>::new());
-    // Query through a second connection so the tab's diagnostic area is never touched.
-    let observation = tokio::time::timeout(timeout, async {
-        let mut observer = mysql_async::Conn::new(opts).await?;
-        observer.query_first::<mysql_async::Row, _>(query).await
-    })
-    .await;
-    let failure = |reason: &str| {
-        format!(
-        "MYSQL_SESSION_DATABASE_UNVERIFIED: {reason}. This statement was not executed and the session diagnostics were preserved."
-    )
-    };
-    let row = observation
-        .map_err(|_| failure("Database verification timed out"))?
-        .map_err(|error| failure(&format!("Database verification failed: {error}")))?
-        .ok_or_else(|| failure("The original session is not visible to the verification connection"))?;
-    let observed = mysql_async::from_row_opt::<MysqlProcessSchema>(row)
-        .map_err(|_| failure("Invalid database verification metadata"))?;
-    let prior = &expected.process;
-    if (&observed.0, &observed.1, observed.2, observed.3, &observed.4, &observed.5)
-        != (&prior.0, &prior.1, prior.2, prior.3, &prior.4, &prior.5)
-    {
-        return Err(failure("The verification connection reached a different server or session"));
+async fn restore_explicit_timestamp_defaults_for_query(conn: &mut mysql_async::Conn, previous: Option<bool>) {
+    if let Some(previous) = previous {
+        if let Err(err) = conn.query_drop(explicit_timestamp_defaults_sql(previous)).await {
+            log::warn!("Failed to restore MySQL explicit timestamp defaults session setting: {err}");
+        }
     }
-    Ok(observed.6 == prior.6)
 }
 
 fn mysql_connection_charset(url: &str) -> Option<&str> {
@@ -3581,31 +3685,41 @@ async fn probe_pool_connection_reset(conn: &mut mysql_async::Conn) -> Result<(),
     Ok(())
 }
 
-async fn verify_pool_connection_for_mode(
+async fn verify_pool_connection_for_mode_with_display(
     pool: &MySqlPool,
     timeout: Duration,
+    display_timeout: Duration,
     probe_reset: bool,
 ) -> Result<(), MySqlVerifyError> {
+    if timeout.is_zero() {
+        return Err(MySqlVerifyError::TransportConnect(format!(
+            "MySQL connection timed out after {} seconds",
+            display_timeout.as_secs()
+        )));
+    }
+    let mut connected = false;
     match tokio::time::timeout(timeout, async {
-        let mut conn = pool
-            .get_conn()
-            .await
-            .map_err(|error| MySqlVerifyError::Connect(MySqlConnectError::driver("MySQL connection failed", error)))?;
+        let mut conn = pool.get_conn().await.map_err(|e| {
+            let message = format!("MySQL connection failed: {e}");
+            if mysql_error_is_transport_connect(&e) {
+                MySqlVerifyError::TransportConnect(message)
+            } else {
+                MySqlVerifyError::Connect(message)
+            }
+        })?;
+        connected = true;
         if let Err(e) = conn.ping().await {
             disconnect_conn_best_effort(conn).await;
-            return Err(MySqlVerifyError::Connect(MySqlConnectError::driver("MySQL ping failed", e)));
+            return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {e}")));
         }
         if let Err(e) = conn.query_drop("SELECT 1").await {
             disconnect_conn_best_effort(conn).await;
-            return Err(MySqlVerifyError::Connect(MySqlConnectError::driver(
-                "MySQL connection verification query failed",
-                e,
-            )));
+            return Err(MySqlVerifyError::Connect(format!("MySQL connection verification query failed: {e}")));
         }
         if probe_reset {
             if let Err(e) = probe_pool_connection_reset(&mut conn).await {
                 disconnect_conn_best_effort(conn).await;
-                return Err(MySqlVerifyError::from_reset(e));
+                return Err(MySqlVerifyError::ResetUnsupported(e.to_string()));
             }
         }
         Ok(())
@@ -3613,15 +3727,22 @@ async fn verify_pool_connection_for_mode(
     .await
     {
         Ok(result) => result,
-        Err(_) => Err(MySqlVerifyError::Connect(
-            format!("MySQL connection timed out after {} seconds", timeout.as_secs()).into(),
-        )),
+        Err(_) => {
+            let message = format!("MySQL connection timed out after {} seconds", display_timeout.as_secs());
+            if connected {
+                Err(MySqlVerifyError::Connect(message))
+            } else {
+                Err(MySqlVerifyError::TransportConnect(message))
+            }
+        }
     }
 }
 
 #[cfg(test)]
 async fn verify_pool_connection(pool: &MySqlPool, timeout: Duration) -> Result<(), String> {
-    verify_pool_connection_for_mode(pool, timeout, false).await.map_err(|error| error.into_connect_error().into())
+    verify_pool_connection_for_mode_with_display(pool, timeout, timeout, false)
+        .await
+        .map_err(MySqlVerifyError::into_message)
 }
 
 fn mysql_error_should_retry_without_ssl(error: &str) -> bool {
@@ -3729,6 +3850,7 @@ fn build_expired_password_sandbox_opts(
     ca_cert_path: Option<&str>,
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
+    resolved_ips: Option<&[IpAddr]>,
 ) -> Result<(mysql_async::OptsBuilder, Option<String>), String> {
     let tls_url = mysql_tls_url(url)?;
     let opts =
@@ -3751,6 +3873,9 @@ fn build_expired_password_sandbox_opts(
         .tcp_keepalive(tcp_keepalive_mode.duration())
         .deprecate_eof(eof_mode.deprecate_eof())
         .can_handle_expired_passwords(true);
+    if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
+        builder = builder.resolved_ips(Some(ips.to_vec()));
+    }
     if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.files)? {
         builder = builder.ssl_opts(ssl_opts);
     }
@@ -3764,12 +3889,67 @@ async fn connect_expired_password_sandbox_attempt(
     eof_mode: MySqlEofMode,
     tcp_keepalive_mode: MySqlTcpKeepaliveMode,
 ) -> Result<(mysql_async::Conn, Option<String>), String> {
-    let (builder, url_password) = build_expired_password_sandbox_opts(url, ca_cert_path, eof_mode, tcp_keepalive_mode)?;
-    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(builder))
-        .await
-        .map_err(|_| format!("MySQL connection timed out after {} seconds", timeout.as_secs()))?
-        .map_err(|error| format!("MySQL connection failed: {error}"))?;
-    Ok((conn, url_password))
+    let cache = dbx_driver_support::dns_cache::global_dns_cache();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let resolved = resolve_mysql_host_with_cache(url, timeout, timeout, cache, system_lookup_mysql_host_ips).await?;
+    let (builder, url_password) = build_expired_password_sandbox_opts(
+        url,
+        ca_cert_path,
+        eof_mode,
+        tcp_keepalive_mode,
+        resolved.as_ref().map(|entry| entry.ips.as_slice()),
+    )?;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let first_err = match tokio::time::timeout(remaining, mysql_async::Conn::new(builder)).await {
+        Ok(Ok(conn)) => return Ok((conn, url_password)),
+        Ok(Err(error)) if !mysql_error_is_transport_connect(&error) => {
+            return Err(format!("MySQL connection failed: {error}"));
+        }
+        Ok(Err(error)) => format!("MySQL connection failed: {error}"),
+        Err(_) => format!("MySQL connection timed out after {} seconds", timeout.as_secs()),
+    };
+
+    let Some(stale) = resolved else {
+        return Err(first_err);
+    };
+    cache.invalidate_if_matches(&stale.host, &stale.ips);
+    if !stale.from_cache {
+        return Err(first_err);
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(first_err);
+    }
+    let fresh = match resolve_mysql_host_with_cache(url, remaining, timeout, cache, system_lookup_mysql_host_ips).await
+    {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) | Err(_) => return Err(first_err),
+    };
+    if fresh.ips == stale.ips {
+        cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+        return Err(first_err);
+    }
+
+    let retry_remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if retry_remaining.is_zero() {
+        return Err(first_err);
+    }
+    let (retry_builder, retry_password) =
+        build_expired_password_sandbox_opts(url, ca_cert_path, eof_mode, tcp_keepalive_mode, Some(&fresh.ips))?;
+    match tokio::time::timeout(retry_remaining, mysql_async::Conn::new(retry_builder)).await {
+        Ok(Ok(conn)) => Ok((conn, retry_password)),
+        Ok(Err(error)) => {
+            if mysql_error_is_transport_connect(&error) {
+                cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+            }
+            Err(format!("MySQL connection failed: {error}"))
+        }
+        Err(_) => {
+            cache.invalidate_if_matches(&fresh.host, &fresh.ips);
+            Err(format!("MySQL connection timed out after {} seconds", timeout.as_secs()))
+        }
+    }
 }
 
 async fn connect_expired_password_sandbox_with_keepalive(
@@ -4303,7 +4483,6 @@ pub async fn connect_bare_with_pool_limit_and_setup(
 ) -> Result<MySqlPool, String> {
     connect_bare_with_pool_limit_and_setup_database(url, fallback_timeout, max_connections, None, extra_setup_queries)
         .await
-        .map_err(String::from)
 }
 
 pub async fn connect_bare_with_pool_limit_and_setup_database(
@@ -4312,7 +4491,7 @@ pub async fn connect_bare_with_pool_limit_and_setup_database(
     max_connections: usize,
     setup_database: Option<&str>,
     extra_setup_queries: &[String],
-) -> Result<MySqlPool, MySqlConnectError> {
+) -> Result<MySqlPool, String> {
     let timeout = super::parse_connect_timeout_with_fallback(url, fallback_timeout);
     let eof_mode = MySqlEofMode::default_for_setup_mode(MySqlSetupMode::Compatible);
     let result = connect_pool_attempt(
@@ -4328,7 +4507,7 @@ pub async fn connect_bare_with_pool_limit_and_setup_database(
     )
     .await;
     if eof_mode == MySqlEofMode::Deprecate
-        && result.as_ref().err().is_some_and(|error| error.allows_retry(mysql_error_should_retry_with_legacy_eof))
+        && result.as_ref().err().is_some_and(|error| mysql_error_should_retry_with_legacy_eof(error))
     {
         log::info!(
             "MySQL proxy returned legacy EOF packets; retrying bare connection with CLIENT_DEPRECATE_EOF disabled"
@@ -7082,8 +7261,18 @@ where
     });
     match tokio::time::timeout(timeout, pool.driver_pool().get_conn()).await {
         Ok(Ok(conn)) => Ok(conn),
-        Ok(Err(error)) => Err(super::PoolCheckoutError::Failed { database: "MySQL", stage, detail: error.to_string() }),
-        Err(_) => Err(super::PoolCheckoutError::Timeout { database: "MySQL", stage, timeout }),
+        Ok(Err(error)) => {
+            if mysql_error_is_transport_connect(&error) {
+                invalidate_mysql_pool_dns_cache(pool);
+            }
+            Err(super::PoolCheckoutError::Failed { database: "MySQL", stage, detail: error.to_string() })
+        }
+        Err(_) => {
+            if stage != MysqlCheckoutStage::Wait {
+                invalidate_mysql_pool_dns_cache(pool);
+            }
+            Err(super::PoolCheckoutError::Timeout { database: "MySQL", stage, timeout })
+        }
     }
 }
 
@@ -7705,7 +7894,7 @@ async fn advance_to_result_set_with_columns(
 
 async fn execute_result_set_with_prepared_protocol_on_conn(
     conn: &mut mysql_async::Conn,
-    statement: mysql_async::Statement,
+    sql: &str,
     row_limit: usize,
     max_result_bytes: Option<usize>,
     result_key_columns: &[String],
@@ -7717,7 +7906,7 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
 ) -> Result<MySqlQueryResult, String> {
     let diagnostics_enabled = diagnostic_trace_id.is_some() && log::log_enabled!(log::Level::Info);
     let dispatch_started_at = diagnostics_enabled.then(Instant::now);
-    let mut result = conn.exec_iter(statement, ()).await.map_err(|e| e.to_string())?;
+    let mut result = conn.exec_iter(sql, ()).await.map_err(|e| e.to_string())?;
     let dispatch_ms = dispatch_started_at.map_or(0, |started_at| started_at.elapsed().as_millis());
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
@@ -8089,24 +8278,20 @@ pub async fn stream_query_result_on_conn_with_data_charset(
         )
         .await
     } else {
-        match conn.prep(sql).await {
-            Ok(statement) => {
-                stream_query_result_prepared(
-                    conn,
-                    statement,
-                    row_limit,
-                    cancelled,
-                    spatial_as_wkb,
-                    &opaque_types,
-                    &mut on_item,
-                    data_charset,
-                )
-                .await
-            }
-            Err(err)
-                if matches!(&err, mysql_async::Error::Server(_))
-                    && mysql_error_should_retry_with_text_protocol(&err.to_string()) =>
-            {
+        match stream_query_result_prepared(
+            conn,
+            sql,
+            row_limit,
+            cancelled,
+            spatial_as_wkb,
+            &opaque_types,
+            &mut on_item,
+            data_charset,
+        )
+        .await
+        {
+            Ok(rows) => Ok(rows),
+            Err(err) if mysql_error_should_retry_with_text_protocol(&err) => {
                 stream_query_result_text(
                     conn,
                     sql,
@@ -8119,7 +8304,7 @@ pub async fn stream_query_result_on_conn_with_data_charset(
                 )
                 .await
             }
-            Err(err) => Err(err.to_string()),
+            Err(err) => Err(err),
         }
     }
 }
@@ -8180,7 +8365,7 @@ async fn stream_query_result_text(
 
 async fn stream_query_result_prepared(
     conn: &mut mysql_async::Conn,
-    statement: mysql_async::Statement,
+    sql: &str,
     row_limit: usize,
     cancelled: &AtomicBool,
     spatial_as_wkb: bool,
@@ -8188,7 +8373,7 @@ async fn stream_query_result_prepared(
     on_item: &mut impl FnMut(MySqlQueryStreamItem) -> Result<(), String>,
     data_charset: Option<MySqlDataCharset>,
 ) -> Result<u64, String> {
-    let mut result = conn.exec_iter(statement, ()).await.map_err(|e| e.to_string())?;
+    let mut result = conn.exec_iter(sql, ()).await.map_err(|e| e.to_string())?;
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     if columns.is_empty() {
         return Ok(0);
@@ -8268,22 +8453,123 @@ pub async fn kill_query(pool: &MySqlPool, connection_id: u32) -> Result<(), Stri
 /// connection's configured connect/checkout timeout), not the old compile-time
 /// 5 s: on a slow link a hardcoded budget turns cancellation into a failure.
 pub async fn kill_query_with_opts(
-    opts: mysql_async::Opts,
+    mut opts: mysql_async::Opts,
     connection_id: u32,
     timeout: Duration,
 ) -> Result<(), String> {
     let start = Instant::now();
-    let mut conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts))
-        .await
-        .map_err(|_| {
-            log::warn!(
-                "[db:cancel:error] elapsed_ms={} timeout_ms={} error=MySQL kill connection timed out",
-                start.elapsed().as_millis(),
-                timeout.as_millis()
+    let deadline = tokio::time::Instant::now() + timeout;
+    let cache = dbx_driver_support::dns_cache::global_dns_cache();
+    let mut resolved_host: Option<ResolvedMySqlHost> = None;
+
+    if opts.socket().is_none() {
+        let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
+        if dbx_driver_support::dns_cache::parse_ip_literal(&tcp_host).is_none() {
+            if let Some(existing_ips) = opts.resolved_ips().clone().filter(|ips| !ips.is_empty()) {
+                resolved_host = Some(ResolvedMySqlHost {
+                    host: tcp_host,
+                    port: opts.tcp_port(),
+                    ips: existing_ips,
+                    from_cache: true,
+                });
+            } else {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let resolved = tokio::time::timeout(remaining, cache.resolve_ips(&tcp_host, opts.tcp_port()))
+                    .await
+                    .map_err(|_| {
+                        log::warn!(
+                            "[db:cancel:error] elapsed_ms={} timeout_ms={} error=MySQL kill connection timed out",
+                            start.elapsed().as_millis(),
+                            timeout.as_millis()
+                        );
+                        "MySQL kill connection timed out".to_string()
+                    })?
+                    .map_err(|e| e.to_string())?;
+                opts = mysql_async::Opts::from(
+                    mysql_async::OptsBuilder::from_opts(opts)
+                        .ip_or_hostname(tcp_host.clone())
+                        .resolved_ips(Some(resolved.ips.clone())),
+                );
+                resolved_host = Some(ResolvedMySqlHost {
+                    host: tcp_host,
+                    port: opts.tcp_port(),
+                    ips: resolved.ips,
+                    from_cache: resolved.from_cache,
+                });
+            }
+        }
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let mut conn = match tokio::time::timeout(remaining, mysql_async::Conn::new(opts.clone())).await {
+        Ok(Ok(conn)) => conn,
+        first_failure => {
+            let (first_err, transport_failure) = match first_failure {
+                Ok(Ok(_)) => unreachable!(),
+                Ok(Err(e)) => {
+                    let is_transport = mysql_error_is_transport_connect(&e);
+                    (e.to_string(), is_transport)
+                }
+                Err(_) => {
+                    log::warn!(
+                        "[db:cancel:error] elapsed_ms={} timeout_ms={} error=MySQL kill connection timed out",
+                        start.elapsed().as_millis(),
+                        timeout.as_millis()
+                    );
+                    ("MySQL kill connection timed out".to_string(), true)
+                }
+            };
+            if !transport_failure {
+                return Err(first_err);
+            }
+            let Some(stale) = resolved_host else {
+                return Err(first_err);
+            };
+            cache.invalidate_if_matches(&stale.host, &stale.ips);
+            if !stale.from_cache {
+                return Err(first_err);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(first_err);
+            }
+            let fresh = match tokio::time::timeout(remaining, cache.resolve_ips(&stale.host, stale.port)).await {
+                Ok(Ok(fresh)) => fresh,
+                Ok(Err(_)) | Err(_) => return Err(first_err),
+            };
+            if fresh.ips == stale.ips {
+                cache.invalidate_if_matches(&stale.host, &fresh.ips);
+                return Err(first_err);
+            }
+            let retry_remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if retry_remaining.is_zero() {
+                return Err(first_err);
+            }
+            let retry_opts = mysql_async::Opts::from(
+                mysql_async::OptsBuilder::from_opts(opts)
+                    .ip_or_hostname(stale.host.clone())
+                    .resolved_ips(Some(fresh.ips.clone())),
             );
-            "MySQL kill connection timed out".to_string()
-        })?
-        .map_err(|e| e.to_string())?;
+            match tokio::time::timeout(retry_remaining, mysql_async::Conn::new(retry_opts)).await {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(e)) => {
+                    if mysql_error_is_transport_connect(&e) {
+                        cache.invalidate_if_matches(&stale.host, &fresh.ips);
+                    }
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    cache.invalidate_if_matches(&stale.host, &fresh.ips);
+                    log::warn!(
+                        "[db:cancel:error] elapsed_ms={} timeout_ms={} error=MySQL kill connection timed out",
+                        start.elapsed().as_millis(),
+                        timeout.as_millis()
+                    );
+                    return Err("MySQL kill connection timed out".to_string());
+                }
+            }
+        }
+    };
     let kill_result = tokio::time::timeout(timeout, conn.query_drop(format!("KILL QUERY {connection_id}"))).await;
     disconnect_conn_best_effort(conn).await;
     kill_result
@@ -8550,27 +8836,22 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
             )
             .await
         } else {
-            // PREPARE can reject the protocol without executing the SQL.
-            match conn.prep(sql).await {
-                Ok(statement) => {
-                    execute_result_set_with_prepared_protocol_on_conn(
-                        conn,
-                        statement,
-                        row_limit,
-                        max_result_bytes,
-                        result_key_columns,
-                        diagnostic_trace_id,
-                        start,
-                        progress_clock,
-                        &opaque_types,
-                        data_charset,
-                    )
-                    .await
-                }
-                Err(err)
-                    if matches!(&err, mysql_async::Error::Server(_))
-                        && mysql_error_should_retry_with_text_protocol(&err.to_string()) =>
-                {
+            match execute_result_set_with_prepared_protocol_on_conn(
+                conn,
+                sql,
+                row_limit,
+                max_result_bytes,
+                result_key_columns,
+                diagnostic_trace_id,
+                start,
+                progress_clock,
+                &opaque_types,
+                data_charset,
+            )
+            .await
+            {
+                Ok(result) => Ok(result),
+                Err(err) if mysql_error_should_retry_with_text_protocol(&err) => {
                     execute_result_set_with_text_protocol_on_conn(
                         conn,
                         sql,
@@ -8585,48 +8866,59 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
                     )
                     .await
                 }
-                Err(err) => Err(err.to_string()),
+                Err(err) => Err(err),
             }
         }
     } else {
         let mut query_sql = sql.to_string();
+        let mut previous_explicit_timestamp_defaults =
+            enable_explicit_timestamp_defaults_for_query(conn, &query_sql).await;
         let result = loop {
             match conn.query_iter(&query_sql).await {
                 Ok(result) => break result,
-                Err(err) => match mysql_add_column_if_not_exists_fallback(conn, &query_sql, &err).await {
-                    Some(MySqlAddColumnFallback::AlreadyExists) => {
-                        return Ok(MySqlQueryResult::exact(QueryResult {
-                            raw_key_cells: Vec::new(),
-                            columns: vec![],
-                            column_types: Vec::new(),
-                            deferred_large_value_cells: Vec::new(),
-                            column_sortables: vec![],
-                            spatial_columns: vec![],
-                            spatial_values: vec![],
-                            rows: vec![],
-                            affected_rows: 0,
-                            execution_time_ms: start.elapsed().as_millis(),
-                            server_execute_time_us: None,
-                            query_timings_ms: None,
-                            truncated: false,
-                            session_id: None,
-                            has_more: false,
-                            elasticsearch_raw_body: None,
-                            messages: vec![],
-                        }));
+                Err(err) => {
+                    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
+                    match mysql_add_column_if_not_exists_fallback(conn, &query_sql, &err).await {
+                        Some(MySqlAddColumnFallback::AlreadyExists) => {
+                            return Ok(MySqlQueryResult::exact(QueryResult {
+                                raw_key_cells: Vec::new(),
+                                columns: vec![],
+                                column_types: Vec::new(),
+                                deferred_large_value_cells: Vec::new(),
+                                column_sortables: vec![],
+                                spatial_columns: vec![],
+                                spatial_values: vec![],
+                                rows: vec![],
+                                affected_rows: 0,
+                                execution_time_ms: start.elapsed().as_millis(),
+                                server_execute_time_us: None,
+                                query_timings_ms: None,
+                                truncated: false,
+                                session_id: None,
+                                has_more: false,
+                                elasticsearch_raw_body: None,
+                                messages: vec![],
+                            }));
+                        }
+                        Some(MySqlAddColumnFallback::Retry(fallback_sql)) => {
+                            query_sql = fallback_sql;
+                            previous_explicit_timestamp_defaults =
+                                enable_explicit_timestamp_defaults_for_query(conn, &query_sql).await;
+                        }
+                        None => return Err(err.to_string()),
                     }
-                    Some(MySqlAddColumnFallback::Retry(fallback_sql)) => {
-                        query_sql = fallback_sql;
-                    }
-                    None => return Err(err.to_string()),
-                },
+                }
             }
         };
         let affected_rows = result.affected_rows();
         let warnings = result.warnings();
         let info = result.info().into_owned();
         let drop_result = result.drop_result().await;
+        // Collect server messages before restoring the timestamp defaults: the
+        // restore issues `SET SESSION explicit_defaults_for_timestamp`, which
+        // clears the diagnostics area and would leave SHOW WARNINGS empty.
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
+        restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
         drop_result.map_err(|e| e.to_string())?;
 
         Ok(MySqlQueryResult::exact(QueryResult {
@@ -8824,9 +9116,11 @@ pub async fn execute_non_result_batch_on_conn(
 
     let start = Instant::now();
     let capture_per_set_messages = conn.opts().deprecate_eof();
+    let previous_explicit_timestamp_defaults = enable_explicit_timestamp_defaults_for_query(conn, sql).await;
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
         Err(error) => {
+            restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
             return Ok(MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(error.to_string()),
@@ -8916,6 +9210,7 @@ pub async fn execute_non_result_batch_on_conn(
             }
         }
     }
+    restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
 
     Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected })
 }
@@ -9386,41 +9681,75 @@ pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str
         .ok_or_else(|| "Failed to read DDL".to_string())
 }
 
-pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+fn get_opt_str_at(row: &mysql_async::Row, idx: usize) -> Option<String> {
+    row_get::<String, _>(row, idx).or_else(|| row_get::<Vec<u8>, _>(row, idx).map(bytes_to_string_lossy))
+}
+
+fn get_opt_i32_at(row: &mysql_async::Row, idx: usize) -> Option<i32> {
+    row_get::<i32, _>(row, idx)
+        .or_else(|| numeric_metadata_i64_to_i32(row_get::<i64, _>(row, idx)))
+        .or_else(|| numeric_metadata_u64_to_i32(row_get::<u64, _>(row, idx)))
+        .or_else(|| numeric_metadata_str_to_i32(row_get::<String, _>(row, idx)))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|v| numeric_metadata_str_to_i32(Some(v)))
+        })
+}
+
+fn get_opt_u64_at(row: &mysql_async::Row, idx: usize) -> Option<u64> {
+    row_get::<u64, _>(row, idx)
+        .or_else(|| row_get::<i64, _>(row, idx).and_then(|value| u64::try_from(value).ok()))
+        .or_else(|| row_get::<String, _>(row, idx).and_then(|value| value.trim().parse::<u64>().ok()))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        })
+}
+
+fn mysql_list_partitions_sql(database: &str, table: &str, no_backslash_escapes: bool) -> String {
     // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
     // partition and report an estimate only when every contributing row has one.
-    conn.exec_map(
+    format!(
         "SELECT PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                 PARTITION_METHOD, PARTITION_EXPRESSION, \
-                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END \
+                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END AS ESTIMATED_ROWS \
          FROM information_schema.PARTITIONS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL \
+         WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} AND PARTITION_NAME IS NOT NULL \
          GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                   PARTITION_METHOD, PARTITION_EXPRESSION \
          ORDER BY PARTITION_ORDINAL_POSITION",
-        (database, table),
-        |(name, position, value, partition_type, partition_key, estimated_rows): (
-            String,
-            i32,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<u64>,
-        )| PartitionInfo {
-            name,
-            position,
-            value: value.unwrap_or_default(),
-            partition_type,
-            partition_key: partition_key.unwrap_or_default(),
-            estimated_rows,
-            online: None,
-            auto_partition_type: None,
-            auto_partition_span: None,
-        },
+        quote_value_for_sql_mode(database, no_backslash_escapes),
+        quote_value_for_sql_mode(table, no_backslash_escapes),
     )
-    .await
-    .map_err(|error| error.to_string())
+}
+
+fn partition_info_from_row(row: &mysql_async::Row) -> Option<PartitionInfo> {
+    let name = get_opt_str_at(row, 0).filter(|value| !value.is_empty())?;
+    Some(PartitionInfo {
+        name,
+        position: get_opt_i32_at(row, 1).unwrap_or_default(),
+        value: get_opt_str_at(row, 2).unwrap_or_default(),
+        partition_type: get_opt_str_at(row, 3).unwrap_or_default(),
+        partition_key: get_opt_str_at(row, 4).unwrap_or_default(),
+        estimated_rows: get_opt_u64_at(row, 5),
+        online: None,
+        auto_partition_type: None,
+        auto_partition_span: None,
+    })
+}
+
+pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    // Use the text protocol like every other metadata query in this driver.
+    // TDSQL documents COM_STMT_PREPARE as supported, but proxy behaviour on
+    // information_schema varies by version; keep the one path all metadata
+    // reads share instead of relying on server-side prepare.
+    let sql = mysql_list_partitions_sql(database, table, conn_uses_no_backslash_escapes(&conn));
+    let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|error| error.to_string())?;
+    Ok(rows.iter().filter_map(partition_info_from_row).collect())
 }
 
 pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
@@ -12290,6 +12619,28 @@ mod tests {
     }
 
     #[test]
+    fn mysql_timestamp_default_null_ddl_enables_explicit_defaults() {
+        let create_sql = r#"
+            CREATE TABLE `referral_record` (
+                `id` BINARY(16) NOT NULL,
+                `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+                `deleted_at` TIMESTAMP(6) DEFAULT NULL,
+                PRIMARY KEY (`id`)
+            ) ENGINE = InnoDB
+        "#;
+
+        assert!(should_enable_explicit_timestamp_defaults(create_sql));
+        assert!(should_enable_explicit_timestamp_defaults(
+            "ALTER TABLE referral_record ADD deleted_at TIMESTAMP DEFAULT NULL"
+        ));
+        assert!(!should_enable_explicit_timestamp_defaults("CREATE TABLE t (deleted_at DATETIME(6) DEFAULT NULL)"));
+        assert!(!should_enable_explicit_timestamp_defaults("SELECT 'TIMESTAMP DEFAULT NULL'"));
+        assert_eq!(explicit_timestamp_defaults_sql(true), "SET SESSION explicit_defaults_for_timestamp = ON");
+        assert_eq!(explicit_timestamp_defaults_sql(false), "SET SESSION explicit_defaults_for_timestamp = OFF");
+    }
+
+    #[test]
     fn mysql_tls_session_close_errors_retry_without_ssl() {
         let error = "MySQL connection failed: error communicating with database: \
             encountered error while attempting to establish a TLS connection: \
@@ -12314,8 +12665,6 @@ mod tests {
     enum MysqlTlsTestReply {
         LegacyTls,
         AccessDenied,
-        AuthenticationDenied { state: &'static str, message: &'static str },
-        ResetAccessDenied,
         LegacyEof,
         Accept,
         DorisAccept,
@@ -12344,29 +12693,13 @@ mod tests {
         listener: tokio::net::TcpListener,
         replies: Vec<MysqlTlsTestReply>,
     ) -> Vec<mysql_async::consts::CapabilityFlags> {
-        mysql_tls_test_server_until(listener, replies, None).await
-    }
-
-    async fn mysql_tls_test_server_until(
-        listener: tokio::net::TcpListener,
-        replies: impl IntoIterator<Item = MysqlTlsTestReply>,
-        mut finished: Option<tokio::sync::oneshot::Receiver<()>>,
-    ) -> Vec<mysql_async::consts::CapabilityFlags> {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let mut attempts = Vec::new();
         for reply in replies {
-            let (mut socket, _) = if let Some(finished) = &mut finished {
-                tokio::select! {
-                    biased;
-                    accepted = listener.accept() => accepted.unwrap(),
-                    _ = finished => break,
-                }
-            } else {
-                listener.accept().await.unwrap()
-            };
+            let (mut socket, _) = listener.accept().await.unwrap();
             let greeting = mysql_common::packets::HandshakePacket::new(
                 10,
                 &b"5.6.24-test"[..],
@@ -12414,19 +12747,12 @@ mod tests {
                     error.extend_from_slice(b"#28000Access denied for user 'test'@'localhost' (using password: YES)");
                     mysql_tls_test_write(&mut socket, 2, &error).await;
                 }
-                MysqlTlsTestReply::AuthenticationDenied { state, message } => {
-                    assert!(!capabilities.contains(Caps::CLIENT_SSL));
-                    mysql_tls_test_write(&mut socket, 2, &mysql_test_err_packet(1045, state, message)).await;
-                }
                 MysqlTlsTestReply::LegacyEof => {
                     assert!(!capabilities.contains(Caps::CLIENT_SSL));
                     assert!(capabilities.contains(Caps::CLIENT_DEPRECATE_EOF));
                     mysql_tls_test_write(&mut socket, 3, &[0, 0, 0, 2, 0, 0, 0]).await;
                 }
-                MysqlTlsTestReply::Accept
-                | MysqlTlsTestReply::DorisAccept
-                | MysqlTlsTestReply::CachingSha2Accept
-                | MysqlTlsTestReply::ResetAccessDenied => {
+                MysqlTlsTestReply::Accept | MysqlTlsTestReply::DorisAccept | MysqlTlsTestReply::CachingSha2Accept => {
                     assert!(!capabilities.contains(Caps::CLIENT_SSL));
                     let ok_packet = if matches!(reply, MysqlTlsTestReply::DorisAccept)
                         && capabilities.contains(Caps::CLIENT_DEPRECATE_EOF)
@@ -12439,15 +12765,6 @@ mod tests {
                     loop {
                         let command = mysql_tls_test_packet(&mut socket).await;
                         if command[0] == 1 {
-                            break;
-                        }
-                        if matches!(reply, MysqlTlsTestReply::ResetAccessDenied) && command[0] == 0x11 {
-                            mysql_tls_test_write(
-                                &mut socket,
-                                1,
-                                &mysql_test_err_packet(1045, "28000", "Access denied during COM_CHANGE_USER"),
-                            )
-                            .await;
                             break;
                         }
                         mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
@@ -12484,122 +12801,6 @@ mod tests {
             format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60");
         let result = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await;
         (result, servers)
-    }
-
-    #[tokio::test]
-    async fn mysql_authentication_denial_stops_connection_setup_retries() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        // Keep the listener available until the client returns, so an unwanted retry
-        // has to send a login rather than hitting a closed test socket.
-        let message = "Access denied during handshake: packets out of sync";
-        for state in ["28000", "42000"] {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let (finish, finished) = tokio::sync::oneshot::channel();
-            let server = tokio::spawn(mysql_tls_test_server_until(
-                listener,
-                std::iter::repeat(MysqlTlsTestReply::AuthenticationDenied { state, message }),
-                Some(finished),
-            ));
-            // Leave the built-in setup enabled to exercise the generic setup fallback.
-            let url = format!(
-                "mysql://test:test@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60"
-            );
-            let error = connect_with_ca_cert_pool_limit_idle_and_setup_database(
-                &url,
-                None,
-                Duration::from_secs(2),
-                1,
-                None,
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err();
-            finish.send(()).unwrap();
-            assert_eq!(server.await.unwrap().len(), 1);
-            assert!(error.is_authentication_denial());
-            assert_eq!(
-                error.to_string(),
-                format!("MySQL connection failed: Server error: `ERROR 1045 ({state}): {message}'")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn mysql_authentication_denial_during_legacy_reset_does_not_open_another_pool() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (finish, finished) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(mysql_tls_test_server_until(
-            listener,
-            std::iter::repeat(MysqlTlsTestReply::ResetAccessDenied),
-            Some(finished),
-        ));
-        let url =
-            format!("mysql://test:test@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60");
-        let error = connect_with_ca_cert_pool_limit_idle_and_setup_database(
-            &url,
-            None,
-            Duration::from_secs(2),
-            2,
-            None,
-            None,
-            &[],
-        )
-        .await
-        .unwrap_err();
-        finish.send(()).unwrap();
-        assert_eq!(server.await.unwrap().len(), 1);
-        assert!(error.is_authentication_denial());
-        assert!(error.to_string().contains("1045 (28000): Access denied during COM_CHANGE_USER"));
-    }
-
-    #[tokio::test]
-    async fn mysql_authentication_denial_after_legacy_tls_and_eof_retains_both_diagnostics() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (finish, finished) = tokio::sync::oneshot::channel();
-        let denial =
-            MysqlTlsTestReply::AuthenticationDenied { state: "42000", message: "Access denied after the handshake" };
-        let replies =
-            [MysqlTlsTestReply::LegacyTls, MysqlTlsTestReply::LegacyEof].into_iter().chain(std::iter::repeat(denial));
-        let server = tokio::spawn(mysql_tls_test_server_until(listener, replies, Some(finished)));
-        let url =
-            format!("mysql://test:test@127.0.0.1:{port}/?ssl-mode=preferred&max_allowed_packet=65536&wait_timeout=60");
-        let error = connect_with_ca_cert_pool_limit_idle_and_setup_database(
-            &url,
-            None,
-            Duration::from_secs(2),
-            1,
-            None,
-            None,
-            &[],
-        )
-        .await
-        .unwrap_err();
-        finish.send(()).unwrap();
-        assert_eq!(server.await.unwrap().len(), 3);
-        assert!(error.is_authentication_denial());
-        let message = error.to_string();
-        assert!(message.contains("ServerDoesNotSupportTls12Or13"), "{message}");
-        assert!(message.to_ascii_lowercase().contains("packets out of sync"), "{message}");
-        assert!(message.contains("1045 (42000): Access denied after the handshake"), "{message}");
-    }
-
-    #[test]
-    fn mysql_authentication_denial_is_classified_from_the_server_code() {
-        for code in [1044, 1049, 1045, 1698, 1862, 3118, 4151] {
-            let error = mysql_async::Error::Server(mysql_async::ServerError {
-                code,
-                state: "42000".into(),
-                message: "Access denied during handshake".into(),
-            });
-            let error = MySqlConnectError::driver("MySQL connection failed", error);
-            assert_eq!(error.is_authentication_denial(), !matches!(code, 1044 | 1049));
-        }
     }
 
     #[tokio::test]
@@ -16305,5 +16506,376 @@ mod tests {
                 assert_eq!(queries[0], r"ALTER USER USER() IDENTIFIED BY 'New\Pass''2!'");
             }
         }
+    }
+
+    #[test]
+    fn list_partitions_sql_escapes_identifiers_for_standard_and_no_backslash_modes() {
+        let standard = mysql_list_partitions_sql(r"app\db", "order's", false);
+        assert!(standard.contains(r"WHERE TABLE_SCHEMA = 'app\\db' AND TABLE_NAME = 'order\'s'"));
+        assert!(standard.contains("FROM information_schema.PARTITIONS"));
+        assert!(standard.contains("GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, PARTITION_METHOD, PARTITION_EXPRESSION"));
+        assert!(standard.contains("ORDER BY PARTITION_ORDINAL_POSITION"));
+
+        let no_backslash = mysql_list_partitions_sql(r"app\db", "order's", true);
+        assert!(no_backslash.contains(r"WHERE TABLE_SCHEMA = 'app\db' AND TABLE_NAME = 'order''s'"));
+    }
+
+    #[test]
+    fn partition_info_from_row_decodes_text_protocol_values_and_nullable_estimates() {
+        let row = mysql_test_row(vec![
+            Value::Bytes(b"p2026".to_vec()),
+            Value::Bytes(b"1".to_vec()),
+            Value::Bytes(b"'2027-01-01'".to_vec()),
+            Value::Bytes(b"RANGE COLUMNS".to_vec()),
+            Value::Bytes(b"`occurred_on`".to_vec()),
+            Value::Bytes(b"0".to_vec()),
+        ]);
+        let parsed = partition_info_from_row(&row).expect("valid partition row");
+        assert_eq!(parsed.name, "p2026");
+        assert_eq!(parsed.position, 1);
+        assert_eq!(parsed.value, "'2027-01-01'");
+        assert_eq!(parsed.partition_type, "RANGE COLUMNS");
+        assert_eq!(parsed.partition_key, "`occurred_on`");
+        assert_eq!(parsed.estimated_rows, Some(0));
+
+        let nullable = mysql_test_row(vec![
+            Value::Bytes(b"p_hash_0".to_vec()),
+            Value::UInt(2),
+            Value::NULL,
+            Value::Bytes(b"HASH".to_vec()),
+            Value::NULL,
+            Value::NULL,
+        ]);
+        let parsed_nullable = partition_info_from_row(&nullable).expect("nullable partition row");
+        assert_eq!(parsed_nullable.name, "p_hash_0");
+        assert_eq!(parsed_nullable.position, 2);
+        assert_eq!(parsed_nullable.value, "");
+        assert_eq!(parsed_nullable.partition_type, "HASH");
+        assert_eq!(parsed_nullable.partition_key, "");
+        assert_eq!(parsed_nullable.estimated_rows, None);
+
+        let empty_name =
+            mysql_test_row(vec![Value::NULL, Value::Int(1), Value::NULL, Value::NULL, Value::NULL, Value::NULL]);
+        assert!(partition_info_from_row(&empty_name).is_none());
+    }
+
+    #[test]
+    fn create_pool_with_resolved_ips_preserves_original_hostname_and_tls_verification() {
+        let resolved = [IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+        let pool = create_pool_with_reset_mode_and_resolved_ips(
+            "mysql://test:secret@db.corp.local:3306/app?ssl-mode=verify_identity",
+            None,
+            4,
+            None,
+            Duration::from_secs(5),
+            None,
+            &[],
+            MySqlSetupMode::Compatible,
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            MySqlResetMode::Auto,
+            Some(&resolved),
+        )
+        .expect("pool creation with resolved IPs must succeed");
+
+        assert_eq!(pool.opts().ip_or_hostname(), "db.corp.local");
+        assert_eq!(pool.opts().resolved_ips().as_deref(), Some(&resolved[..]));
+        let ssl_opts = pool.opts().ssl_opts().expect("verify_identity must keep ssl_opts enabled");
+        assert!(!ssl_opts.skip_domain_validation());
+    }
+
+    #[tokio::test]
+    async fn mysql_cached_ip_connection_preserves_original_hostname_in_tls_sni() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::packets::HandshakePacket;
+        use mysql_common::proto::MySerialize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = HandshakePacket::new(
+                10,
+                b"8.0.36-sni-test",
+                1,
+                *b"12345678",
+                Some(b"901234567890"),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_SSL
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(b"mysql_native_password"),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+
+            // Read the client SSLRequest packet before the TLS ClientHello.
+            let ssl_req = mysql_tls_test_packet(&mut socket).await;
+            let caps = Caps::from_bits_truncate(u32::from_le_bytes(ssl_req[..4].try_into().unwrap()));
+            assert!(caps.contains(Caps::CLIENT_SSL));
+
+            // Read the first TLS record and parse its ClientHello SNI via rustls.
+            let mut record_header = [0u8; 5];
+            socket.read_exact(&mut record_header).await.unwrap();
+            let record_len = u16::from_be_bytes([record_header[3], record_header[4]]) as usize;
+            let mut record = Vec::with_capacity(5 + record_len);
+            record.extend_from_slice(&record_header);
+            record.resize(5 + record_len, 0);
+            socket.read_exact(&mut record[5..]).await.unwrap();
+
+            let mut acceptor = rustls::server::Acceptor::default();
+            let mut cursor = std::io::Cursor::new(record);
+            acceptor.read_tls(&mut cursor).unwrap();
+            let accepted = acceptor.accept().unwrap().expect("TLS ClientHello must be complete");
+            let sni = accepted.client_hello().server_name().map(ToOwned::to_owned);
+
+            // Abort handshake cleanly so the client returns promptly.
+            let _ = socket.shutdown().await;
+            sni
+        });
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let url = format!("mysql://test:secret@db.corp.local:{port}/?ssl-mode=required");
+        let _ = connect_pool_attempt_with_keepalive_and_dns(
+            &url,
+            None,
+            Duration::from_secs(3),
+            1,
+            None,
+            None,
+            &[],
+            MySqlSetupMode::Compatible,
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            &cache,
+            |_, _| async move { Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]) },
+        )
+        .await;
+
+        let received_sni = server.await.unwrap();
+        assert_eq!(received_sni.as_deref(), Some("db.corp.local"));
+    }
+
+    #[tokio::test]
+    async fn mysql_connect_reuses_dns_cache_across_multiple_pools() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Accept two pools concurrently, mirroring DBX holding an initial metadata
+        // pool open while opening a database-scoped table/query pool.
+        let server = tokio::spawn(async move {
+            use mysql_async::consts::CapabilityFlags as Caps;
+            use mysql_common::packets::HandshakePacket;
+            use mysql_common::proto::MySerialize;
+
+            let mut handlers = tokio::task::JoinSet::new();
+            for conn_id in 1u32..=2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                handlers.spawn(async move {
+                    let greeting = HandshakePacket::new(
+                        10,
+                        b"8.0.36-cache-test",
+                        conn_id,
+                        *b"12345678",
+                        Some(b"901234567890"),
+                        Caps::CLIENT_PROTOCOL_41
+                            | Caps::CLIENT_SECURE_CONNECTION
+                            | Caps::CLIENT_PLUGIN_AUTH
+                            | Caps::CLIENT_DEPRECATE_EOF,
+                        33,
+                        StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                        Some(b"mysql_native_password"),
+                    );
+                    let mut payload = Vec::new();
+                    greeting.serialize(&mut payload);
+                    mysql_tls_test_write(&mut socket, 0, &payload).await;
+                    let _auth = mysql_tls_test_packet(&mut socket).await;
+                    mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    loop {
+                        let command = mysql_tls_test_packet(&mut socket).await;
+                        if command[0] == 1 {
+                            break;
+                        }
+                        mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    }
+                });
+            }
+            while let Some(res) = handlers.join_next().await {
+                res.unwrap();
+            }
+        });
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let lookup_calls = Arc::new(AtomicUsize::new(0));
+        let lookup = {
+            let lookup_calls = Arc::clone(&lookup_calls);
+            move |_, _| {
+                let lookup_calls = Arc::clone(&lookup_calls);
+                async move {
+                    lookup_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+                }
+            }
+        };
+
+        let base_url = format!("mysql://test:secret@mysql.corp.local:{port}/?ssl-mode=disabled");
+        let table_url = format!("mysql://test:secret@mysql.corp.local:{port}/orders?ssl-mode=disabled");
+
+        let pool_one = connect_pool_attempt_with_keepalive_and_dns(
+            &base_url,
+            None,
+            Duration::from_secs(3),
+            1,
+            None,
+            None,
+            &[],
+            MySqlSetupMode::Compatible,
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            &cache,
+            lookup.clone(),
+        )
+        .await
+        .expect("initial connect pool must succeed");
+        let pool_two = connect_pool_attempt_with_keepalive_and_dns(
+            &table_url,
+            None,
+            Duration::from_secs(3),
+            1,
+            None,
+            None,
+            &[],
+            MySqlSetupMode::Compatible,
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            &cache,
+            lookup,
+        )
+        .await
+        .expect("database-scoped table/query pool must reuse cached DNS");
+
+        assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pool_one.opts().ip_or_hostname(), "mysql.corp.local");
+        assert_eq!(pool_two.opts().ip_or_hostname(), "mysql.corp.local");
+        assert_eq!(pool_two.opts().resolved_ips().as_deref(), Some(&[IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)][..]));
+
+        pool_one.disconnect().await.unwrap();
+        pool_two.disconnect().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mysql_connect_evicts_stale_cached_ip_and_retries_fresh_resolution() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_tls_test_server(listener, vec![MysqlTlsTestReply::Accept]));
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let stale_ip = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+        let live_ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        cache
+            .resolve_ips_with("failover.corp.local", port, move |_, _| async move { Ok(vec![stale_ip]) })
+            .await
+            .unwrap();
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let url = format!("mysql://test:secret@failover.corp.local:{port}/?ssl-mode=disabled");
+        let pool = connect_pool_attempt_with_keepalive_and_dns(
+            &url,
+            None,
+            Duration::from_secs(3),
+            1,
+            None,
+            None,
+            &[],
+            MySqlSetupMode::Compatible,
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            &cache,
+            {
+                let refresh_calls = Arc::clone(&refresh_calls);
+                move |_, _| {
+                    let refresh_calls = Arc::clone(&refresh_calls);
+                    async move {
+                        refresh_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(vec![live_ip])
+                    }
+                }
+            },
+        )
+        .await
+        .expect("stale cached IP must invalidate and succeed on fresh resolution");
+
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.opts().ip_or_hostname(), "failover.corp.local");
+        assert_eq!(pool.opts().resolved_ips().as_deref(), Some(&[live_ip][..]));
+
+        pool.disconnect().await.unwrap();
+        let _ = server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mysql_auth_error_preserves_dns_cache_entry() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_tls_test_server(
+            listener,
+            vec![MysqlTlsTestReply::AccessDenied, MysqlTlsTestReply::AccessDenied],
+        ));
+
+        let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
+        let lookup_calls = Arc::new(AtomicUsize::new(0));
+        let lookup = {
+            let lookup_calls = Arc::clone(&lookup_calls);
+            move |_, _| {
+                let lookup_calls = Arc::clone(&lookup_calls);
+                async move {
+                    lookup_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+                }
+            }
+        };
+
+        let url = format!("mysql://test:wrong@auth.corp.local:{port}/?ssl-mode=disabled");
+        for _ in 0..2 {
+            let err = connect_pool_attempt_with_keepalive_and_dns(
+                &url,
+                None,
+                Duration::from_secs(3),
+                1,
+                None,
+                None,
+                &[],
+                MySqlSetupMode::Compatible,
+                MySqlEofMode::Legacy,
+                MySqlTcpKeepaliveMode::Enabled,
+                &cache,
+                lookup.clone(),
+            )
+            .await
+            .expect_err("server auth error must fail connect");
+            assert!(err.contains("Access denied"), "unexpected error: {err}");
+        }
+
+        assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
+        let _ = server.await.unwrap();
     }
 }

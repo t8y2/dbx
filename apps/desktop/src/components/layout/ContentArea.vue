@@ -200,6 +200,7 @@ import {
   resultRunItems,
   resultSourceRange,
   resultSqlForGrid,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabularResultItems,
   type ExecutionSummaryItem,
@@ -222,8 +223,8 @@ import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
-import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
-import { captureMongoWriteLocation, mongoQueryWriteDocument, mongoQueryWriteSource, prepareMongoQueryResultWrite, registerMongoQueryWriteSource, sameMongoWriteLocation } from "@/lib/mongo/mongoQueryResultEditing";
+import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
+import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
 import { buildInfluxDbV1DeleteStatements, canDeleteInfluxDbV1Row, resolveInfluxDbV1DeleteTarget } from "@/lib/influxdb/influxDbV1Delete";
 import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { isDataGridToolbarCompact, type DataGridReloadIntent, type DataGridToolbarActionCapability } from "@/lib/dataGrid/dataGridToolbar";
@@ -1042,6 +1043,19 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+/**
+ * Duration cell for one execution-summary row. A running statement counts live
+ * from its own start; settled statements keep the backend-reported time. The
+ * stale previous-run duration used to leak into the running row (#16762).
+ */
+function summaryItemDurationLabel(item: ExecutionSummaryItem): string {
+  if (item.status === "running") {
+    const batch = batchExecutionProgress.value;
+    if (!batch) return "—";
+    return formatQueryDuration(runningStatementElapsedMs(batch, item.statementIndex, summaryClock.value || Date.now()));
+  }
+  return item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—";
+}
 const batchRecovery = computed(() => batchSqlRecoveryState(props.activeTab));
 const batchExecutionPercent = computed(() => {
   const progress = batchExecutionProgress.value;
@@ -1170,53 +1184,31 @@ type MongoQueryGridChanges = {
 const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() => {
   const tab = props.activeTab;
   const target = tab.mongoEditTarget;
-  const result = tab.result;
-  const connectionId = activeResultConnectionId.value;
-  const database = activeResultDatabase.value;
-  if (tab.mode !== "query" || activeEffectiveDatabaseType.value !== "mongodb" || !target || !connectionId || !database || !result) return undefined;
-  const collection = target.collection;
-  const idColumn = target.idColumn;
-  const location = captureMongoWriteLocation(connectionStore, connectionId, database, collection);
-  if (!location) return undefined;
-  const canonicalDocuments = result.mongo_copy_documents;
-  if (!result.columns.includes(idColumn) || canonicalDocuments?.length !== result.rows.length || canonicalDocuments.some((document) => !mongoQueryWriteDocument(document, location))) return undefined;
+  if (tab.mode !== "query" || activeEffectiveDatabaseType.value !== "mongodb" || !target || !activeResultConnectionId.value || !activeResultDatabase.value || !tab.result) return undefined;
+  if (!tab.result.columns.includes(target.idColumn)) return undefined;
 
-  const prepare: NonNullable<CustomSaveHandler["prepare"]> = (changes: MongoQueryGridChanges) => {
+  const editTarget = { idColumn: target.idColumn, documentAt: (rowIdx: number) => tab.result?.mongo_documents?.[rowIdx] };
+  function deleteIdForRow(id: unknown, rowIndex: number) {
+    const canonicalDocument = tab.result?.mongo_copy_documents?.[rowIndex] as Record<string, unknown> | undefined;
+    return serializeMongoDeleteId(id, canonicalDocument?._id);
+  }
+
+  const save: CustomSaveHandler["save"] = async (changes: MongoQueryGridChanges) => {
     if (changes.newRows.length > 0) {
       throw new Error("MongoDB query result editing does not support inserting rows.");
     }
-    if (!changes.columns.includes(idColumn)) throw new Error("No _id column");
-    const sourceRows = result.rows;
-    const sourceGeneration = tab.resultViewGeneration;
-    const stillCurrent = () =>
-      props.activeTab === tab &&
-      tab.result === result &&
-      tab.resultViewGeneration === sourceGeneration &&
-      result.rows === sourceRows &&
-      result.mongo_copy_documents === canonicalDocuments &&
-      tab.mongoEditTarget?.collection === collection &&
-      tab.mongoEditTarget?.idColumn === idColumn &&
-      activeResultConnectionId.value === connectionId &&
-      activeResultDatabase.value === database &&
-      sameMongoWriteLocation(location, captureMongoWriteLocation(connectionStore, connectionId, database, collection));
-    return prepareMongoQueryResultWrite(
-      changes,
-      {
-        idColumn,
-        collection,
-        stillCurrent,
-        documentAt: (rowIndex) => mongoQueryWriteDocument(canonicalDocuments[rowIndex], location),
-        writeTokenAt: (rowIndex) => mongoQueryWriteSource(canonicalDocuments[rowIndex], location)?.token,
-      },
-      {
-        delete: (id, token) => api.mongoDeleteDocument(connectionId, database, collection, id, undefined, token),
-        update: (id, update, token) => api.mongoUpdateDocument(connectionId, database, collection, id, update, undefined, token),
-      },
-    );
+    if (!changes.columns.includes(target.idColumn)) throw new Error("No _id column");
+    for (const operation of buildMongoQueryResultOperations(changes, editTarget)) {
+      if (operation.kind === "delete") {
+        await api.mongoDeleteDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, deleteIdForRow(operation.id, operation.rowIndex));
+      } else {
+        await api.mongoUpdateDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, serializeMongoDocumentId(operation.id), JSON.stringify(operation.update));
+      }
+    }
   };
 
-  const save: CustomSaveHandler["save"] = async (changes) => prepare(changes).save();
-  const preview: CustomSaveHandler["preview"] = async (changes) => prepare(changes).statements;
+  const preview: CustomSaveHandler["preview"] = async (changes: MongoQueryGridChanges) =>
+    buildMongoQueryResultOperations(changes, editTarget).map((operation) => formatMongoQueryResultOperationPreview(target.collection, operation, operation.kind === "delete" ? deleteIdForRow(operation.id, operation.rowIndex) : undefined));
 
   const applySavedChanges: NonNullable<CustomSaveHandler["applySavedChanges"]> = ({ dirtyRows, columns }) => {
     const documents = tab.result?.mongo_documents;
@@ -1234,26 +1226,16 @@ const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() =
     const copyDocuments = tab.result!.mongo_copy_documents;
     if (copyDocuments) {
       if (tab.resultLocalSortOriginalMongoCopyDocuments) {
-        const baseline = tab.resultLocalSortOriginalMongoCopyDocuments;
-        const updatedBaseline = applyMongoGridChangesToDocumentBaseline(baseline, copyDocuments, dirtyRows, columns);
-        updatedBaseline.forEach((document, index) => {
-          const source = mongoQueryWriteSource(baseline[index], location);
-          if (document !== baseline[index] && source) registerMongoQueryWriteSource(document, source);
-        });
-        tab.resultLocalSortOriginalMongoCopyDocuments = updatedBaseline;
+        tab.resultLocalSortOriginalMongoCopyDocuments = applyMongoGridChangesToDocumentBaseline(tab.resultLocalSortOriginalMongoCopyDocuments, copyDocuments, dirtyRows, columns);
       }
       tab.result!.mongo_copy_documents = copyDocuments.map((document, rowIdx) => {
         const changes = dirtyRows.get(rowIdx);
-        if (!changes) return document;
-        const updated = applyMongoGridChangesToDocument(document, changes, columns);
-        const source = mongoQueryWriteSource(document, location);
-        if (source) registerMongoQueryWriteSource(updated, source);
-        return updated;
+        return changes ? applyMongoGridChangesToDocument(document, changes, columns) : document;
       });
     }
   };
 
-  return { save, prepare, preview, applySavedChanges, canInsert: false, canDelete: true, supportsInsert: false, readonlyColumns: [idColumn], targetLabel: collection };
+  return { save, preview, applySavedChanges, canInsert: false, canDelete: true, supportsInsert: false, readonlyColumns: [target.idColumn], targetLabel: target.collection };
 });
 const influxDbV1DeleteSaveHandler = computed<CustomSaveHandler | undefined>(() => {
   const tab = props.activeTab;
@@ -1301,6 +1283,9 @@ const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size"))
 // re-normalize a single pane, and shrinking it would leave a blank dead zone.
 const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.value ? 100 : 100 - resultsPaneSize.value));
 const queryRunningElapsed = ref(0);
+// Wall clock shared by the execution-summary rows so the statement that is still
+// running shows a live duration instead of the previous run's (#16762).
+const summaryClock = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
 const objectSourceSaveElapsed = ref(0);
@@ -1446,6 +1431,7 @@ function pendingDdlLoadStartedAt(): number | undefined {
 function updateRunningElapsed() {
   const startedAt = props.activeTab.queryExecutionStartedAt;
   queryRunningElapsed.value = props.activeTab.isExecuting && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  summaryClock.value = Date.now();
   const sourceStartedAt = pendingSourceLoadStartedAt();
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
@@ -2780,6 +2766,7 @@ defineExpose({
                   :connection-color="activeResultColor"
                   :display-mode="resultRunDisplayMode"
                   :has-sibling-run-tabs="resultRuns.length > 0"
+                  :tooltip-side="resultFullscreen ? 'bottom' : 'top'"
                   class="min-w-40"
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
@@ -3331,7 +3318,7 @@ defineExpose({
                         </span>
                       </div>
                       <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.status === "pending" || item.status === "running" || item.status === "skipped" ? "—" : item.rowCount.toLocaleString() }}</div>
-                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—" }}</div>
+                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ summaryItemDurationLabel(item) }}</div>
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
@@ -3370,7 +3357,7 @@ defineExpose({
                 :page-sql="activeTab.resultPageSql"
                 :loading="activeResultIsLoading"
                 :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-                :editable="!hasNeo4jNodes && (activeEffectiveDatabaseType === 'mongodb' ? !!mongoQueryResultSaveHandler : !!activeTab.queryAnalysis)"
+                :editable="!hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
                 :source-columns="hasNeo4jNodes ? undefined : activeTab.querySourceColumns"
                 :joined-write-targets="hasNeo4jNodes ? undefined : activeTab.queryWriteTargets"
                 :query-multi-source="(activeTab.queryWriteTargets?.length ?? 0) > 1"
@@ -3380,7 +3367,7 @@ defineExpose({
                 :result-column-type-labels="hasNeo4jNodes ? undefined : activeTab.resultColumnTypeLabels"
                 :query-display-source-columns="hasNeo4jNodes ? undefined : activeTab.queryDisplaySourceColumns"
                 :custom-save-handler="mongoQueryResultSaveHandler"
-                :mongo-update-target="mongoQueryResultSaveHandler ? activeTab.mongoEditTarget : undefined"
+                :mongo-update-target="mongoQueryResultSaveHandler && activeTab.result.mongo_copy_documents?.length === activeTab.result.rows.length ? activeTab.mongoEditTarget : undefined"
                 :query-editability-reason="activeTab.queryEditabilityReason"
                 :manual-transaction-session-id="activeTab.txnSessionId"
                 :ensure-manual-transaction-session="activeTab.autoCommit === false ? () => queryStore.ensureManualTransactionSession(activeTab.id, activeResultDatabase, activeResultSchema) : undefined"

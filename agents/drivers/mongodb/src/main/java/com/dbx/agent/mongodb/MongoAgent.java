@@ -2001,23 +2001,35 @@ public final class MongoAgent {
     }
 
     static Object parseId(String id) {
+        return parseIdCandidates(id).get(0);
+    }
+
+    static List<Object> parseIdCandidates(String id) {
         String stringId = decodeStringDocumentId(id);
         if (stringId != null) {
-            return stringId;
+            return Collections.singletonList(stringId);
         }
         String trimmed = id.trim();
         Object extendedJsonId = parseExtendedJsonId(trimmed);
         if (extendedJsonId != null) {
-            return extendedJsonId;
+            return Collections.singletonList(extendedJsonId);
         }
-        if (ObjectId.isValid(id)) {
-            return new ObjectId(id);
+
+        List<Object> candidates = new ArrayList<>();
+        try {
+            candidates.add(new ObjectId(id));
+        } catch (Exception e) {
+            // Fall through to numeric and string candidates.
         }
         Object numericId = parseNumericId(id);
-        return numericId != null ? numericId : id;
+        if (numericId != null) {
+            candidates.add(numericId);
+        }
+        candidates.add(id);
+        return candidates;
     }
 
-    // Older callers send numeric IDs as plain text.
+    // The grid sends number _id values as plain text (string IDs carry the marker above).
     // MongoDB equality matches across numeric BSON types, so a Long also finds an int32 _id.
     private static Object parseNumericId(String id) {
         try {
@@ -2053,7 +2065,7 @@ public final class MongoAgent {
                 return null;
             }
             JsonObject wrapper = parsed.getAsJsonObject();
-            if (wrapper.size() != 1 || (!wrapper.has("$oid") && !wrapper.has("$numberLong") && !wrapper.has("$numberDouble"))) {
+            if (wrapper.size() != 1 || (!wrapper.has("$oid") && !wrapper.has("$numberLong"))) {
                 return null;
             }
             // The document browser preserves BSON _id types as Extended JSON;
@@ -2073,10 +2085,16 @@ public final class MongoAgent {
 
         var col = c.getDatabase(database).getCollection(collection);
         Document newDoc = documentForWrite(docJson);
-        var filter = new Document("_id", parseId(id));
-        var result = isUpdateOperatorDocument(newDoc)
-            ? col.updateOne(filter, newDoc)
-            : col.replaceOne(filter, replacementDocument(newDoc));
+        UpdateResult result = null;
+        for (Object parsedId : parseIdCandidates(id)) {
+            var filter = new Document("_id", parsedId);
+            result = isUpdateOperatorDocument(newDoc)
+                ? col.updateOne(filter, newDoc)
+                : col.replaceOne(filter, replacementDocument(newDoc));
+            if (result.getMatchedCount() > 0) {
+                return Collections.singletonMap("modified_count", result.getModifiedCount());
+            }
+        }
         requireMatchedDocument(id, result);
         return Collections.singletonMap("modified_count", result.getModifiedCount());
     }
@@ -2442,8 +2460,13 @@ public final class MongoAgent {
             var result = col.deleteOne(new Document("_id", new Document("$eq", value)));
             return Collections.singletonMap("deleted_count", result.getDeletedCount());
         }
-        var result = col.deleteOne(new Document("_id", parseId(id.getAsString())));
-        return Collections.singletonMap("deleted_count", result.getDeletedCount());
+        for (Object parsedId : parseIdCandidates(id.getAsString())) {
+            var result = col.deleteOne(new Document("_id", parsedId));
+            if (result.getDeletedCount() > 0) {
+                return Collections.singletonMap("deleted_count", result.getDeletedCount());
+            }
+        }
+        return Collections.singletonMap("deleted_count", 0L);
     }
 
     private static Object deleteDocuments(JsonObject params) {
@@ -2470,13 +2493,8 @@ public final class MongoAgent {
     }
 
     static Object convertDocumentFieldValue(String key, Object value) {
-        if ("_id".equals(key)) {
-            if (value instanceof Long longValue) {
-                return Collections.singletonMap("$numberLong", longValue.toString());
-            }
-            if (value instanceof ObjectId objectId) {
-                return Collections.singletonMap("$oid", objectId.toHexString());
-            }
+        if ("_id".equals(key) && value instanceof Long longValue) {
+            return Collections.singletonMap("$numberLong", longValue.toString());
         }
         return convertValue(value);
     }

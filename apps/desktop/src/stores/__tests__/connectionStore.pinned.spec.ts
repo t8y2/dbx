@@ -135,14 +135,13 @@ describe("connectionStore pinned tree node removal", () => {
     expect(saveSidebarLayout).toHaveBeenLastCalledWith(layout);
   });
 
-  it("keeps saved connections and timeout inheritance when deletion cannot be persisted", async () => {
-    const saveConnections = vi.fn().mockRejectedValue(new Error("deletion unavailable"));
-    const saveEditorSettings = vi.fn().mockResolvedValue(undefined);
+  it("restores saved connections when timeout settings cannot be updated", async () => {
+    const saveConnections = vi.fn().mockResolvedValue(undefined);
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
       loadEditorSettings: vi.fn().mockResolvedValue(null),
       saveConnections,
-      saveEditorSettings,
+      saveEditorSettings: vi.fn().mockRejectedValue(new Error("settings unavailable")),
       saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
     }));
 
@@ -163,12 +162,12 @@ describe("connectionStore pinned tree node removal", () => {
     store.connections = [connection];
     settingsStore.editorSettings.connectTimeoutInheritConnectionIds = [connection.id];
 
-    await expect(store.removeConnection(connection.id)).rejects.toThrow("deletion unavailable");
+    await expect(store.removeConnection(connection.id)).rejects.toThrow("settings unavailable");
 
     expect(store.connections).toEqual([connection]);
     expect(settingsStore.editorSettings.connectTimeoutInheritConnectionIds).toEqual([connection.id]);
-    expect(saveConnections).toHaveBeenCalledExactlyOnceWith([], [connection.id], expect.objectContaining({ conditions: expect.objectContaining({ deletes: { [connection.id]: null } }) }));
-    expect(saveEditorSettings).not.toHaveBeenCalled();
+    expect(saveConnections).toHaveBeenCalledWith([], ["connection-1"]);
+    expect(saveConnections).toHaveBeenLastCalledWith([connection]);
   });
 
   it("recounts parent objectCount from remaining children when a child is removed", async () => {

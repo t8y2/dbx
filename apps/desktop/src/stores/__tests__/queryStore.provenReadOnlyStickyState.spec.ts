@@ -34,7 +34,6 @@ vi.mock("@/stores/connectionStore", () => ({
     ensureDatabaseCompatibilityMode: vi.fn().mockResolvedValue(undefined),
     databaseCompatibilityMode: vi.fn().mockReturnValue(undefined),
     getConfig: mocks.getConnectionConfig,
-    connectionStateRevision: () => 0,
     recordConnectionLostError: vi.fn(),
   }),
 }));

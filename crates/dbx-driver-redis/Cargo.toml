@@ -13,14 +13,12 @@ test-support = []
 dbx-driver-support = { path = "../dbx-driver-support" }
 dbx-types = { path = "../dbx-types", default-features = false }
 base64 = "0.22"
-combine = "4.6.8"
-futures-util = "0.3"
 redis = { version = "1.7.1", features = ["tokio-comp", "tls-rustls", "tls-rustls-insecure", "tokio-rustls-comp", "sentinel", "cluster-async"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
-rustls-native-certs = "0.8.4"
-rustls-pemfile = "2.2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
 tokio = { version = "1", features = ["full"] }
-tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }

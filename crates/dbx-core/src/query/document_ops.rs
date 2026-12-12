@@ -1,5 +1,5 @@
 use crate::connection::{AppState, PoolKind};
-use crate::db::agent_driver::{mongo_document_id_params, AgentCapability, AgentHandshake};
+use crate::db::agent_driver::mongo_document_id_params;
 use crate::db::document_result::DocumentQueryResult;
 use crate::db::{
     couchdb_driver, dynamodb_driver, easysearch_driver, elasticsearch_driver, mongo_driver, solr_driver, vector_driver,
@@ -46,51 +46,6 @@ fn elasticsearch_collection_infos(
 
 async fn ensure_document_pool(state: &AppState, connection_id: &str) -> Result<(), String> {
     state.get_or_create_pool(connection_id, None).await.map(|_| ())
-}
-
-const MONGO_WRITE_SOURCE_CHANGED: &str = "The MongoDB connection changed. Refresh the results before writing.";
-
-async fn document_write_pool(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    mongo_write_source: Option<&str>,
-) -> Result<(PoolKind, Option<String>), String> {
-    if let Some(expected) = mongo_write_source {
-        let (pool, current) = state
-            .document_pool_with_mongo_source(connection_id, database, collection)
-            .await
-            .map_err(|_| MONGO_WRITE_SOURCE_CHANGED.to_string())?;
-        if current.as_deref() == Some(expected) {
-            return Ok((pool, current));
-        }
-        return Err(MONGO_WRITE_SOURCE_CHANGED.into());
-    }
-    state.get_or_create_document_write_pool(connection_id, database, collection).await
-}
-
-async fn verify_mongo_write_source(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    mongo_write_source: Option<&str>,
-) -> Result<(), String> {
-    if mongo_write_source.is_some() {
-        document_write_pool(state, connection_id, database, collection, mongo_write_source).await?;
-    }
-    Ok(())
-}
-
-fn mongo_scalar_id_for_agent(id: &str, handshake: Option<&AgentHandshake>) -> Result<String, String> {
-    let exact_id = handshake.is_some_and(|agent| agent.supports(AgentCapability::MongoExactDocumentId));
-    // All released Agents with find cursors already decode string markers, $numberLong and $oid.
-    // Older Agents can treat an unrecognized encoding as a real string ID.
-    if !exact_id && !handshake.is_some_and(|agent| agent.supports(AgentCapability::MongoFindCursor)) {
-        return Err("Update the MongoDB Legacy driver before editing or deleting documents by _id".into());
-    }
-    mongo_driver::encode_document_write_id_for_legacy_agent(id, exact_id)
 }
 
 pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Result<Vec<String>, String> {
@@ -537,8 +492,8 @@ pub async fn find_documents_core_with_total(
     include_total: bool,
 ) -> Result<DocumentQueryResult, String> {
     ensure_document_pool(state, connection_id).await?;
-    let (pool, mongo_write_source) = state.document_pool_with_mongo_source(connection_id, database, collection).await?;
-    let mut result: DocumentQueryResult = match &pool {
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    match &pool {
         PoolKind::MongoDb(client) => {
             // Document browser responses must retain BSON type metadata so nested filters
             // can round-trip ObjectId, Date, and int64 values through Extended JSON.
@@ -627,9 +582,7 @@ pub async fn find_documents_core_with_total(
             }
         }
         _ => Err("Not a MongoDB/Elasticsearch/vector connection".to_string()),
-    }?;
-    result.mongo_write_source = mongo_write_source;
-    Ok(result)
+    }
 }
 
 pub async fn count_document_store_documents_core(
@@ -771,26 +724,9 @@ pub async fn insert_document_core(
     doc_json: &str,
     routing: Option<&str>,
 ) -> Result<String, String> {
-    insert_document_core_with_source(state, connection_id, database, collection, doc_json, routing, false, None).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn insert_document_core_with_source(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    doc_json: &str,
-    routing: Option<&str>,
-    preserve_bson_types: bool,
-    mongo_write_source: Option<&str>,
-) -> Result<String, String> {
-    let (pool, mongo_write_source) =
-        document_write_pool(state, connection_id, database, collection, mongo_write_source).await?;
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     match &pool {
-        PoolKind::MongoDb(client) if preserve_bson_types => {
-            mongo_driver::insert_document_extended_json(client, database, collection, doc_json).await
-        }
         PoolKind::MongoDb(client) => mongo_driver::insert_document(client, database, collection, doc_json).await,
         PoolKind::DynamoDb(client) => {
             let client = client.clone();
@@ -820,8 +756,6 @@ pub async fn insert_document_core_with_source(
         }
         PoolKind::Agent(client) => {
             let mut client = client.lock().await;
-            verify_mongo_write_source(state, connection_id, database, collection, mongo_write_source.as_deref())
-                .await?;
             let result: serde_json::Value = client
                 .mongo_insert_document(serde_json::json!({
                     "database": database,
@@ -843,7 +777,14 @@ pub async fn insert_document_preserving_bson_types_core(
     doc_json: &str,
     routing: Option<&str>,
 ) -> Result<String, String> {
-    insert_document_core_with_source(state, connection_id, database, collection, doc_json, routing, true, None).await
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    match &pool {
+        PoolKind::MongoDb(client) => {
+            mongo_driver::insert_document_extended_json(client, database, collection, doc_json).await
+        }
+        _ => insert_document_core(state, connection_id, database, collection, doc_json, routing).await,
+    }
 }
 
 pub async fn update_document_core(
@@ -855,22 +796,8 @@ pub async fn update_document_core(
     doc_json: &str,
     routing: Option<&str>,
 ) -> Result<u64, String> {
-    update_document_core_with_source(state, connection_id, database, collection, id, doc_json, routing, None).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn update_document_core_with_source(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    id: &str,
-    doc_json: &str,
-    routing: Option<&str>,
-    mongo_write_source: Option<&str>,
-) -> Result<u64, String> {
-    let (pool, mongo_write_source) =
-        document_write_pool(state, connection_id, database, collection, mongo_write_source).await?;
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     match &pool {
         PoolKind::MongoDb(client) => mongo_driver::update_document(client, database, collection, id, doc_json).await,
         PoolKind::DynamoDb(client) => {
@@ -903,9 +830,6 @@ pub async fn update_document_core_with_source(
         }
         PoolKind::Agent(client) => {
             let mut client = client.lock().await;
-            verify_mongo_write_source(state, connection_id, database, collection, mongo_write_source.as_deref())
-                .await?;
-            let id = mongo_scalar_id_for_agent(id, client.handshake())?;
             let result: serde_json::Value = client
                 .mongo_update_document(serde_json::json!({
                     "database": database,
@@ -959,22 +883,8 @@ pub async fn delete_document_core_with_type(
     routing: Option<&str>,
     document_type: Option<&str>,
 ) -> Result<u64, String> {
-    delete_document_core_with_source(state, connection_id, database, collection, id, routing, document_type, None).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn delete_document_core_with_source(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    collection: &str,
-    id: DocumentDeleteId,
-    routing: Option<&str>,
-    document_type: Option<&str>,
-    mongo_write_source: Option<&str>,
-) -> Result<u64, String> {
-    let (pool, mongo_write_source) =
-        document_write_pool(state, connection_id, database, collection, mongo_write_source).await?;
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     let id = match id {
         DocumentDeleteId::Text(ref text) => text.as_str(),
         DocumentDeleteId::MongoDocument { bson_document } => {
@@ -988,14 +898,6 @@ pub async fn delete_document_core_with_source(
                 }
                 PoolKind::Agent(client) => {
                     let mut client = client.lock().await;
-                    verify_mongo_write_source(
-                        state,
-                        connection_id,
-                        database,
-                        collection,
-                        mongo_write_source.as_deref(),
-                    )
-                    .await?;
                     let result: serde_json::Value = client
                         .mongo_delete_document(serde_json::json!({
                             "database": database,
@@ -1041,11 +943,8 @@ pub async fn delete_document_core_with_source(
         }
         PoolKind::Agent(client) => {
             let mut client = client.lock().await;
-            verify_mongo_write_source(state, connection_id, database, collection, mongo_write_source.as_deref())
-                .await?;
-            let id = mongo_scalar_id_for_agent(id, client.handshake())?;
             let result: serde_json::Value =
-                client.mongo_delete_document(mongo_document_id_params(database, collection, &id)).await?;
+                client.mongo_delete_document(mongo_document_id_params(database, collection, id)).await?;
             Ok(result.get("deleted_count").and_then(|v| v.as_u64()).unwrap_or(0))
         }
         _ => Err("Not a MongoDB/Elasticsearch connection".to_string()),
@@ -1360,27 +1259,10 @@ pub async fn meilisearch_delete_tasks_core(
 mod tests {
     use super::{
         fallback_mongo_database, filter_and_sort_gridfs_bucket_infos, mongo_collection_specs_from_agent_response,
-        mongo_gridfs_bucket_names, mongo_list_databases_unauthorized, mongo_scalar_id_for_agent,
-        parse_gridfs_bucket_sort, sort_names, MongoGridFsBucketInfo,
+        mongo_gridfs_bucket_names, mongo_list_databases_unauthorized, parse_gridfs_bucket_sort, sort_names,
+        MongoGridFsBucketInfo,
     };
-    use crate::db::agent_driver::{AgentCapability, AgentHandshake};
     use crate::db::mongo_driver::MongoCollectionKind;
-
-    #[test]
-    fn mongo_scalar_id_for_agent_requires_a_type_preserving_agent() {
-        let id = r#"{"$oid":"507f1f77bcf86cd799439011"}"#;
-        let mut handshake =
-            AgentHandshake { protocol_version: 1, agent_protocol_version: 1, capabilities: vec![], pl_debug: None };
-        assert!(mongo_scalar_id_for_agent(id, None).is_err());
-        assert!(mongo_scalar_id_for_agent(id, Some(&handshake)).is_err());
-
-        handshake.capabilities = vec![AgentCapability::MongoFindCursor.as_str().into()];
-        assert_eq!(mongo_scalar_id_for_agent(id, Some(&handshake)).unwrap(), id);
-        assert!(mongo_scalar_id_for_agent("1.5", Some(&handshake)).is_err());
-
-        handshake.capabilities = vec![AgentCapability::MongoExactDocumentId.as_str().into()];
-        assert_eq!(mongo_scalar_id_for_agent("1.5", Some(&handshake)).unwrap(), r#"{"$numberDouble":"1.5"}"#);
-    }
 
     #[test]
     fn sorts_names_case_insensitively() {

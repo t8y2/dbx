@@ -6,11 +6,10 @@ const mocks = vi.hoisted(() => ({
   subscribe: vi.fn(),
   sync: vi.fn(async (_id: string, _closedByUser?: boolean) => {}),
   unlisten: vi.fn(),
-  desktop: true,
   listener: undefined as ((change: { connectionId: string; closedByUser?: boolean }) => Promise<void>) | undefined,
-  connections: [] as { id: string; db_type?: string }[],
+  connections: [] as { id: string }[],
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/connection/connectionStateEvents", () => ({ subscribeConnectionStateChanges: mocks.subscribe }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
@@ -26,7 +25,6 @@ let app: ReturnType<typeof createApp>;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.desktop = true;
   mocks.connections = reactive([{ id: "existing" }]);
   mocks.subscribe.mockImplementation(async (listener) => {
     mocks.listener = listener;
@@ -78,18 +76,5 @@ describe("cross-window connection subscription", () => {
     ready(mocks.unlisten);
     await vi.waitFor(() => expect(mocks.unlisten).toHaveBeenCalledOnce());
     expect(mocks.sync).not.toHaveBeenCalled();
-  });
-
-  it("hydrates Redis receipts on Web startup and as connections are loaded", async () => {
-    mocks.desktop = false;
-    mocks.connections.push({ id: "redis-existing", db_type: "redis" });
-    mount();
-    expect(mocks.sync).toHaveBeenCalledExactlyOnceWith("redis-existing");
-    expect(mocks.subscribe).not.toHaveBeenCalled();
-
-    mocks.sync.mockClear();
-    mocks.connections.push({ id: "redis-later", db_type: "redis" }, { id: "pg-later", db_type: "postgres" });
-    await nextTick();
-    expect(mocks.sync).toHaveBeenCalledExactlyOnceWith("redis-later");
   });
 });

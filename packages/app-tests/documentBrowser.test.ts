@@ -28,17 +28,17 @@ test("mongo document table passes copy context to the data grid", () => {
   assert.match(source, /const customSaveHandler = computed<CustomSaveHandler>\(\(\) => \(\{[\s\S]*?targetLabel: props\.collection,[\s\S]*?\}\)\);/);
   assert.match(source, /mongo_copy_documents: copyDocuments\.value/);
   assert.match(source, /result\.extended_documents\?\.length === nextDocuments\.length/);
-  assert.match(source, /documentStoreProvider\.value\.kind !== "mongodb" \|\| !mongoCopyDocumentsAvailable\.value/);
+  assert.match(source, /props\.databaseType === "mongodb" && mongoCopyDocumentsAvailable\.value/);
 });
 
 test("mongo document row clones reuse the type-preserving source document for saves and previews", () => {
   const source = documentBrowserSource();
   assert.match(source, /type DocumentGridChanges = \{[\s\S]*?newRowMeta: GridNewRowMeta\[\];/);
-  assert.match(source, /function buildMongoGridInsertDocument\([\s\S]*?requireCanonicalMongoDocument\(sourceIndex\)[\s\S]*?buildMongoCopyDocumentFromOriginal\([\s\S]*?excludePrimaryKeys: true/);
-  assert.match(source, /buildMongoGridInsertDocument\(row, changes\.columns, meta\)/);
+  assert.match(source, /function buildMongoGridInsertDocument\([\s\S]*?copyDocuments\.value\[sourceIndex\][\s\S]*?buildMongoCopyDocumentFromOriginal\([\s\S]*?excludePrimaryKeys: true/);
+  assert.match(source, /buildMongoGridInsertDocument\(newRow, cols, newRowMeta\)/);
   assert.match(source, /buildMongoGridInsertDocument\(newRow, columns, newRowMeta\[newRowIndex\]\)/);
-  assert.match(source, /preserveBsonTypes = meta\?\.sourceIndex !== undefined && sources\[meta\.sourceIndex\] !== undefined/);
-  assert.match(source, /documentInsertDocument\(connectionId, database, collection, insert, undefined, preserveBsonTypes, source\.token\)/);
+  assert.match(source, /preserveBsonTypes = sourceIndex !== undefined && copyDocuments\.value\[sourceIndex\] !== undefined/);
+  assert.match(source, /documentInsertDocument\(props\.connectionId, props\.database, props\.collection, JSON\.stringify\(doc\), undefined, preserveBsonTypes\)/);
 });
 
 test("document edit mode toggles whole JSON editing for insert and save", () => {

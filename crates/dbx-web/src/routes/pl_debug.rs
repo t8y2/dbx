@@ -279,6 +279,7 @@ mod tests {
             .route("/connection/list", get(crate::routes::connection::load_connections))
             .route("/connection/mcp/remove", post(crate::routes::connection::mcp_remove_connection))
             .route("/connection/mcp/add", post(crate::routes::connection::mcp_add_connection))
+            .route("/connection/mcp/update", post(crate::routes::connection::mcp_update_connection))
             .route("/connection/mcp/duplicate", post(crate::routes::connection::mcp_duplicate_connection))
             .route("/connection/write-unlock", post(crate::routes::connection::unlock_connection_writes))
             .route("/connection/write-unlock/lock", post(crate::routes::connection::lock_connection_writes))
@@ -939,6 +940,37 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mcp_update_cannot_mutate_another_browsers_debug_connection() {
+        let (_directory, state, routes) = fixture(false).await;
+        configure_agent(&state, &routes).await;
+        let original = state.app.configs.read().await.get("conn").unwrap().clone();
+        state.app.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy {
+                read_only: false,
+                allowed_connection_ids: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        start_session(&state, &routes, "first").await;
+        state.sessions.write().await.insert("second".into());
+
+        let body = serde_json::json!({
+            "target": { "mode": "connectionId", "connectionId": "conn" },
+            "username": "hijacked"
+        });
+        let response = routes.post("/connection/mcp/update", Some("dbx_session=second"), body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let stored = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(stored.iter().find(|c| c.id == "conn").unwrap().username, original.username);
+        assert_eq!(events(&state, "pl_debug_close"), 0);
+        state.app.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
     async fn mcp_creation_preserves_own_cleanup_unrelated_targets_and_transaction_rejections() {
         let mut outcomes = Vec::new();
         for path in ["/connection/mcp/add", "/connection/mcp/duplicate"] {
@@ -1201,60 +1233,6 @@ for line in sys.stdin:
         assert_eq!(status, StatusCode::OK);
         assert!(retained);
         assert!(configs.as_array().unwrap().iter().any(|config| config["id"] == "other"));
-    }
-
-    #[tokio::test]
-    async fn configuration_load_does_not_block_a_save_to_the_same_connection() {
-        let (_directory, state, routes) = fixture(true).await;
-        configure_agent(&state, &routes).await;
-        let original = state.app.configs.read().await["conn"].clone().canonicalized();
-        state.app.configs.write().await.insert("conn".into(), original.clone());
-        let mut persisted = original;
-        persisted.host = "127.0.0.2".into();
-        state.app.storage.save_connections(std::slice::from_ref(&persisted)).await.unwrap();
-        start_session(&state, &routes, "first").await;
-        let driver = state.app.agent_manager.driver_dir("oracle");
-        std::fs::write(driver.join("delay-close"), "ready").unwrap();
-        let address = routes.address;
-        let load = tokio::spawn(async move {
-            reqwest::Client::new()
-                .get(format!("http://{address}/connection/list"))
-                .header("cookie", "dbx_session=first")
-                .send()
-                .await
-                .unwrap()
-        });
-        wait_events(&state, "pl_debug_close", 1).await;
-        persisted.host = "127.0.0.3".into();
-        let save = tokio::spawn(async move {
-            reqwest::Client::new()
-                .post(format!("http://{address}/connection/save"))
-                .header("cookie", "dbx_session=first")
-                .json(&serde_json::json!({"configs":[persisted],"removedIds":[]}))
-                .send()
-                .await
-                .unwrap()
-        });
-        let save_waiting_at_fence = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while state.app.persisted_connection_io.try_lock().is_ok() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        std::fs::write(driver.join("close-gate"), "ready").unwrap();
-        save_waiting_at_fence.expect("save did not reach the persistence lock");
-        let (loaded, saved) =
-            tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::try_join!(load, save) })
-                .await
-                .expect("connection list and save blocked each other")
-                .unwrap();
-        assert_eq!(saved.status(), StatusCode::OK);
-        assert_eq!(loaded.status(), StatusCode::OK);
-        let configs: Value = loaded.json().await.unwrap();
-        let loaded = configs.as_array().unwrap().iter().find(|config| config["id"] == "conn").unwrap();
-        assert_eq!(loaded["host"], "127.0.0.3");
-        assert_eq!(state.app.configs.read().await["conn"].host, "127.0.0.3");
-        state.app.shutdown(std::time::Duration::from_secs(1)).await;
     }
 
     #[tokio::test]

@@ -280,7 +280,6 @@ pub async fn run_command(client: &Client, database: &str, command_json: &str) ->
     Ok(MongoDocumentResult {
         documents: vec![document],
         raw_documents: None,
-        mongo_write_source: None,
         extended_documents: Some(vec![extended_document]),
         total: 1,
         total_is_exact: true,
@@ -1481,7 +1480,6 @@ async fn find_documents_with_total(
     Ok(MongoDocumentResult {
         documents,
         raw_documents: None,
-        mongo_write_source: None,
         extended_documents: Some(extended_documents),
         total,
         total_is_exact,
@@ -1720,7 +1718,6 @@ async fn find_documents_extended_json_with_total(
         extended_documents: Some(extended_documents),
         documents,
         raw_documents: None,
-        mongo_write_source: None,
         total,
         total_is_exact,
         next_cursor: None,
@@ -1789,7 +1786,6 @@ pub async fn aggregate_documents(
         return Ok(MongoDocumentResult {
             documents: vec![document],
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: Some(vec![extended]),
             total: 1,
             total_is_exact: true,
@@ -1848,7 +1844,6 @@ async fn drain_document_cursor(
     Ok(MongoDocumentResult {
         documents,
         raw_documents: None,
-        mongo_write_source: None,
         extended_documents: Some(extended_documents),
         total,
         total_is_exact: true,
@@ -1904,7 +1899,6 @@ fn distinct_values_result(values: Vec<Bson>) -> MongoDocumentResult {
     MongoDocumentResult {
         documents,
         raw_documents: None,
-        mongo_write_source: None,
         extended_documents: Some(extended_documents),
         total,
         total_is_exact: true,
@@ -2320,22 +2314,27 @@ pub async fn update_document(
     let value: serde_json::Value = serde_json::from_str(doc_json).map_err(|e| format!("Invalid JSON: {e}"))?;
     let col = client.database(database).collection::<Document>(collection);
     let update_doc = json_object_to_document_for_update(&value, None).map_err(|e| format!("Invalid document: {e}"))?;
-    let filter = document_write_id_filter(document_write_id(id));
-    let result = if is_update_operator_document(&update_doc) {
-        col.update_one(filter, update_doc).await
-    } else {
-        let current = col.find_one(filter.clone()).await.map_err(|e| e.to_string())?;
-        let current = current.ok_or_else(|| no_matching_document_error(id))?;
-        let mut new_doc =
-            json_object_to_document_for_update(&value, Some(&current)).map_err(|e| format!("Invalid document: {e}"))?;
-        new_doc.remove("_id");
-        col.replace_one(filter, new_doc).await
-    }
-    .map_err(|e| e.to_string())?;
-    if result.matched_count == 0 {
+    if is_update_operator_document(&update_doc) {
+        for filter in document_id_filters(id) {
+            let result = col.update_one(filter, update_doc.clone()).await.map_err(|e| e.to_string())?;
+            if result.matched_count > 0 {
+                return Ok(result.modified_count);
+            }
+        }
         return Err(no_matching_document_error(id));
     }
-    Ok(result.modified_count)
+
+    for filter in document_id_filters(id) {
+        let current = col.find_one(filter.clone()).await.map_err(|e| e.to_string())?;
+        let mut new_doc = json_object_to_document_for_update(&value, current.as_ref())
+            .map_err(|e| format!("Invalid document: {e}"))?;
+        new_doc.remove("_id");
+        let result = col.replace_one(filter, new_doc.clone()).await.map_err(|e| e.to_string())?;
+        if result.matched_count > 0 {
+            return Ok(result.modified_count);
+        }
+    }
+    Err(no_matching_document_error(id))
 }
 
 fn no_matching_document_error(id: &str) -> String {
@@ -2691,7 +2690,6 @@ fn single_document_result(document: Option<Document>) -> MongoDocumentResult {
         Some(document) => MongoDocumentResult {
             documents: vec![bson_document_to_json(&document)],
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: Some(vec![Bson::Document(document).into_canonical_extjson()]),
             total: 1,
             total_is_exact: true,
@@ -2700,7 +2698,6 @@ fn single_document_result(document: Option<Document>) -> MongoDocumentResult {
         None => MongoDocumentResult {
             documents: Vec::new(),
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: Some(Vec::new()),
             total: 0,
             total_is_exact: true,
@@ -2920,42 +2917,40 @@ pub async fn delete_document_by_bson_id(
 ) -> Result<u64, String> {
     let id = json_object_to_document_extended_json(id).map_err(|e| format!("Invalid BSON document ID: {e}"))?;
     let col = client.database(database).collection::<Document>(collection);
-    let result = col.delete_one(document_write_id_filter(Bson::Document(id))).await.map_err(|e| e.to_string())?;
+    let result = col.delete_one(doc! { "_id": { "$eq": id } }).await.map_err(|e| e.to_string())?;
     Ok(result.deleted_count)
 }
 
 pub async fn delete_document(client: &Client, database: &str, collection: &str, id: &str) -> Result<u64, String> {
     let col = client.database(database).collection::<Document>(collection);
-    let result = col.delete_one(document_write_id_filter(document_write_id(id))).await.map_err(|e| e.to_string())?;
-    Ok(result.deleted_count)
+    for filter in document_id_filters(id) {
+        let result = col.delete_one(filter).await.map_err(|e| e.to_string())?;
+        if result.deleted_count > 0 {
+            return Ok(result.deleted_count);
+        }
+    }
+    Ok(0)
 }
 
-fn document_write_id_filter(id: Bson) -> Document {
-    // Explicit equality keeps a BSON regular expression from matching string IDs.
-    doc! { "_id": { "$eq": id } }
-}
-
-fn document_write_id(id: &str) -> Bson {
+fn document_id_filters(id: &str) -> Vec<Document> {
     if let Some(string_id) = decode_string_document_id(id) {
-        return Bson::String(string_id);
+        // The marker is emitted for an explicitly typed BSON string; do not reinterpret it as ObjectId.
+        return vec![doc! { "_id": Bson::String(string_id) }];
     }
-    if let Some(value) = extended_json_document_id(id) {
-        return value;
+    if let Some(filter) = extended_json_document_id_filter(id) {
+        return vec![filter];
     }
-    if let Ok(oid) = ObjectId::parse_str(id) {
-        return Bson::ObjectId(oid);
+    if let Some(numeric) = numeric_document_id(id) {
+        return vec![doc! { "_id": numeric }, doc! { "_id": Bson::String(id.to_string()) }];
     }
-    numeric_document_id(id).unwrap_or_else(|| Bson::String(id.to_owned()))
+    object_id_then_string_filters(id)
 }
 
-pub fn encode_document_write_id_for_legacy_agent(id: &str, supports_double_ids: bool) -> Result<String, String> {
-    match document_write_id(id) {
-        Bson::String(value) => Ok(format!("__dbx_mongo_string_id__{}", serde_json::Value::String(value))),
-        Bson::Int32(value) => Ok(Bson::Int64(i64::from(value)).into_canonical_extjson().to_string()),
-        value @ (Bson::ObjectId(_) | Bson::Int64(_)) => Ok(value.into_canonical_extjson().to_string()),
-        value @ Bson::Double(_) if supports_double_ids => Ok(value.into_canonical_extjson().to_string()),
-        Bson::Double(_) => Err("Update the MongoDB Legacy driver to write documents with floating-point IDs".into()),
-        _ => Err("This BSON document ID type is not supported for writes by the MongoDB Legacy driver".into()),
+fn object_id_then_string_filters(id: &str) -> Vec<Document> {
+    let string_filter = doc! { "_id": Bson::String(id.to_string()) };
+    match ObjectId::parse_str(id) {
+        Ok(oid) => vec![doc! { "_id": Bson::ObjectId(oid) }, string_filter],
+        Err(_) => vec![string_filter],
     }
 }
 
@@ -2976,7 +2971,7 @@ fn decode_string_document_id(id: &str) -> Option<String> {
     id.strip_prefix("__dbx_mongo_string_id__").and_then(|payload| serde_json::from_str::<String>(payload).ok())
 }
 
-fn extended_json_document_id(id: &str) -> Option<Bson> {
+fn extended_json_document_id_filter(id: &str) -> Option<Document> {
     let trimmed = id.trim();
     if !trimmed.starts_with('{') {
         return None;
@@ -2986,7 +2981,7 @@ fn extended_json_document_id(id: &str) -> Option<Bson> {
     if matches!(bson, Bson::Document(_)) {
         return None;
     }
-    Some(bson)
+    Some(doc! { "_id": bson })
 }
 
 pub async fn delete_documents(
@@ -4061,49 +4056,71 @@ mod tests {
     }
 
     #[test]
-    fn document_write_id_resolves_to_one_bson_value() {
+    fn document_id_filters_try_object_id_then_string_for_hex_ids() {
+        let id = "507f1f77bcf86cd799439011";
+        let filters = document_id_filters(id);
+
+        assert_eq!(filters.len(), 2);
+        assert!(matches!(filters[0].get("_id"), Some(Bson::ObjectId(_))));
+        assert!(matches!(filters[1].get("_id"), Some(Bson::String(value)) if value == id));
+    }
+
+    #[test]
+    fn document_id_filters_use_string_only_for_non_hex_ids() {
+        let id = "customer-42";
+        let filters = document_id_filters(id);
+
+        assert_eq!(filters.len(), 1);
+        assert!(matches!(filters[0].get("_id"), Some(Bson::String(value)) if value == id));
+    }
+
+    #[test]
+    fn document_id_filters_preserve_extended_json_int64_ids() {
+        let filters = document_id_filters(r#"{"$numberLong":"2048938405781032962"}"#);
+
+        assert_eq!(filters.len(), 1);
+        assert!(matches!(filters[0].get("_id"), Some(Bson::Int64(2_048_938_405_781_032_962))));
+    }
+
+    #[test]
+    fn document_id_filters_decode_explicit_string_ids_before_extended_json() {
+        let original = r#"{"$numberLong":"2048938405781032962"}"#;
+        let id = format!("__dbx_mongo_string_id__{}", serde_json::to_string(original).unwrap());
+        let filters = document_id_filters(&id);
+
+        assert_eq!(filters.len(), 1);
+        assert!(
+            matches!(filters[0].get("_id"), Some(Bson::String(value)) if value == r####"{"$numberLong":"2048938405781032962"}"####)
+        );
+    }
+
+    #[test]
+    fn document_id_filters_keep_explicit_hex_string_ids_as_strings() {
         let hex = "507f1f77bcf86cd799439011";
-        let object_id = Bson::ObjectId(ObjectId::parse_str(hex).unwrap());
-        assert_eq!(document_write_id(hex), object_id);
-        assert_eq!(document_write_id(r#"{"$oid":"507f1f77bcf86cd799439011"}"#), object_id);
-        assert_eq!(document_write_id("42"), Bson::Int64(42));
-        assert_eq!(
-            document_write_id(r#"{"$numberLong":"2048938405781032962"}"#),
-            Bson::Int64(2_048_938_405_781_032_962)
-        );
-        assert_eq!(document_write_id(r#"{"$numberDouble":"1.5"}"#), Bson::Double(1.5));
-        assert_eq!(document_write_id("customer-42"), Bson::String("customer-42".into()));
+        let id = format!("__dbx_mongo_string_id__{}", serde_json::to_string(hex).unwrap());
+        let filters = document_id_filters(&id);
 
-        for string_id in [hex, "42", r#"{"$numberLong":"2048938405781032962"}"#] {
-            let wire_id = format!("__dbx_mongo_string_id__{}", serde_json::to_string(string_id).unwrap());
-            assert_eq!(document_write_id(&wire_id), Bson::String(string_id.into()));
-        }
+        assert_eq!(filters.len(), 1);
+        assert!(matches!(filters[0].get("_id"), Some(Bson::String(value)) if value == hex));
     }
 
     #[test]
-    fn document_write_id_filter_uses_value_equality_for_regex() {
-        let id = document_write_id(r#"{"$regularExpression":{"pattern":"^customer","options":"i"}}"#);
-        assert!(matches!(id, Bson::RegularExpression(_)));
-        assert_eq!(document_write_id_filter(id.clone()), doc! { "_id": { "$eq": id } });
+    fn document_id_filters_keep_explicit_object_ids_as_object_ids() {
+        let filters = document_id_filters(r#"{"$oid":"507f1f77bcf86cd799439011"}"#);
+
+        assert_eq!(filters.len(), 1);
+        assert!(
+            matches!(filters[0].get("_id"), Some(Bson::ObjectId(oid)) if oid.to_hex() == "507f1f77bcf86cd799439011")
+        );
     }
 
     #[test]
-    fn document_write_id_for_legacy_agent_prevents_ambiguous_fallback() {
-        assert_eq!(encode_document_write_id_for_legacy_agent("42", false).unwrap(), r#"{"$numberLong":"42"}"#);
-        assert_eq!(
-            encode_document_write_id_for_legacy_agent(r#"{"$numberInt":"42"}"#, false).unwrap(),
-            r#"{"$numberLong":"42"}"#
-        );
-        assert_eq!(
-            encode_document_write_id_for_legacy_agent("507f1f77bcf86cd799439011", false).unwrap(),
-            r#"{"$oid":"507f1f77bcf86cd799439011"}"#
-        );
-        assert_eq!(
-            encode_document_write_id_for_legacy_agent(r#"__dbx_mongo_string_id__"42""#, false).unwrap(),
-            r#"__dbx_mongo_string_id__"42""#
-        );
-        assert!(encode_document_write_id_for_legacy_agent("1.5", false).is_err());
-        assert_eq!(encode_document_write_id_for_legacy_agent("1.5", true).unwrap(), r#"{"$numberDouble":"1.5"}"#);
+    fn document_id_filters_match_numeric_ids_before_string() {
+        let filters = document_id_filters("42");
+
+        assert_eq!(filters.len(), 2);
+        assert!(matches!(filters[0].get("_id"), Some(Bson::Int64(42))));
+        assert!(matches!(filters[1].get("_id"), Some(Bson::String(value)) if value == "42"));
     }
 
     #[test]

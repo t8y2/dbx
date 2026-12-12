@@ -8,16 +8,13 @@ import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { TreeNode } from "@/types/database";
 
 const guard = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const otherWindowsUseSchema = vi.hoisted(() => vi.fn().mockResolvedValue(false));
 vi.mock("@/lib/database/productionExecutionGuard", async (original) => ({ ...(await original<object>()), executeWithProductionSqlGuard: guard }));
-vi.mock("@/lib/tabs/tabWindowTransfer", async (original) => ({ ...(await original<object>()), otherTabWindowsMayUseSchema: otherWindowsUseSchema }));
 vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<object>()),
   listPlugins: vi.fn().mockResolvedValue([]),
   getObjectSource: vi.fn().mockResolvedValue({ source: "CREATE PROCEDURE OLD AS BEGIN NULL; END;" }),
   buildRenameObjectSql: vi.fn().mockResolvedValue("ALTER TABLE OLD RENAME TO NEW"),
   buildRoutineRenameObjectSourceStatements: vi.fn().mockResolvedValue(["CREATE PROCEDURE NEW AS BEGIN NULL; END;", "DROP PROCEDURE OLD"]),
-  executeQuery: vi.fn(),
 }));
 vi.mock("@/lib/table/oracleRoutineRename", () => ({
   prepareOracleRoutineRename: vi.fn(async (target: any) => ({
@@ -290,48 +287,6 @@ describe("sidebar rename production cancellation", () => {
     } finally {
       app.unmount();
       container.remove();
-      showRenameObjectDialog.value = false;
-    }
-  });
-
-  it("blocks a schema rename if another window opens a related tab during confirmation", async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const store = useConnectionStore();
-    store.connections = [{ id: "rename-pg", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "postgres" } as any];
-    vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
-    const node: TreeNode = { id: "rename-schema", type: "schema", label: "public", connectionId: "rename-pg", database: "app", schema: "public" };
-    const host = ref<any>();
-    let controller: any;
-    const root = defineComponent({
-      setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node, depth: 0, onOpenDialogController: (value: unknown) => (controller = value) }),
-    });
-    const container = document.createElement("div");
-    const app = createApp(root).use(pinia).use(i18n);
-    otherWindowsUseSchema.mockClear();
-    vi.mocked(api.executeQuery).mockClear();
-    try {
-      app.mount(container);
-      await nextTick();
-      const items: ContextMenuItem[] = host.value.buildContextMenu(node);
-      items.find((item) => item.label === i18n.global.t("contextMenu.renameSchema"))!.action!();
-      renameObjectName.value = "renamed";
-      await nextTick();
-      guard.mockImplementationOnce(async ({ execute }: { execute: () => Promise<unknown> }) => {
-        expect(otherWindowsUseSchema).toHaveBeenCalledTimes(1);
-        otherWindowsUseSchema.mockResolvedValueOnce(true);
-        return execute();
-      });
-
-      await controller.confirmRenameObject();
-
-      expect(otherWindowsUseSchema).toHaveBeenCalledTimes(2);
-      expect(otherWindowsUseSchema).toHaveBeenLastCalledWith({ connectionId: "rename-pg", database: "app", schema: "public" });
-      expect(api.executeQuery).not.toHaveBeenCalled();
-      expect(controller.renameObjectError).toBe(i18n.global.t("contextMenu.renameSchemaCloseTabs"));
-      expect(showRenameObjectDialog.value).toBe(true);
-    } finally {
-      app.unmount();
       showRenameObjectDialog.value = false;
     }
   });

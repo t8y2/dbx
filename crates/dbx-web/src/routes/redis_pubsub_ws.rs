@@ -19,67 +19,6 @@ mod tests {
         assert_eq!(super::origin_host("not-a-origin"), None);
         assert_eq!(super::origin_host("https://"), None);
     }
-
-    #[tokio::test]
-    async fn pubsub_uses_the_web_session_and_cancels_authentication_on_close() {
-        use super::{ws_handler, Arc, WebState};
-        use axum::{middleware, routing::get, Router};
-        use dbx_core::connection::AppState;
-        use dbx_core::models::connection::ConnectionConfig;
-        use std::time::Duration;
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::{TcpListener, TcpStream};
-
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
-        let redis = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
-            "id": "redis", "name": "Redis", "db_type": "redis", "host": "127.0.0.1",
-            "port": redis.local_addr().unwrap().port(), "username": "", "password": "",
-            "save_password": false, "redis_auth_mode": "password"
-        }))
-        .unwrap();
-        let state = Arc::new(WebState::for_tests(Arc::new(AppState::new(storage)), dir.path().to_path_buf()));
-        state.app.configs.write().await.insert(config.id.clone(), config);
-        state.app.session_credentials.set("ws-owner", "redis", "test-owner-password");
-        state.app.session_credentials.set("other-owner", "redis", "different-password");
-        state.sessions.write().await.insert("ws-owner".to_string());
-        *state.password_hash.write().await = Some("fixture-present".into());
-
-        let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = web.local_addr().unwrap();
-        let router = Router::new()
-            .route("/api/redis/pubsub-ws", get(ws_handler))
-            .layer(middleware::from_fn_with_state(state.clone(), crate::auth::auth_middleware))
-            .with_state(state);
-        let server = tokio::spawn(async move { axum::serve(web, router).await.unwrap() });
-
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
-            let request = format!(
-                "GET /api/redis/pubsub-ws?connectionId=redis HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nCookie: dbx_session=ws-owner\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-            );
-            client.get_mut().write_all(request.as_bytes()).await.unwrap();
-            let mut line = String::new();
-            client.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with("HTTP/1.1 101"), "{line}");
-            while line != "\r\n" {
-                line.clear();
-                assert_ne!(client.read_line(&mut line).await.unwrap(), 0);
-            }
-
-            let (mut redis, _) = redis.accept().await.unwrap();
-            let auth = b"*2\r\n$4\r\nAUTH\r\n$19\r\ntest-owner-password\r\n";
-            let mut received = vec![0; auth.len()];
-            redis.read_exact(&mut received).await.unwrap();
-            assert_eq!(received, auth);
-            // Drop the WebSocket before Redis answers AUTH.
-            drop(client);
-            assert_eq!(redis.read(&mut [0]).await.unwrap(), 0);
-        }).await.unwrap();
-
-        server.abort();
-    }
 }
 
 #[derive(Deserialize)]
@@ -110,14 +49,16 @@ pub async fn ws_handler(
     }
     let connection_id = params.connection_id;
     let owner = dbx_core::session_credentials::current_credential_owner();
-    Ok(ws.on_upgrade(move |socket| {
-        dbx_core::session_credentials::with_credential_owner(owner, async move {
-            if params.monitor {
-                handle_monitor_socket(socket, state, connection_id).await;
-            } else {
-                handle_pubsub_socket(socket, state, connection_id).await;
-            }
-        })
+    Ok(ws.on_upgrade(move |socket| async move {
+        if params.monitor {
+            dbx_core::session_credentials::with_credential_owner(
+                owner,
+                handle_monitor_socket(socket, state, connection_id),
+            )
+            .await;
+        } else {
+            handle_pubsub_socket(socket, state, connection_id).await;
+        }
     }))
 }
 
@@ -137,7 +78,7 @@ async fn handle_monitor_socket(mut socket: WebSocket, state: Arc<WebState>, conn
         result = dbx_core::redis_ops::redis_create_monitor_core(&state.app, &connection_id) => result,
         _ = socket.recv() => return,
     };
-    let mut monitor = match monitor {
+    let monitor = match monitor {
         Ok(monitor) => monitor,
         Err(error) => {
             let _ = socket.send(Message::Text(serde_json::json!({ "error": error }).to_string().into())).await;
@@ -147,6 +88,7 @@ async fn handle_monitor_socket(mut socket: WebSocket, state: Arc<WebState>, conn
     if socket.send(Message::Text(serde_json::json!({ "ready": true }).to_string().into())).await.is_err() {
         return;
     }
+    let mut messages = monitor.into_on_message::<String>();
     let (mut sender, mut receiver) = socket.split();
     loop {
         tokio::select! {
@@ -159,13 +101,10 @@ async fn handle_monitor_socket(mut socket: WebSocket, state: Arc<WebState>, conn
                     _ => break,
                 }
             }
-            message = monitor.next_message() => {
-                let message = match message {
-                    Ok(message) => message,
-                    Err(error) => {
-                        let _ = sender.send(Message::Text(serde_json::json!({ "error": error }).to_string().into())).await;
-                        break;
-                    }
+            message = messages.next() => {
+                let Some(message) = message else {
+                    let _ = sender.send(Message::Text(serde_json::json!({ "error": "Redis MONITOR connection closed" }).to_string().into())).await;
+                    break;
                 };
                 let event = Message::Text(serde_json::json!({ "message": message }).to_string().into());
                 match tokio::time::timeout(std::time::Duration::from_secs(5), sender.send(event)).await {
@@ -178,13 +117,24 @@ async fn handle_monitor_socket(mut socket: WebSocket, state: Arc<WebState>, conn
 }
 
 async fn handle_pubsub_socket(socket: WebSocket, state: Arc<WebState>, connection_id: String) {
+    // Create PubSub connection
+    let pubsub = match dbx_core::redis_ops::redis_create_pubsub_core(&state.app, &connection_id).await {
+        Ok(p) => p,
+        Err(e) => {
+            let (mut sender, _) = socket.split();
+            let _ = sender.send(Message::Text(format!(r#"{{"error":"{e}"}}"#).into())).await;
+            return;
+        }
+    };
+
+    let (mut sink, mut stream) = pubsub.split();
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
     // Channel for WebSocket commands -> PubSub sink
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
-    // The client can send subscription commands as soon as its WebSocket opens.
-    let ws_read = async move {
+    // Task: Read WebSocket commands
+    let ws_read = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_receiver.next().await {
             match msg {
                 Message::Text(text) => {
@@ -196,63 +146,35 @@ async fn handle_pubsub_socket(socket: WebSocket, state: Arc<WebState>, connectio
                 _ => {}
             }
         }
-    };
-    tokio::pin!(ws_read);
+    });
 
-    let connection = tokio::select! {
-        _ = &mut ws_read => return,
-        result = dbx_core::redis_ops::redis_create_pubsub_core(&state.app, &connection_id) => result,
-    };
-    let (mut sink, mut stream) = match connection {
-        Ok(pubsub) => pubsub.split(),
-        Err(error) => {
-            let _ = ws_sender.send(Message::Text(serde_json::json!({ "error": error }).to_string().into())).await;
-            return;
-        }
-    };
-
-    let apply_commands = async move {
+    // Task: Apply commands to PubSub sink
+    let sink_handle = tokio::spawn(async move {
         while let Some(text) = cmd_rx.recv().await {
             if let Err(e) = handle_pubsub_command(&mut sink, &text).await {
                 log::warn!("PubSub command error: {e}");
             }
         }
-    };
+    });
 
     // Forward Redis messages to WebSocket (uses ws_sender, no mutex)
-    let forward_messages = async move {
-        while let Some(message) = stream.next_message().await {
-            let (event, disconnected) = match message {
-                Ok(msg) => {
-                    let payload: String = msg.get_payload().unwrap_or_default();
-                    let pattern: Option<String> = msg.get_pattern().ok();
-                    (
-                        serde_json::json!({
-                            "channel": msg.get_channel_name(),
-                            "pattern": pattern,
-                            "payload": payload,
-                        }),
-                        false,
-                    )
-                }
-                Err(error) => (
-                    serde_json::json!({ "error": dbx_core::db::redis_driver::stream_error_message(&error) }),
-                    error.code().is_none(),
-                ),
-            };
-            if ws_sender.send(Message::Text(event.to_string().into())).await.is_err() || disconnected {
-                break;
-            }
+    while let Some(msg) = stream.next().await {
+        let payload: String = msg.get_payload().unwrap_or_default();
+        let channel = msg.get_channel_name().to_string();
+        let pattern: Option<String> = msg.get_pattern().ok();
+        let json = serde_json::json!({
+            "channel": channel,
+            "pattern": pattern,
+            "payload": payload,
+        });
+        let text = serde_json::to_string(&json).unwrap_or_default();
+        if ws_sender.send(Message::Text(text.into())).await.is_err() {
+            break;
         }
-    };
-
-    // Dropping the Redis stream closes its socket even while a subscription
-    // command is waiting for a reply.
-    tokio::select! {
-        _ = &mut ws_read => {},
-        _ = apply_commands => {},
-        _ = forward_messages => {},
     }
+
+    ws_read.abort();
+    sink_handle.abort();
 }
 
 #[derive(Deserialize)]
@@ -268,10 +190,7 @@ enum PubSubCommand {
     Punsubscribe { patterns: Vec<String> },
 }
 
-async fn handle_pubsub_command(
-    sink: &mut dbx_core::db::redis_driver::RedisSubscriptionWriter,
-    text: &str,
-) -> Result<(), String> {
+async fn handle_pubsub_command(sink: &mut redis::aio::PubSubSink, text: &str) -> Result<(), String> {
     let cmd: PubSubCommand = serde_json::from_str(text).map_err(|e| format!("Invalid PubSub command: {e}"))?;
 
     match cmd {

@@ -339,8 +339,6 @@ test("Java CI acquires before original commands without retrying packaging or te
   for (const name of ["jdbc", "offline-jdbc-release"]) {
     assert.ok(job(name).includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   }
-  const release = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
-  assert.ok(release.includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-gradle.test.py"));
 });
 
@@ -464,9 +462,6 @@ test("Windows compatibility jobs cache Rust compilation without wrapping C or C+
 
   const win7 = job("windows-win7-bundle");
   assert.ok(win7.includes("needs.changes.outputs.windows_win7_bundle == 'true'"));
-  assert.ok(win7.includes('CARGO_BUILD_JOBS: "2"'));
-  assert.match(win7, /\$env:RUSTFLAGS \+= "[^"\n]*--jobs-backend=1"/);
-  assert.equal(win7.match(/--jobs-backend\b/g)?.length, 1);
   assert.doesNotMatch(win7, /x86_64-pc-windows-msvc|Setup Rust for standard Windows/);
   for (const setting of ["RUSTC_WRAPPER: sccache", "SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}", "SCCACHE_GHA_VERSION: win7-webview2-1.0.902.49-v1", 'SCCACHE_IDLE_TIMEOUT: "0"', 'CARGO_PROFILE_RELEASE_LTO: "off"', 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"'])
     assert.ok(win7.includes(setting));

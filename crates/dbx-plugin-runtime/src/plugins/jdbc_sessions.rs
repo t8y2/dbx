@@ -96,7 +96,6 @@ impl PluginRegistry {
             driver_id: "jdbc".into(),
             _activity: None,
             logical: Some(logical),
-            raw_requests: Default::default(),
         }))
     }
 }
@@ -114,28 +113,10 @@ impl JdbcLogicalSession {
     pub(super) async fn invoke<T: serde::de::DeserializeOwned>(
         self: &Arc<Self>,
         method: &str,
-        params: serde_json::Value,
-        timeout: Option<Duration>,
-    ) -> Result<T, String> {
-        let _operation = self.operation.lock().await;
-        self.invoke_locked(method, params, timeout).await
-    }
-
-    pub(super) async fn invoke_if_idle<T: serde::de::DeserializeOwned>(
-        self: &Arc<Self>,
-        method: &str,
-        params: serde_json::Value,
-    ) -> Result<Option<T>, String> {
-        let Ok(_operation) = self.operation.try_lock() else { return Ok(None) };
-        self.invoke_locked(method, params, None).await.map(Some)
-    }
-
-    async fn invoke_locked<T: serde::de::DeserializeOwned>(
-        self: &Arc<Self>,
-        method: &str,
         mut params: serde_json::Value,
         timeout: Option<Duration>,
     ) -> Result<T, String> {
+        let _operation = self.operation.lock().await;
         if !self.is_available() {
             return Err("JDBC logical session is closed; reconnect this session".into());
         }
@@ -239,109 +220,8 @@ impl Drop for CancelOnDrop {
 
 #[cfg(all(test, any(windows, unix)))]
 mod tests {
-    use super::super::lifecycle_tests::{install, registry, wait_until, ID};
+    use super::super::lifecycle_tests::{install, registry, ID};
     use super::*;
-
-    async fn probe_process(root: &std::path::Path) -> Arc<PluginDriverSession> {
-        let plugins = root.join("plugins");
-        install(&plugins, "0.3.4");
-        let registry = registry(&plugins);
-        let driver = PluginDriverSession::start(
-            registry.find_plugin(ID).unwrap().unwrap(),
-            "jdbc".into(),
-            "0.6.14".into(),
-            PluginRuntimeEnv::default().with_plugin_data_dir(root),
-            registry.lifecycle().begin_connection(ID, "JDBC idle probe fixture").unwrap(),
-        )
-        .await
-        .unwrap();
-        Arc::new(driver)
-    }
-
-    fn logical_driver(runtime: &Arc<JdbcRuntime>, id: &str) -> PluginDriverSession {
-        PluginDriverSession {
-            sidecar: runtime.process.sidecar.clone(),
-            driver_id: "jdbc".into(),
-            _activity: None,
-            raw_requests: Default::default(),
-            logical: Some(Arc::new(JdbcLogicalSession {
-                runtime: runtime.clone(),
-                id: id.into(),
-                closed: AtomicBool::new(false),
-                operation: Mutex::new(()),
-                close_done: tokio::sync::watch::channel(None).0,
-            })),
-        }
-    }
-
-    async fn release_foreground(process: &PluginDriverSession) {
-        let _: serde_json::Value = process
-            .sidecar
-            .invoke_with_timeout("release", serde_json::json!({}), Some("jdbc"), Some(Duration::from_secs(5)))
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn raw_jdbc_probe_owns_the_gate_from_reservation_through_the_wire_reply() {
-        let temp = tempfile::tempdir().unwrap();
-        let process = probe_process(temp.path()).await;
-        let probes = temp.path().join("probes");
-        let request = process.raw_requests.read().await;
-        assert!(!process.has_in_flight_request(), "the foreground has reserved the gate before registering a request");
-        assert_eq!(process.invoke_if_idle::<String>("probe", serde_json::json!({})).await.unwrap(), None);
-        assert!(!probes.exists(), "the skipped probe must not reach the plugin");
-        drop(request);
-
-        let probe_process = process.clone();
-        let probe =
-            tokio::spawn(async move { probe_process.invoke_if_idle::<String>("wait", serde_json::json!({})).await });
-        wait_until(|| temp.path().join("waiting").exists()).await;
-        assert!(process.raw_requests.try_read().is_err(), "a probe on the wire must still hold the exclusive gate");
-        release_foreground(&process).await;
-        assert_eq!(probe.await.unwrap().unwrap().as_deref(), Some("0.3.4"));
-        let foreground: String = process.invoke("probe", serde_json::json!({})).await.unwrap();
-        assert_eq!(foreground, "0.3.4");
-        assert_eq!(std::fs::read_to_string(probes).unwrap().lines().collect::<Vec<_>>(), ["raw"]);
-        process.shutdown_confirmed().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn logical_jdbc_probe_skips_busy_session_and_reaches_idle_sibling() {
-        let temp = tempfile::tempdir().unwrap();
-        let process = probe_process(temp.path()).await;
-        let runtime = Arc::new(JdbcRuntime { process: process.clone(), members: Mutex::new((2, false)) });
-        let busy = Arc::new(logical_driver(&runtime, "busy"));
-        let sibling = logical_driver(&runtime, "sibling");
-        let foreground = busy.clone();
-        let request = tokio::spawn(async move { foreground.invoke::<String>("wait", serde_json::json!({})).await });
-        wait_until(|| temp.path().join("waiting").exists()).await;
-
-        let skipped =
-            tokio::time::timeout(Duration::from_secs(2), busy.invoke_if_idle::<String>("probe", serde_json::json!({})))
-                .await
-                .expect("the probe must not wait behind the active request")
-                .unwrap();
-        assert_eq!(skipped, None);
-        assert!(!temp.path().join("probes").exists());
-        assert_eq!(
-            sibling.invoke_if_idle::<String>("probe", serde_json::json!({})).await.unwrap().as_deref(),
-            Some("0.3.4")
-        );
-        release_foreground(&process).await;
-        assert_eq!(request.await.unwrap().unwrap(), "0.3.4");
-        assert_eq!(
-            busy.invoke_if_idle::<String>("probe", serde_json::json!({})).await.unwrap().as_deref(),
-            Some("0.3.4")
-        );
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("probes")).unwrap().lines().collect::<Vec<_>>(),
-            ["sibling", "busy"]
-        );
-
-        busy.shutdown_confirmed().await.unwrap();
-        sibling.shutdown_confirmed().await.unwrap();
-    }
 
     #[tokio::test]
     async fn unknown_native_close_is_reported_without_closing_a_sibling() {
@@ -360,8 +240,20 @@ mod tests {
         .await
         .unwrap();
         let runtime = Arc::new(JdbcRuntime { process: Arc::new(process), members: Mutex::new((2, false)) });
-        let failed = logical_driver(&runtime, "failed");
-        let sibling = logical_driver(&runtime, "survivor");
+        let driver = |id: &str| PluginDriverSession {
+            sidecar: runtime.process.sidecar.clone(),
+            driver_id: "jdbc".into(),
+            _activity: None,
+            logical: Some(Arc::new(JdbcLogicalSession {
+                runtime: runtime.clone(),
+                id: id.into(),
+                closed: AtomicBool::new(false),
+                operation: Mutex::new(()),
+                close_done: tokio::sync::watch::channel(None).0,
+            })),
+        };
+        let failed = driver("failed");
+        let sibling = driver("survivor");
         let close = failed.shutdown_confirmed().await;
         assert_eq!(failed.shutdown_confirmed().await, close, "closed failure must be retained without reissuing close");
         assert!(failed.shutdown().await.is_ok(), "ordinary callers keep the existing best-effort shutdown contract");

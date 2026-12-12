@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy } from "@lucide/vue";
 import { useEventListener } from "@vueuse/core";
@@ -14,6 +14,7 @@ import { sortKafkaMessagesByPublishTime, type KafkaMessageDisplayOrder } from "@
 import { parseNonNegativeSafeInteger } from "@/lib/mq/mqPeekFilters";
 import { formatMqMessagePayload } from "@/lib/mq/thriftBinary";
 import { useToast } from "@/composables/useToast";
+import type { KafkaProtobufSchema } from "@/composables/useKafkaProtobufPreview";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import KafkaMessageResults from "./KafkaMessageResults.vue";
@@ -49,6 +50,7 @@ const partition = ref<string | number>("");
 const offset = ref<string | number>("");
 const count = ref(20);
 const decodePayload = ref(false);
+const kafkaProtobuf = shallowRef<KafkaProtobufSchema>();
 const advancedExpanded = ref(false);
 const messageSearchQuery = ref("");
 type KafkaPeekStartPosition = NonNullable<PeekMessagesOptions["startPosition"]>;
@@ -221,6 +223,7 @@ function formatMessageTimestamp(value?: string): string {
 
 watch([() => props.connectionId, () => props.mqSystemKind], () => {
   messageSearchQuery.value = "";
+  kafkaProtobuf.value = undefined;
   invalidateMessageRequest();
 });
 
@@ -234,6 +237,7 @@ watch(
     partition.value = "";
     offset.value = "";
     messageSearchQuery.value = "";
+    kafkaProtobuf.value = undefined;
     invalidateMessageRequest();
   },
 );
@@ -374,7 +378,7 @@ watch(kafkaStartPosition, () => {
     </button>
     <div v-else-if="!messages.length" class="message-empty">{{ t("mqMessages.noMessages") }}</div>
     <div v-else-if="!filteredMessages.length" class="message-empty" data-testid="kafka-message-filter-empty">{{ t("mqMessages.noMatchingMessages") }}</div>
-    <KafkaMessageResults v-else-if="kafkaTable" :messages="displayedMessages" :format-payload="messagePayload" :format-timestamp="formatMessageTimestamp" @copy="copyMessageText" />
+    <KafkaMessageResults v-else-if="kafkaTable" v-model:protobuf="kafkaProtobuf" :messages="displayedMessages" :format-payload="messagePayload" :format-timestamp="formatMessageTimestamp" @copy="copyMessageText" />
     <div v-else class="message-list">
       <article v-for="message in displayedMessages" :key="`${message.properties?.partition ?? 'p'}-${message.messageId || message.position}`" class="message-row">
         <div class="message-meta">

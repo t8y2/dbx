@@ -112,6 +112,7 @@
     "pinia": "^3.0.0",
     "pinyin-pro": "^3.28.2",
     "proj4": "^2.20.9",
+    "protobufjs": "8.8.1",
     "reka-ui": "^2.10.1",
     "shiki": "^4.2.0",
     "smol-toml": "^1.8.0",

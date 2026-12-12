@@ -9915,7 +9915,11 @@ fn postgres_set_preserved_search_path_sql(
         format!("{selected_schema}, {configured}")
     };
     // An implicit pg_catalog is searched before the configured path. Adding it
-    // explicitly would let user schemas shadow built-in types and functions.
+    // explicitly would let user schemas shadow built-in types and functions
+    // (#16810). This deliberately supersedes #830: an unqualified name that
+    // collides with a pg_catalog relation resolves to the catalog, as in psql
+    // and DBeaver. Users who need their own object to win must name pg_catalog
+    // explicitly in the connection's search_path; that position is preserved.
     format!("SET{scope} search_path TO {path}")
 }
 
@@ -17539,11 +17543,7 @@ mod tests {
         execute_query(&pool, &format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("drop batch repro schema");
     }
 
-    #[tokio::test]
-    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
-    async fn postgres_schema_context_preserves_implicit_date_type() {
-        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
-        let pool = connect(&url, Duration::from_secs(5)).await.expect("connect postgres");
+    async fn assert_schema_context_keeps_builtin_types_over_selected_schema(pool: &Pool) {
         let schema = format!("dbx_date_cast_{}", uuid::Uuid::new_v4().simple());
         let schema_ident = pg_quote_ident(&schema);
         let client = pool.get().await.expect("get setup client");
@@ -17551,6 +17551,7 @@ mod tests {
             .batch_execute(&format!(
                 "CREATE SCHEMA {schema_ident};
                  CREATE TABLE {schema_ident}.date (marker integer);
+                 CREATE TABLE {schema_ident}.pg_settings (marker integer);
                  CREATE TABLE {schema_ident}.table1 (create_dt pg_catalog.date, gi_teu numeric, go_teu numeric);
                  INSERT INTO {schema_ident}.table1 VALUES
                     (pg_catalog.date_trunc('year', CURRENT_DATE)::pg_catalog.date - 1, 100, 100),
@@ -17578,6 +17579,10 @@ mod tests {
             false,
         )
         .await;
+        // The counterpart of #830 is intentional: a relation named like a
+        // pg_catalog object resolves to the catalog, exactly as in psql.
+        let catalog_resolution_sql = "SELECT ('pg_settings'::regclass = 'pg_catalog.pg_settings'::regclass)::text";
+        let catalog_resolution = execute_query_with_schema(pool, &schema, catalog_resolution_sql).await;
 
         let client = pool.get().await.expect("get cleanup client");
         client.batch_execute(&format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("clean date cast fixtures");
@@ -17586,6 +17591,29 @@ mod tests {
             result.expect("execute original date cast").rows,
             vec![vec![serde_json::json!("9"), serde_json::json!("5")]]
         );
+        assert_eq!(
+            catalog_resolution.expect("resolve an unqualified catalog-named relation").rows,
+            vec![vec![serde_json::json!("true")]]
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_context_keeps_builtin_types_over_selected_schema() {
+        // #16810: a table named `date` in the selected schema must not shadow
+        // the built-in type once DBX switches the search_path.
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
+        assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
+    async fn postgres_schema_context_preserves_implicit_date_type() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.expect("connect postgres");
+        assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
     }
 
     #[tokio::test]

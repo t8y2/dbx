@@ -5385,6 +5385,7 @@ export default withEnglishFallback({
     magpieReadFailed: "ไม่สามารถอ่านไฟล์กำหนดค่า providers.json ของ Magpie ได้",
     magpieConfigDirectoryFailed: "ไม่สามารถระบุตำแหน่งไดเรกทอรีกำหนดค่าของ Magpie ได้",
     testErrorServer: "เซิร์ฟเวอร์ส่งคืนรหัสสถานะข้อผิดพลาด (ส่วนใหญ่เป็น 5xx) ซึ่งมักมาจากเกตเวย์หรือพร็อกซีที่ติดตั้งใช้งานเอง—โปรดตรวจสอบว่าเกตเวย์ส่งต่ออย่างถูกต้องหรือไม่ ส่งคืนหน้าข้อผิดพลาดหรือไม่ และบริการแบ็กเอนด์พร้อมใช้งานหรือไม่",
+    schemaRefreshFailed: "รีเฟรช schema ไม่สำเร็จ ได้แสดงผลลัพธ์ครั้งก่อนแล้ว",
   },
   contextMenu: {
     customizeCellMenu: "ปรับแต่งเมนูเซลล์…",

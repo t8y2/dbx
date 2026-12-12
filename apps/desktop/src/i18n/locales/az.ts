@@ -4015,6 +4015,7 @@ export default withEnglishFallback({
     setDatabaseTarget: "Hədəf kimi təyin et",
     searchDatabases: "Verilənlər bazalarında axtarış…",
     noDatabasesFound: "Verilənlər bazası tapılmadı",
+    schemaRefreshFailed: "Sxemi yeniləmək alınmadı, əvvəlki nəticələr göstərilir.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Pəncərənin adını dəyiş: {name}",

@@ -3990,6 +3990,7 @@ export default withEnglishFallback({
     setDatabaseTarget: "Hedef olarak ayarla",
     searchDatabases: "Veritabanlarında ara…",
     noDatabasesFound: "Veritabanı bulunamadı",
+    schemaRefreshFailed: "Schema yenilenemedi, önceki sonuç gösteriliyor.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Pencereyi yeniden adlandır: {name}",

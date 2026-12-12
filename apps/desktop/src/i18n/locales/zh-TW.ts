@@ -5088,6 +5088,7 @@ export default withEnglishFallback({
     searchDatabases: "搜尋資料庫…",
     noDatabasesFound: "未找到資料庫",
     testErrorServer: "伺服器端傳回了錯誤狀態碼（多為 5xx），通常來自自建閘道或代理——請檢查閘道是否正常轉發、是否傳回了錯誤頁面，以及後端服務是否可用。",
+    schemaRefreshFailed: "重新整理 schema 失敗，已顯示上一次的結果。",
   },
   contextMenu: {
     splitTab: "分割",

@@ -4380,6 +4380,7 @@ export default withEnglishFallback({
     setDatabaseTarget: "Ustaw jako docelową",
     searchDatabases: "Szukaj baz danych…",
     noDatabasesFound: "Nie znaleziono baz danych",
+    schemaRefreshFailed: "Nie udało się odświeżyć schema; wyświetlono poprzednie wyniki.",
   },
   contextMenu: {
     renameWorkspaceWindow: "Zmień nazwę okna: {name}",

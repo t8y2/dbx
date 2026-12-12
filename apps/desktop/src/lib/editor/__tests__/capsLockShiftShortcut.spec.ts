@@ -206,20 +206,13 @@ describe("Caps Lock 下的 Shift+字母快捷键 (#16559)", () => {
   it("带 Alt 的 Shift+字母绑定同样先于 keymap 的同名无 Shift 绑定", async () => {
     vi.stubGlobal("navigator", winNavigator);
     vi.resetModules();
-    const [{ EditorState, Prec }, { EditorView, keymap }, { createCapsLockShiftShortcutHandler }] = await Promise.all([
-      import("@codemirror/state"),
-      import("@codemirror/view"),
-      import("../../editor/capsLockShiftShortcut"),
-    ]);
+    const [{ EditorState, Prec }, { EditorView, keymap }, { createCapsLockShiftShortcutHandler }] = await Promise.all([import("@codemirror/state"), import("@codemirror/view"), import("../../editor/capsLockShiftShortcut")]);
     const uppercase = vi.fn(() => true);
     const redoSelection = vi.fn(() => true);
     const view = new EditorView({
       parent: document.createElement("div"),
       state: EditorState.create({
-        extensions: [
-          Prec.high(EditorView.domEventHandlers({ keydown: createCapsLockShiftShortcutHandler([{ shortcut: "Alt+Shift+U", run: uppercase, preventDefault: true }]) })),
-          Prec.high(keymap.of([{ key: "Alt-u", run: redoSelection }])),
-        ],
+        extensions: [Prec.high(EditorView.domEventHandlers({ keydown: createCapsLockShiftShortcutHandler([{ shortcut: "Alt+Shift+U", run: uppercase, preventDefault: true }]) })), Prec.high(keymap.of([{ key: "Alt-u", run: redoSelection }))],
       }),
     });
 

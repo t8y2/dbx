@@ -2155,10 +2155,6 @@ fn object_statistics_owner_filter(schema: &str, exact_identity: bool) -> String 
     }
 }
 
-fn oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS", exact_identity)
-}
-
 fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool) -> String {
     oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS", exact_identity)
 }
@@ -2284,8 +2280,9 @@ fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
 type ObjectStatisticsAttempt = (&'static str, String, bool);
 
 fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
+    // Oracle ships no ALL_SEGMENTS view — the dictionary only has USER_SEGMENTS
+    // and DBA_SEGMENTS — so the former first attempt raised ORA-00942 everywhere.
     vec![
-        ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
         ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
         ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
         ("rows-and-timestamps", oracle_object_statistics_rows_and_timestamps_sql(schema, exact_identity), true),
@@ -3736,6 +3733,14 @@ pub(in crate::schema) fn is_mycat_config(config: &ConnectionConfig) -> bool {
         || config.database_info.as_ref().and_then(|info| info.server_comment.as_deref()).is_some_and(is_mycat_version)
 }
 
+fn is_shardingsphere_proxy_config(config: &ConnectionConfig) -> bool {
+    config
+        .database_info
+        .as_ref()
+        .and_then(|info| info.product_version.as_deref())
+        .is_some_and(is_shardingsphere_proxy_version)
+}
+
 /// MySQL 8+ resolves `TABLE_COMMENT` from the data dictionary, so the browser's
 /// lightweight table list can select it without the per-table open that 5.x-era
 /// servers pay for `.frm` metadata (the #14139 budget). MariaDB and proxy forks
@@ -3758,10 +3763,7 @@ fn mysql_lightweight_comment_for_config(config: Option<&ConnectionConfig>) -> bo
 fn mysql_table_list_source_for_config(config: Option<&ConnectionConfig>) -> MysqlTableListSource {
     if config.is_some_and(db::tdsql_mysql::is_config)
         || config.is_some_and(is_mycat_config)
-        || config
-            .and_then(|config| config.database_info.as_ref())
-            .and_then(|info| info.product_version.as_deref())
-            .is_some_and(is_shardingsphere_proxy_version)
+        || config.is_some_and(is_shardingsphere_proxy_config)
     {
         MysqlTableListSource::ShowFullTables
     } else {
@@ -3803,12 +3805,12 @@ mod tests {
         oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
         oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
         oracle_object_statistics_from_query_result, oracle_object_statistics_rows_only_sql,
-        oracle_object_statistics_sql, oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result,
-        oracle_object_type_sql, oracle_synonym_target_from_query_result, oracle_synonym_target_sql,
-        oracle_table_comment_sql, oracle_table_comments_sql, presto_like_columns_from_query_result,
-        presto_like_information_schema_columns_sql, presto_like_information_schema_tables_sql,
-        presto_like_tables_from_query_result, reference_key_columns_from_indexes, reference_keys_from_indexes,
-        replace_metadata_runtime, should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
+        oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result, oracle_object_type_sql,
+        oracle_synonym_target_from_query_result, oracle_synonym_target_sql, oracle_table_comment_sql,
+        oracle_table_comments_sql, presto_like_columns_from_query_result, presto_like_information_schema_columns_sql,
+        presto_like_information_schema_tables_sql, presto_like_tables_from_query_result,
+        reference_key_columns_from_indexes, reference_keys_from_indexes, replace_metadata_runtime,
+        should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
         single_table_comment_from_query_result, split_oracle_database_link, table_comments_from_query_result,
         table_name_filter_matches, tdengine_table_comment_like_pattern, tdengine_table_comment_sql,
         tdengine_table_comments_sql, uses_mongodb_agent_collection_listing, visible_schema_filter,
@@ -4949,10 +4951,12 @@ done
         let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["all-segments", "dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
+            vec!["dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
         );
-        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
+        assert_eq!(oracle[0].1, oracle_object_statistics_dba_segments_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
+        // Oracle has no ALL_SEGMENTS view, so no attempt may reference one.
+        assert!(oracle.iter().all(|(_, sql, _)| !sql.contains("ALL_SEGMENTS")));
 
         let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
@@ -6404,6 +6408,41 @@ for line in sys.stdin:
             ..Default::default()
         });
         assert!(!super::is_native_mysql_browser_config(&proxy));
+    }
+
+    #[test]
+    fn mysql_table_partitions_policy_allows_native_mysql_and_tdsql_only() {
+        assert!(super::supports_mysql_table_partitions(&test_connection_config(DatabaseType::Mysql)));
+        for profile in ["", " ", "mysql", " MYSQL ", "tdsql", "TDSQL", " tdsql "] {
+            let mut config = test_connection_config(DatabaseType::Mysql);
+            config.driver_profile = Some(profile.to_string());
+            assert!(super::supports_mysql_table_partitions(&config), "expected partition support for {profile:?}");
+        }
+        // TDSQL must remain outside the lightweight browser loading path.
+        let mut tdsql = test_connection_config(DatabaseType::Mysql);
+        tdsql.driver_profile = Some("tdsql".to_string());
+        assert!(!super::is_native_mysql_browser_config(&tdsql));
+
+        for dialect in [DatabaseType::Postgres, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc] {
+            assert!(!super::supports_mysql_table_partitions(&test_connection_config(dialect)));
+        }
+        for profile in ["tidb", "dolt", "oceanbase-mysql", "starrocks", "doris", "selectdb"] {
+            let mut config = test_connection_config(DatabaseType::Mysql);
+            config.driver_profile = Some(profile.to_string());
+            assert!(!super::supports_mysql_table_partitions(&config), "unexpected partition support for {profile:?}");
+        }
+        for (profile, version) in [
+            (None, "5.6.29-mycat-1.6"),
+            (None, "8.0.36-MySQL Community Server - ShardingSphere-Proxy 5.5.2"),
+            (Some("tdsql"), "5.6.29-mycat-1.6"),
+            (Some("tdsql"), "5.7-ShardingSphere-Proxy"),
+        ] {
+            let mut proxy = test_connection_config(DatabaseType::Mysql);
+            proxy.driver_profile = profile.map(str::to_string);
+            proxy.database_info =
+                Some(DatabaseConnectionInfo { product_version: Some(version.to_string()), ..Default::default() });
+            assert!(!super::supports_mysql_table_partitions(&proxy), "proxy must stay excluded: {version}");
+        }
     }
 
     #[test]
@@ -7902,24 +7941,20 @@ done
 
     #[test]
     fn oracle_object_statistics_sql_reads_rows_and_segment_bytes() {
-        let sql = oracle_object_statistics_sql("app's", false);
-
-        assert!(sql.contains("ALL_TABLES"));
-        assert!(sql.contains("ALL_OBJECTS"));
-        assert!(sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
-        assert!(sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
-        assert!(sql.contains("o.OWNER = 'APP''S'"));
-        assert!(sql.contains("o.SUBOBJECT_NAME IS NULL"));
-        assert!(sql.contains("ALL_SEGMENTS"));
-        assert!(sql.contains("ALL_INDEXES"));
-        assert!(sql.contains("ALL_LOBS"));
-        assert!(sql.contains("t.NUM_ROWS"));
-        assert!(sql.contains("OWNER = 'APP''S'"));
-        assert!(sql.contains("t.NESTED = 'NO'"));
-
         let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
-        assert!(dba_sql.contains("DBA_SEGMENTS"));
+
+        assert!(dba_sql.contains("ALL_TABLES"));
         assert!(dba_sql.contains("ALL_OBJECTS"));
+        assert!(dba_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(dba_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(dba_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("o.SUBOBJECT_NAME IS NULL"));
+        assert!(dba_sql.contains("DBA_SEGMENTS"));
+        assert!(dba_sql.contains("ALL_INDEXES"));
+        assert!(dba_sql.contains("ALL_LOBS"));
+        assert!(dba_sql.contains("t.NUM_ROWS"));
+        assert!(dba_sql.contains("OWNER = 'APP''S'"));
+        assert!(dba_sql.contains("t.NESTED = 'NO'"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
         let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
@@ -8546,6 +8581,18 @@ fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
         && !db::mysql_compatible::uses_show_metadata(config)
         && !is_mycat_config(config)
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
+}
+
+/// Keep in sync with frontend `supportsMysqlTablePartitions`.
+/// TDSQL uses `SHOW FULL TABLES` for logical table listing (so it stays off
+/// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
+/// `information_schema.PARTITIONS` metadata.
+fn supports_mysql_table_partitions(config: &ConnectionConfig) -> bool {
+    is_native_mysql_browser_config(config)
+        || (db::tdsql_mysql::is_config(config)
+            && !db::mysql_compatible::uses_show_metadata(config)
+            && !is_mycat_config(config)
+            && !is_shardingsphere_proxy_config(config))
 }
 
 /// Optional browser loading policy; omission retains the existing metadata contract.
@@ -11092,7 +11139,7 @@ pub async fn list_partitions_core(
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
         if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
-            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(supports_mysql_table_partitions) {
                 return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
             }
         }
@@ -12099,8 +12146,6 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
-    portable_oracle: bool,
     client_session_id: Option<&str>,
     separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
@@ -12125,8 +12170,8 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
         database,
         schema,
         table,
-        object_type,
-        TableDdlOptions { portable_oracle, ..TableDdlOptions::RELATION_EXPORT },
+        None,
+        TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
     .await?;
@@ -12249,7 +12294,6 @@ async fn get_table_ddl_core_with_options(
                 connection_id,
                 database,
                 schema,
-                schema,
                 table,
                 &sanitize_ddl_string(ddl),
                 client_session_id,
@@ -12277,7 +12321,6 @@ async fn get_table_ddl_core_with_options(
                 state,
                 connection_id,
                 database,
-                schema,
                 schema,
                 table,
                 &ddl,
@@ -15693,6 +15736,62 @@ async fn postgres_object_source_catalog_caps(pool: &deadpool_postgres::Pool) -> 
     }
 }
 
+fn postgres_view_source_fallback_sqls(
+    schema: &str,
+    name: &str,
+    object_type: &db::ObjectSourceKind,
+    signature: Option<&str>,
+    isolate_view_search_path: bool,
+    caps: PostgresCatalogCaps,
+    primary_err: &str,
+) -> Vec<(&'static str, String)> {
+    let mut fallbacks = Vec::new();
+    if postgres_missing_relispopulated_error(primary_err) {
+        fallbacks.push((
+            "relispopulated",
+            postgres_object_source_sql_inner(
+                schema,
+                name,
+                object_type,
+                signature,
+                false,
+                false,
+                isolate_view_search_path,
+                caps,
+            ),
+        ));
+        if isolate_view_search_path {
+            fallbacks.push((
+                "relispopulated without search_path isolation",
+                postgres_object_source_sql_inner(schema, name, object_type, signature, false, false, false, caps),
+            ));
+        }
+    } else if isolate_view_search_path {
+        // Distributed/compatible forks (such as Postgres-XL) may reject the CTE
+        // `set_config('search_path', '', true)` guard or treat `''` as NULL.
+        fallbacks.push((
+            "without search_path isolation",
+            postgres_object_source_sql_inner(schema, name, object_type, signature, true, false, false, caps),
+        ));
+    }
+    if matches!(object_type, db::ObjectSourceKind::View) {
+        if isolate_view_search_path {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, true)));
+            fallbacks.push((
+                "pg_views without search_path isolation",
+                postgres_view_source_fallback_sql_inner(schema, name, false),
+            ));
+        } else {
+            fallbacks.push(("pg_views", postgres_view_source_fallback_sql_inner(schema, name, false)));
+        }
+    }
+    fallbacks
+}
+
+fn postgres_legacy_signature_fallback_trigger(err: &str) -> bool {
+    err == "Object source not found" || err.to_ascii_lowercase().contains("pg_get_function_identity_arguments")
+}
+
 async fn postgres_object_source(
     pool: &deadpool_postgres::Pool,
     schema: &str,
@@ -15723,23 +15822,46 @@ async fn postgres_object_source(
     match db::postgres::execute_query(pool, &sql).await.and_then(first_string_cell) {
         Ok(source) => Ok(source),
         Err(primary_err)
-            if postgres_missing_relispopulated_error(&primary_err)
-                && matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
+            if matches!(object_type, db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView) =>
         {
-            let fallback_sql = postgres_object_source_sql_inner(
+            let mut errors = vec![primary_err];
+            for (label, fallback_sql) in postgres_view_source_fallback_sqls(
                 schema,
                 name,
                 object_type,
                 signature,
-                false,
-                false,
                 isolate_view_search_path,
                 caps,
-            );
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; relispopulated fallback failed: {fallback_err}"))
+                &errors[0],
+            ) {
+                match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                    Ok(source) => return Ok(source),
+                    Err(fallback_err) => {
+                        let retry_without_relispopulated = label == "without search_path isolation"
+                            && postgres_missing_relispopulated_error(&fallback_err);
+                        errors.push(format!("{label} fallback failed: {fallback_err}"));
+                        if retry_without_relispopulated {
+                            let compat_sql = postgres_object_source_sql_inner(
+                                schema,
+                                name,
+                                object_type,
+                                signature,
+                                false,
+                                false,
+                                false,
+                                caps,
+                            );
+                            match db::postgres::execute_query(pool, &compat_sql).await.and_then(first_string_cell) {
+                                Ok(source) => return Ok(source),
+                                Err(compat_err) => {
+                                    errors.push(format!("relispopulated fallback failed: {compat_err}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(errors.join("; "))
         }
         Err(primary_err)
             if unwrap_opengauss_record
@@ -15772,14 +15894,32 @@ async fn postgres_object_source(
                 && matches!(object_type, db::ObjectSourceKind::Function | db::ObjectSourceKind::Procedure) =>
         {
             let fallback_sql = postgres_function_object_source_sql_without_prokind(schema, name, signature, false);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; prokind fallback failed: {fallback_err}"))
+            match db::postgres::execute_query(pool, &fallback_sql).await.and_then(first_string_cell) {
+                Ok(source) => Ok(source),
+                Err(fallback_err)
+                    if signature.is_some() && postgres_legacy_signature_fallback_trigger(&fallback_err) =>
+                {
+                    let legacy_sql = postgres_function_object_source_sql_with_legacy_signature(
+                        schema,
+                        name,
+                        object_type,
+                        signature,
+                        false,
+                    );
+                    db::postgres::execute_query(pool, &legacy_sql).await.and_then(first_string_cell).map_err(
+                        |legacy_err| {
+                            format!(
+                                "{primary_err}; prokind fallback failed: {fallback_err}; legacy signature fallback failed: {legacy_err}"
+                            )
+                        },
+                    )
+                }
+                Err(fallback_err) => Err(format!("{primary_err}; prokind fallback failed: {fallback_err}")),
+            }
         }
         Err(primary_err)
             if !unwrap_opengauss_record
-                && primary_err == "Object source not found"
+                && postgres_legacy_signature_fallback_trigger(&primary_err)
                 && signature.is_some()
                 && matches!(object_type, db::ObjectSourceKind::Procedure | db::ObjectSourceKind::Function) =>
         {
@@ -15794,13 +15934,6 @@ async fn postgres_object_source(
                 .await
                 .and_then(first_string_cell)
                 .map_err(|fallback_err| format!("{primary_err}; legacy signature fallback failed: {fallback_err}"))
-        }
-        Err(primary_err) if matches!(object_type, db::ObjectSourceKind::View) => {
-            let fallback_sql = postgres_view_source_fallback_sql_inner(schema, name, isolate_view_search_path);
-            db::postgres::execute_query(pool, &fallback_sql)
-                .await
-                .and_then(first_string_cell)
-                .map_err(|fallback_err| format!("{primary_err}; fallback failed: {fallback_err}"))
         }
         Err(err) => Err(err),
     }
@@ -16426,6 +16559,85 @@ mod object_source_tests {
             postgres_view_source_fallback_sql_inner("tenant's schema", "active users", false),
             "SELECT definition FROM pg_catalog.pg_views WHERE schemaname = 'tenant''s schema' AND viewname = 'active users' LIMIT 1"
         );
+    }
+
+    #[test]
+    fn postgres_view_source_fallbacks_drop_search_path_isolation_for_views_and_materialized_views() {
+        let caps = PostgresCatalogCaps::default();
+
+        // When isolated `WITH dbx_search_path ... set_config('search_path', '', true)` fails
+        // (e.g. Postgres-XL / compatible forks), fall back to non-isolated `pg_get_viewdef`
+        // before trying `pg_views`, and include a non-isolated `pg_views` tier as well.
+        let view_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(view_fallbacks.len(), 3);
+        assert_eq!(view_fallbacks[0].0, "without search_path isolation");
+        assert!(!view_fallbacks[0].1.contains("set_config"));
+        assert!(view_fallbacks[0].1.contains("pg_get_viewdef(c.oid, 0)"));
+        assert_eq!(view_fallbacks[1].0, "pg_views");
+        assert!(view_fallbacks[1].1.contains("set_config"));
+        assert_eq!(view_fallbacks[2].0, "pg_views without search_path isolation");
+        assert!(!view_fallbacks[2].1.contains("set_config"));
+        assert!(view_fallbacks[2].1.contains("FROM pg_catalog.pg_views"));
+
+        let matview_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "mv_orders",
+            &ObjectSourceKind::MaterializedView,
+            None,
+            true,
+            caps,
+            "ERROR: cannot execute set_config in CTE",
+        );
+        assert_eq!(matview_fallbacks.len(), 1);
+        assert_eq!(matview_fallbacks[0].0, "without search_path isolation");
+        assert!(!matview_fallbacks[0].1.contains("set_config"));
+        assert!(matview_fallbacks[0].1.contains("CREATE MATERIALIZED VIEW"));
+
+        let relispopulated_fallbacks = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            true,
+            caps,
+            "ERROR: column c.relispopulated does not exist",
+        );
+        assert_eq!(relispopulated_fallbacks[0].0, "relispopulated");
+        assert!(!relispopulated_fallbacks[0].1.contains("relispopulated"));
+        assert_eq!(relispopulated_fallbacks[1].0, "relispopulated without search_path isolation");
+        assert!(!relispopulated_fallbacks[1].1.contains("set_config"));
+        assert!(!relispopulated_fallbacks[1].1.contains("relispopulated"));
+
+        // Non-isolated callers keep only the plain pg_views fallback for regular views.
+        let non_isolated = postgres_view_source_fallback_sqls(
+            "public",
+            "v_orders",
+            &ObjectSourceKind::View,
+            None,
+            false,
+            caps,
+            "Object source not found",
+        );
+        assert_eq!(non_isolated.len(), 1);
+        assert_eq!(non_isolated[0].0, "pg_views");
+        assert!(!non_isolated[0].1.contains("set_config"));
+    }
+
+    #[test]
+    fn postgres_legacy_signature_fallback_triggers_on_not_found_or_missing_formatter() {
+        assert!(postgres_legacy_signature_fallback_trigger("Object source not found"));
+        assert!(postgres_legacy_signature_fallback_trigger(
+            "ERROR: function pg_get_function_identity_arguments(oid) does not exist"
+        ));
+        assert!(!postgres_legacy_signature_fallback_trigger("ERROR: permission denied for function f"));
     }
 
     #[test]

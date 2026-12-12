@@ -31,6 +31,8 @@ type DdlColumnAttributePositions = {
 function canRenderUnquoted(identifier: string, dialect: SqlFormatDialect): boolean {
   switch (dialect) {
     case "mysql":
+    // TDengine quotes identifiers with backticks like MySQL.
+    case "tdengine":
       return !requiresMysqlIdentifierQuote(identifier);
     case "clickhouse":
       return !requiresClickhouseIdentifierQuote(identifier);

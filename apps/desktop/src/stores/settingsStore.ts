@@ -568,6 +568,22 @@ export function aiProviderLabel(provider: AiProvider, t: (key: string) => string
 
 export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
   {
+    id: "apinebula",
+    label: "APINebula",
+    iconPath: "/icons/ai/apinebula.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://apinebula.ai/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    descriptionKey: "ai.apinebulaDescription",
+    badgeKey: "ai.apinebulaSponsored",
+  },
+  {
     id: "hualong-ai",
     label: "HuaLongAI",
     iconPath: "/icons/ai/hualong-ai.png",
@@ -1228,6 +1244,11 @@ export interface EditorSettings {
   dataGridCrosshairHighlight: boolean;
   dataGridCrosshairRowBg: string;
   dataGridCrosshairColBg: string;
+  /** Structural column colors (Settings → Grid): tint primary-key / NOT NULL columns. Colors are palette ids or hex; empty = default. */
+  dataGridPrimaryKeyColumnColorEnabled: boolean;
+  dataGridPrimaryKeyColumnColor: string;
+  dataGridNotNullColumnColorEnabled: boolean;
+  dataGridNotNullColumnColor: string;
   dataGridStripedRows: boolean;
   dataGridZebraRowBg: string;
   dataGridResultBackground: string;
@@ -1350,7 +1371,6 @@ export interface EditorSettings {
   redisValuePreviewLimitKiB: number;
   exportRowLimitEnabled: boolean;
   exportRowLimit: number;
-  exportRowLimitPreferenceVersion: number;
   queryExportKeysetOptimizationEnabled: boolean;
   updateDownloadSource: UpdateDownloadSource;
   updateChannel: UpdateChannel;
@@ -1513,8 +1533,6 @@ export const COMPACT_TAB_TITLE_DEFAULT_VERSION = 1;
 export const COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION = 1;
 const LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS = 500;
 
-export const EXPORT_ROW_LIMIT_PREFERENCE_VERSION = 1;
-
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: DEFAULT_MONO_FONT_FAMILY,
   fontSize: 13,
@@ -1630,8 +1648,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showResultSourceDatabase: true,
   showDataGridStatusSql: true,
   dataGridSelectionSummaryMetric: "sum",
-  dataGridExportInToolbar: true,
-  dataGridLoadAllInToolbar: true,
+  dataGridExportInToolbar: false,
+  dataGridLoadAllInToolbar: false,
   showSaveResult: true,
   warnIncompleteExport: true,
   defaultExportMode: "immediate",
@@ -1679,6 +1697,10 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridCrosshairHighlight: false,
   dataGridCrosshairRowBg: "",
   dataGridCrosshairColBg: "",
+  dataGridPrimaryKeyColumnColorEnabled: false,
+  dataGridPrimaryKeyColumnColor: "",
+  dataGridNotNullColumnColorEnabled: false,
+  dataGridNotNullColumnColor: "",
   dataGridStripedRows: true,
   dataGridZebraRowBg: "",
   dataGridResultBackground: "",
@@ -1788,7 +1810,6 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   redisValuePreviewLimitKiB: REDIS_VALUE_PREVIEW_LIMIT_KIB_DEFAULT,
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
-  exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
   queryExportKeysetOptimizationEnabled: true,
   updateDownloadSource: "official",
   updateChannel: "stable",
@@ -2484,8 +2505,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showResultSourceDatabase: settings.showResultSourceDatabase ?? DEFAULT_EDITOR_SETTINGS.showResultSourceDatabase,
     showDataGridStatusSql: settings.showDataGridStatusSql !== false,
     dataGridSelectionSummaryMetric: normalizeDataGridSelectionSummaryMetric(settings.dataGridSelectionSummaryMetric),
-    dataGridExportInToolbar: typeof settings.dataGridExportInToolbar === "boolean" ? settings.dataGridExportInToolbar : DEFAULT_EDITOR_SETTINGS.dataGridExportInToolbar,
-    dataGridLoadAllInToolbar: typeof settings.dataGridLoadAllInToolbar === "boolean" ? settings.dataGridLoadAllInToolbar : DEFAULT_EDITOR_SETTINGS.dataGridLoadAllInToolbar,
+    dataGridExportInToolbar: settings.dataGridExportInToolbar === true,
+    dataGridLoadAllInToolbar: settings.dataGridLoadAllInToolbar === true,
     showSaveResult: settings.showSaveResult !== false,
     warnIncompleteExport: settings.warnIncompleteExport !== false,
     defaultExportMode: settings.defaultExportMode === "queued" ? "queued" : "immediate",
@@ -2533,6 +2554,10 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridCrosshairHighlight: typeof settings.dataGridCrosshairHighlight === "boolean" ? settings.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight,
     dataGridCrosshairRowBg: typeof settings.dataGridCrosshairRowBg === "string" ? settings.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg,
     dataGridCrosshairColBg: typeof settings.dataGridCrosshairColBg === "string" ? settings.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg,
+    dataGridPrimaryKeyColumnColorEnabled: typeof settings.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? settings.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled,
+    dataGridPrimaryKeyColumnColor: typeof settings.dataGridPrimaryKeyColumnColor === "string" ? settings.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor,
+    dataGridNotNullColumnColorEnabled: typeof settings.dataGridNotNullColumnColorEnabled === "boolean" ? settings.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled,
+    dataGridNotNullColumnColor: typeof settings.dataGridNotNullColumnColor === "string" ? settings.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor,
     dataGridStripedRows: typeof settings.dataGridStripedRows === "boolean" ? settings.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows,
     dataGridZebraRowBg: typeof settings.dataGridZebraRowBg === "string" ? settings.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg,
     dataGridResultBackground: normalizeDataGridResultBackground(settings.dataGridResultBackground),
@@ -2697,9 +2722,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       typeof settings.redisDatabaseDisplayLimit === "number" && settings.redisDatabaseDisplayLimit >= REDIS_DATABASE_DISPLAY_LIMIT_MIN && settings.redisDatabaseDisplayLimit <= REDIS_DATABASE_DISPLAY_LIMIT_MAX
         ? Math.round(settings.redisDatabaseDisplayLimit)
         : DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit,
-    exportRowLimitEnabled: settings.exportRowLimitEnabled === true && settings.exportRowLimitPreferenceVersion === EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
+    exportRowLimitEnabled: typeof settings.exportRowLimitEnabled === "boolean" ? settings.exportRowLimitEnabled : DEFAULT_EDITOR_SETTINGS.exportRowLimitEnabled,
     exportRowLimit: typeof settings.exportRowLimit === "number" && settings.exportRowLimit >= 100 && settings.exportRowLimit <= 2147483647 ? Math.round(settings.exportRowLimit) : DEFAULT_EDITOR_SETTINGS.exportRowLimit,
-    exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
     queryExportKeysetOptimizationEnabled: typeof settings.queryExportKeysetOptimizationEnabled === "boolean" ? settings.queryExportKeysetOptimizationEnabled : DEFAULT_EDITOR_SETTINGS.queryExportKeysetOptimizationEnabled,
     updateDownloadSource: normalizeUpdateDownloadSource(settings.updateDownloadSource),
     updateChannel: normalizeUpdateChannel(settings.updateChannel),
@@ -2975,7 +2999,6 @@ export const useSettingsStore = defineStore("settings", () => {
           const needsWelcomePageDefaultMigration = typeof savedSettings.welcomePageModeDefaultVersion !== "number" || savedSettings.welcomePageModeDefaultVersion < WELCOME_PAGE_DEFAULT_VERSION;
           const needsCompactTabTitleDefaultMigration = typeof savedSettings.compactTabTitleDefaultVersion !== "number" || savedSettings.compactTabTitleDefaultVersion < COMPACT_TAB_TITLE_DEFAULT_VERSION;
           const needsCompletionDelayDefaultMigration = typeof savedSettings.completionAutoActivationDelayDefaultVersion !== "number" || savedSettings.completionAutoActivationDelayDefaultVersion < COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION;
-          const needsExportRowLimitMigration = savedSettings.exportRowLimitEnabled === true && normalized.exportRowLimitEnabled === false;
           const needsTabNavigationShortcutMigration = needsTabNavigationHistoryShortcutMigration(savedSettings.shortcuts);
           const savedNullText = (savedSettings.dataGridExtractorOptions as Partial<DataGridExtractorOptions> | undefined)?.dsv?.nullText;
           // v3 also resets a historically persisted includeDatabaseName=false (from v2), so
@@ -2997,7 +3020,6 @@ export const useSettingsStore = defineStore("settings", () => {
             needsWelcomePageDefaultMigration ||
             needsCompactTabTitleDefaultMigration ||
             needsCompletionDelayDefaultMigration ||
-            needsExportRowLimitMigration ||
             needsTabNavigationShortcutMigration ||
             needsSidebarBrowseObjectsMigration ||
             needsDataGridExtractorOptionsMigration ||
@@ -3613,6 +3635,11 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridCrosshairHighlight !== undefined) editorSettings.value.dataGridCrosshairHighlight = typeof partial.dataGridCrosshairHighlight === "boolean" ? partial.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     if (partial.dataGridCrosshairRowBg !== undefined) editorSettings.value.dataGridCrosshairRowBg = typeof partial.dataGridCrosshairRowBg === "string" ? partial.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     if (partial.dataGridCrosshairColBg !== undefined) editorSettings.value.dataGridCrosshairColBg = typeof partial.dataGridCrosshairColBg === "string" ? partial.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    if (partial.dataGridPrimaryKeyColumnColorEnabled !== undefined)
+      editorSettings.value.dataGridPrimaryKeyColumnColorEnabled = typeof partial.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? partial.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    if (partial.dataGridPrimaryKeyColumnColor !== undefined) editorSettings.value.dataGridPrimaryKeyColumnColor = typeof partial.dataGridPrimaryKeyColumnColor === "string" ? partial.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    if (partial.dataGridNotNullColumnColorEnabled !== undefined) editorSettings.value.dataGridNotNullColumnColorEnabled = typeof partial.dataGridNotNullColumnColorEnabled === "boolean" ? partial.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    if (partial.dataGridNotNullColumnColor !== undefined) editorSettings.value.dataGridNotNullColumnColor = typeof partial.dataGridNotNullColumnColor === "string" ? partial.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     if (partial.dataGridStripedRows !== undefined) editorSettings.value.dataGridStripedRows = typeof partial.dataGridStripedRows === "boolean" ? partial.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     if (partial.dataGridZebraRowBg !== undefined) editorSettings.value.dataGridZebraRowBg = typeof partial.dataGridZebraRowBg === "string" ? partial.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     if (partial.dataGridResultBackground !== undefined) editorSettings.value.dataGridResultBackground = normalizeDataGridResultBackground(partial.dataGridResultBackground);

@@ -734,7 +734,6 @@ pub async fn execute_multi(
                 page_size: req.page_size,
                 row_offset: req.row_offset,
                 max_result_bytes: req.max_result_bytes,
-                agent_export_page_bytes: None,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
                 catalog: req.catalog,
@@ -1224,14 +1223,30 @@ pub async fn get_plugin_plan_capabilities(
     Ok(Json(capabilities))
 }
 
-/// Plugin Host API: read-only estimated plan acquisition. The request carries
-/// the original SQL only; the host generates and owns the EXPLAIN.
+/// Plugin Host & MCP API: read-only estimated plan acquisition. The request
+/// carries the original SQL only; the host generates and owns the EXPLAIN.
 pub async fn get_plugin_estimated_plan(
     State(state): State<Arc<WebState>>,
-    Json(request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
+    headers: HeaderMap,
+    Json(mut request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
 ) -> Result<Json<dbx_core::query::plugin_plan::PluginPlanResult>, AppError> {
-    let result =
-        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?;
+    let result = if super::mcp_policy::is_mcp_request(&headers) {
+        let database = super::mcp_policy::ensure_sql(
+            &state,
+            &headers,
+            &request.connection_id,
+            request.database.as_deref().unwrap_or_default(),
+            &request.sql,
+            false,
+        )
+        .await?;
+        request.database = (!database.is_empty()).then_some(database);
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&state.app, request)
+            .await
+            .map_err(AppError::from)?
+    } else {
+        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?
+    };
     Ok(Json(result))
 }
 
@@ -2031,7 +2046,6 @@ mod tests {
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
-            mysql_source_session_token: None,
         };
 
         let response = execute_multi_response(vec![result], 17).unwrap();

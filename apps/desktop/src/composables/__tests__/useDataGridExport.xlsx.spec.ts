@@ -21,7 +21,7 @@ vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.nativ
 
 vi.mock("@/components/export/XlsxHeaderDialog.vue", () => ({
   default: {
-    props: ["open", "showExecutionMode", "initialExecutionMode", "showExportScope", "loadedRowCount", "showHeaderOptions", "defaultBatchSize"],
+    props: ["open", "showExecutionMode", "initialExecutionMode", "showExportScope", "loadedRowCount", "showHeaderOptions"],
     emits: ["confirm"],
     mounted(this: { $props: Record<string, unknown>; $emit: (event: string, value: { headerMode: string; autoFilter: boolean; exportScope?: "all" | "loaded" }) => void }) {
       mocks.dialogProps = { ...this.$props };
@@ -160,15 +160,6 @@ describe("useDataGridExport XLSX headers", () => {
     );
   });
 
-  it.each([
-    { databaseType: "mysql", batchSize: 1000 },
-    { databaseType: "victoriametrics", batchSize: undefined },
-  ] as const)("only offers a read batch for supported table XLSX sources ($databaseType)", async ({ databaseType, batchSize }) => {
-    await useDataGridExport(createOptions({ databaseType: computed(() => databaseType), context: computed(() => "table-data") })).exportXlsx();
-    expect(mocks.dialogProps).toMatchObject({ defaultBatchSize: batchSize });
-    expect(mocks.startTableExport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ format: "xlsx", tableName: "users" }), expect.any(Function));
-  });
-
   it("uses ordinal result comments when single-table metadata is unavailable", async () => {
     const options = createOptions();
     options.tableMeta = computed(() => undefined);
@@ -179,6 +170,59 @@ describe("useDataGridExport XLSX headers", () => {
     await state.exportAllResultsXlsx();
 
     expect(mocks.exportQueryResultsXlsx).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([expect.objectContaining({ sheetName: "Ids", columnComments: ["id (Joined identifier)"], autoFilter: false })]), false, undefined);
+  });
+
+  it.each([
+    ["name-comment", ["id (订单ID)", "id_1 (用户ID)"], false],
+    ["name-comment-rows", ["订单ID", "用户ID"], true],
+  ] as const)("waits for JOIN result comments before showing the XLSX header options (%s)", async (headerMode, expectedComments, headerCommentRows) => {
+    const comments = ref<Array<string | undefined>>([undefined, undefined]);
+    const metadata = Promise.withResolvers<void>();
+    const result = queryResult(["id", "id_1"], [[1, 7]]);
+    const tableMeta = ref<NonNullable<UseDataGridExportOptions["tableMeta"]["value"]>>();
+    const options = createOptions({
+      columns: computed(() => result.columns),
+      columnTypes: computed(() => result.column_types),
+      displayItems: computed(() => [{ id: 1, sourceIndex: 0, isNew: false, isDeleted: false, isDirtyCol: [false, false], data: [1, 7] }]),
+      columnComments: computed(() => comments.value),
+      allColumnComments: computed(() => comments.value),
+      tableMeta: computed(() => tableMeta.value),
+      snapshotResult: computed(() => result),
+      hasCompleteLocalResult: computed(() => true),
+      completeLocalResult: computed(() => result),
+      waitForColumnMetadata: () => metadata.promise,
+    });
+    mocks.dialogResult = { headerMode, autoFilter: false };
+    const exporting = useDataGridExport(options).exportCurrentPageXlsx();
+    await Promise.resolve();
+    const beforeMetadata = mocks.dialogProps;
+    comments.value = ["订单ID", "用户ID"];
+    tableMeta.value = { tableName: "orders", primaryKeys: ["id"] };
+    metadata.resolve();
+    await exporting;
+
+    expect(beforeMetadata).toBeNull();
+    expect(mocks.dialogProps).toEqual(expect.objectContaining({ showHeaderOptions: true }));
+    expect(mocks.exportQueryResultXlsx).toHaveBeenCalledWith(expect.any(String), expect.any(String), ["id", "id_1"], ["varchar", "varchar"], expectedComments, [[1, 7]], true, false, undefined, headerCommentRows);
+  });
+
+  it("cancels a delayed XLSX dialog when the displayed query result changes", async () => {
+    const metadata = Promise.withResolvers<void>();
+    const result = ref(queryResult(["id"], [[1]]));
+    const options = createOptions({
+      tableMeta: computed(() => undefined),
+      columnComments: computed(() => [undefined]),
+      allColumnComments: computed(() => [undefined]),
+      snapshotResult: computed(() => result.value),
+      waitForColumnMetadata: () => metadata.promise,
+    });
+    const exporting = useDataGridExport(options).exportCurrentPageXlsx();
+    result.value = queryResult(["id"], [[2]]);
+    metadata.resolve();
+    await exporting;
+
+    expect(mocks.dialogProps).toBeNull();
+    expect(mocks.exportQueryResultXlsx).not.toHaveBeenCalled();
   });
 
   it("passes exportColumnTypes for backend full xlsx query result export", async () => {

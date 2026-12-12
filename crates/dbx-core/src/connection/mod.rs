@@ -209,7 +209,6 @@ struct PoolPublicationSnapshot {
 struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
-    export_token: uuid::Uuid,
     database: String,
 }
 
@@ -5176,14 +5175,18 @@ impl AppState {
             }
         }
 
-        let (remote_host, remote_port) = connection_remote_endpoint(config);
+        let (remote_host, remote_port) = if config.db_type == DatabaseType::Plugin {
+            self.plugin_host.resolve_remote_endpoint(config)?.unwrap_or_else(|| (String::new(), 0))
+        } else {
+            connection_remote_endpoint(config)
+        };
         // Plugin providers commonly declare no host/port binding (Kafka keeps
         // its endpoints in provider fields instead), so a static tunnel would
         // silently forward to an empty target and every downstream dial would
         // time out with no actionable hint. Fail here instead.
-        if config.db_type == DatabaseType::Plugin && remote_host.is_empty() {
+        if config.db_type == DatabaseType::Plugin && (remote_host.is_empty() || remote_port == 0) {
             return Err(
-                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
+                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields, an endpoint URL/host field, or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
                     .to_string(),
             );
         }
@@ -6794,12 +6797,12 @@ impl AppState {
         self.mysql_preserved_transactions.read().await.contains(pool_key)
     }
 
-    pub(crate) async fn mysql_client_session_identity(
+    pub(crate) async fn mysql_client_session_physical_id(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
         database: &str,
-    ) -> Option<(u32, uuid::Uuid)> {
+    ) -> Option<u32> {
         let snapshot = self.pool_publication_snapshot(pool_key).await?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return None;
@@ -6807,7 +6810,7 @@ impl AppState {
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
         (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
-            .then_some((session.physical_connection_id, session.export_token))
+            .then_some(session.physical_connection_id)
     }
 
     pub(crate) async fn mysql_client_session_database_change(
@@ -6845,7 +6848,6 @@ impl AppState {
                     MysqlClientSession {
                         publication: snapshot.publication,
                         physical_connection_id,
-                        export_token: uuid::Uuid::new_v4(),
                         database: String::new(),
                     },
                 );
@@ -6866,7 +6868,6 @@ impl AppState {
                         MysqlClientSession {
                             publication: snapshot.publication,
                             physical_connection_id,
-                            export_token: uuid::Uuid::new_v4(),
                             database: String::new(),
                         },
                     );
@@ -6884,7 +6885,6 @@ impl AppState {
             MysqlClientSession {
                 publication: snapshot.publication,
                 physical_connection_id,
-                export_token: uuid::Uuid::new_v4(),
                 // A recycled physical connection starts with the pool's
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
@@ -8865,6 +8865,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8892,6 +8896,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -13792,7 +13805,6 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "first").await;
-        let first_identity = state.mysql_client_session_identity(key, &pool, "first").await.unwrap();
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
@@ -13800,14 +13812,11 @@ sleep 30
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "second").await;
-        assert_eq!(state.mysql_client_session_identity(key, &pool, "second").await, Some(first_identity));
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &pool, "second").await;
-        let recycled_identity = state.mysql_client_session_identity(key, &pool, "second").await.unwrap();
-        assert_ne!(recycled_identity.1, first_identity.1);
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
             .mysql_client_session_database_change(key, &pool, 12, "second")
@@ -13822,9 +13831,6 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
         state.record_mysql_client_session_database(key, &replacement, "second").await;
-        let replacement_identity = state.mysql_client_session_identity(key, &replacement, "second").await.unwrap();
-        assert_eq!(replacement_identity.0, recycled_identity.0);
-        assert_ne!(replacement_identity.1, recycled_identity.1);
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
         state.mark_preserved_explicit_transaction(key).await;
@@ -17507,6 +17513,108 @@ for line in sys.stdin:
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
     }
 
+    #[tokio::test]
+    async fn s3_plugin_transport_plan_targets_endpoint_and_rejects_missing_or_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.bin"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "plugin.bin"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "label": "S3 connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+
+        let mut config = config_of_type(DatabaseType::Plugin);
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.transport_layers = vec![TransportLayerConfig::Ssh(ssh_layer("ssh", ""))];
+
+        // Explicit host:port with HTTP protocol targets the exact S3 endpoint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        let plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 9000, .. } if host == "minio.internal"
+        ));
+
+        // Schemeless HTTPS endpoint defaults to port 443.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "https",
+            "endpoint": "s3.internal"
+        }));
+        let https_plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            https_plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 443, .. } if host == "s3.internal"
+        ));
+
+        // Invalid scheme fails with a clear endpoint error rather than dialing garbage.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": "ftp://s3.internal:21"
+        }));
+        let invalid_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(invalid_err.contains("unsupported URL scheme"), "err={invalid_err}");
+
+        // Explicitly blank endpoint still fails with the actionable transport-layer hint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": ""
+        }));
+        let missing_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(
+            missing_err.contains("Transport layers for this plugin connection need a remote host and port"),
+            "err={missing_err}"
+        );
+    }
+
     #[test]
     fn sqlserver_connection_remote_endpoint_parses_comma_and_colon_port() {
         let mut config = mysql_config(None);
@@ -17809,6 +17917,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

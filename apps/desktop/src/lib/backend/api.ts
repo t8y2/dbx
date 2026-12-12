@@ -666,7 +666,6 @@ export type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoDump
 // Database Export
 export const beginDatabaseBackupSnapshot = forward("beginDatabaseBackupSnapshot");
 export const exportDatabaseSql = forward("exportDatabaseSql");
-export const planDatabaseObjectExport = forward("planDatabaseObjectExport");
 export const cancelDatabaseExport = forward("cancelDatabaseExport");
 export const clearDatabaseExportCancellation = forward("clearDatabaseExportCancellation");
 export const databaseExportDestinationNeedsConfirmation = forward("databaseExportDestinationNeedsConfirmation");
@@ -901,6 +900,7 @@ export const mqCreateTopic = forward("mqCreateTopic");
 export const mqDeleteTopic = forward("mqDeleteTopic");
 export const mqUpdatePartitions = forward("mqUpdatePartitions");
 export const mqGetTopicStats = forward("mqGetTopicStats");
+export const mqGetTopicMessageCounts = forward("mqGetTopicMessageCounts");
 export const mqGetTopicInternalStats = forward("mqGetTopicInternalStats");
 export const mqListExchanges = forward("mqListExchanges");
 export const mqListExchangesPage = forward("mqListExchangesPage");
@@ -1293,7 +1293,6 @@ export type {
   MongoExportSummary,
   DatabaseExportRequest,
   DatabaseExportSelectedObject,
-  PlannedDatabaseExportFile,
   ExportProgress,
   TableExportProgress,
   TableExportStatus,

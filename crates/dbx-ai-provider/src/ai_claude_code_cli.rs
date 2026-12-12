@@ -1,8 +1,9 @@
 use crate::agent_events::AgentEvent;
 use crate::ai::{AiCapabilitySource, AiConfig, AiEffortCapability, AiEffortLevel, AiModelInfo, AiTestConnectionResult};
 use crate::ai_cli_agent::{
-    build_cli_agent_prompt, cli_command, dbx_mcp_enabled_tools, dbx_mcp_scope_env, model_infos, parse_cli_jsonl_event,
-    run_cli_jsonl_agent, CliAgentCommandSpec, CliAgentJsonlDialect, CliAgentProcessSpec, CliAgentRunOptions,
+    build_cli_agent_prompt, cli_command, dbx_mcp_enabled_tools, dbx_mcp_enabled_tools_for_options, dbx_mcp_scope_env,
+    model_infos, parse_cli_jsonl_event, run_cli_jsonl_agent, CliAgentCommandSpec, CliAgentJsonlDialect,
+    CliAgentProcessSpec, CliAgentRunOptions,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,6 +223,10 @@ pub fn claude_code_enabled_tools(agent_mode: bool) -> Vec<String> {
     dbx_mcp_enabled_tools(agent_mode).into_iter().map(|tool| format!("mcp__dbx__{tool}")).collect()
 }
 
+pub fn claude_code_enabled_tools_for_options(options: &ClaudeCodeRunOptions) -> Vec<String> {
+    dbx_mcp_enabled_tools_for_options(options).into_iter().map(|tool| format!("mcp__dbx__{tool}")).collect()
+}
+
 fn claude_code_mcp_config(options: &ClaudeCodeRunOptions) -> String {
     let mcp_command =
         options.mcp_server_command.as_ref().map(|command| command.program.as_str()).unwrap_or("dbx-mcp-server");
@@ -258,7 +263,7 @@ fn build_claude_code_command_with_mcp_arg(
     options: &ClaudeCodeRunOptions,
     mcp_config_arg: String,
 ) -> ClaudeCodeCommandSpec {
-    let enabled_tools = claude_code_enabled_tools(options.agent_mode);
+    let enabled_tools = claude_code_enabled_tools_for_options(options);
     let mut args = vec![
         "--print".to_string(),
         "--output-format".to_string(),
@@ -610,6 +615,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
         }
     }
 
@@ -954,5 +960,22 @@ esac
         )
         .unwrap();
         assert!(matches!(&failed[0], AgentEvent::Error { message } if message == "too many turns"));
+    }
+
+    #[test]
+    fn claude_code_command_includes_authorized_plugin_external_tools_in_allowed_tools() {
+        let mut options = run_options();
+        options.connection_id = "ssh-1".to_string();
+        options.plugin_enabled_tools = vec![
+            "dbx_ssh__sftp_stat".to_string(),
+            "dbx_ssh__sftp_list_dir".to_string(),
+            "dbx_salesforce_prepare_write".to_string(),
+        ];
+
+        let spec = build_claude_code_command(&claude_code_config("default"), "check remote file", &options);
+
+        assert!(spec.args.contains(&"mcp__dbx__dbx_ssh__sftp_stat".to_string()));
+        assert!(spec.args.contains(&"mcp__dbx__dbx_ssh__sftp_list_dir".to_string()));
+        assert!(!spec.args.iter().any(|arg| arg.contains("dbx_salesforce_prepare_write")));
     }
 }

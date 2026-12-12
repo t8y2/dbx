@@ -677,6 +677,26 @@ pub async fn get_topic_stats(
     Ok(Json(result))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicMessageCountsReq {
+    connection_id: String,
+    topic_names: Vec<String>,
+}
+
+pub async fn get_topic_message_counts(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<TopicMessageCountsReq>,
+) -> Result<Json<std::collections::HashMap<String, u64>>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let counts =
+        dbx_core::mq::service::mq_get_topic_message_counts_core(&state.app, &req.connection_id, req.topic_names)
+            .await
+            .map_err(AppError::from)?;
+    Ok(Json(counts))
+}
+
 pub async fn get_topic_internal_stats(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1645,8 +1665,6 @@ mod tests {
             captcha_mode: tokio::sync::RwLock::new(crate::captcha::CaptchaMode::Auto),
             captcha_env_locked: false,
             export_files: RwLock::new(HashMap::new()),
-            database_export_progress: RwLock::new(HashMap::new()),
-            download_jobs: Default::default(),
             ssh_prompts: Arc::new(crate::ssh_prompt::SshPromptHub::new()),
             migration_ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_mcp: Arc::new(crate::web_mcp::WebMcpRuntime::disabled()),

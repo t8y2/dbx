@@ -21,6 +21,8 @@ mod startup_recovery;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
+mod webview2_location;
+#[cfg(target_os = "windows")]
 mod webview2_preflight;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;
@@ -2335,7 +2337,6 @@ pub fn run() {
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
-        .manage(commands::table_export::TableExportTasks::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
         .manage(commands::plugin_storage::PluginUiStorageState::new())
@@ -2790,6 +2791,8 @@ pub fn run() {
             commands::app_settings::update_app_appearance_settings,
             commands::app_settings::set_app_locale,
             commands::app_settings::set_promoted_build,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::get_x11_clipboard_text_limit,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -3412,6 +3415,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,
             #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_topic_message_counts,
+            #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_internal_stats,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_list_exchanges,
@@ -3590,7 +3595,6 @@ pub fn run() {
             commands::transfer::cancel_transfer,
             commands::database_export::begin_database_backup_snapshot,
             commands::database_export::export_database_sql,
-            commands::database_export::plan_database_object_export,
             commands::database_export::cancel_database_export,
             commands::database_export::clear_database_export_cancellation,
             commands::database_export::database_export_destination_needs_confirmation,

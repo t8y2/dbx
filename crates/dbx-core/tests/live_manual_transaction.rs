@@ -320,9 +320,6 @@ async fn live_postgres_backup_snapshot_exports_wide_jsonb_then_next_table_inner(
         schema: schema.clone(),
         file_path: export_path.to_string_lossy().to_string(),
         selected_tables: vec!["audit_ops".to_string(), "zz_next".to_string()],
-        exact_object_selection: false,
-        object_output: None,
-        sql_options: None,
         selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
@@ -446,9 +443,6 @@ async fn live_postgres_backup_snapshot_cancel_interrupts_pending_row_inner() {
         schema: schema.clone(),
         file_path: export_path.to_string_lossy().to_string(),
         selected_tables: vec!["slow_rows".to_string()],
-        exact_object_selection: false,
-        object_output: None,
-        sql_options: None,
         selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: false,
@@ -553,6 +547,57 @@ async fn live_manual_transaction_mysql_streams_with_row_limit() {
 }
 
 #[tokio::test]
+#[ignore = "requires DBX_LIVE_MANUAL_TXN_MYSQL_* env vars pointing at writable MySQL"]
+async fn live_manual_transaction_mysql_dml_reports_execution_time() {
+    let config = live_config("DBX_LIVE_MANUAL_TXN_MYSQL", DatabaseType::Mysql, 3306);
+    let database = config.database.clone().expect("database");
+    let (state, db_path) = app_state_with_config(config.clone()).await;
+
+    let txn = begin_manual_transaction(&state, &config.id, &database, None, None).await.expect("begin");
+    // A temporary table keeps the write session-scoped, and SLEEP makes the
+    // measured duration observable instead of racing the 1 ms truncation.
+    execute_in_manual_transaction(
+        &state,
+        &txn,
+        "CREATE TEMPORARY TABLE dbx_execution_time_probe (id INT PRIMARY KEY, value INT)",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("create temp table");
+    execute_in_manual_transaction(
+        &state,
+        &txn,
+        "INSERT INTO dbx_execution_time_probe (id, value) VALUES (1, 0)",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("seed temp table");
+    let updated = execute_in_manual_transaction(
+        &state,
+        &txn,
+        "UPDATE dbx_execution_time_probe SET value = 1 WHERE id = 1 AND SLEEP(0.05) = 0",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("update");
+    assert_eq!(updated[0].affected_rows, 1);
+    assert!(
+        updated[0].execution_time_ms >= 50,
+        "UPDATE must report its measured duration, got {} ms",
+        updated[0].execution_time_ms
+    );
+
+    rollback_manual_transaction(&state, &txn).await.expect("rollback");
+    let _ = std::fs::remove_file(db_path);
+}
+
+#[tokio::test]
 #[ignore = "requires DBX_LIVE_MANUAL_TXN_MYSQL_* env vars pointing at readable MySQL with table t_0001"]
 async fn live_mysql_database_backup_refreshes_an_idle_snapshot_before_export() {
     let config = live_config("DBX_LIVE_MANUAL_TXN_MYSQL", DatabaseType::Mysql, 3306);
@@ -574,9 +619,6 @@ async fn live_mysql_database_backup_refreshes_an_idle_snapshot_before_export() {
         schema: database.clone(),
         file_path: export_path.to_string_lossy().to_string(),
         selected_tables: vec!["t_0001".to_string()],
-        exact_object_selection: false,
-        object_output: None,
-        sql_options: None,
         selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,

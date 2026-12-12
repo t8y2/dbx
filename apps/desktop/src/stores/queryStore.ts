@@ -156,7 +156,7 @@ import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchSt
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
 import { estimateQueryResultsBytes, selectInactiveResultEvictions } from "@/lib/tabs/queryResultSize";
 import { queryResultBaseSql, queryResultExecutionSql, resultGridInstanceKey, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
-import { isLegacyOracleMissingCursorPage, isQueryExecutionErrorResult, isQueryPaginationConnectionLost, isQueryResultSessionLost, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
+import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, encodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
 import * as api from "@/lib/backend/api";
@@ -165,7 +165,6 @@ import { snapshotPluginWorkbenchContext } from "@/lib/plugins/pluginData";
 import { usePluginBottomDock } from "@/lib/plugins/pluginBottomDock";
 import { anySurfaceReferencesPluginConnection, pluginWorkbenchTitlesForConnection } from "@/lib/plugins/pluginConnectionSurfaces";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useExportTracker } from "@/composables/useExportTracker";
@@ -418,21 +417,6 @@ function tabClientSessionId(tab: Pick<QueryTab, "id">, suffix?: (typeof BACKGROU
 // An open manual transaction is passed along for the backend to read through.
 function exportTxnSessionId(tab: Pick<QueryTab, "autoCommit" | "txnSessionId">): string | undefined {
   return tab.autoCommit === false ? tab.txnSessionId : undefined;
-}
-
-function usesNativeMysqlExportSource(config: ConnectionConfig | undefined, catalog?: string): config is ConnectionConfig {
-  return !catalog && config?.db_type === "mysql" && effectiveDatabaseTypeForConnection(config) === "mysql" && !usesAgentCursorForQuery(config.db_type, config.driver_profile);
-}
-
-function usesStatelessMysqlExportTransport(config: ConnectionConfig): boolean {
-  return (
-    config.transport_layers?.some((layer) => {
-      if (layer.type !== "http_tunnel") return false;
-      if (layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql") return true;
-      const profile = useTunnelProfileStore().profileById(layer.profile_id);
-      return profile?.type === "http_tunnel" && (profile.protocol === "navicat_mysql" || profile.protocol === "sqlyog_mysql");
-    }) ?? false
-  );
 }
 
 function resultRunCacheKey(tabId: string, runId: string): string {
@@ -718,6 +702,7 @@ function createBatchSqlExecution(
       from: offset + statement.from,
       to: offset + statement.to,
       status: statementIndex === 0 ? "running" : "pending",
+      ...(statementIndex === 0 ? { startedAt: Date.now() } : {}),
     })),
   };
 }
@@ -767,7 +752,10 @@ function applyBatchSqlProgress(
   batch.completed = completed;
   if ((progress.success || continueOnError) && progress.completed < progress.total) {
     const next = batch.items[statementOffset + progress.completed];
-    if (next?.status === "pending") next.status = "running";
+    if (next?.status === "pending") {
+      next.status = "running";
+      next.startedAt = Date.now();
+    }
   }
 }
 
@@ -856,6 +844,11 @@ function postgresTransactionBoundary(statement: string): { action: "begin" | "co
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
   return /^ALTER\s+SESSION\s+SET\s+CURRENT_SCHEMA\s*=/i.test(sqlStatementWithoutLeadingComments(statement));
+}
+
+function damengSetSchemaTarget(statement: string | undefined): string | undefined {
+  const match = /^SET\s+SCHEMA\s+(?:"((?:[^"]|"")+)"|([\p{ID_Start}_][\p{ID_Continue}$#]*))\s*;?\s*$/iu.exec(sqlStatementWithoutLeadingComments(statement));
+  return match?.[1]?.replace(/""/g, '"') ?? match?.[2]?.toUpperCase();
 }
 
 function isSapHanaSetSchemaStatement(statement: string | undefined): boolean {
@@ -1811,7 +1804,6 @@ export const useQueryStore = defineStore("query", () => {
   const savedSqlEditorPositionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingTabSessionResets = new Map<string, Promise<void>>();
   const pendingResultRunRestores = new Map<string, string>();
-  const pendingPaginationResults = new Map<string, QueryResult>();
   const pendingQueryTotalCounts = new Map<string, { key: string; promise: Promise<void> }>();
   const pendingResultRunPreparations = new WeakMap<QueryTab, string>();
   const multiDbExecutionWorkers = new Map<string, QueryTab>();
@@ -1991,12 +1983,20 @@ export const useQueryStore = defineStore("query", () => {
     return sqlServerQualifiesSqlWithTabSchema(connection) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
   }
 
+  const damengSessionSchemas = new WeakMap<QueryTab, { sessionId: string; connectionId: string; database: string; schema: string }>();
+  const damengResultSchemas = new WeakMap<QueryResult, { schema: string | undefined }>();
+
+  function queryResultSchema(tab: QueryTab, result = tab.result): string | undefined {
+    const captured = result && damengResultSchemas.get(toRaw(result));
+    return captured ? captured.schema : queryExecutionSchemaForTab(tab);
+  }
+
   function queryResultExecutionLocation(tab: QueryTab) {
     const target = activeResultExecutionTarget(tab.id);
     return {
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
-      schema: target?.schema ?? queryExecutionSchemaForTab(tab),
+      schema: target?.schema ?? queryResultSchema(tab),
       catalog: target?.catalog ?? tab.catalog,
     };
   }
@@ -2118,6 +2118,7 @@ export const useQueryStore = defineStore("query", () => {
       }
       if (result?.session_id === sessionId) {
         result.session_id = undefined;
+        result.manual_transaction_session_id = undefined;
         // 原地修改了负载，让持有它的 tab 与 run 的估算值都失效
         invalidateResultEstimateForPayload(result);
       }
@@ -2140,6 +2141,7 @@ export const useQueryStore = defineStore("query", () => {
 
   async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
     if (!tab?.connectionId) return;
+    damengSessionSchemas.delete(toRaw(tab));
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
@@ -2965,9 +2967,7 @@ export const useQueryStore = defineStore("query", () => {
     const mongo_copy_documents = originalMongoCopyDocuments ? rowIndexes.map((index) => originalMongoCopyDocuments[index]) : undefined;
     const large_value_cells = remapLargeValueCells(tab.resultLocalSortOriginalLargeValueCells, rowIndexes);
     const raw_key_cells = remapIndexedResultCells(tab.resultLocalSortOriginalRawKeyCells, rowIndexes);
-    const paginationFailure = resultPaginationFailures.get(tab.result);
     assignDisplayedResult(tab, { ...tab.result, rows, large_value_cells, raw_key_cells, mongo_documents, mongo_copy_documents });
-    if (paginationFailure) resultPaginationFailures.set(tab.result, paginationFailure);
     // Reordering rows invalidates source-index view snapshots.
     publishResultGeneration(tab, "local-sort");
 
@@ -7636,10 +7636,6 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
-  function recordResultPaginationFailure(result: QueryResult, error: unknown, kind: "session-lost" | "disconnected" | "failed" = "failed") {
-    resultPaginationFailures.set(result, { kind, errorResult: toErrorResult(error) });
-  }
-
   function setErrorResult(id: string, e: any) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
@@ -7664,7 +7660,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function clearAcknowledgedCancelIfStillRunning(id: string, executionId: string) {
     setTimeout(() => {
-      const current = findExecutionTab(id);
+      const current = tabs.value.find((t) => t.id === id);
       if (!current || current.executionId !== executionId || !current.isCancelling) {
         pendingResultRunRestores.delete(executionId);
         return;
@@ -7675,7 +7671,7 @@ export const useQueryStore = defineStore("query", () => {
       current.executionId = undefined;
       current.executingResultRunId = undefined;
       current.queryExecutionStartedAt = undefined;
-      if (!pendingPaginationResults.has(executionId) && !restorePendingResultRun(current, executionId)) {
+      if (!restorePendingResultRun(current, executionId)) {
         current.result = toErrorResult(new Error("Query canceled"));
         current.results = undefined;
         current.activeResultIndex = undefined;
@@ -8003,10 +7999,9 @@ export const useQueryStore = defineStore("query", () => {
     // schema was selected instead of assuming public (or the database name).
     const useCurrentPostgresSchema = (dbType === "postgres" || dbType === "kwdb") && !source.schema && !tab.schema;
     const resolvedSchema = (dbType === "sqlserver" && !source.schema) || (ORACLE_LIKE_METADATA_TYPES.has(metadataDbType) && !schema) || resolveAgentSearchPathSchema || useCurrentPostgresSchema ? "" : metadataSchemaForConnection(conn, metadataDatabase, schema || undefined);
-    // DB2 switches the selected execution schema using a quoted identifier.
-    // That context already names a physical schema; only an explicit SQL
-    // schema token may need folding according to its quoting flag.
-    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2";
+    // DB2 and Dameng execution contexts already name a physical schema.
+    // Only an explicit SQL schema token can require identifier folding.
+    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2" || metadataDbType === "dameng";
     const metadataSchema = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, resolvedSchema || undefined, preserveSchemaCase) || "";
     const metadataTableName = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, foldUnquotedPostgresMetadataIdentifier(metadataDbType, source.tableName, source.tableNameQuoted)!, source.tableNameQuoted)!;
     // An unqualified source resolves in the tab's current external catalog on
@@ -8757,22 +8752,35 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   const pendingQueryMetadata = new WeakMap<QueryResult, Promise<QueryMetadataPatch | undefined>>();
+  const pendingQueryDisplayMetadata = new WeakMap<QueryResult, Promise<void>>();
+
+  async function waitForQueryDisplayMetadata(result: QueryResult): Promise<void> {
+    await pendingQueryDisplayMetadata.get(result);
+  }
 
   function analyzeQueryMetadataInBackground(tabId: string, sql: string, result: QueryResult, executionDatabase: string, traceId: string, elapsed: () => string, databaseType: DatabaseType | undefined, hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [], connection?: ConnectionConfig) {
     void (async () => {
       const tab = tabs.value.find((t) => t.id === tabId);
       if (!tab || tab.result !== result) return;
       queryExecutionLog("info", "metadata:start", { traceId, elapsed: elapsed() });
+      let finishDisplay!: () => void;
+      const pendingDisplay = new Promise<void>((resolve) => {
+        finishDisplay = resolve;
+      });
+      pendingQueryDisplayMetadata.set(result, pendingDisplay);
       const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
         const current = tabs.value.find((t) => t.id === tabId);
-        if (!current || current.result !== result) return;
-        applyQueryDisplayMetadata(current, display);
-        if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-        queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        if (current?.result === result) {
+          applyQueryDisplayMetadata(current, display);
+          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
+          queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        }
+        finishDisplay();
       };
       // Metadata requests outlive the displayed result when another query starts
       // or a retained run is selected. Analyze this result, not the live tab.
-      const pending = buildQueryMetadataPatch({ ...tab, result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
+      const schema = queryResultSchema(tab, result);
+      const pending = buildQueryMetadataPatch({ ...tab, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
       pendingQueryMetadata.set(result, pending);
       try {
         const patch = await pending;
@@ -8791,6 +8799,8 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("warn", "metadata:failed", { traceId, elapsed: elapsed(), error });
       } finally {
         if (pendingQueryMetadata.get(result) === pending) pendingQueryMetadata.delete(result);
+        finishDisplay();
+        if (pendingQueryDisplayMetadata.get(result) === pendingDisplay) pendingQueryDisplayMetadata.delete(result);
       }
     })();
   }
@@ -8969,7 +8979,6 @@ export const useQueryStore = defineStore("query", () => {
         });
       }
 
-      if (countResult && isQueryExecutionErrorResult(countResult)) throw queryResultFailure(countResult);
       const total = Number(countResult?.rows?.[0]?.[0]);
       return Number.isFinite(total) && total >= 0 ? total : undefined;
     } finally {
@@ -8995,7 +9004,6 @@ export const useQueryStore = defineStore("query", () => {
       };
       pagination?: { limit: number; offset: number; sessionId?: string; clientSessionId?: string };
       appendResult?: { maxRows: number };
-      preservePageOnFailure?: boolean;
       /** Logical-result publication origin for the view-snapshot cache. */
       publicationOrigin?: ResultPublicationOrigin;
       mongoSafety?: MongoAggregateSafetyOptions;
@@ -9027,9 +9035,6 @@ export const useQueryStore = defineStore("query", () => {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
-    const paginationResult = (options?.preservePageOnFailure || options?.appendResult) && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result : undefined;
-    if (paginationResult && resultPaginationFailures.get(paginationResult)?.kind === "session-lost") return false;
-    const previousPaginationCursor = options?.pagination?.sessionId ?? tab.resultSessionId ?? paginationResult?.session_id;
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
       if (options?.executionTarget || options?.targetContext) throw new Error(t("oracleTrigger.runFullDefinition"));
       await runOracleTriggerSourceAction(id, "replace", sql);
@@ -9125,11 +9130,22 @@ export const useQueryStore = defineStore("query", () => {
       tab.queryExecutionStartedAt = Date.now();
     }
     tab.executionId = executionId;
-    if (paginationResult) pendingPaginationResults.set(executionId, paginationResult);
     const tableDataNativeSelectionBlockOwner = tab.mode === "data" ? {} : undefined;
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
+    // Result-grid actions can replay the statement without its SQL preamble.
+    // Capture names before execution or a result-run switch can replace the payload.
+    const previousResultComments = new Map<number, { label: string; statement: string }>();
+    if (tab.mode === "query" && options?.refreshActiveResultRun === true) {
+      const previousGroup = options.replaceActiveResultInGroup ? undefined : tab.results;
+      const previousResults = previousGroup ?? (tab.result ? [tab.result] : []);
+      previousResults.forEach((result, index) => {
+        if (result.sourceLabelKind === "comment" && result.sourceLabel && result.sourceStatement) {
+          previousResultComments.set(previousGroup ? (result.statement_index ?? index) : 0, { label: result.sourceLabel, statement: result.sourceStatement });
+        }
+      });
+    }
     tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
@@ -9184,7 +9200,6 @@ export const useQueryStore = defineStore("query", () => {
     let countSql: string | undefined;
     let exactQueryRowBound: number | undefined;
     let useAgentResultSession = false;
-    let needsOffsetReplay = false;
     let unsubscribeQueryMessages: (() => void) | undefined;
     let paginationRowNumberColumn: string | undefined;
     let executionDispatched = false;
@@ -9845,9 +9860,6 @@ export const useQueryStore = defineStore("query", () => {
 
         const current = findExecutionTab(id);
         if (current?.executionId === executionId) {
-          if (paginationResult && (current.cancelRequestCount ?? 0) !== cancelRequestCountAtStart) return false;
-          const failedPage = paginationResult && allResults.find(isQueryExecutionErrorResult);
-          if (failedPage) throw queryResultFailure(failedPage);
           reconcileBatchSqlResults(current, executionId, allResults);
           if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
           const activeGroupIndex = current.activeResultIndex;
@@ -10132,7 +10144,7 @@ export const useQueryStore = defineStore("query", () => {
       // could not rewrite the SQL for these engines, so a plain execution
       // would return the first page again (#8993).
       const isOffsetJumpPage = typeof pageOffset === "number" && pageOffset > 0 && !options?.pagination?.sessionId;
-      needsOffsetReplay = useAgentResultSession && isOffsetJumpPage && (tab.mode === "query" || tab.mode === "data") && !(tab.batchSqlExecution && tab.batchSqlExecution.total > 1);
+      const needsOffsetReplay = useAgentResultSession && isOffsetJumpPage && (tab.mode === "query" || tab.mode === "data") && !(tab.batchSqlExecution && tab.batchSqlExecution.total > 1);
       const isReplayCancelled = () => {
         const current = findExecutionTab(id);
         return current !== tab || current.executionId !== executionId || current.isCancelling === true || (current.cancelRequestCount ?? 0) !== cancelRequestCountAtStart || manualTransactionTargetEpoch(current) !== executionTargetEpoch;
@@ -10153,19 +10165,6 @@ export const useQueryStore = defineStore("query", () => {
       }
       const sourceLabelDatabase = targetDatabase || conn?.database;
       const executionClientSessionId = options?.pagination?.clientSessionId ?? (tab.mode === "query" || tab.mode === "data" ? tabClientSessionId(tab) : undefined);
-      const releaseDiscardedResponse = (results: QueryResult[]) => {
-        void releaseResultLargeValues(...results);
-        if (!paginationResult) return;
-        // Cancellation already owns the cursor in the displayed result. The
-        // discarded response can carry a different cursor owned by the request.
-        const returnedCursors = new Map<string, string | undefined>();
-        for (const { session_id: sessionId, manual_transaction_session_id: txnSessionId } of results) {
-          if (sessionId && sessionId !== previousPaginationCursor) returnedCursors.set(sessionId, txnSessionId);
-        }
-        for (const [sessionId, txnSessionId] of returnedCursors) {
-          void api.closeQuerySession(executionConnectionId, executionDatabase, sessionId, txnSessionId ? undefined : executionClientSessionId, executionCatalog, txnSessionId).catch((error) => queryExecutionLog("warn", "pagination:discarded-cursor-close-failed", { traceId, error }));
-        }
-      };
       const deferLobs = conn?.db_type === "jdbc" && (tab.mode === "query" || tab.mode === "data");
       const legacyExportSource = conn
         ? {
@@ -10187,7 +10186,6 @@ export const useQueryStore = defineStore("query", () => {
         const exportExecutedStatements = needsLegacySource ? splitSqlStatementRanges(exportExecutionSql, effectiveDbType, sqlStatementParameterOptions) : [];
         const exportSourceStatements = needsLegacySource ? splitSqlStatementRanges(exportSourceSql, effectiveDbType, sqlStatementParameterOptions) : [];
         for (const result of results) {
-          if (result.mysql_source_session_token) result.mysqlSourceClientSessionId = executionClientSessionId;
           if (legacyExportSource && result.large_value_cells?.some((cell) => !cell.value_ref)) {
             const index = result.statement_index === undefined ? (exportExecutedStatements.length === 1 ? 0 : undefined) : Number.isInteger(result.statement_index) && result.statement_index >= 0 ? result.statement_index : undefined;
             let database = legacyExportSource.database;
@@ -10291,7 +10289,6 @@ export const useQueryStore = defineStore("query", () => {
           return executeCursorOffsetPage({
             offset: pageOffset,
             limit: pageLimit,
-            databaseType: effectiveDbType,
             fetchPage: (pageSize, sessionId) => api.executeMulti(executionConnectionId, executionDatabase, sqlToExecute, executionSchema, executionId, { ...executionOptions, pageSize, resultSessionId: sessionId }).then((results) => bindLargeValueContext(results)),
             closeSession: (sessionId) => api.closeQuerySession(executionConnectionId, executionDatabase, sessionId, executionClientSessionId, executionCatalog),
             releaseResults: (results) => releaseResultLargeValues(...results),
@@ -10376,7 +10373,7 @@ export const useQueryStore = defineStore("query", () => {
                       : api.executeInManualTransaction(...args));
                 bindLargeValueContext(results, sessionId);
                 for (const result of results) {
-                  result.manual_transaction_session_id = sessionId;
+                  if (result.session_id) result.manual_transaction_session_id = sessionId;
                 }
                 // Preserve unproven work even if a later replay fetch fails or
                 // the session expires before the requested page is published.
@@ -10389,7 +10386,6 @@ export const useQueryStore = defineStore("query", () => {
                 return executeCursorOffsetPage({
                   offset: pageOffset,
                   limit: pageLimit,
-                  databaseType: effectiveDbType,
                   fetchPage,
                   closeSession: (cursorId) => api.closeQuerySession(executionConnectionId, executionDatabase, cursorId, undefined, executionCatalog, sessionId),
                   releaseResults: (results) => releaseResultLargeValues(...results),
@@ -10455,7 +10451,7 @@ export const useQueryStore = defineStore("query", () => {
       }
       let responseWasAbandoned = false;
       const observedExecution = executionPromise.then((results) => {
-        if (responseWasAbandoned) releaseDiscardedResponse(results);
+        if (responseWasAbandoned) void releaseResultLargeValues(...results);
         return results;
       });
       const responseResults = await withFrontendQueryTimeout(observedExecution, frontendTimeoutSecs, frontendDeadline.cancelOnTimeout ? t("editor.queryTimeoutError", { seconds: frontendTimeoutSecs }) : t("editor.writeTimeoutDetached", { seconds: frontendTimeoutSecs }), () => {
@@ -10483,11 +10479,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
       if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) {
-        releaseDiscardedResponse(responseResults);
-        return false;
-      }
-      if (paginationResult && (tab.cancelRequestCount ?? 0) !== cancelRequestCountAtStart) {
-        releaseDiscardedResponse(responseResults);
+        void releaseResultLargeValues(...responseResults);
         return false;
       }
       // A single result has an unambiguous request boundary. This includes fetch and
@@ -10499,6 +10491,15 @@ export const useQueryStore = defineStore("query", () => {
       }
       const resultProcessingStartedAt = performance.now();
       const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      if (previousResultComments.size > 0) {
+        annotatedResults.results.forEach((result, index) => {
+          const previous = previousResultComments.get(result.statement_index ?? index);
+          if (previous && result.sourceStatement === previous.statement && result.sourceLabelKind !== "comment") {
+            result.sourceLabel = previous.label;
+            result.sourceLabelKind = "comment";
+          }
+        });
+      }
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.
@@ -10528,13 +10529,6 @@ export const useQueryStore = defineStore("query", () => {
         });
       }
       const results = offsetBatchQueryResultIndexes(annotatedResults.results, batchResume?.startStatementIndex ?? 0);
-      const nextPage = results.length === 1 ? results[0] : undefined;
-      if (paginationResult && nextPage) {
-        if (isQueryExecutionErrorResult(nextPage)) throw queryResultFailure(nextPage);
-        if (options?.pagination?.sessionId && paginationResult.columns.length > 0 && isLegacyOracleMissingCursorPage(nextPage, effectiveDbType)) {
-          throw new Error("Query session not found");
-        }
-      }
       if (!batchPagination && pageProbeLimit !== undefined && pageLimit !== undefined && results.length === 1) {
         results[0] = markQueryResultRowsRaw(trimQueryPageProbe(results[0]!, pageLimit));
       }
@@ -10616,10 +10610,6 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = findExecutionTab(id);
       if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
-        if (paginationResult && (current.cancelRequestCount ?? 0) !== cancelRequestCountAtStart) {
-          releaseDiscardedResponse(results);
-          return false;
-        }
         const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
         if (current.mode === "query" && !options?.pagination?.sessionId) {
@@ -10635,6 +10625,23 @@ export const useQueryStore = defineStore("query", () => {
         if (resolvedSapHanaSchema && !usesExternalExecutionTarget) {
           current.schema = resolvedSapHanaSchema;
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulSapHanaSchemaChanges;
+        }
+        if (current.mode === "query" && effectiveDbType === "dameng" && !options?.pagination?.sessionId) {
+          const tabKey = toRaw(current);
+          const sessionId = current.autoCommit === false ? current.txnSessionId : executionClientSessionId;
+          const previousSchema = damengSessionSchemas.get(tabKey);
+          let sessionSchema = previousSchema && !usesExternalExecutionTarget && previousSchema.sessionId === sessionId && previousSchema.connectionId === executionConnectionId && previousSchema.database === executionDatabase ? previousSchema.schema : undefined;
+          for (const result of results) {
+            // An explicit execution schema applies to each statement. Otherwise a
+            // successful SET SCHEMA remains in effect for this query session.
+            const schema = executionSchema ?? sessionSchema;
+            damengResultSchemas.set(toRaw(result), { schema });
+            if (isQueryExecutionErrorResult(result)) continue;
+            sessionSchema = damengSetSchemaTarget(result.executedStatement ?? result.sourceStatement) ?? schema;
+          }
+          if (sessionId && sessionSchema && !usesExternalExecutionTarget) {
+            damengSessionSchemas.set(tabKey, { sessionId, connectionId: executionConnectionId, database: executionDatabase, schema: sessionSchema });
+          }
         }
         if (sqlServerUseDatabase && !usesExternalExecutionTarget && current.database !== sqlServerUseDatabase) {
           rollbackTabTransaction(current);
@@ -10671,6 +10678,10 @@ export const useQueryStore = defineStore("query", () => {
           return producedResult;
         }
         for (const result of results) result.sourceExecutionId = executionId;
+        if (options?.pagination?.sessionId && current.result && results[0]) {
+          const damengSchema = damengResultSchemas.get(toRaw(current.result));
+          if (damengSchema) damengResultSchemas.set(toRaw(results[0]), damengSchema);
+        }
         if (batchResume) {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
@@ -10684,6 +10695,8 @@ export const useQueryStore = defineStore("query", () => {
             throw new Error("Ignoring a stale result segment whose offset no longer matches the loaded rows");
           }
           const appendedResult = appendQueryResultSegment(current.result!, results[0]!, options.appendResult!.maxRows);
+          const damengSchema = damengResultSchemas.get(toRaw(current.result!));
+          if (damengSchema) damengResultSchemas.set(toRaw(appendedResult), damengSchema);
           if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
             current.results = activeGroupResults.slice();
             current.results[activeGroupIndex] = appendedResult;
@@ -10876,7 +10889,6 @@ export const useQueryStore = defineStore("query", () => {
           analyzeQueryMetadataInBackground(id, displayedQueryMetadataSql(current, queryMetadataSql), current.result, executionDatabase, traceId, elapsed, effectiveDbType, hiddenPrimaryKeys, conn);
         }
       } else {
-        if (paginationResult) releaseDiscardedResponse(results);
         queryExecutionLog("warn", "stale-result", {
           traceId,
           currentExecutionId: current?.executionId,
@@ -10885,10 +10897,8 @@ export const useQueryStore = defineStore("query", () => {
       }
     } catch (e: any) {
       queryExecutionLog("error", "error", { traceId, elapsed: elapsed(), error: e });
-      const sessionLost = !!paginationResult && isQueryResultSessionLost(e, !!options?.pagination?.sessionId || needsOffsetReplay);
-      const connectionLost = !!paginationResult && isQueryPaginationConnectionLost(e);
       // Sync connection state if the error indicates a lost connection
-      if (!paginationResult || connectionLost) useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
+      useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
       if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
       // The backend throws single-statement errors rather than returning an error result.
       // Retry only an explicit rejection of a locator DBX added to this auto-commit SELECT.
@@ -10943,11 +10953,10 @@ export const useQueryStore = defineStore("query", () => {
         if (restoredRetainedResult) {
           queryExecutionLog("info", "retained-result:restored-after-abort", { traceId, elapsed: elapsed() });
           return false;
-        } else if (paginationResult) {
-          if (current.result === paginationResult && !current.isCancelling && (current.cancelRequestCount ?? 0) === cancelRequestCountAtStart) {
-            recordResultPaginationFailure(paginationResult, e, sessionLost ? "session-lost" : connectionLost ? "disconnected" : "failed");
-          }
-          queryExecutionLog("warn", "pagination:preserved-after-error", { traceId, elapsed: elapsed() });
+        } else if (options?.appendResult && current.result) {
+          // A failed background segment must not replace the visible result or
+          // silently invalidate pending edits. The next explicit refresh can retry.
+          queryExecutionLog("warn", "append-result:preserved-after-error", { traceId, elapsed: elapsed() });
           return false;
         }
         const errorResult = toErrorResult(e);
@@ -11009,7 +11018,6 @@ export const useQueryStore = defineStore("query", () => {
       }
     } finally {
       unsubscribeQueryMessages?.();
-      pendingPaginationResults.delete(executionId);
       if (tableDataNativeSelectionBlockOwner) finishDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
       const current = findExecutionTab(id);
       if (current?.executionId === executionId) {
@@ -11480,7 +11488,6 @@ export const useQueryStore = defineStore("query", () => {
 
     const executionId = tab.executionId;
     if (!executionId) return false;
-    const paginationResult = pendingPaginationResults.get(executionId);
     const stopMonitor = redisMonitors.get(executionId);
     if (stopMonitor) {
       tab.isCancelling = true;
@@ -11529,7 +11536,7 @@ export const useQueryStore = defineStore("query", () => {
       if (current && current.executionId === executionId) {
         failBatchSqlExecution(current, executionId, e, false);
         finishBatchSqlExecution(current, executionId, false);
-        if (paginationResult || restorePendingResultRun(current, executionId)) {
+        if (restorePendingResultRun(current, executionId)) {
           current.isExecuting = false;
           current.isCancelling = false;
           current.queryExecutionStartedAt = undefined;
@@ -11544,10 +11551,6 @@ export const useQueryStore = defineStore("query", () => {
       }
       return false;
     } finally {
-      if (paginationResult && tab.result === paginationResult && (tab.resultSessionId || paginationResult.session_id)) {
-        recordResultPaginationFailure(paginationResult, new Error("Query canceled"), "session-lost");
-        void closeResultSession(tab);
-      }
       recordQueryCancellationLatency(performance.now() - cancellationStartedAt);
     }
   }
@@ -11671,6 +11674,8 @@ export const useQueryStore = defineStore("query", () => {
     const location = queryResultExecutionLocation(tab);
     const connection = useConnectionStore().getConfig(location.connectionId);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
+    const damengSchema = damengResultSchemas.get(toRaw(result));
+    if (damengSchema) location.schema = damengSchema.schema;
     if (result === tab.result) {
       let tableMeta = tab.tableMeta;
       if (tab.mode === "data") {
@@ -12034,7 +12039,7 @@ export const useQueryStore = defineStore("query", () => {
     const connStore = useConnectionStore();
     const config = connStore.getConfig(location.connectionId);
     const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
-    const txnSessionId = source.result.manual_transaction_session_id;
+    const txnSessionId = exportTxnSessionId(source);
     const transactionEpoch = manualTransactionTargetEpoch(source);
     const capture = {
       location,
@@ -12259,7 +12264,7 @@ export const useQueryStore = defineStore("query", () => {
       : tab.result;
     const sourcePageOffset = tab.resultPageOffset ?? 0;
     const sourceTotalRows = tab.resultTotalRowCount;
-    const sourceClientSessionId = sourceResult.mysqlSourceClientSessionId ?? tab.resultClientSessionId ?? tabClientSessionId(tab);
+    const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
     const sourcePageLimit = tab.resultExecutedPageLimit ?? tab.resultPageLimit;
     const sourceLastPageOffset = tab.resultExecutedPageOffset ?? sourcePageOffset;
     // Native drivers also report has_more=false for SELECT ... LIMIT n: it
@@ -12310,21 +12315,19 @@ export const useQueryStore = defineStore("query", () => {
     // Reuse a result explicitly known to be complete. Re-executing it on the
     // export session can lose temporary tables, session settings or uncommitted
     // values, and would no longer transfer the snapshot shown to the user.
-    const location = capture?.location ?? queryResultExecutionLocation(tab);
-    const connStore = useConnectionStore();
-    const sourceConfig = connStore.getConfig(location.connectionId);
-    const sourceRequiresSession = !!(sourceResult.manual_transaction_session_id || sourceResult.mysql_source_session_token) || (usesNativeMysqlExportSource(sourceConfig, location.catalog) && !usesStatelessMysqlExportTransport(sourceConfig));
-    if ((probeRowLimit || capture || sourceRequiresSession) && sourceSnapshotComplete) return resultForTransfer(sourceResult);
+    if ((probeRowLimit || capture) && sourceSnapshotComplete) return resultForTransfer(sourceResult);
     // A separate execution cannot see this transaction's uncommitted values.
     // Keep its writes and cursor untouched; only a fully loaded snapshot is
     // safe to transfer without re-entering the manual transaction protocol.
     // An Agent timeout cancels every cursor on its client session. Do not
     // borrow that session while the grid still owns a live cursor either.
-    if (sourceRequiresSession || (probeRowLimit && ((tab.autoCommit === false && tab.txnSessionId) || tab.resultSessionId || sourceResult.session_id))) throw new Error(i18n.global.t("grid.exportDatabaseLoadComplete"));
+    if (probeRowLimit && ((tab.autoCommit === false && tab.txnSessionId) || tab.resultSessionId || sourceResult.session_id)) throw new Error(i18n.global.t("grid.exportDatabaseLoadComplete"));
     const sql = queryResultExecutionSql(tab);
     const baseSql = queryResultBaseSql(tab);
     if (!sql.trim()) return cachedResultForExport();
 
+    const location = capture?.location ?? queryResultExecutionLocation(tab);
+    const connStore = useConnectionStore();
     await connStore.ensureConnected(location.connectionId);
     check();
     const conn = connStore.getConfig(location.connectionId);
@@ -12552,9 +12555,8 @@ export const useQueryStore = defineStore("query", () => {
     const truncated = sourceResult.truncated;
     const sourceTotalRows = tab.resultTotalRowCount;
     const exportClientSessionPrefix = tabClientSessionId(tab, "export");
-    const txnSessionId = sourceResult.manual_transaction_session_id;
-    const nativeMysqlSource = !txnSessionId && usesNativeMysqlExportSource(originalConfig, location.catalog);
-    const sourceClientSessionId = nativeMysqlSource ? (sourceResult.mysqlSourceClientSessionId ?? tab.resultClientSessionId ?? tabClientSessionId(tab)) : undefined;
+    const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
+    const txnSessionId = exportTxnSessionId(tab);
     const transactionEpoch = manualTransactionTargetEpoch(tab);
     const hasUniqueInsertTarget = tab.tableMeta !== undefined && tab.queryAnalysis?.multiSource !== true && (tab.queryAnalysis?.sources?.length ?? 1) === 1 && (tab.queryWriteTargets?.length ?? 1) <= 1;
 
@@ -12576,9 +12578,8 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     return async (options: BuildQueryResultExportRequestOptions) => {
-      if (sourceResult.mysql_source_session_token && (!nativeMysqlSource || !sourceResult.mysqlSourceClientSessionId)) throw new Error(i18n.global.t("exportProgress.connectionChanged"));
-      if (queued || txnSessionId || sourceClientSessionId) assertSourceAvailable();
-      if (!txnSessionId && !sourceClientSessionId) await connStore.ensureConnected(location.connectionId);
+      if (queued) assertSourceAvailable();
+      await connStore.ensureConnected(location.connectionId);
       if (queued) assertSourceAvailable();
       const conn = connStore.getConfig(location.connectionId);
       const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
@@ -12619,7 +12620,7 @@ export const useQueryStore = defineStore("query", () => {
         csvWithoutBom: settings.csvWithoutBom,
         csvQuoteMode: settings.csvQuoteMode,
         clientSessionId,
-        ...(sourceClientSessionId ? { sourceClientSessionId, sourceClientSessionToken: sourceResult.mysql_source_session_token } : {}),
+        ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
         nullLiteral: options.format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
         executionId: uuid(),
@@ -12978,11 +12979,11 @@ export const useQueryStore = defineStore("query", () => {
     clearQueryResults,
     setActiveResultIndex,
     resolveResultMetadataForBatch,
+    waitForQueryDisplayMetadata,
     captureResultLegacyValuesForExport,
     executeCurrentTab,
     executeCurrentSql,
     executeTabSql,
-    recordResultPaginationFailure,
     dismissBatchSqlRecovery,
     resumeBatchSql,
     activeResultExecutionTarget,

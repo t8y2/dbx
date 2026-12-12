@@ -802,29 +802,6 @@ describe("useSidebarTreeExportRuntime", () => {
     );
   });
 
-  it.each([false, true])("exports VictoriaMetrics XLSX from one query with the configured row cap enabled=%s", async (capped) => {
-    const node = { id: "metric", type: "table", label: "metric", connectionId: "metrics", database: "default" } as TreeNode;
-    const settingsStore = exportSettings();
-    settingsStore.editorSettings.exportRowLimitEnabled = capped;
-    settingsStore.editorSettings.exportRowLimit = 100;
-    const rows = Array.from({ length: 120 }, (_, index) => [index + 1]);
-    apiMock.getColumns.mockResolvedValueOnce([column("value")]);
-    apiMock.executeQuery.mockResolvedValueOnce({ columns: ["value"], rows, affected_rows: 0, execution_time_ms: 0 });
-    const runtime = useSidebarTreeExportRuntime({
-      activeNode: shallowRef(node),
-      connectionStore: { ensureConnected: vi.fn(), getConfig: () => ({ db_type: "victoriametrics" }), connectionIdentifierQuote: () => '"', treeNodes: [node], selectedTreeNodeIds: [] } as never,
-      settingsStore: settingsStore as never,
-      acceptedSelectionIds: () => null,
-    });
-
-    await runtime.exportDataXlsx();
-
-    expect(apiMock.executeQuery).toHaveBeenCalledExactlyOnceWith("metrics", "default", '{__name__="metric"}[1h]');
-    expect(apiMock.exportQueryResultXlsx.mock.calls[0]?.[5]).toEqual(capped ? rows.slice(0, 100) : rows);
-    expect(apiMock.exportQueryResultXlsx).toHaveBeenCalledOnce();
-    expect(apiMock.startTableExport).not.toHaveBeenCalled();
-  });
-
   it("exports selectedTables as XLSX without resetting sidebar structure preview state on dispose", async () => {
     apiMock.getColumns.mockResolvedValueOnce([column("id", true), column("name")]).mockResolvedValueOnce([column("order_id", true)]);
     const connectionStore = {

@@ -26,6 +26,7 @@ import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/d
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
+import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
 
@@ -518,6 +519,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           }
           queryStore.updateSql(tab.id, nextSql);
           console.info("[DBX][reloadData:execute:start]", { traceId, elapsed: elapsed() });
+          const previousResult = tab.result;
           // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
           if (nextSql.includes("__DBX_ROWID")) {
             await executeTableDataSqlWithRowIdFallback(
@@ -534,6 +536,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
               pagination: { limit: pageLimit, offset: pageOffset },
               preserveResultDuringExecution: true,
             });
+          }
+          const { result, resultSortMode, resultSortColumn, resultSortDirection } = tab;
+          if (stillCurrent() && result && result !== previousResult && !isQueryExecutionErrorResult(result) && !orderBy?.trim() && resultSortMode === "local" && resultSortColumn && resultSortDirection) {
+            const columnIndex = result.columns.indexOf(resultSortColumn);
+            if (columnIndex >= 0) {
+              const hasPreviewValues = result.large_value_cells?.some((cell) => cell.column_index === columnIndex);
+              queryStore.sortTabResultLocally(tab.id, resultSortColumn, columnIndex, hasPreviewValues ? null : resultSortDirection);
+            }
           }
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {

@@ -9,7 +9,7 @@ export async function disconnectSidebarConnections(connectionIds: readonly strin
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
 
   return {
-    succeeded: results.filter((result) => result.status === "fulfilled" && result.value !== false).length,
+    succeeded: results.length - failures.length,
     failed: failures.length,
     firstError: failures[0]?.reason,
   };

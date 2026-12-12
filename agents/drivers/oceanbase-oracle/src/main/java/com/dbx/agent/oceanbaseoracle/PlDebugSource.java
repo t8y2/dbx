@@ -9,9 +9,6 @@ import java.util.List;
 import java.util.Objects;
 
 final class PlDebugSource {
-    static final class ReadDeadline extends java.sql.SQLTimeoutException {
-        ReadDeadline() { super("Debug source read deadline exceeded"); }
-    }
     record Reference(String id, long sourceRevision, long stopRevision, int nativeFrameId,
                      String lineBasis, String identityState, String evidenceKind, String objectType,
                      String source, int lineOffset, String owner, String name, String objectId, int namespace) {}
@@ -36,27 +33,6 @@ final class PlDebugSource {
                 else return null;
             }
         }
-        return checkedReference(version, frame, id, stopRevision, program);
-    }
-
-    static Reference frameReference(Version version, PlDebugNative.Frame frame, String id, long stopRevision) {
-        String program = version == null ? null : version.name();
-        if (version != null && "PACKAGE BODY".equals(version.objectType())) {
-            if (!version.name().matches("[A-Z][A-Z0-9_$#]*") || frame.program() == null
-                || !frame.program().matches(java.util.regex.Pattern.quote(version.name()) + "\\.(?:[A-Z][A-Z0-9_$#]*|__init__)")) return null;
-            program = frame.program();
-        }
-        return checkedReference(version, frame, id, stopRevision, program);
-    }
-
-    static boolean containsFrame(Version version, PlDebugNative.Frame frame) {
-        return version != null && Objects.equals(version.owner(), frame.owner()) && frame.program() != null
-            && ("PACKAGE BODY".equals(version.objectType())
-                ? Integer.valueOf(2).equals(frame.namespace()) && frame.program().startsWith(version.name() + ".")
-                : Integer.valueOf(1).equals(frame.namespace()) && Objects.equals(version.name(), frame.program()));
-    }
-
-    private static Reference checkedReference(Version version, PlDebugNative.Frame frame, String id, long stopRevision, String program) {
         if (version == null || !"candidate".equals(version.state()) || !"native".equals(frame.identityState())
             || !Objects.equals(version.owner(), frame.owner()) || !Objects.equals(program, frame.program())
             || frame.namespace() == null || frame.line() == null || frame.line() <= 0 || frame.line() > version.lines().size()) return null;
@@ -103,7 +79,7 @@ final class PlDebugSource {
             int timeout = PlDebugNative.CALL_TIMEOUT_SECONDS;
             if (deadlineNanos != 0) {
                 long remaining = deadlineNanos - System.nanoTime();
-                if (remaining <= 0) throw new ReadDeadline();
+                if (remaining <= 0) throw new java.sql.SQLTimeoutException("Debug source read deadline exceeded");
                 timeout = (int) Math.min(timeout, 1 + (remaining - 1) / 1_000_000_000L);
             }
             statement.setQueryTimeout(timeout);
@@ -159,7 +135,7 @@ final class PlDebugSource {
 
     private static void checkDeadline(long deadlineNanos) throws java.sql.SQLTimeoutException {
         if (deadlineNanos != 0 && System.nanoTime() >= deadlineNanos) {
-            throw new ReadDeadline();
+            throw new java.sql.SQLTimeoutException("Debug source read deadline exceeded");
         }
     }
 }

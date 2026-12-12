@@ -1160,13 +1160,13 @@ async function moveFilesToFolder(fileIds: string[], folderId?: string) {
 
 async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode, reveal?: { line: number; column?: number }) {
   if (suppressNextRowClick.value) return;
+  const loadedFile = await savedSqlStore.ensureFileContent(file.id);
+  if (!loadedFile) return;
   await refreshSavedSqlEditorPositions();
-  await savedSqlStore.ensureFileContent(file.id, (loadedFile) => {
-    const tabId = queryStore.openSavedSql(loadedFile, { targetMode, reveal });
-    const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? loadedFile.connectionId;
-    if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
-    void savedSqlStore.recordFileUsage(loadedFile.id);
-  });
+  const tabId = queryStore.openSavedSql(loadedFile, { targetMode, reveal });
+  const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? loadedFile.connectionId;
+  if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
+  void savedSqlStore.recordFileUsage(loadedFile.id);
 }
 
 function handleMatchClick(file: SavedSqlFile, match: SavedSqlLineMatch) {

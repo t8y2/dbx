@@ -14,7 +14,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   /** 跳到出错位置；行列都是 1-based，和 Oracle 的报法一致。 */
-  navigate: [position: { line: number; column: number; text: string }];
+  navigate: [position: { line: number; column: number }];
   fixWithAi: [instruction: string];
   dismiss: [];
 }>();
@@ -77,7 +77,7 @@ async function copyMessage(index: number) {
           type="button"
           class="flex w-full min-w-0 items-start gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           :title="t('objects.compileErrorGoTo', { line: message.line, column: message.position })"
-          @click="emit('navigate', { line: message.line, column: message.position, text: message.text })"
+          @click="emit('navigate', { line: message.line, column: message.position })"
           @contextmenu.prevent="openMenu($event, message.index)"
         >
           <span class="shrink-0 tabular-nums text-muted-foreground">{{ message.line }}:{{ message.position }}</span>

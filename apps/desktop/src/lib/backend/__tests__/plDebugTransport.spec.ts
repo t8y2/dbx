@@ -53,7 +53,6 @@ const operation: PlDebugOperationRequest = {
 const read: PlDebugReadRequest = { ...reference, generation: 2, stopRevision: 4, kind: "value", params: { name: "N", frame: 1 } };
 const results: PlDebugReadRequest = { ...reference, generation: 2, kind: "results", params: {} };
 const resultPage: PlDebugReadRequest = { ...reference, generation: 1, kind: "result_page", params: { generation: "original-result-generation", resultId: "retained-result", offset: 65535, limit: 32000 } };
-const cursorPage: PlDebugReadRequest = { ...reference, generation: 2, kind: "result_page", params: { generation: "cursor-generation", resultId: "cursor-result", offset: 900, limit: 100 } };
 type Api = typeof import("../api");
 const cases: Array<{
   path: string;
@@ -77,8 +76,6 @@ const cases: Array<{
   { path: "read", command: "pl_debug_read", body: read, args: { request: read }, call: (api) => api.plDebugRead(read) },
   { path: "read", command: "pl_debug_read", body: results, args: { request: results }, call: (api) => api.plDebugRead(results) },
   { path: "read", command: "pl_debug_read", body: resultPage, args: { request: resultPage }, call: (api) => api.plDebugRead(resultPage) },
-  { path: "read", command: "pl_debug_read", body: cursorPage, args: { request: cursorPage }, call: (api) => api.plDebugRead(cursorPage) },
-  { path: "discard-results", command: "pl_debug_discard_results", body: { reference, generation: 2 }, args: { reference, generation: 2 }, call: (api) => api.plDebugDiscardResults(reference, 2) },
 ];
 
 beforeEach(() => {

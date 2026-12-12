@@ -4,8 +4,7 @@ import { createApp, nextTick, type App } from "vue";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("vue-i18n", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("vue-i18n")>()),
+vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
@@ -32,21 +31,13 @@ vi.mock("@/components/debug/DebugLogPanel.vue", () => ({ default: { template: "<
 vi.mock("@/components/debug/DebugOutputPanel.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/debug/PlDebugOutcomePanel.vue", () => ({ default: { template: "<div />" } }));
 
-vi.mock("@/components/debug/plDebugLaunch", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/components/debug/plDebugLaunch")>()),
+vi.mock("@/components/debug/plDebugLaunch", () => ({
   launchPlDebug: vi.fn(),
   resolvePlDebugProbe: vi.fn(),
 }));
 
-const editor = vi.hoisted(() => ({
-  tabs: [] as Array<{ id: string; connectionId: string; database: string; sql: string; originalSql: string; objectSource: { schema: string; name: string; objectType: string } }>,
-  open: vi.fn(),
-}));
-vi.mock("@/stores/queryStore", () => ({
-  useQueryStore: () => ({ tabs: editor.tabs, isTabDirty: (tab: (typeof editor.tabs)[number]) => Boolean(tab.sql.trim() && tab.sql !== tab.originalSql), openPlDebugTab: editor.open }),
-}));
 vi.mock("@/stores/connectionStore", () => ({
-  useConnectionStore: () => ({ connections: [{ id: "c1", name: "Fixture" }], connectionStateRevision: () => 0 }),
+  useConnectionStore: () => ({ connections: [{ id: "c1", name: "Fixture" }] }),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
@@ -75,7 +66,7 @@ vi.mock("@/lib/backend/pl-debug-tauri", () => ({
 
 import PlDebugPanel from "@/components/debug/PlDebugPanel.vue";
 import { usePlDebugStore } from "@/stores/plDebugStore";
-import { launchPlDebug, launchPlDebugFromEditor } from "@/components/debug/plDebugLaunch";
+import { launchPlDebug } from "@/components/debug/plDebugLaunch";
 import * as api from "@/lib/backend/pl-debug-tauri";
 import type { PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 
@@ -120,7 +111,6 @@ beforeEach(() => {
   pinia = createPinia();
   setActivePinia(pinia);
   vi.clearAllMocks();
-  editor.tabs.length = 0;
   vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: vi.fn() });
   calls.length = 0;
   receipts.clear();
@@ -220,21 +210,5 @@ describe("PlDebugPanel restart", () => {
     expect(Object.keys(store.pendingOperations)).toHaveLength(1);
     expect(root.textContent).toContain("restart response lost");
     expect(calls.filter((call) => call.path === "operate" && call.body.action === "restart")).toHaveLength(1);
-  });
-
-  it("does not restart a historical routine after its original editor source is cleared", async () => {
-    const documentText = "CREATE OR REPLACE PROCEDURE S.P_DEMO AS BEGIN NULL; END;";
-    editor.tabs.push({ id: "original-editor", connectionId: "c1", database: "APP", sql: documentText, originalSql: documentText, objectSource: { schema: "S", name: "P_DEMO", objectType: "PROCEDURE" } });
-    expect(await launchPlDebugFromEditor({ connectionId: "c1", database: "APP", databaseType: "oracle", schema: "S", documentText, tabId: "original-editor", selection: { from: 0, to: 0, head: 0 } })).toBe(true);
-    const store = usePlDebugStore();
-    await store.start("c1", "APP", { schema: "S", objectType: "PROCEDURE", objectName: "P_DEMO" }, { riskAccepted: true, expectedConnectionRevision: "epoch:0" });
-    editor.tabs[0]!.sql = " \n";
-    await store.stepOver();
-    await store.close();
-    const root = await mountPanel();
-    restartButton(root).click();
-    await vi.waitFor(() => expect(store.error).toBe("objects.sourceIdentityChanged"));
-    expect(calls.filter((call) => call.path === "operate").map((call) => call.body.action)).toEqual(["step_over", "close"]);
-    expect(store.publicSnapshot?.generation).toBe(1);
   });
 });

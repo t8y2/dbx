@@ -205,25 +205,13 @@ func TestPLDebugNativeCompileInspectionRereadsCurrentDiagnosticsWithoutDDL(t *te
 }
 
 func TestPLDebugNativeCompileRPCPreservesOriginalReceiptAndIndependentRelease(t *testing.T) {
-	for _, scenario := range []string{"valid", "invalid", "changed", "diagnostics_failure", "connection_failure", "permission"} {
+	for _, scenario := range []string{"invalid", "changed", "diagnostics_failure", "connection_failure", "permission"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := plDebugTargetFixture()
 			c.objects = [][]driver.Value{{"object", "INVALID"}}
 			c.sourceRows = [][]driver.Value{{"object", "INVALID", nil, int64(1), "function F return number as begin return missing; end;\n"}}
 			c.compileSettings = [][]driver.Value{{"FALSE", "2"}}
 			c.compileDiagnostics = [][]driver.Value{{"1", "1", "4", "missing routine", "ERROR", "201"}}
-			if scenario == "valid" {
-				c.objects[0][1] = "VALID"
-				c.sourceRows = [][]driver.Value{{"object", "VALID", "first-time", int64(1), "function F return number as begin return 1; end;\n"}}
-				c.queryHook = func(int) error {
-					if len(c.compileSQL) > 0 {
-						c.sourceRows[0][2] = "compile-time"
-						c.compileSettings[0][0] = "TRUE"
-						c.compileDiagnostics = nil
-					}
-					return nil
-				}
-			}
 			r := plDebugOpenTargetFixture(t, c)
 			target := map[string]interface{}{"schema": c.owner, "objectType": "FUNCTION", "objectName": "F", "metadataPreparation": "debug_compile"}
 			inspected := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_inspect", map[string]interface{}{"agentSessionId": "a", "target": target}))
@@ -258,9 +246,6 @@ func TestPLDebugNativeCompileRPCPreservesOriginalReceiptAndIndependentRelease(t 
 				if observed["diagnosticsComplete"] != (scenario != "diagnostics_failure") {
 					t.Fatalf("lost readback completeness: %+v", observed)
 				}
-				if scenario == "diagnostics_failure" && result["postCompileSources"] != nil {
-					t.Fatal("unconfirmed diagnostics published a compiler version")
-				}
 			}
 			plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_compile", request))
 			request["target"] = json.RawMessage(`{"metadataPreparation":"debug_compile","objectType":"FUNCTION","objectName":"F","schema":" Mixed Owner "}`)
@@ -292,12 +277,6 @@ func TestPLDebugNativeCompileRPCPreservesOriginalReceiptAndIndependentRelease(t 
 			status := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_compile_status", map[string]interface{}{"agentSessionId": "a", "operationId": "compile-1"}))
 			if status["ddlState"] != want || status["releaseState"] != "released" {
 				t.Fatalf("physical release discarded DDL fact: %+v", status)
-			}
-			if scenario == "valid" {
-				sources := status["postCompileSources"].([]plDebugNativeSource)
-				if len(sources) != 1 || sources[0].LastDDL == nil || *sources[0].LastDDL != "compile-time" || sources[0].ObjectID != "object" {
-					t.Fatalf("original receipt lost the version captured after DDL: %+v", sources)
-				}
 			}
 		})
 	}

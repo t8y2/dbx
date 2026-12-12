@@ -50,29 +50,4 @@ describe("connectionStore metadata lifetime invalidation", () => {
 
     expect(store.connectedIds.has("mssql-1")).toBe(false);
   });
-
-  it("does not settle or close a newer connection configuration after the transaction guard loads", async () => {
-    let releaseImport!: () => void;
-    const settle = vi.fn();
-    vi.doMock("@/stores/queryStore", async () => {
-      await new Promise<void>((resolve) => {
-        releaseImport = resolve;
-      });
-      return { useQueryStore: () => ({ settleConnectionTransactions: settle }) };
-    });
-
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
-    const config = { id: "pg", name: "Postgres", db_type: "postgres" as const, host: "localhost", port: 5432, database: "app", username: "postgres", password: "" };
-    store.connections = [config];
-    store.connectedIds.add(config.id);
-    const closing = store.disconnect(config.id);
-    await vi.waitFor(() => expect(releaseImport).toBeTypeOf("function"));
-    store.connections = [{ ...config, host: "other-server" }];
-    releaseImport();
-
-    expect(await closing).toBe(false);
-    expect(settle).not.toHaveBeenCalled();
-    expect(store.connectedIds.has(config.id)).toBe(true);
-  });
 });

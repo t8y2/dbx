@@ -19,7 +19,6 @@ import { loadPlDebugObjectSource } from "@/lib/debug/plDebugSourceAlignment";
 import { useTheme } from "@/composables/useTheme";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { usePlDebugStore, type PlDebugSessionTarget } from "@/stores/plDebugStore";
-import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import * as api from "@/lib/backend/api";
 import type { DatabaseType, ObjectSourceKind } from "@/types/database";
@@ -34,7 +33,6 @@ import type { DatabaseType, ObjectSourceKind } from "@/types/database";
  */
 const { t } = useI18n();
 const store = usePlDebugStore();
-const queries = useQueryStore();
 const settingsStore = useSettingsStore();
 const connectionStore = useConnectionStore();
 const { isDark, themePalette } = useTheme();
@@ -48,7 +46,6 @@ const plDebugStepRunners: Record<PlDebugStepCommand, () => void> = {
 
 /** 快捷键可在调试会话存续期间被改，因此单步键位放进可重配置的 compartment。 */
 const plDebugStepKeymapCompartment = new Compartment();
-const readOnlyCompartment = new Compartment();
 
 /**
  * `Prec.highest` 是必需项：`basicSetup` 里的 `defaultKeymap` 把 `Mod-i` 绑给了
@@ -87,16 +84,10 @@ function currentCustomThemeColors() {
 }
 
 function sessionDatabaseType(): DatabaseType | undefined {
-  const connectionId = store.connectionId ?? store.workspaceTarget?.connectionId;
+  const connectionId = store.connectionId;
   if (!connectionId) return undefined;
   return effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
 }
-
-const sourceTarget = computed(() => store.target ?? store.workspaceTarget);
-const sourceConnection = computed(() => store.connectionId ?? store.workspaceTarget?.connectionId);
-const sourceDatabase = computed(() => store.database ?? store.workspaceTarget?.database);
-const anonymousDraft = computed(() => (!store.target && store.workspaceTarget?.objectType === "ANONYMOUS" ? store.workspaceTarget : null));
-const editable = computed(() => !!anonymousDraft.value && !store.workspaceProtected);
 
 const nativeSourceContract = computed(() => store.status?.sourceMappingState !== undefined || store.status?.frames?.some((frame) => frame.sourceState !== undefined) === true);
 const nativeFrame = computed(() => store.status?.frames?.[store.currentFrame]);
@@ -110,8 +101,8 @@ const nativeSource = computed(() => {
 /** Package members have no ALL_SOURCE row of their own; their body carries the line numbers. */
 const sourceRequest = computed<{ name: string; objectType: ObjectSourceKind } | null>(() => {
   if (nativeSourceContract.value) return null;
-  const target = sourceTarget.value;
-  if (!target || !sourceConnection.value) return null;
+  const target = store.target;
+  if (!target || !store.connectionId) return null;
   if (target.objectType.toUpperCase() === "ANONYMOUS") return null;
   // 与对象浏览器的「设断点（过程入口）」共用同一份对象映射（lib/debug/oracleRoutineEntryLine），
   // 两处各写一份迟早会漂移。
@@ -128,12 +119,9 @@ const documentText = computed(() => {
   const view = frameView.value;
   if (view) return view.source;
   if (nativeSourceContract.value) return nativeSource.value?.source ?? "";
-  const target = sourceTarget.value;
+  const target = store.target;
   if (!target) return "";
   if (target.objectType.toUpperCase() === "ANONYMOUS") return target.source ?? "";
-  const sourceTabId = !store.target && store.workspaceTarget?.sourceTabId;
-  const sourceTab = sourceTabId ? queries.tabs.find((tab) => tab.id === sourceTabId && tab.connectionId === sourceConnection.value && tab.database === sourceDatabase.value) : undefined;
-  if (sourceTab) return sourceTab.sql;
   return loadedSource.value;
 });
 
@@ -141,8 +129,8 @@ const statusMessage = computed(() => {
   const view = frameView.value;
   if (view) return view.source.trim() ? "" : (view.error ?? t("plDebug.source.unavailable"));
   if (loadError.value) return loadError.value;
-  if (!sourceTarget.value) return t("plDebug.source.unavailable");
-  if (!editable.value && !documentText.value.trim()) return t("plDebug.source.unavailable");
+  if (!store.target) return t("plDebug.source.unavailable");
+  if (!documentText.value.trim()) return t("plDebug.source.unavailable");
   return "";
 });
 
@@ -177,17 +165,21 @@ const activeCurrentLine = computed<number | null>(() => {
 // The launcher may leave `loadedSource` from a previous session; the debug tab is
 // reused across sessions, so the request identity decides when to reload.
 watch(
-  () => [sourceRequest.value, sourceConnection.value, sourceDatabase.value, sourceTarget.value?.schema, sourceConnection.value ? connectionStore.connectionStateRevision(sourceConnection.value) : null] as const,
-  async ([request, connectionId, database, schema, revision]) => {
+  () => [sourceRequest.value, store.connectionId, store.database, store.target?.schema] as const,
+  async () => {
+    const request = sourceRequest.value;
+    const connectionId = store.connectionId;
+    const database = store.database;
     const token = ++loadToken;
     loadedSource.value = "";
     loadError.value = null;
     loading.value = false;
     if (!request || !connectionId || !database) return;
+    const target = store.target;
     loading.value = true;
     try {
-      const { source } = await loadPlDebugObjectSource(api.getObjectSource, connectionId, database, schema || database, request.name, request.objectType);
-      if (token !== loadToken || connectionStore.connectionStateRevision(connectionId) !== revision) return;
+      const { source } = await loadPlDebugObjectSource(api.getObjectSource, connectionId, database, target?.schema || database, request.name, request.objectType);
+      if (token !== loadToken) return;
       loadedSource.value = source.source ?? "";
     } catch (caught) {
       if (token !== loadToken) return;
@@ -214,7 +206,7 @@ function destroyEditor() {
 async function mountEditor() {
   const text = documentText.value;
   const element = host.value;
-  if ((!text.trim() && !editable.value) || !element) {
+  if (!text.trim() || !element) {
     destroyEditor();
     return;
   }
@@ -226,7 +218,6 @@ async function mountEditor() {
   // Built synchronously: this editor is remounted on every debug step, and the
   // mount must not wait on another lazy import.
   const sqlFunctionHighlight = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
-  const draft = anonymousDraft.value;
   const theme = await loadEditorTheme(settings.theme, isDark.value ? "dark" : "light", currentCustomThemeColors(), themePalette.value);
   if (generation !== mountGeneration || host.value !== element) return;
   const state = EditorState.create({
@@ -234,10 +225,7 @@ async function mountEditor() {
     extensions: [
       plDebugStepKeymapExtension(),
       basicSetup,
-      readOnlyCompartment.of(EditorState.readOnly.of(!editable.value)),
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && draft && draft === anonymousDraft.value && editable.value) draft.source = update.state.doc.toString();
-      }),
+      EditorState.readOnly.of(true),
       langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType) }),
       sqlFunctionHighlight,
       theme,
@@ -266,17 +254,12 @@ onMounted(() => {
 // Mount after the DOM shows the container: CodeMirror measures on creation, and
 // `v-show` keeps this hidden while the source is still loading.
 watch(
-  documentText,
-  (text) => {
-    if (!editorView || editorView.state.doc.toString() !== text) void mountEditor();
+  [documentText, isDark],
+  () => {
+    void mountEditor();
   },
   { flush: "post" },
 );
-watch(isDark, () => void mountEditor(), { flush: "post" });
-watch(editable, (canEdit) => {
-  editorView?.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(!canEdit)) });
-});
-watch(anonymousDraft, () => void mountEditor(), { flush: "post" });
 
 // 断点与当前行只以装饰形式推送：调试期间文档本身不变。
 // 订阅 store.breakpointLines（计算属性）而不是 breakpoints 数组本身，否则
@@ -294,7 +277,6 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  loadToken += 1;
   destroyEditor();
 });
 </script>

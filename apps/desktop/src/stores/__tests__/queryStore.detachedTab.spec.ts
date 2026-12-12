@@ -106,76 +106,7 @@ describe("queryStore adoptDetachedTab", () => {
     expect(detachedTab.editorFolds?.ranges ?? []).toEqual(expected);
 
     await source.adoptDetachedTab(await detached.prepareDetachedTab(id));
-    const returnedTab = source.tabs.find((tab) => tab.id === id)!;
-    expect(returnedTab.sql).toBe(scenario === "dirty" ? draft : currentDisk);
-    expect(returnedTab.originalSql).toBe(currentDisk);
-    expect(returnedTab.editorFolds?.ranges ?? []).toEqual(expected);
-  });
-
-  it.each([
-    { scenario: "cleared folds on a clean file", dirty: false, returnedFolds: [] },
-    { scenario: "different folds on a clean file", dirty: false, returnedFolds: [{ from: 18, to: 22 }] },
-    { scenario: "cleared folds on a matching unsaved draft", dirty: true, returnedFolds: [] },
-  ])("updates $scenario when returning to an already open tab", async ({ dirty, returnedFolds }) => {
-    const file = { id: "saved-1", name: "query_1.sql", connectionId: "conn-1", database: "main", sql: "SELECT\n  1;\nSELECT\n  2;", createdAt: "", updatedAt: "" };
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const source = useQueryStore();
-    const id = source.openSavedSql(file);
-    const sql = dirty ? "SELECT\n  3;\nSELECT\n  2;" : file.sql;
-    source.updateSql(id, sql);
-    source.updateEditorFolds(id, [{ from: 6, to: 10 }], sql);
-    mocks.loadSavedSqlFile.mockResolvedValue(file);
-
-    setActivePinia(createPinia());
-    const detached = useQueryStore();
-    await detached.adoptDetachedTab(await source.prepareDetachedTab(id));
-    detached.updateEditorFolds(id, returnedFolds, sql);
-    await source.adoptDetachedTab(await detached.prepareDetachedTab(id));
-
-    const returnedTab = source.tabs.find((tab) => tab.id === id)!;
-    expect(returnedTab.sql).toBe(sql);
-    expect(returnedTab.originalSql).toBe(file.sql);
-    expect(returnedTab.editorFolds?.ranges ?? []).toEqual(returnedFolds);
-    expect(mocks.loadSavedSqlFile).toHaveBeenCalledTimes(dirty ? 0 : 2);
-  });
-
-  it("preserves the open document and its folds if the clean handoff's backing file cannot be read on return", async () => {
-    const file = { id: "saved-1", name: "query_1.sql", connectionId: "conn-1", database: "main", sql: "SELECT\n  1;", createdAt: "", updatedAt: "" };
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const source = useQueryStore();
-    const id = source.openSavedSql(file);
-    const folds = [{ from: 6, to: 10 }];
-    source.updateEditorFolds(id, folds, file.sql);
-    mocks.loadSavedSqlFile.mockResolvedValueOnce(file).mockResolvedValueOnce(null);
-
-    setActivePinia(createPinia());
-    const detached = useQueryStore();
-    await detached.adoptDetachedTab(await source.prepareDetachedTab(id));
-    detached.updateEditorFolds(id, [], file.sql);
-    await source.adoptDetachedTab(await detached.prepareDetachedTab(id));
-
-    const returnedTab = source.tabs.find((tab) => tab.id === id)!;
-    expect(returnedTab.sql).toBe(file.sql);
-    expect(returnedTab.editorFolds?.ranges).toEqual(folds);
-    expect(mocks.loadSavedSqlFile).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps edits made in the open tab while a clean handoff reads its backing file", async () => {
-    const file = { id: "saved-1", name: "query_1.sql", connectionId: "conn-1", database: "main", sql: "SELECT\n  1;", createdAt: "", updatedAt: "" };
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const source = useQueryStore();
-    const id = source.openSavedSql(file);
-    const handoff = await source.prepareDetachedTab(id);
-    const editedSql = "SELECT\n  2;";
-    const folds = [{ from: 6, to: 10 }];
-    mocks.loadSavedSqlFile.mockImplementationOnce(async () => {
-      source.updateSql(id, editedSql);
-      source.updateEditorFolds(id, folds, editedSql);
-      return file;
-    });
-
-    await expect(source.adoptDetachedTab(handoff)).rejects.toThrow("A different tab or session already uses this SQL draft id");
-    expect(source.tabs.find((tab) => tab.id === id)).toMatchObject({ sql: editedSql, originalSql: file.sql, editorFolds: { ranges: folds } });
+    expect(source.tabs.find((tab) => tab.id === id)?.editorFolds?.ranges ?? []).toEqual(expected);
   });
 
   it("leaves an unsaved (never-linked-to-library) tab's empty content as-is", async () => {

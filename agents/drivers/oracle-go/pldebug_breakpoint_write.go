@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,17 +12,16 @@ import (
 )
 
 type plDebugNativeBreakpointRequest struct {
-	LogicalSource    *plDebugLogicalBreakpointSource `json:"logicalSource,omitempty"`
-	OperationID      string                          `json:"operationId"`
-	SourceRefID      string                          `json:"sourceRefId"`
-	SourceRevision   int64                           `json:"sourceRevision"`
-	StopRevision     int64                           `json:"stopRevision"`
-	NativeFrameID    int64                           `json:"nativeFrameId"`
-	Line             int64                           `json:"line"`
-	BreakpointNumber *int64                          `json:"breakpointNumber"`
-	RegistrationID   string                          `json:"registrationId"`
-	Enabled          *bool                           `json:"enabled"`
-	Rules            *plDebugNativeBreakpointRules   `json:"rules"`
+	OperationID      string                        `json:"operationId"`
+	SourceRefID      string                        `json:"sourceRefId"`
+	SourceRevision   int64                         `json:"sourceRevision"`
+	StopRevision     int64                         `json:"stopRevision"`
+	NativeFrameID    int64                         `json:"nativeFrameId"`
+	Line             int64                         `json:"line"`
+	BreakpointNumber *int64                        `json:"breakpointNumber"`
+	RegistrationID   string                        `json:"registrationId"`
+	Enabled          *bool                         `json:"enabled"`
+	Rules            *plDebugNativeBreakpointRules `json:"rules"`
 }
 
 type plDebugNativeBreakpointOperation struct {
@@ -61,12 +61,7 @@ func (e *plDebugNativeEntry) mutateNativeBreakpoint(params map[string]json.RawMe
 	}
 	creating := action == "set_breakpoints" && request.BreakpointNumber == nil
 	updatingRules := action == "set_breakpoints" && !creating && request.Rules != nil
-	frameBound := request.SourceRefID != "" && request.SourceRevision > 0 && request.NativeFrameID > 0
-	logical := request.LogicalSource != nil
-	if logical && (!creating || request.SourceRefID != "" || request.SourceRevision != 0 || request.NativeFrameID != 0 || len(request.LogicalSource.Source) > 1048576) {
-		return nil, errors.New("logical restoration requires a bounded source and no frame identity")
-	}
-	if !plDebugOperationID.MatchString(request.OperationID) || request.StopRevision <= 0 || (creating && (request.Line <= 0 || (!logical && !frameBound))) || (!creating && (request.BreakpointNumber == nil || request.RegistrationID == "")) || (!creating && !deleting && !updatingRules && request.Enabled == nil) {
+	if !plDebugOperationID.MatchString(request.OperationID) || request.StopRevision <= 0 || (creating && (request.SourceRefID == "" || request.SourceRevision <= 0 || request.NativeFrameID <= 0 || request.Line <= 0)) || (!creating && (request.BreakpointNumber == nil || request.RegistrationID == "")) || (!creating && !deleting && !updatingRules && request.Enabled == nil) {
 		return nil, errors.New("operationId, current stopRevision and registered breakpoint/source identity are required")
 	}
 	if request.Rules != nil && (request.Rules.IgnoreCount < 0 || len(request.Rules.Condition) > 4096 || len(request.Rules.Message) > 4096) {
@@ -106,7 +101,7 @@ func (e *plDebugNativeEntry) mutateNativeBreakpoint(params map[string]json.RawMe
 			e.mu.Unlock()
 			return nil, errors.New("the breakpoint is not owned by the original registration")
 		}
-	} else if !logical {
+	} else {
 		for _, frame := range e.nativeStack.Frames {
 			ref := frame.SourceRef
 			if frame.SourceState == "resolved" && ref != nil && ref.ID == request.SourceRefID && ref.SourceRevision == request.SourceRevision && ref.StopRevision == request.StopRevision && ref.NativeFrameID == request.NativeFrameID {
@@ -188,27 +183,6 @@ func (e *plDebugNativeEntry) mutateNativeBreakpoint(params map[string]json.RawMe
 			return nil, err
 		}
 	}
-	if logical {
-		if err := e.nativeEntryCallAllowed(ctx); err != nil {
-			return nil, err
-		}
-		source, err = plDebugLoadLogicalBreakpointSource(ctx, e.server.plConnection, request.LogicalSource, e.request.OperationID+":logical:"+request.OperationID, request.StopRevision)
-		if err != nil {
-			return nil, err
-		}
-		if request.Line > int64(strings.Count(source.Source, "\n")+1) {
-			return nil, errors.New("the logical breakpoint line is outside its source")
-		}
-	}
-	if creating || (!deleting && request.Enabled != nil && *request.Enabled) {
-		ref := source
-		if !creating {
-			ref = &owned.Source
-		}
-		if err := e.checkNativeSourceRefVersion(ctx, ref); err != nil {
-			return nil, err
-		}
-	}
 	before, err := e.readNativeBreakpointInventory(ctx)
 	if err != nil {
 		return nil, err
@@ -237,17 +211,59 @@ func (e *plDebugNativeEntry) mutateNativeBreakpoint(params map[string]json.RawMe
 			return nil, err
 		}
 		dispatched = true
-		enabled := false
-		if request.Enabled != nil {
-			enabled = *request.Enabled
+		var code sql.NullInt64
+		if deleting {
+			code, err = plDebugNativeDeleteBreakpoint(ctx, e.server.plConnection, usesOCIProfile(e.server.params), *request.BreakpointNumber)
+		} else {
+			code, err = plDebugNativeToggleBreakpoint(ctx, e.server.plConnection, usesOCIProfile(e.server.params), *request.BreakpointNumber, *request.Enabled)
 		}
-		code, err := e.changeNativeOwnedBreakpoint(ctx, owned, before, enabled, deleting)
 		if err != nil {
 			return nil, err
 		}
 		if code.Int64 != 0 {
 			return map[string]interface{}{"operationId": request.OperationID, "stopRevision": request.StopRevision, "ok": false, "result": code.Int64}, nil
 		}
+		after, err := e.readNativeBreakpointInventory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var updated *plDebugNativeBreakpoint
+		for _, current := range after {
+			if current.ID == *request.BreakpointNumber {
+				if deleting {
+					return nil, errors.New("deleted native breakpoint is still present; do not replay")
+				}
+				identity := current
+				identity.Status, identity.LocalActive = owned.Native.Status, owned.Native.LocalActive
+				if !reflect.DeepEqual(identity, owned.Native) || current.LocalActive != *request.Enabled {
+					return nil, errors.New("native breakpoint toggle readback does not match the owned record; do not replay")
+				}
+				copy := current
+				updated = &copy
+			}
+		}
+		if !deleting && updated == nil {
+			return nil, errors.New("toggled native breakpoint is absent; do not replay")
+		}
+		remaining := make([]plDebugNativeBreakpoint, 0, len(before)-1)
+		for _, current := range before {
+			if current.ID != *request.BreakpointNumber {
+				remaining = append(remaining, current)
+			} else if updated != nil {
+				remaining = append(remaining, *updated)
+			}
+		}
+		if !reflect.DeepEqual(remaining, after) {
+			return nil, errors.New("native breakpoint modification changed unrelated inventory records")
+		}
+		e.mu.Lock()
+		if deleting {
+			delete(e.ownedBreakpoints, *request.BreakpointNumber)
+		} else {
+			owned.Native = *updated
+			e.ownedBreakpoints[*request.BreakpointNumber] = owned
+		}
+		e.mu.Unlock()
 		response := map[string]interface{}{"operationId": request.OperationID, "ok": true, "result": code.Int64, "breakpointNumber": *request.BreakpointNumber, "registrationId": request.RegistrationID, "stopRevision": request.StopRevision}
 		if !deleting {
 			response["enabled"] = *request.Enabled

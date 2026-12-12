@@ -1158,6 +1158,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Ouvrir la requête par défaut",
     saveToLibrary: "Enregistrer dans la bibliothèque SQL",
     saveToFile: "Enregistrer localement",
+    saveToDefaultDirectory: "Enregistrer dans le dossier par défaut",
+    saveAsLocalFile: "Enregistrer comme fichier local",
     save: "Enregistrer",
     saved: "SQL enregistré",
     saveFailed: "Échec de l'enregistrement du SQL : {message}",

@@ -101,7 +101,7 @@ pub struct SqlFileSearchResult {
     truncated: bool,
 }
 
-fn validate_file_name(file_name: &str) -> Result<&str, String> {
+pub(super) fn validate_file_name(file_name: &str) -> Result<&str, String> {
     let file_name = file_name.trim();
     if file_name.is_empty() || file_name == "." || file_name == ".." || file_name.contains(['/', '\\']) {
         return Err("File name must not contain a path".to_string());

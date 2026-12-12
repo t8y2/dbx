@@ -1428,6 +1428,8 @@ export default withEnglishFallback({
     openDefaultQuery: "打开默认查询",
     saveToLibrary: "保存到 SQL 库",
     saveToFile: "保存到本地",
+    saveToDefaultDirectory: "保存到默认目录",
+    saveAsLocalFile: "另存到本地",
     save: "保存",
     saved: "SQL 已保存",
     saveFailed: "保存 SQL 失败：{message}",

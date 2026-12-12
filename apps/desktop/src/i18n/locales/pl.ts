@@ -838,6 +838,8 @@ export default withEnglishFallback({
   savedSql: {
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
+    saveToDefaultDirectory: "Zapisz w domyślnym folderze",
+    saveAsLocalFile: "Zapisz jako plik lokalny",
     save: "Zapisz",
     saved: "Zapisano SQL",
     saveFailed: "Nie udało się zapisać SQL: {message}",

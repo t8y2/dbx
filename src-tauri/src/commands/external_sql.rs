@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -114,7 +115,27 @@ pub async fn save_external_sql_file(
     filter_extension: Option<String>,
     encoding: Option<String>,
     default_directory: Option<String>,
+    save_in_default_directory: Option<bool>,
 ) -> Result<Option<ExternalSqlFileSaveResult>, String> {
+    if save_in_default_directory == Some(true) {
+        let directory = default_directory
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("Select a default SQL save directory before saving directly")?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            save_external_sql_to_directory(
+                &directory,
+                &default_file_name,
+                &content,
+                encoding.as_deref().unwrap_or("utf8"),
+            )
+            .map(Some)
+        })
+        .await
+        .map_err(|error| format!("Failed to save SQL file: {error}"))?;
+    }
+
     let (sender, receiver) = tokio::sync::oneshot::channel();
     // Non-SQL external tabs (custom-filtered text files) keep their own
     // extension when saving a copy; without a usable extension leave the
@@ -145,6 +166,36 @@ pub async fn save_external_sql_file(
     // Keep the native dialog result as a PathBuf until after the write so
     // Windows Unicode paths do not cross an extra frontend IPC boundary.
     save_external_sql_file_content_async(path, content, encoding.as_deref().unwrap_or("utf8")).await
+}
+
+fn save_external_sql_to_directory(
+    directory: &Path,
+    file_name: &str,
+    content: &str,
+    encoding: &str,
+) -> Result<ExternalSqlFileSaveResult, String> {
+    let name = super::list_sql_files::validate_file_name(file_name)?;
+    if !matches!(Path::new(name).components().next(), Some(std::path::Component::Normal(_)))
+        || (cfg!(windows) && name.contains(':'))
+    {
+        return Err("File name must not contain a path".to_string());
+    }
+    let destination = directory.join(name);
+    let bytes = encode_sql_file_text(content, encoding)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| format!("Failed to create SQL file in {}: {error}", directory.display()))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|error| format!("Failed to write SQL file: {error}"))?;
+    let metadata = file.as_file().metadata().map_err(|error| format!("Failed to inspect SQL file: {error}"))?;
+    // A concurrently opened tab or another application may create this path
+    // before the save finishes. Commit the complete file without replacing it.
+    file.persist_noclobber(&destination)
+        .map_err(|error| format!("Failed to save SQL file to {}: {}", destination.display(), error.error))?;
+    Ok(ExternalSqlFileSaveResult {
+        path: destination.to_string_lossy().into_owned(),
+        version: external_sql_file_version(&metadata, &bytes),
+    })
 }
 
 #[derive(Default)]

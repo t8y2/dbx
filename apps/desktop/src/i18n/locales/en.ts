@@ -1494,6 +1494,8 @@ export default {
     openDefaultQuery: "Open Default Query",
     saveToLibrary: "Save to SQL Library",
     saveToFile: "Save Locally",
+    saveToDefaultDirectory: "Save to Default Folder",
+    saveAsLocalFile: "Save As Local File",
     save: "Save",
     saved: "SQL saved",
     saveFailed: "Failed to save SQL: {message}",

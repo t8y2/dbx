@@ -2767,6 +2767,8 @@ mod tests {
     fn drop_transport_supports_sequences_packages_and_package_bodies() {
         for (database, object_type, expected) in [
             ("oracle", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
+            ("oceanbase-oracle", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
+            ("dameng", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("postgres", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("kingbase", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("oracle", "PACKAGE", r#"DROP PACKAGE "Mixed Owner"."My""Object";"#),

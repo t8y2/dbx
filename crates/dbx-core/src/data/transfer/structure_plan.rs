@@ -49,10 +49,8 @@ pub(super) async fn build_structure_preview(
     source_pool_key: &str,
     target_pool_key: &str,
 ) -> Result<TransferStructurePreview, String> {
-    let xugu_plan = if *source_db_type == DatabaseType::Xugu
-        && *target_db_type == DatabaseType::Xugu
-        && should_transfer_schema_objects(source_db_type, target_db_type, request)
-    {
+    let native_xugu_pair = matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu));
+    let xugu_plan = if native_xugu_pair && should_transfer_schema_objects(source_db_type, target_db_type, request) {
         Some(xugu_objects::prepare(state, request, source_pool_key).await?)
     } else {
         None
@@ -108,7 +106,14 @@ pub(super) async fn build_structure_preview(
     };
 
     // Same order and same foreign key metadata the create pass uses.
-    let (tables, known_foreign_keys) = sorted_source_tables_with_foreign_keys(state, request).await;
+    let (tables, known_foreign_keys, xugu_tables) = if native_xugu_pair {
+        let (order, prepared) =
+            prepare_xugu_tables(state, request, &request.tables, source_pool_key, target_pool_key).await?;
+        (order, HashMap::new(), prepared)
+    } else {
+        let (tables, foreign_keys) = sorted_source_tables_with_foreign_keys(state, request).await;
+        (tables, foreign_keys, HashMap::new())
+    };
 
     let mut sections: Vec<String> = Vec::new();
     if let Some(plan) = &xugu_plan {
@@ -129,16 +134,21 @@ pub(super) async fn build_structure_preview(
     let mut deferred_fk_alters: Vec<String> = Vec::new();
 
     for table in &tables {
-        let ResolvedTransferTargetTable { name: target_table, preexisting } = resolve_transfer_target_table_name(
-            state,
-            request,
-            table,
-            target_pool_key,
-            target_db_type,
-            request.source_catalog.as_deref(),
-            request.target_catalog.as_deref(),
-        )
-        .await;
+        let xugu_table = xugu_tables.get(table);
+        let ResolvedTransferTargetTable { name: target_table, preexisting } = if let Some(prepared) = xugu_table {
+            prepared.target.clone()
+        } else {
+            resolve_transfer_target_table_name(
+                state,
+                request,
+                table,
+                target_pool_key,
+                target_db_type,
+                request.source_catalog.as_deref(),
+                request.target_catalog.as_deref(),
+            )
+            .await
+        };
         // A rebuild renames every preexisting target aside before the create pass runs, so
         // those tables are created fresh — the same reset the create pass performs.
         if preexisting && !request.drop_target_before_create {
@@ -175,6 +185,7 @@ pub(super) async fn build_structure_preview(
             &known_foreign_keys,
             pg_compat_transfer,
             index_if_not_exists,
+            xugu_table.and_then(|prepared| prepared.ddl.as_ref()),
         )
         .await?;
         deferred_fk_alters.extend(planned.deferred_fk_alters);
@@ -395,6 +406,7 @@ async fn plan_table_structure(
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
     pg_compat_transfer: bool,
     index_if_not_exists: bool,
+    prepared_ddl: Option<&ddl_plan::PreparedTableDdl>,
 ) -> Result<PlannedTableStructure, String> {
     let preserves_target_table_name = target_table == table && request.preserves_column_names();
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
@@ -413,19 +425,23 @@ async fn plan_table_structure(
     )
     .await?;
     // Shared with `create_transfer_target_table`: the same helper renders the DDL that runs.
-    let prepared = ddl_plan::prepare_table_ddl(
-        state,
-        request,
-        table,
-        target_table,
-        source_db_type,
-        target_db_type,
-        source_pool_key,
-        &columns,
-        table_comment.as_deref(),
-        known_foreign_keys,
-    )
-    .await?;
+    let prepared = if let Some(prepared) = prepared_ddl {
+        prepared.clone()
+    } else {
+        ddl_plan::prepare_table_ddl(
+            state,
+            request,
+            table,
+            target_table,
+            source_db_type,
+            target_db_type,
+            source_pool_key,
+            &columns,
+            table_comment.as_deref(),
+            known_foreign_keys,
+        )
+        .await?
+    };
     let oracle_plan = request.has_package_selection().then(|| prepared.clone());
     let ddl = if pg_compat_transfer && !owned_sequences.owned_sequences.is_empty() {
         rewrite_postgres_serial_columns_for_transfer(

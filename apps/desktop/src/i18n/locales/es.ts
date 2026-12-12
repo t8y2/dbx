@@ -4463,6 +4463,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Objetos recientes",
     homeRecentCommands: "Comandos recientes",
     homeNoRecentWork: "Aún no hay actividad reciente. Empieza con uno de los accesos rápidos anteriores.",
+    searchingRemote: "Buscando objetos de base de datos…",
   },
   explain: {
     copyRaw: "Copiar {format}",
@@ -13437,6 +13438,7 @@ export default withEnglishFallback({
     totalLag: "Retraso total",
     partialData: "Algunas métricas no están disponibles",
     partitionDetail: "Detalles del retraso por partición",
+    consumerHost: "Host del consumidor",
     leaderHost: "Host del líder",
     noCommittedOffsets: "No hay offsets confirmados ni particiones asignadas",
     topic: "Tema",

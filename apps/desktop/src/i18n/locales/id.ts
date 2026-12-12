@@ -3599,6 +3599,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Objek terbaru",
     homeRecentCommands: "Perintah terbaru",
     homeNoRecentWork: "Belum ada aktivitas terbaru. Mulai dengan salah satu pintasan di atas.",
+    searchingRemote: "Mencari objek database…",
   },
   explain: {
     copyRaw: "Salin {format}",
@@ -11755,6 +11756,7 @@ export default withEnglishFallback({
     totalLag: "Total lag",
     partialData: "Beberapa metrik tidak tersedia",
     partitionDetail: "Detail lag partisi",
+    consumerHost: "Host consumer",
     leaderHost: "Host pemimpin",
     noCommittedOffsets: "Tidak ada offset yang di-commit atau partisi yang ditetapkan",
     topic: "Topik",

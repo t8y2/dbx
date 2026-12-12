@@ -3276,6 +3276,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Son obyektlər",
     homeRecentCommands: "Son əmrlər",
     homeNoRecentWork: "Hələ son iş yoxdur. Yuxarıdakı qısayollardan biri ilə başlayın.",
+    searchingRemote: "Verilənlər bazası obyektləri axtarılır…",
   },
   explain: {
     copyRaw: "{format} kopyala",
@@ -10904,6 +10905,7 @@ export default withEnglishFallback({
     totalLag: "Ümumi gecikmə",
     partialData: "Bəzi göstəricilər əlçatan deyil",
     partitionDetail: "Bölmə gecikməsinin təfərrüatları",
+    consumerHost: "İstehlakçı ünvanı",
     leaderHost: "Lider brokerin ünvanı",
     noCommittedOffsets: "Təsdiqlənmiş sürüşmə və ya təyin edilmiş bölmə yoxdur",
     topic: "Mövzu",

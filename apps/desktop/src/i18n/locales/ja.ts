@@ -4632,6 +4632,7 @@ export default withEnglishFallback({
     homeRecentObjects: "最近のオブジェクト",
     homeRecentCommands: "最近のコマンド",
     homeNoRecentWork: "最近の作業はありません。上のショートカットから始めてください",
+    searchingRemote: "データベースオブジェクトを検索しています…",
   },
   explain: {
     copyRaw: "{format} をコピー",
@@ -13384,6 +13385,7 @@ export default withEnglishFallback({
     totalLag: "合計ラグ",
     partialData: "一部のメトリクスを取得できません",
     partitionDetail: "パーティション別ラグ",
+    consumerHost: "コンシューマーホスト",
     leaderHost: "リーダーホスト",
     noCommittedOffsets: "コミット済みオフセットまたは割り当て済みパーティションがありません",
     topic: "トピック",

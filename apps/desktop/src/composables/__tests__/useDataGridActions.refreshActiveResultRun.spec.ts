@@ -1,6 +1,7 @@
 import { computed } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resultSqlForGrid, tabularResultItems } from "@/lib/tabs/tabPresentation";
 
 const mocks = vi.hoisted(() => ({
   analyzeEditableQueryEditability: vi.fn(),
@@ -117,6 +118,7 @@ async function createAutoKeepTab() {
 describe("useDataGridActions refreshActiveResultRun integration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.executeMulti.mockReset();
     vi.unstubAllGlobals();
     mocks.tabResultSnapshots.clear();
     installLocalStorage();
@@ -153,6 +155,68 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
     });
   });
 
+  it.each([false, true])("keeps a MySQL comment as the result label on refresh (auto-keep: %s)", async (autoKeep) => {
+    mocks.executeMulti
+      .mockResolvedValueOnce([resultOf([[1]])])
+      .mockResolvedValueOnce([resultOf([[2]])])
+      .mockResolvedValueOnce([resultOf([[3]])])
+      .mockResolvedValueOnce([resultOf([[4]])]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useDataGridActions } = await import("@/composables/useDataGridActions");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    if (autoKeep) store.toggleResultAutoSave(tabId);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    const actions = useDataGridActions(computed(() => tab));
+    const statement = "SELECT * FROM `source_rows`";
+    const label = () => tabularResultItems(tab.result ? [tab.result] : undefined)[0]?.label;
+
+    store.updateSql(tabId, `#测试\n${statement}`);
+    await store.executeTabSql(tabId, statement, { sourceOffset: "#测试\n".length });
+    expect(label()).toBe("测试");
+    const runId = tab.activeResultRunId;
+
+    store.updateSql(tabId, `#新名称\n${statement}`);
+    await actions.onReloadData(tabId, resultSqlForGrid(tab), "", "", "", undefined, undefined, "refresh");
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(label()).toBe("测试");
+    expect(tab.result).toMatchObject({ sourceLabelKind: "comment", sourceName: "source_rows", sourceQualifier: "app" });
+    expect(tab.activeResultRunId).toBe(runId);
+
+    await actions.onReloadData(tabId, resultSqlForGrid(tab), "", "", "", undefined, undefined, "auto-refresh");
+    expect(tab.result?.rows).toEqual([[3]]);
+    expect(label()).toBe("测试");
+
+    await actions.onExecuteSql(tabId, tab.sql);
+    expect(label()).toBe("新名称");
+  });
+
+  it("keeps each comment with its statement when refreshing a result group", async () => {
+    const first = { ...resultOf([[1]]), statement_index: 0 };
+    const second = { ...resultOf([[2]]), statement_index: 1 };
+    mocks.executeMulti.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([
+      { ...second, rows: [[4]] },
+      { ...first, rows: [[3]] },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useDataGridActions } = await import("@/composables/useDataGridActions");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    const actions = useDataGridActions(computed(() => tab));
+    const statement = "SELECT * FROM `source_rows`";
+    const selection = `${statement};\n#第二组\n${statement}`;
+    store.updateSql(tabId, `#第一组\n${selection}`);
+    await store.executeTabSql(tabId, selection, { sourceOffset: "#第一组\n".length });
+    expect(tabularResultItems(tab.results).map(({ label }) => label)).toEqual(["第一组", "第二组"]);
+
+    await actions.onReloadData(tabId, resultSqlForGrid(tab), "", "", "", undefined, undefined, "refresh");
+    expect(tabularResultItems(tab.results).map(({ label, result }) => [label, result.rows])).toEqual([
+      ["第二组", [[4]]],
+      ["第一组", [[3]]],
+    ]);
+  });
+
   it("refreshes and auto-refreshes the active result run in place, while executions still add a run", async () => {
     mocks.executeMulti
       .mockResolvedValueOnce([resultOf([[1]])])
@@ -170,7 +234,7 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
 
     // Two explicit executions: two result runs (auto-keep semantics).
     await store.executeTabSql(tabId, "SELECT value FROM t");
-    await store.executeTabSql(tabId, "SELECT value FROM t");
+    await store.executeTabSql(tabId, "#Values\nSELECT value FROM t");
     expect(tab().resultRuns).toHaveLength(2);
     const activeRunId = tab().activeResultRunId!;
 
@@ -200,9 +264,11 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
     }));
     await actions.onPaginate(tabId, 1, 1, undefined, undefined, true);
     expect(tab().result?.rows).toEqual([[4], [5]]);
+    expect(tab().result?.sourceLabel).toBe("Values");
     expect(tab().resultColumnWidthRevision).toBe(autoRefreshRevision);
     await actions.onPaginate(tabId, 2, 1);
     expect(tab().result?.rows).toEqual([[6]]);
+    expect(tab().result?.sourceLabel).toBe("Values");
     expect(tab().resultColumnWidthRevision).toBe(autoRefreshRevision);
     expect(tab().activeResultRunId).toBe(activeRunId);
 
@@ -210,5 +276,6 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
     await actions.onExecuteSql(tabId, "SELECT value FROM t");
     expect(tab().resultRuns).toHaveLength(3);
     expect(tab().result?.rows).toEqual([[7]]);
+    expect(tab().result?.sourceLabel).toBe("app.t");
   });
 });

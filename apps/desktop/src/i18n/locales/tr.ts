@@ -3253,6 +3253,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Son nesneler",
     homeRecentCommands: "Son komutlar",
     homeNoRecentWork: "Henüz yakın zamanda yapılan bir iş yok. Yukarıdaki kısayollardan biriyle başlayın.",
+    searchingRemote: "Veritabanı nesneleri aranıyor…",
   },
   explain: {
     copyRaw: "{format} kopyala",
@@ -10809,6 +10810,7 @@ export default withEnglishFallback({
     totalLag: "Toplam gecikme",
     partialData: "Bazı metrikler kullanılamıyor",
     partitionDetail: "Bölüm gecikmesi ayrıntıları",
+    consumerHost: "Tüketici sunucusu",
     leaderHost: "Lider sunucu",
     noCommittedOffsets: "İşlenmiş konum ya da atanmış bölüm yok",
     topic: "Konu",

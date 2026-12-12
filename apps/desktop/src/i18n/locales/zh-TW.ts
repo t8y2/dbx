@@ -4282,6 +4282,7 @@ export default withEnglishFallback({
     homeRecentObjects: "最近物件",
     homeRecentCommands: "最近指令",
     homeNoRecentWork: "目前沒有最近工作，請從上方的捷徑開始。",
+    searchingRemote: "正在搜尋資料庫物件…",
   },
   explain: {
     copyRaw: "複製 {format}",
@@ -12923,6 +12924,7 @@ export default withEnglishFallback({
     totalLag: "總積壓",
     partialData: "部分指標暫不可用",
     partitionDetail: "分區積壓詳情",
+    consumerHost: "消費者位址",
     leaderHost: "Leader 位址",
     noCommittedOffsets: "暫無已提交 Offset 或已分配分區",
     topic: "Topic",

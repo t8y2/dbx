@@ -4404,6 +4404,7 @@ export default withEnglishFallback({
     homeRecentObjects: "Недавние объекты",
     homeRecentCommands: "Недавние команды",
     homeNoRecentWork: "Недавних действий пока нет. Начните с одной из подсказок выше.",
+    searchingRemote: "Поиск объектов базы данных…",
   },
   explain: {
     copyRaw: "Копировать {format}",
@@ -14167,6 +14168,7 @@ export default withEnglishFallback({
     totalLag: "Общее отставание",
     partialData: "Некоторые метрики недоступны",
     partitionDetail: "Детали отставания разделов",
+    consumerHost: "Хост потребителя",
     leaderHost: "Хост лидера",
     noCommittedOffsets: "Нет зафиксированных смещений или назначенных разделов",
     topic: "Тема",

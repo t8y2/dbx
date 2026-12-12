@@ -4379,6 +4379,7 @@ export default withEnglishFallback({
     switchCategory: "Changer de catégorie",
     syntaxHint: "Prend en charge kind:column, db:analytics, schema:public, comment:user, file:report, source:remote, category:files",
     table: "Table",
+    searchingRemote: "Recherche des objets de base de données…",
   },
   explain: {
     copyRaw: "Copier {format}",
@@ -13328,6 +13329,7 @@ export default withEnglishFallback({
     totalLag: "Retard total",
     partialData: "Certaines métriques sont indisponibles",
     partitionDetail: "Détails du retard par partition",
+    consumerHost: "Hôte du consommateur",
     leaderHost: "Hôte du leader",
     noCommittedOffsets: "Aucun offset validé ni partition assignée",
     topic: "Topic",

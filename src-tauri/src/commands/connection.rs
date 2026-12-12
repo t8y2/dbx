@@ -17,8 +17,9 @@ use dbx_core::database_capabilities;
 use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
-    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionLivenessMessage,
-    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionConnectResult,
+    ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    OracleConnectVariant,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -113,10 +114,10 @@ async fn test_agent_connection(
     agent_env: &[(String, String)],
     routes: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<ConnectionTestResult, String> {
-    let connect_params = with_zookeeper_endpoint_routes(
-        agent_connect_params(config, host, port, config.database.as_deref().unwrap_or(""))?,
-        routes,
-    );
+    let database =
+        if config.db_type == DatabaseType::Oracle { config.effective_database() } else { config.database.as_deref() };
+    let database = database.unwrap_or("");
+    let connect_params = with_zookeeper_endpoint_routes(agent_connect_params(config, host, port, database)?, routes);
     let result = state
         .agent_manager
         .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
@@ -139,12 +140,7 @@ async fn test_agent_connection(
                         &alternate_config.db_type,
                         alternate_config.driver_profile.as_deref(),
                         AgentMethod::TestConnection,
-                        agent_connect_params(
-                            &alternate_config,
-                            host,
-                            port,
-                            alternate_config.database.as_deref().unwrap_or(""),
-                        )?,
+                        agent_connect_params(&alternate_config, host, port, database)?,
                         Some(agent_connect_timeout(&alternate_config)),
                         agent_env,
                     )
@@ -182,7 +178,7 @@ async fn connect_agent_pool(
     port: u16,
     agent_env: &[(String, String)],
     routes: Option<&std::collections::BTreeMap<String, String>>,
-) -> Result<PoolKind, String> {
+) -> Result<(PoolKind, Option<OracleConnectVariant>), String> {
     let connect_params = with_zookeeper_endpoint_routes(
         agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?,
         routes,
@@ -197,6 +193,7 @@ async fn connect_agent_pool(
         )
         .await;
 
+    let mut connected_variant = None;
     if let Err(err) = connect_result {
         if let Some(alternate_config) = oracle_alternate_connect_config(config, &err) {
             client
@@ -214,12 +211,16 @@ async fn connect_agent_pool(
                 .map_err(|alternate_err| {
                     format!("{err}\n\nFallback with alternate Oracle descriptor failed: {alternate_err}")
                 })?;
+            connected_variant = OracleConnectVariant::from_config(
+                &alternate_config,
+                alternate_config.effective_database().unwrap_or(""),
+            );
         } else {
             return Err(oracle_error_with_driver_hint(config, &err));
         }
     }
 
-    Ok(PoolKind::agent(client))
+    Ok((PoolKind::agent(client), connected_variant))
 }
 
 #[cfg(test)]
@@ -2551,6 +2552,15 @@ pub async fn connect_db(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
+    connect_db_with_info(state, config, client_attempt).await.map(|result| result.id)
+}
+
+#[tauri::command]
+pub async fn connect_db_with_info(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    client_attempt: Option<u64>,
+) -> Result<ConnectionConnectResult, String> {
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
     // Observation context must be captured before `config` moves into the
@@ -2623,7 +2633,7 @@ async fn connect_db_inner(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
     client_attempt: Option<u64>,
-) -> Result<String, String> {
+) -> Result<ConnectionConnectResult, String> {
     let mut config = config.canonicalized();
     state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
     if config.db_type == DatabaseType::SqlServer {
@@ -2757,7 +2767,10 @@ async fn connect_db_inner(
                                         stored.password.clear();
                                     }
                                     state.configs.write().await.insert(id.clone(), stored);
-                                    return Ok(id.clone());
+                                    return Ok(ConnectionConnectResult {
+                                        id: id.clone(),
+                                        oracle_connect_variant: None,
+                                    });
                                 }
                                 Err(e) => e,
                             }
@@ -3047,7 +3060,7 @@ async fn connect_db_inner(
                 );
             }
             db_type if database_capabilities::is_agent_type(&db_type) => {
-                connect_agent_pool(
+                let (pool, variant) = connect_agent_pool(
                     state.inner(),
                     &db_config,
                     &host,
@@ -3055,7 +3068,11 @@ async fn connect_db_inner(
                     prepared.stamp.agent_launch_env(),
                     endpoint.zookeeper_endpoint_routes.as_ref(),
                 )
-                .await?
+                .await?;
+                if let Some(variant) = variant {
+                    connected_db_config.oracle_connection_type = Some(variant.as_config_value().to_string());
+                }
+                pool
             }
             DatabaseType::PrestoSql => {
                 let jdbc_config = prestosql_jdbc_config_for_endpoint(&db_config, &host, port)?;
@@ -3083,7 +3100,7 @@ async fn connect_db_inner(
             db_type => return Err(format!("Unsupported database type: {db_type:?}")),
         };
 
-        state
+        let receipt = state
             .insert_connection_pool_for_attempt_with_transport(
                 &id,
                 attempt,
@@ -3100,8 +3117,14 @@ async fn connect_db_inner(
             stored.password.clear();
         }
         state.configs.write().await.insert(id.clone(), stored);
-
-        Ok(id.clone())
+        let oracle_connect_variant = match state.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+            Ok(variant) => variant,
+            Err(_) => {
+                log::warn!("Could not remember the successful Oracle connection mode");
+                None
+            }
+        };
+        Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
     if result.is_err() {

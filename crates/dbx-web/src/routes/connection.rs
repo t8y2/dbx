@@ -11,8 +11,8 @@ use dbx_core::connection::{
     connection_configs_pool_equivalent, connection_configs_session_credentials_compatible, AppState, PoolKind,
 };
 use dbx_core::models::connection::{
-    ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult,
-    DatabaseConnectionInfo, DatabaseType,
+    ConnectionConfig, ConnectionConnectResult, ConnectionIdleClosedEvent, ConnectionLivenessMessage,
+    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
 };
 use dbx_core::nacos::config::{
     take_transient_passwords, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -535,6 +535,14 @@ pub async fn connect_db(
     headers: HeaderMap,
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<String>, AppError> {
+    connect_db_with_info(State(state), headers, Json(body)).await.map(|Json(result)| Json(result.id))
+}
+
+pub async fn connect_db_with_info(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectRequest>,
+) -> Result<Json<ConnectionConnectResult>, AppError> {
     let config = state.resolve_connection_credentials(body.config).await?;
     // 演示模式：只允许连接已保存的连接，端点身份以存储为准，防止伪造 body
     // 配置把服务器拨向任意主机（见 demo 模块）。
@@ -623,7 +631,7 @@ pub async fn connect_db(
                     rollback_session_credential_writes(app, &session_credential_writes);
                     return Err(AppError::from(error));
                 }
-                return Ok(Json(connection_id));
+                return Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant: None }));
             }
 
             let receipt =
@@ -642,7 +650,18 @@ pub async fn connect_db(
                 return Err(error);
             }
 
-            Ok(Json(connection_id))
+            let oracle_connect_variant = if state.demo_mode {
+                None
+            } else {
+                match app.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+                    Ok(variant) => variant,
+                    Err(_) => {
+                        log::warn!("Could not remember the successful Oracle connection mode");
+                        None
+                    }
+                }
+            };
+            Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant }))
         })
         .await
 }

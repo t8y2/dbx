@@ -45,6 +45,7 @@ const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
       idleDisconnectInheritConnectionIds: [],
       keepaliveIntervalInheritConnectionIds: [],
       deepLinkConnectionConfirmMode: "always" as "always" | "create" | "update" | "all",
+      autoConnectAfterCreateMode: "all" as "off" | "deepLink" | "all",
     },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     initEditorSettings: vi.fn().mockResolvedValue(undefined),
@@ -255,10 +256,12 @@ beforeEach(() => {
   visibleTab.value = "connection";
   i18n.global.locale.value = "en";
   settings.editorSettings.deepLinkConnectionConfirmMode = "always";
+  settings.editorSettings.autoConnectAfterCreateMode = "all";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
   store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);
+  store.connect.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -349,7 +352,7 @@ describe("ConnectionDialog generated URL", () => {
     await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining(endpoints)));
     await settle();
     button("Save & Connect").click();
-    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null));
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null, { autoConnect: false }));
 
     const saved = store.addConnection.mock.calls[0][0] as ConnectionConfig;
     await mountDialog(saved);
@@ -438,7 +441,7 @@ describe("ConnectionDialog PolarDB preset", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null);
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null, { autoConnect: false });
   });
 
   it.each(["PolarDB for PostgreSQL", "PolarDB PostgreSQL", "PolarDB postgres", "PolarDB PG"])("opens the PostgreSQL configuration when searching for %s", async (keyword) => {
@@ -457,11 +460,17 @@ describe("ConnectionDialog PolarDB preset", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null);
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null, { autoConnect: false });
   });
 });
 
 describe("ConnectionDialog deep-link edit confirmation", () => {
+  // 这组用例验证「通过链接打开连接时的确认方式」自身的行为，关掉自动连接，
+  // 避免深链免确认/自动连接把弹窗提前提交掉。自动连接的行为在下面的 describe 里单独覆盖。
+  beforeEach(() => {
+    settings.editorSettings.autoConnectAfterCreateMode = "off";
+  });
+
   it("auto-submits a one-time DB2 link without dropping proxy JDBC properties", async () => {
     backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "db2", installed: true }]);
     const params = new URLSearchParams({
@@ -493,6 +502,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         one_time: true,
       }),
       null,
+      { autoConnect: false },
     );
   });
 
@@ -513,7 +523,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
     expect(backend.testConnectionWithInfo).not.toHaveBeenCalled();
-    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.save"));
     expect(save).toBeTruthy();
     save!.click();
     await settle();
@@ -534,6 +544,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         }),
       }),
       null,
+      { autoConnect: false },
     );
   });
 
@@ -567,11 +578,11 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     const mode = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.oceanbaseOracleMode"));
     mode!.click();
     await settle();
-    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.save"));
     expect(save).toBeTruthy();
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port: 2881 }), null);
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port: 2881 }), null, { autoConnect: false });
   });
 
   it.each([false, true])("follows each OceanBase profile default in both directions (Oracle source: %s)", async (oracle) => {
@@ -1054,6 +1065,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         port: 0,
       }),
       null,
+      { autoConnect: false },
     );
   });
 
@@ -1399,6 +1411,7 @@ describe("ConnectionDialog plugin connection deep links", () => {
         username: "deploy",
       }),
       null,
+      { autoConnect: false },
     );
   });
 
@@ -1413,7 +1426,7 @@ describe("ConnectionDialog plugin connection deep links", () => {
 
     resolvePlugins([sshPlugin]);
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ plugin_id: "io.dbx.ssh", host: "10.0.0.9" }), null);
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ plugin_id: "io.dbx.ssh", host: "10.0.0.9" }), null, { autoConnect: false });
   });
 
   it("keeps the draft open without persisting when the provider's plugin is not installed", async () => {
@@ -1424,5 +1437,197 @@ describe("ConnectionDialog plugin connection deep links", () => {
 
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(props.open).toBe(true);
+  });
+});
+
+describe("ConnectionDialog auto-connect after create", () => {
+  const deepLinkUrl = "dbx://connection/new?type=mysql&host=bastion.example.test&name=Bastion";
+
+  async function mountWithConnectEvents(url?: string) {
+    const events = { connectStarted: vi.fn(), connectSucceeded: vi.fn(), connectSettled: vi.fn() };
+    const props = reactive({ open: true, prefillConfig: url ? parseConnectionDeepLink(url) : null });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const app = createApp(
+      defineComponent({
+        setup: () => () =>
+          h(ConnectionDialog, {
+            ...props,
+            onConnectStarted: events.connectStarted,
+            onConnectSucceeded: events.connectSucceeded,
+            onConnectSettled: events.connectSettled,
+            "onUpdate:open": (value: boolean) => {
+              props.open = value;
+            },
+          }),
+      }),
+    );
+    app.use(i18n);
+    mountedApps.push(app);
+    app.mount(container);
+    await settle();
+    return events;
+  }
+
+  function saveButton(label: string) {
+    return [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === label);
+  }
+
+  async function mountManualConfigDialog() {
+    await mountNewDialog();
+    const next = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.next"));
+    expect(next).toBeTruthy();
+    next!.click();
+    await settle();
+  }
+
+  async function clickSave(label: string) {
+    const button = saveButton(label);
+    expect(button).toBeTruthy();
+    button!.click();
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledOnce());
+    await settle();
+  }
+
+  const saveLabel = () => i18n.global.t("connection.save");
+  const saveAndConnectLabel = () => i18n.global.t("connection.saveAndConnect");
+
+  it.each(["off", "deepLink"] as const)("does not auto-connect a manually created connection in %s mode", async (mode) => {
+    settings.editorSettings.autoConnectAfterCreateMode = mode;
+    store.connect.mockResolvedValue(undefined);
+    await mountManualConfigDialog();
+    expect(saveButton(saveLabel())).toBeTruthy();
+    await clickSave(saveLabel());
+    expect(store.connect).not.toHaveBeenCalled();
+  });
+
+  it("keeps connecting every new connection in all mode", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    store.connect.mockResolvedValue(undefined);
+    await mountManualConfigDialog();
+    await clickSave(saveAndConnectLabel());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  // 回归：自动连接默认 "all" 不能替用户跳过「始终确认」——外部链接直接创建和保存后自动连接是两个决定。
+  it("keeps the confirmation dialog for a create deep link in all mode and connects only after the user saves", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "always";
+    await mountNewDialog(deepLinkUrl);
+    await settle();
+    expect(store.addConnection).not.toHaveBeenCalled();
+    expect(store.connect).not.toHaveBeenCalled();
+    const save = saveButton(saveAndConnectLabel());
+    expect(save).toBeTruthy();
+    save!.click();
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  it("keeps the confirmation dialog for a deep-link create in deepLink mode and connects only after the user saves", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "deepLink";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "always";
+    await mountNewDialog(deepLinkUrl);
+    await settle();
+    expect(store.addConnection).not.toHaveBeenCalled();
+    expect(store.connect).not.toHaveBeenCalled();
+    await clickSave(saveAndConnectLabel());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  // 回归：带 id 的更新链接同样不能在「始终确认」下被自动连接策略直接覆盖。
+  it("keeps the confirmation dialog for an id update link and connects only after the user saves", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "always";
+    await mountDialog(savedConnection(), "dbx://connection/new?id=saved-production&host=new.example.test");
+    await settle();
+    expect(store.updateConnection).not.toHaveBeenCalled();
+    expect(store.connect).not.toHaveBeenCalled();
+    const save = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === saveLabel());
+    expect(save).toBeTruthy();
+    save!.click();
+    await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  it("auto-submits and connects a create deep link when the confirm mode explicitly allows creates", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "deepLink";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "create";
+    await mountNewDialog(deepLinkUrl);
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  it("auto-submits and connects an id update link when the confirm mode explicitly allows updates", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "update";
+    await mountDialog(savedConnection(), "dbx://connection/new?id=saved-production&host=new.example.test");
+    await settle();
+    expect(store.updateConnection).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  it("auto-saves a confirmed-by-setting deep link without connecting when auto-connect is off", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "off";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "all";
+    await mountNewDialog(deepLinkUrl);
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledOnce());
+    expect(store.connect).not.toHaveBeenCalled();
+  });
+
+  it("never auto-connects in off mode, not even for deep links", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "off";
+    await mountNewDialog(deepLinkUrl);
+    // 关闭时仍停在确认弹窗，不自动提交也不自动连接。
+    expect(store.addConnection).not.toHaveBeenCalled();
+    expect(saveButton(saveLabel())).toBeTruthy();
+    await clickSave(saveLabel());
+    expect(store.connect).not.toHaveBeenCalled();
+  });
+
+  it("connects a one-time bastion deep link immediately without waiting for confirmation", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "deepLink";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "always";
+    store.connect.mockResolvedValue(undefined);
+    await mountNewDialog(`${deepLinkUrl}&one_time=true`);
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+  });
+
+  it("settles the connecting toast after a successful connection", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "all";
+    const events = await mountWithConnectEvents(deepLinkUrl);
+    await vi.waitFor(() => expect(events.connectStarted).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(events.connectSucceeded).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(events.connectSettled).toHaveBeenCalledOnce());
+  });
+
+  it("settles the connecting toast even when a concurrent attempt cancels this one", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "all";
+    // vi.mock 里把 CONNECTION_ATTEMPT_CANCELLED_MESSAGE 固定成 "cancelled"。
+    store.connect.mockRejectedValue(new Error("cancelled"));
+    const events = await mountWithConnectEvents(deepLinkUrl);
+    await vi.waitFor(() => expect(events.connectSettled).toHaveBeenCalledOnce());
+    expect(events.connectSucceeded).not.toHaveBeenCalled();
+  });
+
+  it("treats a connection link pasted into the dialog as a deep-link creation", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "deepLink";
+    store.connect.mockResolvedValue(undefined);
+    await mountManualConfigDialog();
+    const parseButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("connection.parseConnectionUrl"));
+    expect(parseButton).toBeTruthy();
+    const urlInput = parseButton!.closest("div")?.querySelector("input");
+    expect(urlInput).toBeTruthy();
+    urlInput!.value = deepLinkUrl;
+    urlInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    parseButton!.click();
+    await settle();
+    expect(saveButton(saveAndConnectLabel())).toBeTruthy();
+    await clickSave(saveAndConnectLabel());
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
   });
 });

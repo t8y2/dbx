@@ -2,8 +2,10 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { isPanelResizing } from "@/lib/app/panelResizeState";
+import { workspaceSidebarPanelClasses } from "@/lib/layout/workspaceMinimums";
 
-const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
+const props = withDefaults(defineProps<{ pinned: boolean; enabled: boolean; classicLayout: boolean; overlayPinned?: boolean; workspaceMinimums?: boolean; hoverEnabled?: boolean; hoverDelay?: number }>(), { hoverEnabled: true, hoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT });
+const pinnedPanelClass = computed(() => workspaceSidebarPanelClasses({ minimumsActive: props.workspaceMinimums === true }));
 const panel = ref<HTMLElement | null>(null);
 const revealed = ref(false);
 const visible = computed(() => props.enabled && (props.pinned || revealed.value));
@@ -110,7 +112,7 @@ defineExpose({ dismiss });
       ref="panel"
       data-sidebar-reveal-panel
       :data-sidebar-preview="!pinned && revealed ? '' : undefined"
-      :class="pinned && !overlayPinned ? 'h-full shrink min-w-[200px]' : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
+      :class="pinned && !overlayPinned ? pinnedPanelClass : ['sidebar-reveal-overlay bg-background-solid', { 'sidebar-reveal-inset': !classicLayout }]"
       @pointerenter="enterPanel"
       @pointerleave="leave"
     >

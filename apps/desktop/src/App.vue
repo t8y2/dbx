@@ -88,6 +88,7 @@ import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, 
 import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
+import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
 import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence";
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
@@ -666,6 +667,45 @@ const showWebSidebarOverlay = computed(() => narrowWebLayout.value && narrowSide
 function updateNarrowWebLayout(event: MediaQueryListEvent) {
   narrowWebLayout.value = event.matches;
   narrowSidebarOpen.value = false;
+}
+
+// Width budget of the workspace row (sidebar | editor | right panels), measured
+// from the row itself so padding and window chrome are already excluded. The
+// 200/320/240px minimums are the desktop 760px floor, so they stay off in the
+// Web build and whenever the visible panels cannot fit them; the row then keeps
+// its original shrink layout instead of overflowing (see lib/layout/workspaceMinimums).
+const workspaceLayoutRef = ref<HTMLDivElement | null>(null);
+const workspaceLayoutWidth = ref(0);
+let workspaceLayoutResizeObserver: ResizeObserver | undefined;
+const workspaceRightPanelCount = computed(() => {
+  if (isZenMode.value || isSpecialPageActive.value) return 0;
+  // A maximized right panel takes the whole row and hides the editor.
+  if (isAiPanelMaximized.value || isHistoryPanelMaximized.value) return 0;
+  // The AI panel also exists in detached windows; the SQL panels do not.
+  const panels = [showAiPanel.value, !isDetachedWindowContext && showHistory.value, !isDetachedWindowContext && showSqlLibraryPanel.value, !isDetachedWindowContext && showSqlFilePanel.value];
+  return panels.filter(Boolean).length;
+});
+const workspaceMinimumsActive = computed(() =>
+  shouldApplyWorkspaceMinimums({
+    availableWidth: workspaceLayoutWidth.value,
+    // Detached windows never render the sidebar in the row.
+    sidebarInFlow: !isDetachedWindowContext && sidebarOpen.value && !narrowWebLayout.value,
+    rightPanelCount: workspaceRightPanelCount.value,
+    desktop: isDesktop,
+  }),
+);
+
+function observeWorkspaceLayout() {
+  const element = workspaceLayoutRef.value;
+  if (!element || typeof ResizeObserver === "undefined") return;
+  workspaceLayoutResizeObserver?.disconnect();
+  // `contentRect` already excludes the row's own padding, so the measurement is
+  // the space the panels actually share. ResizeObserver callbacks run before
+  // paint, so the row never paints the wrong variant after 0 has been measured.
+  workspaceLayoutResizeObserver = new ResizeObserver(([entry]) => {
+    workspaceLayoutWidth.value = entry?.contentRect.width ?? 0;
+  });
+  workspaceLayoutResizeObserver.observe(element);
 }
 const aiPanelReady = ref(false);
 void loadUiTuning();
@@ -1569,6 +1609,8 @@ useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
+const workspaceEditorClass = computed(() => workspaceEditorClasses({ minimumsActive: workspaceMinimumsActive.value, classic: isClassicLayout.value, detached: isDetachedWindowContext }));
+const workspacePanelClass = computed(() => workspacePanelClasses({ minimumsActive: workspaceMinimumsActive.value }));
 const isVerticalTabPlacement = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
 
 // Every pane's vertical strip writes back to this shared width/collapse state.
@@ -5726,6 +5768,7 @@ onMounted(async () => {
   clearStartupPreloadRetry();
   markStartupPhase("app-mounted");
   narrowWebViewport?.addEventListener("change", updateNarrowWebLayout);
+  observeWorkspaceLayout();
   window.addEventListener("keydown", handleNativeSelectAll, true);
   console.log("[STARTUP] onMounted begin");
   const mountStart = performance.now();
@@ -5845,6 +5888,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   narrowWebViewport?.removeEventListener("change", updateNarrowWebLayout);
+  workspaceLayoutResizeObserver?.disconnect();
+  workspaceLayoutResizeObserver = undefined;
   disposeUpdater();
   updatePreparation?.dispose();
   connectionLivenessUnlisten?.();
@@ -5969,7 +6014,7 @@ onUnmounted(() => {
           @logout="handleWebLogout"
         />
 
-        <div class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+        <div ref="workspaceLayoutRef" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
@@ -5977,6 +6022,7 @@ onUnmounted(() => {
             ref="sidebarRevealRef"
             :pinned="sidebarOpen"
             :overlay-pinned="narrowWebLayout"
+            :workspace-minimums="workspaceMinimumsActive"
             :hover-enabled="!narrowWebLayout && settingsStore.editorSettings.sidebarHoverEnabled"
             :hover-delay="settingsStore.editorSettings.sidebarHoverDelay"
             :enabled="!isZenMode"
@@ -6007,16 +6053,10 @@ onUnmounted(() => {
 
           <!-- The workspace keeps a usable width when the window narrows: 760 CSS px (tauri minWidth)
                = 200 sidebar + 320 workspace + 240 right panel, so panels give way instead of collapsing
-               the editor to zero. The sidebar min lives in SidebarReveal, the right-panel min in
-               the panel containers below. -->
-          <div
-            data-editor-content
-            :inert="showWebSidebarOverlay"
-            v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
-            :class="isDetachedWindowContext ? 'flex-1 min-w-[320px] overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-[320px] overflow-hidden' : 'flex-1 min-w-[320px] overflow-hidden dbx-panel bg-background'"
-            @mousedown="rememberEditorContentSurface"
-            @focusin="rememberEditorContentSurface"
-          >
+               the editor to zero. Those minimums only apply to the desktop shell and only while they
+               fit the row (see workspaceMinimumsActive); narrow Web and crowded layouts keep the
+               original shrink layout rather than overflowing the window. -->
+          <div data-editor-content :inert="showWebSidebarOverlay" v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode" :class="workspaceEditorClass" @mousedown="rememberEditorContentSurface" @focusin="rememberEditorContentSurface">
             <div class="h-full flex min-h-0 min-w-0 flex-col">
               <AppTabBar
                 ref="appTabBarRef"
@@ -6376,7 +6416,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext && showSqlLibraryPanel"
             v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink min-w-[240px] relative z-30 isolate bg-background' : 'h-full shrink min-w-[240px] relative z-30 isolate dbx-panel bg-background'"
+            :class="[workspacePanelClass, isClassicLayout ? 'bg-background' : 'dbx-panel bg-background']"
             :style="{ width: sqlLibraryWidth + 'px' }"
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('sqlLibrary')">
@@ -6390,7 +6430,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext"
             v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink min-w-[240px] relative z-30 isolate bg-background' : 'h-full shrink min-w-[240px] relative z-30 isolate dbx-panel bg-background'"
+            :class="[workspacePanelClass, isClassicLayout ? 'bg-background' : 'dbx-panel bg-background']"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
             <div ref="rightSqlFilesDockTarget" class="h-full min-h-0 overflow-hidden rounded-[inherit]" />

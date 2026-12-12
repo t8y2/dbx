@@ -3,9 +3,10 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import type { PlDebugReceipt, PlDebugSnapshot, PlDebugStartIntent } from "@/lib/debug/plDebugProtocol";
 
 const guard = vi.hoisted(() => ({ run: vi.fn() }));
+const settings = vi.hoisted(() => ({ productionDatabases: [] as string[] }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture" }] }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture", production_databases: settings.productionDatabases }] }) }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionContextGuard: (options: unknown) => guard.run(options) }));
 
 import { usePlDebugStore } from "../plDebugStore";
@@ -53,6 +54,7 @@ beforeEach(() => {
   operationState = "succeeded";
   exceptionStateOverride = undefined;
   rejectSubmission = null;
+  settings.productionDatabases = [];
   guard.run.mockImplementation((options: { execute: () => Promise<unknown> }) => options.execute());
   fetchMock = vi.fn(async (url: string, options: RequestInit) => {
     const path = url.split("/").pop()!;
@@ -106,6 +108,7 @@ beforeEach(() => {
     } else if (path === "list") result = snapshot ? [{ ...snapshot, sessionId: "decoy", clientSessionId: "other-workspace" }, snapshot] : [];
     else if (path === "status" || path === "heartbeat") result = snapshot;
     else if (path === "operation") result = receipts.get(String(body.operationId));
+    else if (path === "discard-results") result = null;
     else if (path === "read") result = readResult ? await readResult(body) : { output: "one\n\n中😀\n", outputComplete: true, outputTruncated: false, outputError: null };
     else if (path === "operate") {
       const ending = body.action === "close" || body.action === "abort";
@@ -423,6 +426,36 @@ describe("public debugger start and original-identity recovery", () => {
     expect(store.sessionRef).toEqual(original);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(1);
     expect(store.pendingOperations).toEqual({});
+  });
+
+  it("keeps results after native close and cleans only the released workspace when reset", async () => {
+    const store = usePlDebugStore();
+    await store.start("conn", "APP", request, confirmation);
+    await store.close();
+    const reference = { ...store.sessionRef! };
+    const generation = store.publicSnapshot!.generation;
+    expect(calls.some((call) => call.path === "discard-results")).toBe(false);
+    await store.readResultPage(reference, generation, { generation: "result-generation", resultId: "cursor", offset: 100, limit: 100 });
+    expect(calls.find((call) => call.path === "read")?.body).toMatchObject({ ...reference, generation, kind: "result_page" });
+
+    const handle = fetchMock.getMockImplementation()!;
+    let finishDiscard!: () => void;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/discard-results"))
+        await new Promise<void>((resolve) => {
+          finishDiscard = resolve;
+        });
+      return handle(url, init);
+    });
+    store.reset();
+    expect(store.sessionRef).toBeNull();
+    await vi.waitFor(() => expect(finishDiscard).toBeTypeOf("function"));
+    await expect(store.readResultPage(reference, generation, { generation: "result-generation", resultId: "cursor", offset: 100, limit: 100 })).rejects.toThrow("owner is no longer current");
+    await store.start("conn", "NEXT", request, confirmation);
+    expect(store.database).toBe("NEXT");
+    finishDiscard();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "discard-results")).toMatchObject([{ body: { reference, generation } }]));
+    expect(store.database).toBe("NEXT");
   });
 
   it("does not restart a stopped execution whose resources remain open", async () => {
@@ -982,13 +1015,60 @@ describe("public debugger start and original-identity recovery", () => {
     await store[method]();
     const operations = calls.filter((call) => call.path === "operate");
     expect(operations).toHaveLength(1);
-    expect(operations[0].body).toMatchObject({ sessionId: "original-session", serverEpoch: "epoch", connectionId: "conn", clientSessionId: store.clientSessionId, action, generation: 1, expectedRevision: 2, productionConfirmed: true, params: { stopRevision: 1 } });
+    expect(operations[0].body).toMatchObject({ sessionId: "original-session", serverEpoch: "epoch", connectionId: "conn", clientSessionId: store.clientSessionId, action, generation: 1, expectedRevision: 2, productionConfirmed: false, params: { stopRevision: 1 } });
     expect(operations[0].body.operationId).not.toBe(start!.operationId);
     expect(store.currentLine).toBe(8);
     expect(store.stopSeq).toBe(stop + 1);
     expect(store.lastReceipt?.state).toBe("succeeded");
     expect(store.busy).toBe(false);
     expect(store.pendingOperations).toEqual({});
+  });
+
+  it("requires confirmation of the original PROD owner before running another step from the DEV tab", async () => {
+    const store = usePlDebugStore();
+    settings.productionDatabases = ["PROD"];
+    await store.start("conn", "DEV", { ...request, schema: "PROD" }, confirmation);
+    guard.run.mockClear();
+    guard.run.mockResolvedValueOnce(undefined);
+    await expect(store.stepOver()).rejects.toThrow("cancelled before dispatch");
+    expect(guard.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ database: "PROD", reviewText: "PL/SQL DEBUG step_over (PROD)" }));
+    expect(calls.some((call) => call.path === "operate")).toBe(false);
+    guard.run.mockImplementationOnce((options: { execute: (approved: boolean) => Promise<unknown> }) => options.execute(true));
+    await store.stepOver();
+    expect(calls.filter((call) => call.path === "operate")).toMatchObject([{ body: { action: "step_over", productionConfirmed: true } }]);
+  });
+
+  it("restores a legacy target owner from the signature before step and restart", async () => {
+    settings.productionDatabases = ["PROD"];
+    await usePlDebugStore().start("conn", "DEV", { objectType: "PROCEDURE", objectName: "P" }, confirmation);
+    snapshot = { ...snapshot!, target: { objectType: "PROCEDURE", objectName: "P", targetSignature: { schema: "PROD" } } };
+    const store = newStore();
+    await store.recover();
+    expect(store.target?.schema).toBe("PROD");
+    for (const [method, action] of [
+      ["stepOver", "step_over"],
+      ["restart", "restart"],
+    ] as const) {
+      if (action === "restart") await store.close();
+      guard.run.mockClear();
+      guard.run.mockResolvedValueOnce(undefined);
+      await expect(store[method]()).rejects.toThrow("cancelled before dispatch");
+      expect(guard.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ database: "PROD", reviewText: "PL/SQL DEBUG " + action + " (PROD)" }));
+      expect(calls.some((call) => call.path === "operate" && call.body.action === action)).toBe(false);
+      guard.run.mockImplementationOnce((options: { execute: (approved: boolean) => Promise<unknown> }) => options.execute(true));
+      await store[method]();
+      expect(calls.filter((call) => call.path === "operate" && call.body.action === action)).toMatchObject([{ body: { productionConfirmed: true } }]);
+    }
+  });
+
+  it("keeps a mismatched recovered owner eligible for safe close only", async () => {
+    await usePlDebugStore().start("conn", "DEV", { objectType: "PROCEDURE", objectName: "P" }, confirmation);
+    snapshot = { ...snapshot!, target: { schema: "DEV", objectType: "PROCEDURE", objectName: "P", targetSignature: { schema: "PROD" } } };
+    const store = newStore();
+    await store.recover();
+    await expect(store.stepOver()).rejects.toThrow("owner conflicts");
+    await store.close();
+    expect(calls.filter((call) => call.path === "operate")).toMatchObject([{ body: { action: "close" } }]);
   });
 
   it("recovers a lost control after refresh by original receipt without repeating the operation", async () => {

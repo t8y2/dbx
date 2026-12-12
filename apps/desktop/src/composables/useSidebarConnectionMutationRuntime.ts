@@ -222,15 +222,14 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     if (!connectionIds.length) return;
     const result = await disconnectSidebarConnections(connectionIds, (connectionId) => connectionStore.disconnect(connectionId));
     if (!result.failed) {
-      toast(connectionIds.length > 1 ? t("connection.disconnectedSelected", { count: connectionIds.length }) : t("connection.disconnected"), 2000);
+      if (result.succeeded) toast(connectionIds.length > 1 ? t("connection.disconnectedSelected", { count: result.succeeded }) : t("connection.disconnected"), 2000);
       return;
     }
     if (result.succeeded > 0) {
       toast(t("connection.disconnectSelectedPartial", { succeeded: result.succeeded, failed: result.failed }), 5000);
       return;
     }
-    const message = result.firstError instanceof Error ? result.firstError.message : String(result.firstError);
-    toast(t("connection.saveFailed", { message }), 5000);
+    toast(t("connection.disconnectFailed", { message: translateBackendError(t, result.firstError) }), 5000);
   }
 
   async function connectConnectionIds(connectionIds: readonly string[]) {
@@ -355,10 +354,10 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     const node = activeNode.value;
     if (!node?.connectionId) return;
     try {
-      await connectionStore.disconnectAndForgetConnectionPassword(node.connectionId);
+      if ((await connectionStore.disconnectAndForgetConnectionPassword(node.connectionId)) === false) return;
       toast(t("connection.passwordForgotten"), 2000);
-    } catch (error: any) {
-      toast(t("connection.saveFailed", { message: error?.message || String(error) }), 5000);
+    } catch (error) {
+      toast(t("connection.disconnectFailed", { message: translateBackendError(t, error) }), 5000);
     }
   }
 
@@ -377,10 +376,10 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     const node = activeNode.value;
     if (node.type !== "database" || !node.connectionId || node.database == null) return;
     try {
-      await connectionStore.closeDatabaseConnection(node.connectionId, node.database);
+      if ((await connectionStore.closeDatabaseConnection(node.connectionId, node.database)) === false) return;
       toast(t("connection.databaseConnectionClosed", { name: node.label }), 2000);
-    } catch (error: any) {
-      toast(t("connection.saveFailed", { message: error?.message || String(error) }), 5000);
+    } catch (error) {
+      toast(t("connection.disconnectFailed", { message: translateBackendError(t, error) }), 5000);
     }
   }
 

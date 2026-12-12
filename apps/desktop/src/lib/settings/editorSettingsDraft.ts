@@ -59,6 +59,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "restoreSqlFromSourcePasteEnabled",
   "sqlSemanticDiagnosticsMode",
   "confirmDangerousSqlExecution",
+  "confirmFullScriptExecution",
   "confirmUnsavedSqlClose",
   "appCloseUnsavedTabsMode",
   "savedSqlOpenTargetMode",

@@ -209,7 +209,7 @@ describe("query Store LOB session release through public close and disconnect", 
     expect(store.tabs.find((tab) => tab.id === id)?.result).toBeUndefined();
     expect(store.tabs.find((tab) => tab.id === otherId)?.result?.rows).toEqual([["LOB preview"]]);
     if (action === "disconnect") {
-      expect(api.disconnectDb).toHaveBeenCalledWith("ob-a", undefined);
+      expect(api.disconnectDb).toHaveBeenCalledWith("ob-a", undefined, { protectTransactions: true, forgetSessionPassword: false });
       expect(connections.connectedIds.has("ob-a")).toBe(false);
       expect(connections.connectedIds.has("ob-b")).toBe(true);
       expect(store.tabs.some((tab) => tab.id === id)).toBe(true);

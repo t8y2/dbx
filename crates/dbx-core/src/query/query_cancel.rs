@@ -468,14 +468,22 @@ impl RegisteredQuery {
 
     /// Task cleanup alone does not prove a database request has stopped.
     pub fn finish_with_database_result<T>(mut self, result: &Result<T, crate::query::QueryExecutionError>) -> bool {
-        use crate::db::agent_driver::{AgentCallError, AgentErrorCategory, AgentErrorStage, AgentOperationOutcome};
+        use crate::db::agent_driver::{
+            AgentCallError, AgentErrorCategory, AgentErrorStage, AgentOperationOutcome, AgentSessionDisposition,
+        };
         use crate::query::QueryExecutionError;
         self.database_terminal = match result {
             Ok(_) => true,
             Err(QueryExecutionError::Agent(AgentCallError::Structured { context, .. })) => {
                 context.operation_outcome == AgentOperationOutcome::NotStarted
                     || (context.category == AgentErrorCategory::Sql && context.stage == AgentErrorStage::Execute)
+                    || (context.category == AgentErrorCategory::Canceled
+                        && context.session_disposition == AgentSessionDisposition::Keep)
             }
+            Err(QueryExecutionError::Agent(AgentCallError::Canceled {
+                operation_outcome: AgentOperationOutcome::NotStarted,
+                ..
+            })) => true,
             Err(QueryExecutionError::Canceled { operation_outcome: AgentOperationOutcome::NotStarted, .. }) => true,
             _ => false,
         };
@@ -519,7 +527,9 @@ impl RegisteredQuery {
         result: &Result<T, crate::query::QueryExecutionError>,
         keep_timeout_reachable: bool,
     ) {
-        if keep_timeout_reachable && matches!(result, Err(crate::query::QueryExecutionError::Timeout(_))) {
+        if keep_timeout_reachable
+            && matches!(result, Err(error) if matches!(error.without_mysql_session_state(), crate::query::QueryExecutionError::Timeout(_)))
+        {
             self.detach();
         }
         // else: falls out of scope here and Drop removes the registration.

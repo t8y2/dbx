@@ -66,6 +66,7 @@ interface ColumnarQueryResult {
   large_value_cells?: QueryResult["large_value_cells"];
   raw_key_cells?: QueryResult["raw_key_cells"];
   execution_error?: true;
+  sourceExecutionId?: string;
   statement_index?: number;
   column_types?: string[];
   local_column_filters?: QueryResult["local_column_filters"];
@@ -364,6 +365,7 @@ function stripSessionIds(result: QueryResult | undefined): QueryResult | undefin
     columns: [...result.columns],
     neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
     execution_error: result.execution_error,
+    sourceExecutionId: result.sourceExecutionId,
     statement_index: result.statement_index,
     column_types: result.column_types ? [...result.column_types] : undefined,
     local_column_filters: cloneLocalColumnFilters(result.local_column_filters),
@@ -435,6 +437,7 @@ function toColumnarResult(result: QueryResult | undefined): ColumnarQueryResult 
     columns: [...result.columns],
     neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
     execution_error: result.execution_error,
+    sourceExecutionId: result.sourceExecutionId,
     statement_index: result.statement_index,
     column_types: result.column_types ? [...result.column_types] : undefined,
     local_column_filters: cloneLocalColumnFilters(result.local_column_filters),
@@ -477,6 +480,7 @@ function fromColumnarResult(result: ColumnarQueryResult | undefined): QueryResul
     columns: [...result.columns],
     neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
     execution_error: result.execution_error,
+    sourceExecutionId: result.sourceExecutionId,
     statement_index: result.statement_index,
     column_types: result.column_types ? [...result.column_types] : undefined,
     local_column_filters: cloneLocalColumnFilters(result.local_column_filters),

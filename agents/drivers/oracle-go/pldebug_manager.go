@@ -27,6 +27,8 @@ type plDebugNativeStart struct {
 	Params              []interface{}          `json:"params"`
 	TargetSignature     map[string]interface{} `json:"targetSignature"`
 	MetadataPreparation string                 `json:"metadataPreparation,omitempty"`
+	RetainCursorRows    bool                   `json:"retainCursorRows,omitempty"`
+	ordinary            bool
 }
 
 type plDebugNativeEntry struct {
@@ -287,6 +289,7 @@ func (e *plDebugNativeEntry) snapshotLocked() map[string]interface{} {
 	result["stopRevision"] = e.stopRevision
 	result["breakpointRuleEvents"] = append([]plDebugNativeRuleEvent{}, e.ruleEvents...)
 	result["breakpointRulesOwner"] = "agent"
+	result["logicalBreakpointRestore"] = true
 	result["sourceLineOffset"], result["sourceLineCount"], result["sourceMappingState"] = e.block.SourceLineOffset, e.block.SourceLineCount, "unverified"
 	result["wrapperCallLine"] = e.block.CallLine
 	result["nativeLine"] = result["line"]
@@ -658,6 +661,26 @@ func (e *plDebugNativeEntry) executeTarget(tx *sql.Tx, p *plDebugSession, block 
 					}
 				}
 			}
+			for i, argument := range e.namedCall.plan.outputs() {
+				cursor := e.namedCall.cursors[i]
+				if cursor == nil || cursor.rows == nil {
+					continue
+				}
+				path := "$return"
+				if argument.Name != nil {
+					path = *argument.Name
+				}
+				reference, err := e.resultCache.retainCursor(cursor.rows, path, cursor.err, cursor.released)
+				cursor.rows = nil
+				if err != nil {
+					cursor.state, cursor.err = "error", errors.Join(cursor.err, err)
+				} else {
+					cursor.reference = reference
+					if reference["complete"] != true {
+						cursor.state = "partial"
+					}
+				}
+			}
 			e.namedResult = e.namedCall.result(capture, executionErr)
 		}
 		if executionErr != nil {
@@ -715,6 +738,9 @@ func (e *plDebugNativeEntry) executeTarget(tx *sql.Tx, p *plDebugSession, block 
 		arguments = e.namedCall.arguments
 		observer.lobs = e.namedCall.lobOutputs()
 		observer.cursors = e.namedCall.cursorOutputs()
+		for _, cursor := range observer.cursors {
+			cursor.paged = e.request.RetainCursorRows
+		}
 	}
 	capture, executionErr = plDebugExecuteObservedCapture(ctx, tx, e.server.nativeDebuggeeAllocation(), p.oci, block, arguments, observer)
 }
@@ -728,13 +754,21 @@ func (e *plDebugNativeEntry) recordTargetErrorLocked(err error) {
 }
 
 func plDebugNativeStopState(stop plDebugNativeStop) string {
-	if !stop.Terminated.Valid {
-		return "unknown"
+	if stop.Terminated.Valid {
+		if stop.Terminated.Int64 != 0 {
+			return "ended"
+		}
+		return "paused"
 	}
-	if stop.Terminated.Int64 != 0 {
-		return "ended"
+	// Oracle 19c leaves terminated NULL at real suspension events; the raw field
+	// remains NULL. Exit events without a termination receipt stay unknown.
+	if stop.Result.Valid && stop.Result.Int64 == 0 && stop.Reason.Valid && stop.StackDepth.Valid && stop.StackDepth.Int64 > 0 {
+		switch stop.Reason.Int64 {
+		case plDebugReasonStarting, plDebugReasonBreakpoint, plDebugReasonEnter, plDebugReasonReturn, plDebugReasonFinish, plDebugReasonLine, plDebugReasonInterrupt, plDebugReasonException, plDebugReasonHandler, plDebugReasonInstantiate:
+			return "paused"
+		}
 	}
-	return "paused"
+	return "unknown"
 }
 
 func (e *plDebugNativeEntry) control(method string, params map[string]json.RawMessage) (interface{}, error) {
@@ -814,7 +848,7 @@ func (e *plDebugNativeEntry) runNativeControl(p *plDebugSession, method string, 
 	case "pl_debug_step_out":
 		result, err = p.stepOut()
 	case "pl_debug_resume_ignore_breakpoints":
-		result, err = p.resumeIgnoreBreakpoints()
+		result, err = e.runNativeToEnd(p)
 	case "pl_debug_set_exception_breakpoint":
 		result = p.setExceptionBreakpoint(enabled)
 	}

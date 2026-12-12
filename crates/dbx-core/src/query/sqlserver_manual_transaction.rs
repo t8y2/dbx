@@ -1,11 +1,12 @@
 //! Interactive SQL Server transactions own one isolated TDS/JDBC session.
 //! An invalid session is never reconnected or replayed. Only acknowledged
 //! COMMIT/ROLLBACK responses establish a known database outcome.
+pub use super::manual_transaction_error::backend_error;
+use super::manual_transaction_error::Failure;
 use super::*;
-use crate::backend_error::{BackendError, ManualTransactionFailureKind as Kind, TransactionOutcome as Outcome};
+use crate::backend_error::{ManualTransactionFailureKind as Kind, TransactionOutcome as Outcome};
 use crate::connection::ConnectionLifecycleSnapshot;
 use crate::query_cancel::RunningTaskMetadata;
-use serde::{Deserialize, Serialize};
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
 
@@ -45,32 +46,9 @@ pub mod live_test_hooks {
     }
 }
 const PREFIX: &str = "sqlserver-txn-";
-const ERROR_PREFIX: &str = "DBX_MANUAL_TRANSACTION_ERROR:";
 /// How long an ended session's outcome stays queryable for late callers.
 const ENDED_SESSION_RETENTION: Duration = Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS);
 const MAX_ENDED_SESSIONS: usize = 1024;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Failure {
-    kind: Kind,
-    outcome: Outcome,
-    detail: String,
-}
-impl Failure {
-    fn new(kind: Kind, outcome: Outcome, detail: impl Into<String>) -> Self {
-        Self { kind, outcome, detail: detail.into() }
-    }
-    fn encode(&self) -> String {
-        format!("{ERROR_PREFIX}{}", serde_json::to_string(self).expect("transaction error serializes"))
-    }
-}
-
-/// Preserve the existing core String API, but return a typed envelope at the
-/// desktop boundary. This marker is never rendered by the frontend.
-pub fn backend_error(error: &str) -> Option<BackendError> {
-    let failure: Failure = serde_json::from_str(error.strip_prefix(ERROR_PREFIX)?).ok()?;
-    Some(BackendError::from_manual_transaction_failure(failure.kind, failure.outcome, &failure.detail))
-}
 
 #[derive(Default)]
 pub struct EndedSessions {
@@ -160,6 +138,8 @@ pub async fn begin(
     schema: Option<&str>,
     catalog: Option<&str>,
 ) -> Result<String, String> {
+    use super::manual_transaction_error::{backend_error, begin_failure, begin_not_started};
+    use crate::backend_error::BackendOperationOutcome;
     start_terminal_reason_cleanup(&state.sqlserver_transaction_ends);
     let lifecycle = state.connection_lifecycle_snapshot(connection_id);
     let database_context = query_pool_database(database, catalog);
@@ -175,7 +155,7 @@ pub async fn begin(
     let pool_key = state
         .get_or_create_pool_for_session(connection_id, database_context, Some(&client_session_id))
         .await
-        .map_err(|e| failure(Kind::ConnectionLost, Outcome::Unknown, e))?;
+        .map_err(|error| begin_not_started(Kind::ConnectionLost, error))?;
     let pool = state.pool_handle(&pool_key).await;
     let mut conn = match pool {
         Some(PoolKind::SqlServer(client)) => TxnConnection::SqlServer {
@@ -198,6 +178,7 @@ pub async fn begin(
             ))
         }
     };
+    let mut begin_dispatched = false;
     let begin = async {
         match &mut conn {
             TxnConnection::SqlServer { client: Some(client), .. } => {
@@ -218,6 +199,7 @@ pub async fn begin(
                 if status.count != 0 {
                     return Err("The new SQL Server connection already owns a transaction".to_owned());
                 }
+                begin_dispatched = true;
                 db::sqlserver::execute_simple_batch_with_max_rows_metadata(&mut client, "BEGIN TRANSACTION", Some(1))
                     .await?;
                 require_native_transaction(&mut client).await?;
@@ -225,9 +207,17 @@ pub async fn begin(
             }
             TxnConnection::Agent { client, .. } => {
                 let mut client = client.lock().await;
-                let info = client.begin_manual_transaction::<serde_json::Value>(None).await?;
+                begin_dispatched = true;
+                let info = client.begin_manual_transaction_typed::<serde_json::Value>(None).await.map_err(|error| {
+                    let not_started = super::manual_begin_agent_rejection(&error);
+                    let detail = error.into_legacy_string();
+                    match not_started {
+                        Some(kind) => begin_not_started(kind, detail),
+                        None => detail,
+                    }
+                })?;
                 if info.get("manualTransactionBatch").and_then(serde_json::Value::as_bool) != Some(true) {
-                    return Err("DBX_MANUAL_TRANSACTION_UNSUPPORTED: Update the SQL Server legacy component to enable safe manual transaction batches".to_owned());
+                    return Err(begin_failure(Kind::Unsupported, BackendOperationOutcome::Unknown, "DBX_MANUAL_TRANSACTION_UNSUPPORTED: Update the SQL Server legacy component to enable safe manual transaction batches"));
                 }
                 client.enable_dedicated_transaction_query_cancellation();
                 if let Some(info) = info.as_object() {
@@ -262,9 +252,7 @@ pub async fn begin(
         Err(error) => {
             // BEGIN may have reached the server. Drop the isolated connection;
             // never issue another command on an interrupted response stream.
-            let kind = if error.contains("DBX_MANUAL_TRANSACTION_UNSUPPORTED") {
-                Kind::Unsupported
-            } else if is_connection_error(&error)
+            let kind = if is_connection_error(&error)
                 || lifecycle.cancellation().is_cancelled()
                 || error.contains("timed out")
             {
@@ -273,7 +261,13 @@ pub async fn begin(
                 Kind::ExecutionFailed
             };
             release_manual_txn_session_pool(state, connection_id, &mut conn).await;
-            return Err(failure(kind, Outcome::Unknown, error));
+            return Err(if backend_error(&error).is_some() {
+                error
+            } else if begin_dispatched {
+                failure(kind, Outcome::Unknown, error)
+            } else {
+                begin_not_started(kind, error)
+            });
         }
     };
     log::info!(
@@ -286,7 +280,10 @@ pub async fn begin(
     let id = format!("{PREFIX}{}", uuid::Uuid::new_v4());
     let metadata = SessionMetadata { lifecycle, driver, ends: state.sqlserver_transaction_ends.clone() };
     let session = TransactionSession {
+        agent_client_session_id: None,
+        settlement_requested: false,
         mysql_data_charset: None,
+        workspace_client_session_id: None,
         sqlserver: Some(metadata.clone()),
         connection: Arc::new(tokio::sync::Mutex::new(conn)),
         pool_key,
@@ -667,6 +664,7 @@ async fn cleanup_failure(
 }
 
 pub async fn finish(state: &AppState, id: &str, commit: bool) -> Result<db::QueryResult, String> {
+    let _transaction_guard = state.claim_transaction_settlement(id).await?;
     let session = {
         let mut sessions = state.transaction_sessions.write().await;
         let session = sessions.get(id).ok_or_else(|| missing(state, id))?;
@@ -956,7 +954,10 @@ for line in sys.stdin:
         state.transaction_sessions.write().await.insert(
             id.clone(),
             TransactionSession {
+                agent_client_session_id: None,
+                settlement_requested: false,
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: Some(SessionMetadata {
                     lifecycle: state.connection_lifecycle_snapshot("mock-sqlserver"),
                     driver: DriverInfo::default(),

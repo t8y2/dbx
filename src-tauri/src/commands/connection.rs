@@ -418,7 +418,7 @@ mod tests {
             .manage(state.clone())
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
-        super::disconnect_db(app.state::<Arc<AppState>>(), config.id.clone(), None).await.unwrap();
+        super::disconnect_db(app.state::<Arc<AppState>>(), config.id.clone(), None, None, None, None).await.unwrap();
         assert!(super::session_credential_status(app.state::<Arc<AppState>>(), config.id.clone()).await.unwrap());
         super::forget_session_credential(app.state::<Arc<AppState>>(), config.id.clone()).await.unwrap();
         assert!(!state.session_credentials.has("", &config.id));
@@ -1494,7 +1494,7 @@ mod tests {
         .unwrap();
 
         // 2. Close connection, then reopen using the STALE initial config (savedTopics: []).
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None, None, None).await.unwrap();
         connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
 
         let restored_configs =
@@ -1540,7 +1540,7 @@ mod tests {
         )
         .await
         .unwrap();
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None, None, None, None).await.unwrap();
 
         connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None).await.unwrap();
         let after_delete =
@@ -1549,7 +1549,7 @@ mod tests {
                 .unwrap();
         assert!(after_delete.is_empty(), "deleted MQTT topic must not be resurrected by stale config");
 
-        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None).await.unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None, None, None, None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), broker).await.expect("mock broker timed out").unwrap();
         assert_eq!(observed_subscribes.lock().await.as_slice(), &["sensors/temp", "sensors/temp"]);
     }
@@ -3181,7 +3181,19 @@ pub async fn disconnect_db(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
     client_attempt: Option<u64>,
+    protect_transactions: Option<bool>,
+    forget_session_password: Option<bool>,
+    check_transactions_only: Option<bool>,
 ) -> Result<(), String> {
+    let check_transactions_only = check_transactions_only == Some(true);
+    let _transaction_guard = if protect_transactions == Some(true) || check_transactions_only {
+        Some(state.protect_connection_disconnect(&connection_id).await?)
+    } else {
+        None
+    };
+    if check_transactions_only {
+        return Ok(());
+    }
     let access = dbx_core::query::pl_debug::PlDebugAccess::desktop();
     let permit = dbx_core::query::pl_debug::pl_debug_claim_mutation_core(
         state.inner(),
@@ -3195,6 +3207,9 @@ pub async fn disconnect_db(
         true
     };
     if !should_disconnect {
+        if protect_transactions == Some(true) {
+            return Err(dbx_core::connection::SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE.into());
+        }
         return Ok(());
     }
     // Observation gate: a disconnect of a never-connected id still succeeds,
@@ -3203,6 +3218,9 @@ pub async fn disconnect_db(
     let had_pools = state.has_connection_pools(&connection_id).await;
     let result = permit
         .after_debug_cleanup(async {
+            if forget_session_password == Some(true) {
+                state.session_credentials.remove("", &connection_id);
+            }
             state.running_queries.cancel_connection(&connection_id);
             state.remove_connection_pools_checked(&connection_id).await?;
             drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&connection_id)).await;
@@ -3231,10 +3249,11 @@ pub async fn close_database_connection(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
     database: String,
+    check_transactions_only: Option<bool>,
 ) -> Result<bool, String> {
     let database = database.trim();
     let database = if database.is_empty() { None } else { Some(database) };
-    state.close_database_pool(&connection_id, database).await
+    state.close_database_pool_guarded(&connection_id, database, check_transactions_only == Some(true)).await
 }
 
 /// 查询连接在本次运行期是否已输入并暂存密码（`save_password=false`）。

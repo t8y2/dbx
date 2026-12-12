@@ -402,7 +402,7 @@ it.each([
   const sql = `ALTER TRIGGER " Trigger.Owner "." Tr""ig " ${action.toUpperCase()}${action === "compile" ? "" : ";"}`;
   expect(danger.pending!.sql).toBe(sql);
   danger.confirm();
-  await vi.waitFor(() => expect(rpc.executeQuery).toHaveBeenCalledWith(config.id, "service", sql, executionSchema, undefined, { catalog: " Catalog ", timeoutSecs: 60 }));
+  await vi.waitFor(() => expect(rpc.executeQuery).toHaveBeenCalledWith(config.id, "service", sql, executionSchema, undefined, { catalog: " Catalog ", timeoutSecs: 0 }));
   await vi.waitFor(() => expect(rpc.getObjectSource.mock.calls.length).toBeGreaterThanOrEqual(3));
   expect(rpc.getObjectSource.mock.calls.every((call) => call[2] === owner && call[3] === name && call[7]?.catalog === " Catalog ")).toBe(true);
   expect(rpc.executeQuery.mock.calls.filter((call) => !call[2].startsWith("SELECT"))).toHaveLength(1);

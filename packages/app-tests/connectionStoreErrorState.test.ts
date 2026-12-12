@@ -57,6 +57,7 @@ test("successful disconnect clears the connection error", async () => {
     await store.disconnect("conn-1");
 
     assert.equal(store.connectionErrors["conn-1"], undefined);
+    assert.equal(store.connectedIds.has("conn-1"), false);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();
@@ -88,12 +89,18 @@ test("failed disconnect keeps the existing connection error", async () => {
   }
 });
 
-test("hanging disconnect request still clears local connection state", async () => {
+test("hanging protected disconnect preserves local connection state without a release receipt", async () => {
   vi.useFakeTimers();
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input) => {
+  let recordDisconnectRequest!: (body: unknown) => void;
+  const disconnectRequest = new Promise<unknown>((resolve) => {
+    recordDisconnectRequest = resolve;
+  });
+  globalThis.fetch = (async (input, init) => {
     if (String(input) === "/api/connection/disconnect") {
+      const { connectionId, protectTransactions } = JSON.parse(String(init?.body));
+      recordDisconnectRequest({ connectionId, protectTransactions });
       return new Promise<Response>(() => {});
     }
     return new Response("unexpected request", { status: 500 });
@@ -116,15 +123,24 @@ test("hanging disconnect request still clears local connection state", async () 
     });
 
     const disconnectPromise = store.disconnect("conn-1");
-    await vi.advanceTimersByTimeAsync(5000);
-    await disconnectPromise;
+    const rejectedDisconnect = assert.rejects(disconnectPromise, /DBX did not confirm the disconnect/);
+    const request = await disconnectRequest;
+    assert.deepEqual(request, { connectionId: "conn-1", protectTransactions: true });
 
-    assert.equal(store.connectionErrors["conn-1"], undefined);
-    assert.equal(store.connectedIds.has("conn-1"), false);
-    assert.equal(store.activeConnectionId, null);
-    assert.equal(store.treeNodes[0].isLoading, false);
-    assert.equal(store.treeNodes[0].isExpanded, false);
-    assert.deepEqual(store.treeNodes[0].children, []);
+    await vi.advanceTimersByTimeAsync(4999);
+    assert.equal(store.connectedIds.has("conn-1"), true);
+    await Promise.all([vi.advanceTimersByTimeAsync(1), rejectedDisconnect]);
+
+    assert.equal(store.connectionErrors["conn-1"], "metadata failed");
+    assert.equal(store.connectedIds.has("conn-1"), true);
+    assert.equal(store.isConnectionClosedByUser("conn-1"), false);
+    assert.equal(store.activeConnectionId, "conn-1");
+    assert.equal(store.treeNodes[0].isLoading, true);
+    assert.equal(store.treeNodes[0].isExpanded, true);
+    assert.deepEqual(
+      store.treeNodes[0].children?.map((child) => child.id),
+      ["conn-1:db"],
+    );
   } finally {
     vi.useRealTimers();
     globalThis.fetch = originalFetch;
@@ -332,7 +348,10 @@ test("late original connect success does not disconnect a newer connected state"
   }
 });
 
-test("hanging database metadata load times out and clears loading state", async () => {
+test.each([
+  { queryTimeoutSecs: undefined, metadataTimeoutSecs: 60 },
+  { queryTimeoutSecs: 60, metadataTimeoutSecs: 65 },
+])("hanging database metadata load times out locally after $metadataTimeoutSecs seconds", async ({ queryTimeoutSecs, metadataTimeoutSecs }) => {
   vi.useFakeTimers();
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
@@ -346,7 +365,8 @@ test("hanging database metadata load times out and clears loading state", async 
   try {
     setActivePinia(createPinia());
     const store = useConnectionStore();
-    store.addEphemeralConnection(conn("conn-1"));
+    store.addEphemeralConnection({ ...conn("conn-1"), query_timeout_secs: queryTimeoutSecs });
+    assert.equal(store.getConfig("conn-1")?.query_timeout_secs, queryTimeoutSecs ?? 0);
     store.activeConnectionId = "conn-1";
     store.treeNodes.push({
       id: "conn-1",
@@ -357,10 +377,13 @@ test("hanging database metadata load times out and clears loading state", async 
     });
 
     const loadPromise = store.loadDatabases("conn-1");
-    const timeoutRejection = assert.rejects(() => loadPromise, /Connection timed out while loading databases after 65s/);
-
-    await vi.advanceTimersByTimeAsync(65000);
-    await timeoutRejection;
+    await Promise.all([
+      assert.rejects(loadPromise, new RegExp(`Connection timed out while loading databases after ${metadataTimeoutSecs}s`)),
+      vi.advanceTimersByTimeAsync(metadataTimeoutSecs * 1000 - 1).then(() => {
+        assert.equal(store.connectedIds.has("conn-1"), true);
+        return vi.advanceTimersByTimeAsync(1);
+      }),
+    ]);
 
     assert.equal(store.treeNodes[0].isLoading, false);
     assert.equal(store.connectedIds.has("conn-1"), false);
@@ -590,10 +613,7 @@ test.each([
     });
 
     const loadPromise = store[loader]("conn-1");
-    const timeoutRejection = assert.rejects(() => loadPromise, new RegExp(`Connection timed out while loading ${label} after 65s`));
-
-    await vi.advanceTimersByTimeAsync(65000);
-    await timeoutRejection;
+    await Promise.all([assert.rejects(loadPromise, new RegExp(`Connection timed out while loading ${label} after 60s`)), vi.advanceTimersByTimeAsync(60_000)]);
 
     assert.equal(store.treeNodes[0].isLoading, false);
     assert.equal(store.connectedIds.has("conn-1"), false);

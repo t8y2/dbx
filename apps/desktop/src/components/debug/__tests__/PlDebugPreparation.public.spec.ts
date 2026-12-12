@@ -1,20 +1,23 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, reactive, type App } from "vue";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import type { PlDebugInspectResult, PlDebugReceipt, PlDebugSnapshot, PlDebugTargetSignature } from "@/lib/debug/plDebugProtocol";
 
-const tab = vi.hoisted(() => ({ open: vi.fn(), source: vi.fn() }));
+const tab = vi.hoisted(() => ({ open: vi.fn(), source: vi.fn(), drafts: [] as Array<{ id: string; connectionId: string; database: string; sql: string; originalSql: string; externalSqlPath?: string; objectSource?: { name: string; schema: string; objectType: string } }> }));
 const guard = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ openPlDebugTab: tab.open, openObjectSourceTabPending: tab.source }) }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture" }] }) }));
+const settings = vi.hoisted(() => ({ productionDatabases: [] as string[] }));
+const savedSource = vi.hoisted(() => ({ read: vi.fn(), editable: vi.fn() }));
+vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/backend/api")>()), getObjectSource: savedSource.read, buildEditableObjectSource: savedSource.editable }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: tab.drafts, isTabDirty: (source: (typeof tab.drafts)[number]) => Boolean(source.sql.trim() && source.sql !== source.originalSql), openPlDebugTab: tab.open, openObjectSourceTabPending: tab.source }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture", production_databases: settings.productionDatabases }], connectionStateRevision: () => 5 }) }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionContextGuard: (options: unknown) => guard.run(options) }));
 
 import i18n from "@/i18n";
-import PlDebugLaunchDialog from "../PlDebugLaunchDialog.vue";
-import { launchPlDebug, launchPlDebugAnonymous, plDebugLaunchOpen, plDebugLaunchTarget } from "../plDebugLaunch";
+import PlDebugPreparation from "../PlDebugPreparation.vue";
+import { launchPlDebug, launchPlDebugAnonymous, launchPlDebugFromEditor } from "../plDebugLaunch";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 
 let app: App;
@@ -25,6 +28,13 @@ let loseCompilation: boolean;
 let compilationReadbackFailure: boolean;
 let currentDiagnostic: string;
 let compileGate: Promise<void> | null;
+let preparationState: "ready" | "requires_compile" | "unknown";
+let compileStatus: "VALID" | "INVALID";
+let compileReleaseState: "released" | "unconfirmed";
+let replaceDefinitionAfterCompile: boolean;
+let laterCompilation: boolean;
+let oldCompilationAgent: boolean;
+let compileDefinition: string;
 let snapshot: PlDebugSnapshot;
 let rejectStart: boolean;
 let unconfirmedStart: boolean;
@@ -42,23 +52,73 @@ function candidate(id = 7): NonNullable<PlDebugInspectResult["targetPreview"]>["
   return { signature: { schema: target.schema, objectName: target.objectName, packageName: target.packageName, objectType: "PROCEDURE", objectId: "9007199254740993123", subprogramId: id, status: "VALID", arguments: args }, parameters: args, returnValue: null, parameterTransport: "implemented" };
 }
 
+function compileSources(unit: { schema: string; objectType: string; objectName: string }) {
+  const identity = { owner: unit.schema, name: unit.objectName, state: "candidate", status: "VALID" };
+  const units = [
+    {
+      ...identity,
+      objectType: unit.objectType,
+      objectId: "compile-object-id",
+      lastDdl: laterCompilation ? "third-version" : compileResult ? "compiled-version" : "before",
+      lines: [{ line: 1, text: compileResult && replaceDefinitionAfterCompile ? "changed" : compileDefinition }],
+    },
+  ];
+  if (unit.objectType === "PACKAGE BODY") {
+    units.push({ ...identity, objectType: "PACKAGE", objectId: candidate().signature.objectId, lastDdl: "before", lines: [{ line: 1, text: "declaration" }] });
+  }
+  return units;
+}
+
+function frozenCandidate(bodySource: string) {
+  const entry = candidate();
+  entry.signature = {
+    ...entry.signature,
+    signatureVersion: 2,
+    metadataPreparation: "type_only",
+    argumentDetails: [],
+    typeGraph: { nodes: [], versions: [] },
+    targetVersion: {
+      reference: { owner: target.schema, name: target.packageName },
+      objects: [
+        { OBJECT_TYPE: "PACKAGE", OBJECT_ID: entry.signature.objectId, STATUS: "VALID", LAST_DDL_TIME: "before" },
+        { OBJECT_TYPE: "PACKAGE BODY", OBJECT_ID: "compile-object-id", STATUS: "VALID", LAST_DDL_TIME: "before" },
+      ],
+      source: [
+        { TYPE: "PACKAGE", LINE: "1", TEXT: "declaration" },
+        { TYPE: "PACKAGE BODY", LINE: "1", TEXT: bodySource },
+      ],
+    },
+  };
+  return entry;
+}
+
 beforeEach(() => {
   const storage = new Map<string, string>();
   vi.stubGlobal("sessionStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   i18n.global.locale.value = "en";
-  plDebugLaunchOpen.value = false;
-  plDebugLaunchTarget.value = null;
   rejectStart = false;
   unconfirmedStart = false;
   calls.length = 0;
   receipts.clear();
   tab.open.mockClear();
   tab.source.mockClear();
+  tab.drafts = reactive([]);
+  settings.productionDatabases = [];
   compileResult = null;
   loseCompilation = false;
   compilationReadbackFailure = false;
   currentDiagnostic = "current dictionary diagnostic";
   compileGate = null;
+  preparationState = "ready";
+  compileStatus = "INVALID";
+  compileReleaseState = "released";
+  replaceDefinitionAfterCompile = false;
+  laterCompilation = false;
+  oldCompilationAgent = false;
+  compileDefinition = "original";
+  guard.run.mockClear();
+  savedSource.read.mockReset();
+  savedSource.editable.mockReset();
   guard.run.mockImplementation((options: { execute: () => Promise<unknown> }) => options.execute());
   inspection = { connectionRevision: "epoch:5", capabilities: { supported: true }, targetPreview: { schema: target.schema, state: "available", candidates: [candidate()] } };
   fetchMock = vi.fn(async (url: string, options: RequestInit) => {
@@ -67,27 +127,27 @@ beforeEach(() => {
     calls.push({ path, body });
     let result: unknown;
     if (path === "bootstrap") result = { serverEpoch: "epoch", heartbeatSeconds: 3600, leaseSeconds: 120, cleanupSeconds: 60 };
-    else if (path === "inspect")
-      result =
-        body.target?.metadataPreparation === "debug_compile"
-          ? {
-              connectionRevision: "epoch:5",
-              capabilities: { supported: true },
-              compilePreview: {
-                schema: target.schema,
-                objectName: target.packageName,
-                objectType: "PACKAGE BODY",
-                sql: 'ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS',
-                reusesSettings: true,
-                sources: [],
-                canCompile: true,
-                state: "available",
-                settings: { state: "unknown" },
-              },
-              compileObservation: { schema: target.schema, objectName: target.packageName, objectType: "PACKAGE BODY", readback: { status: "INVALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: currentDiagnostic }] } },
-            }
-          : inspection;
-    else if (path === "compile") {
+    else if (path === "inspect") {
+      if (body.target?.metadataPreparation === "debug_compile") {
+        const { schema, objectType, objectName, packageName } = body.target;
+        const unit = { schema: schema ?? target.schema, objectName: packageName ?? objectName, objectType: packageName ? "PACKAGE BODY" : objectType };
+        result = {
+          connectionRevision: "epoch:5",
+          capabilities: { supported: true },
+          compilePreview: {
+            ...unit,
+            sql: 'ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS',
+            reusesSettings: true,
+            sources: compileSources(unit),
+            signatures: inspection.targetPreview?.candidates.map((entry) => entry.signature),
+            canCompile: true,
+            state: "available",
+            settings: { state: compileResult && compileStatus === "VALID" && preparationState === "requires_compile" ? "ready" : preparationState },
+          },
+          compileObservation: { ...unit, readback: { status: "VALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: currentDiagnostic }] } },
+        };
+      } else result = inspection;
+    } else if (path === "compile") {
       if (compileGate) await compileGate;
       if (compilationReadbackFailure) currentDiagnostic = "new dictionary diagnostic after DDL";
       compileResult = {
@@ -99,13 +159,18 @@ beforeEach(() => {
         dispatched: true,
         ddlState: "executed",
         finished: true,
-        releaseState: "released",
+        releaseState: compileReleaseState,
         error: null,
         cleanupError: null,
-        result: compilationReadbackFailure ? { readbackError: "initial readback lost" } : { readback: { status: "INVALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: "PLS-00201: missing name" }] } },
+        result: compilationReadbackFailure
+          ? { readbackError: "initial readback lost" }
+          : {
+              readback: { objectId: "compile-object-id", status: compileStatus, settings: { state: "ready" }, diagnosticsComplete: true, diagnostics: compileStatus === "VALID" ? [] : [{ line: "5", position: "3", text: "PLS-00201: missing name", attribute: "ERROR" }] },
+              ...(oldCompilationAgent ? {} : { postCompileSources: body.preview.sources.map((source: { objectType: string; lastDdl: string }) => ({ ...source, lastDdl: source.objectType === body.preview.objectType ? "compiled-version" : source.lastDdl })) }),
+            },
       };
       if (loseCompilation) throw new Error("compile response lost");
-      result = compileResult;
+      result = { ...compileResult, dispatched: false, ddlState: "not_started", finished: false, releaseState: "unconfirmed", result: null };
     } else if (path === "compile-status") result = compileResult;
     else if (path === "start") {
       if (rejectStart)
@@ -151,7 +216,7 @@ beforeEach(() => {
   setActivePinia(pinia);
   const root = document.createElement("div");
   document.body.append(root);
-  app = createApp(PlDebugLaunchDialog);
+  app = createApp(PlDebugPreparation);
   app.use(pinia).use(i18n).mount(root);
 });
 
@@ -170,12 +235,8 @@ function button(text: string): HTMLButtonElement {
 
 async function openNamed() {
   await launchPlDebug(target);
+  expect(tab.open).toHaveBeenCalled();
   await vi.waitFor(() => expect(document.querySelector('input[aria-label="N"]')).not.toBeNull());
-}
-
-async function acceptRisk() {
-  [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((input) => input.closest("label")?.textContent?.includes("I understand this program"))!.click();
-  await nextTick();
 }
 
 function input(name: string, value: string) {
@@ -184,7 +245,7 @@ function input(name: string, value: string) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-describe("public exact debugger launch dialog", () => {
+describe("public debugger preparation workspace", () => {
   function compositeCandidate(collection = false) {
     const argument = { ...candidate().parameters[0]!, name: "X", type: "EXT", typeOwner: "S", typeName: collection ? "A" : "R", typeSubname: "P", mode: "IN OUT" as const };
     const reference = { owner: "S", packageName: "P", typeName: argument.typeName };
@@ -235,13 +296,41 @@ describe("public exact debugger launch dialog", () => {
     button("Add entry").click();
     await nextTick();
     input("X[1]", "7");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     const submitted = calls.find((call) => call.path === "start")!.body.target;
     expect(submitted.metadataPreparation).toBe("type_only");
     expect(submitted.targetSignature).toEqual(prepared.signature);
     expect(submitted.params[0].typedValue).toEqual({ kind: "collection", value: [{ index: "1", value: { kind: "number", value: "7" } }] });
+  });
+
+  it("prepares and starts a named function with a cursor return without submitting it as an argument", async () => {
+    const returned: PlDebugTargetSignature["arguments"][number] = { name: null, position: 0, sequence: 1, dataLevel: 0, mode: "OUT", type: "REF CURSOR", typeOwner: "SYS", typeName: "STANDARD", typeSubname: "SYS_REFCURSOR", defaulted: "N" };
+    const out = { ...returned, name: "P_ROWS", position: 1, sequence: 2, typeOwner: null, typeName: null, typeSubname: null };
+    const legacy = {
+      ...candidate(),
+      signature: { ...candidate().signature, objectType: "FUNCTION" as const, arguments: [returned, out] },
+      parameters: [out],
+      returnValue: returned,
+    };
+    inspection.targetPreview!.candidates = [legacy];
+    await launchPlDebug({ ...target, objectType: "FUNCTION" });
+    await vi.waitFor(() => expect(button("Load parameter types").disabled).toBe(false));
+    expect(document.body.textContent).toContain("Return type: REF CURSOR");
+    const signature: PlDebugTargetSignature = { ...legacy.signature, signatureVersion: 2, metadataPreparation: "type_only", argumentDetails: [], typeBindings: [], typeGraph: { nodes: [], versions: [] }, targetVersion: { objects: [], source: [] } };
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [{ ...legacy, signature }] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect").at(-1)?.body.target).toMatchObject({ objectType: "FUNCTION", metadataPreparation: "type_only" }));
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.find((call) => call.path === "start")?.body.target).toMatchObject({
+      objectType: "FUNCTION",
+      targetSignature: signature,
+      params: [{ name: "P_ROWS", mode: "OUT", type: "REF CURSOR", value: null }],
+    });
+    expect(calls.find((call) => call.path === "start")?.body.target.params).toHaveLength(1);
   });
 
   it("edits exact record fields and sparse decimal indexes through the public launch path", async () => {
@@ -259,10 +348,10 @@ describe("public exact debugger launch dialog", () => {
     input("X.ITEMS[1]: Index", "-2");
     await nextTick();
     input("X.ITEMS[-2]", "7");
-    await acceptRisk();
+    await nextTick();
     expect(button("Start debugging").disabled).toBe(false);
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([
       {
         name: "X",
@@ -319,7 +408,7 @@ describe("public exact debugger launch dialog", () => {
     expect(nullBox().checked).toBe(true);
     nullBox().click();
     await nextTick();
-    await acceptRisk();
+    await nextTick();
     expect(button("Start debugging").disabled).toBe(true);
     const choose = async (id: string) => {
       const select = document.querySelector<HTMLSelectElement>('select[aria-label="X: Constructor"]')!;
@@ -353,7 +442,7 @@ describe("public exact debugger launch dialog", () => {
     expect(document.querySelector<HTMLInputElement>('input[aria-label="X.N"]')!.value).toBe("12345678901234567890123456789012345678");
     expect(button("Start debugging").disabled).toBe(false);
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params[0].typedValue).toEqual({ kind: "object", value: { type: reference, constructorId: "user-1", arguments: [{ name: "N", state: "value", value: { kind: "number", value: "12345678901234567890123456789012345678" } }] } });
   });
 
@@ -388,7 +477,7 @@ describe("public exact debugger launch dialog", () => {
     expect(document.body.textContent).toContain("N");
     input("X.RENAMED", "9");
     await nextTick();
-    await acceptRisk();
+    await nextTick();
     expect(button("Start debugging").disabled).toBe(true);
     button("Remove").click();
     await nextTick();
@@ -403,9 +492,9 @@ describe("public exact debugger launch dialog", () => {
     await nextTick();
     input("X.RENAMED", "updated");
     await nextTick();
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params[0].typedValue.value.arguments).toEqual([{ name: "RENAMED", state: "value", value: { kind: "text", value: "updated" } }]);
   });
 
@@ -487,9 +576,9 @@ describe("public exact debugger launch dialog", () => {
     nullBox().click();
     await nextTick();
     expect(document.querySelector<HTMLInputElement>('input[aria-label="X.N"]')!.value).toBe("19");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     const request = calls.find((call) => call.path === "start")!.body.target;
     expect(request.params[0].typedValue.value.type).toEqual(sub);
     expect(request.targetSignature.typeBindings[0].reference.typeName).toBe("BASE");
@@ -514,7 +603,7 @@ describe("public exact debugger launch dialog", () => {
     const values = [...document.querySelectorAll<HTMLInputElement>('input[aria-label="X.ITEMS[-2]"]')];
     values[1]!.value = "8";
     values[1]!.dispatchEvent(new Event("input", { bubbles: true }));
-    await acceptRisk();
+    await nextTick();
     expect(button("Start debugging").disabled).toBe(true);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     input("X.ITEMS[2]: Index", "100");
@@ -522,10 +611,10 @@ describe("public exact debugger launch dialog", () => {
     rejectStart = true;
     button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("Refresh the stale target preview"));
-    expect(plDebugLaunchOpen.value).toBe(true);
+    expect(usePlDebugStore().workspaceTarget).not.toBeNull();
     expect(document.querySelector<HTMLInputElement>('input[aria-label="X.ITEMS[-2]"]')!.value).toBe("7");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="X.ITEMS[100]"]')!.value).toBe("8");
-    expect(tab.open).not.toHaveBeenCalled();
+    expect(tab.open).toHaveBeenCalled();
   });
 
   it("restores collection and scalar drafts when SQL NULL is switched off", async () => {
@@ -553,9 +642,9 @@ describe("public exact debugger launch dialog", () => {
     await launchPlDebug({ ...target, databaseType: "oceanbase-oracle" });
     await vi.waitFor(() => expect(document.querySelector('input[aria-label="X: SQL NULL"]')).not.toBeNull());
     if (isNull) (document.querySelector('input[aria-label="X: SQL NULL"]') as HTMLInputElement).click();
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params[0].typedValue).toEqual({ kind: "collection", value: isNull ? null : [] });
   });
 
@@ -581,9 +670,9 @@ describe("public exact debugger launch dialog", () => {
       field.value = text;
       field.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     const hasValue = state === "value" || state === "empty";
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([
       { name: "L", mode: "IN", type, inputState: state === "empty" ? "value" : state, value: null, ...(hasValue ? { typedValue: binary ? { kind: type.toLowerCase(), value: { encoding: "base64", data: text } } : { kind: type.toLowerCase(), value: text } } : {}) },
@@ -607,9 +696,9 @@ describe("public exact debugger launch dialog", () => {
     (document.querySelector('input[aria-label="X[1]: SQL NULL"]') as HTMLInputElement).click();
     await nextTick();
     expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="X[1]: Base64"]')!.value).toBe("AAH/");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params[0].typedValue).toEqual({ kind: "collection", value: [{ index: "1", value: { kind: type.toLowerCase(), value: { encoding: "base64", data: "AAH/" } } }] });
   });
 
@@ -632,9 +721,9 @@ describe("public exact debugger launch dialog", () => {
     await nextTick();
     (document.querySelector('input[aria-label="X[1]: SQL NULL"]') as HTMLInputElement).click();
     await nextTick();
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params[0].typedValue).toEqual({
       kind: "collection",
       value: [{ index: "1", value: tz ? { kind: "timestamp_tz", value: { local: "2024-11-03T01:30:00.123456789", offset: "-04:00", region: "America/New_York" } } : { kind: "timestamp_ltz", value: { instant: "2024-11-03T05:30:00.123456789Z" } } }],
@@ -670,9 +759,9 @@ describe("public exact debugger launch dialog", () => {
         input("Z: region", value.region!);
       } else input("Z: instant", value.instant!);
     }
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([{ name: "Z", mode: "IN", type, inputState: state, value: null, ...(state === "value" ? { typedValue: { kind, value } } : {}) }]);
     expect(calls.find((call) => call.path === "start")!.body.target.metadataPreparation).toBe("type_only");
   });
@@ -684,14 +773,14 @@ describe("public exact debugger launch dialog", () => {
     ];
     await launchPlDebug(target);
     await vi.waitFor(() => expect(document.querySelector('input[aria-label="F"]')).not.toBeNull());
-    await acceptRisk();
+    await nextTick();
     input("F", "1.25");
     expect(button("Start debugging").disabled).toBe(true);
     const text = type === "BINARY_FLOAT" ? "ff800000" : "fff0000000000000";
     input("F", text);
     await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([{ name: "F", mode: "IN", type, inputState: "value", value: null, typedValue: { kind: type.toLowerCase(), value: text } }]);
   });
 
@@ -704,9 +793,9 @@ describe("public exact debugger launch dialog", () => {
     await vi.waitFor(() => expect(document.querySelector('input[aria-label="N"]')).not.toBeNull());
     const text = type === "INTERVAL YEAR TO MONTH" ? "+123456789-11" : type === "INTERVAL DAY TO SECOND" ? "-123456789 23:59:59.123456789" : "中文🙂  ";
     input("N", text);
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([{ name: "N", mode: "IN", type, inputState: "value", value: null, typedValue: { kind: "text", value: text } }]);
   });
 
@@ -719,9 +808,9 @@ describe("public exact debugger launch dialog", () => {
     await vi.waitFor(() => expect(document.querySelector('input[aria-label="D"]')).not.toBeNull());
     expect(document.querySelector<HTMLInputElement>('input[aria-label="D"]')!.placeholder).toBe(type === "DATE" ? "YYYY-MM-DDTHH:mm:ss" : "YYYY-MM-DDTHH:mm:ss.fffffffff");
     input("D", text);
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([{ name: "D", mode: "IN", type, inputState: "value", value: null, typedValue: { kind: type === "DATE" ? "date" : "timestamp", value: text } }]);
   });
 
@@ -748,14 +837,13 @@ describe("public exact debugger launch dialog", () => {
     await vi.waitFor(() => expect(document.querySelector('select[aria-label="B"]')).not.toBeNull());
     expect(calls.filter((call) => call.path === "inspect").at(-1)!.body.target.metadataPreparation).toBe("type_only");
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
-    expect(button("Start debugging").disabled).toBe(true);
     const select = document.querySelector<HTMLSelectElement>(value === "null" ? 'select[aria-label="B: Input mode"]' : 'select[aria-label="B"]')!;
     select.value = value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")!.body.target.params).toEqual([{ name: "B", mode: "IN", type: "PL/SQL BOOLEAN", inputState: value === "null" ? "null" : "value", value: null, ...(value === "null" ? {} : { typedValue: { kind: "boolean", value: value === "true" } }) }]);
   });
 
@@ -773,9 +861,9 @@ describe("public exact debugger launch dialog", () => {
     });
     await openNamed();
     input("N", "7");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(document.body.textContent).not.toContain("The original debug start is not confirmed");
     expect(calls.filter((call) => call.path === "start")).toHaveLength(1);
     expect(receiptReads).toBeGreaterThanOrEqual(2);
@@ -786,7 +874,7 @@ describe("public exact debugger launch dialog", () => {
     unconfirmedStart = true;
     await openNamed();
     input("N", "7");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("The original debug start is not confirmed"));
     const store = usePlDebugStore();
@@ -802,14 +890,14 @@ describe("public exact debugger launch dialog", () => {
     expect(calls.filter((call) => call.path === "operation").length).toBeGreaterThan(reads);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(1);
     expect(tab.open).toHaveBeenCalledTimes(1);
-    expect(plDebugLaunchOpen.value).toBe(false);
+    expect(store.workspaceTarget).not.toBeNull();
   });
 
   it("retains the original identity and parameter draft when recovery cannot read its receipt", async () => {
     unconfirmedStart = true;
     await openNamed();
     input("N", "7");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("The original debug start is not confirmed"));
     const store = usePlDebugStore();
@@ -826,18 +914,26 @@ describe("public exact debugger launch dialog", () => {
     expect(button("Start debugging").disabled).toBe(true);
     expect(button("Restore original session").disabled).toBe(false);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(1);
-    expect(tab.open).not.toHaveBeenCalled();
-    expect(plDebugLaunchOpen.value).toBe(true);
+    expect(tab.open).toHaveBeenCalled();
+    expect(store.workspaceTarget).not.toBeNull();
   });
 
   it("keeps exact signature, native parameter names and decimal text through explicit confirmation", async () => {
+    const prepared = candidate();
+    const expression = "APP.DEFAULT_SETTINGS.CURRENT_NAME()";
+    prepared.parameters = prepared.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: expression } : param));
+    inspection.targetPreview!.candidates = [prepared];
     await openNamed();
-    expect(button("Start debugging").disabled).toBe(true);
+    expect(document.querySelector("code")?.textContent).toBe(expression);
     expect(calls.find((call) => call.path === "inspect")?.body).toMatchObject({ connectionId: "conn", database: "APP", target: { schema: target.schema, objectName: target.objectName, packageName: target.packageName, objectType: "PROCEDURE" } });
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     input("N", "9007199254740993.123456789");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.some((call) => call.path === "inspect" && call.body.target?.metadataPreparation === "debug_compile")).toBe(true);
+    expect(calls.filter((call) => call.path === "compile")).toHaveLength(0);
+    expect(JSON.stringify(calls.find((call) => call.path === "start")?.body)).not.toContain(expression);
     expect(calls.find((call) => call.path === "start")?.body).toMatchObject({
       expectedConnectionRevision: "epoch:5",
       riskAccepted: true,
@@ -853,7 +949,11 @@ describe("public exact debugger launch dialog", () => {
   });
 
   it("requires an overload choice and preserves independent drafts when switching", async () => {
-    inspection.targetPreview!.candidates.push(candidate(8));
+    const first = candidate();
+    const second = candidate(8);
+    first.parameters = first.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: "'for the first overload'" } : param));
+    second.parameters = second.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: "'for the second overload'" } : param));
+    inspection.targetPreview!.candidates = [first, second];
     await launchPlDebug(target);
     await vi.waitFor(() => expect(document.querySelector('select[aria-label="Routine signature"]')?.children).toHaveLength(3));
     expect(document.querySelector('input[aria-label="N"]')).toBeNull();
@@ -864,24 +964,30 @@ describe("public exact debugger launch dialog", () => {
       await nextTick();
     };
     await choose("0");
+    expect(document.querySelector("code")?.textContent).toBe("'for the first overload'");
     input("N", "42");
     await nextTick();
     await choose("1");
+    expect(document.querySelector("code")?.textContent).toBe("'for the second overload'");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("");
     await choose("0");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("42");
-    expect(button("Start debugging").disabled).toBe(true);
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [candidate(), second] } };
+    button("Refresh preview").click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')?.value).toBe("42"));
+    expect(document.querySelector("code")).toBeNull();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
   });
 
   it("does not execute an anonymous editor block before explicit confirmation", async () => {
     const source = "\nBEGIN\n  NULL;\nEND;\n/";
     await launchPlDebugAnonymous({ ...target, selectedText: source, documentText: "SELECT 1" });
-    await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toBe(source.replace(/\n\/$/, "")));
-    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(false));
+    expect(usePlDebugStore().workspaceTarget?.source).toBe(source.replace(/\n\/$/, ""));
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")?.body.target.objectType).toBe("ANONYMOUS");
   });
 
@@ -889,22 +995,114 @@ describe("public exact debugger launch dialog", () => {
     await openNamed();
     input("N", "7");
     rejectStart = true;
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("Refresh the stale target preview"));
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("7");
     expect(usePlDebugStore().pendingStart).toBeNull();
-    expect(tab.open).not.toHaveBeenCalled();
+    expect(tab.open).toHaveBeenCalled();
   });
 
-  it("retains a matching signature draft across refreshed metadata and requires risk confirmation again", async () => {
+  it("keeps a named source draft and refuses to start the old saved program", async () => {
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: "unsaved package body", originalSql: "saved package body", objectSource: { name: target.packageName, schema: target.schema, objectType: "PACKAGE BODY" } });
+    expect(await launchPlDebug({ ...target, sourceTabId: "source" })).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="N"]')).not.toBeNull());
+    expect(button("Start debugging").disabled).toBe(true);
+    expect(tab.drafts[0]?.sql).toBe("unsaved package body");
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
+  });
+
+  it.each([
+    { label: "scratch SQL", externalSqlPath: undefined },
+    { label: "external SQL file", externalSqlPath: "D:/drafts/p_demo.sql" },
+  ])("never starts a database procedure in place of an unverified $label editor declaration", async ({ externalSqlPath }) => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: "", externalSqlPath });
+    expect(await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } })).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="N"]')).not.toBeNull());
+    expect(usePlDebugStore().workspaceTarget).toMatchObject({ sourceTabId: "source", editorSource: documentText, objectName: "P_DEMO" });
+    expect(button("Start debugging").disabled).toBe(true);
+    button("Start debugging").click();
+    expect(guard.run).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it("stops the original workspace launch when the bound editor source is cleared", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText, objectSource: { name: "P_DEMO", schema: "APP", objectType: "PROCEDURE" } });
+    expect(await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } })).toBe(true);
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    tab.drafts[0]!.sql = " \n";
+    await nextTick();
+    expect(button("Start debugging").disabled).toBe(true);
+    button("Start debugging").click();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it.each([
+    { objectType: "PROCEDURE", name: "P_DEMO", packageName: null, documentText: "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;", selectedName: "" },
+    { objectType: "PACKAGE_BODY", name: "PKG", packageName: "PKG", documentText: "CREATE OR REPLACE PACKAGE BODY APP.PKG AS PROCEDURE P_DEMO AS BEGIN NULL; END; END PKG;", selectedName: "P_DEMO" },
+  ])("starts a clean SQL document only after matching the current $objectType source", async ({ objectType, name, packageName, documentText, selectedName }) => {
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName } }] };
+    savedSource.read.mockResolvedValue({ schema: "APP", name, object_type: objectType, source: documentText.replace(/^CREATE OR REPLACE /, "") });
+    savedSource.editable.mockResolvedValue(documentText);
+    const editorText = documentText + "\r\n/";
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: editorText, originalSql: editorText, externalSqlPath: "D:/drafts/p_demo.sql" });
+    const from = selectedName ? editorText.indexOf(selectedName) : 0;
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText: editorText, tabId: "source", selection: { from, to: from + selectedName.length, head: from } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    expect(savedSource.read).not.toHaveBeenCalled();
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(savedSource.read).toHaveBeenCalledExactlyOnceWith("conn", "APP", "APP", name, objectType, undefined, undefined, { identityMode: "exact" });
+    expect(calls.find((call) => call.path === "start")?.body.target).toMatchObject({ schema: "APP", objectName: "P_DEMO" });
+  });
+
+  it("keeps differently saved database text out of execution even when the SQL file is clean", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    const installed = documentText.replace("NULL;", "GET_REPORT;");
+    savedSource.read.mockResolvedValue({ schema: "APP", name: "P_DEMO", object_type: "PROCEDURE", source: installed });
+    savedSource.editable.mockResolvedValue(installed);
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText });
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().error).toBeTruthy());
+    expect(savedSource.read).toHaveBeenCalledTimes(1);
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it("ignores a matching source received after the initiating editor changes", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    let release!: () => void;
+    savedSource.read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ schema: "APP", name: "P_DEMO", object_type: "PROCEDURE", source: documentText });
+        }),
+    );
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText });
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    tab.drafts[0]!.sql = "";
+    release();
+    await vi.waitFor(() => expect(usePlDebugStore().error).toContain("confirm the new preview"));
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it("retains a matching signature draft across refreshed metadata without dispatching", async () => {
     await openNamed();
     input("N", "123.0000000000000000001");
-    await acceptRisk();
+    await nextTick();
     button("Refresh preview").click();
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect")).toHaveLength(2));
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')?.value).toBe("123.0000000000000000001"));
-    expect(button("Start debugging").disabled).toBe(true);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
   });
 
@@ -918,9 +1116,9 @@ describe("public exact debugger launch dialog", () => {
     textMode.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
     input("T", "NULL");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     expect(calls.find((call) => call.path === "start")?.body.target.params).toMatchObject([
       { name: "N", inputState: "null", value: null },
       { name: "T", inputState: "value", value: "NULL" },
@@ -931,14 +1129,14 @@ describe("public exact debugger launch dialog", () => {
   it("does not replace an active debugger's capabilities with another connection preview", async () => {
     await openNamed();
     input("N", "7");
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
-    await vi.waitFor(() => expect(tab.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
     const store = usePlDebugStore();
     expect(store.probe?.supported).toBe(true);
     inspection = { ...inspection, capabilities: { supported: false, reason: "Other engine lacks debugging" } };
-    await launchPlDebug({ ...target, connectionId: "other" });
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Other engine lacks debugging"));
+    expect(await launchPlDebug({ ...target, connectionId: "other" })).toBe(false);
+    expect(calls.some((call) => call.path === "inspect" && call.body.connectionId === "other")).toBe(false);
     expect(store.probe?.supported).toBe(true);
     expect(store.sessionRef?.connectionId).toBe("conn");
   });
@@ -952,14 +1150,46 @@ describe("public exact debugger launch dialog", () => {
           release = () => options.execute().then(resolve, reject);
         }),
     );
-    await acceptRisk();
+    await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     await launchPlDebug({ ...target, objectName: "Another" });
     await nextTick();
     await release();
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "start")).toHaveLength(0));
-    expect(tab.open).not.toHaveBeenCalled();
+    expect(tab.open).toHaveBeenCalled();
+  });
+
+  it("confirms the inspected production owner even when the debugger tab belongs to DEV", async () => {
+    settings.productionDatabases = ["PROD"];
+    inspection.targetPreview = { schema: "PROD", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "PROD" } }] };
+    guard.run.mockImplementation((options: { database: string; reviewText: string; execute: (confirmed: boolean) => Promise<unknown> }) => {
+      expect(options.database).toBe("PROD");
+      expect(options.reviewText).toContain("PROD");
+      return options.execute(true);
+    });
+    await launchPlDebug({ ...target, database: "DEV", schema: undefined });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.find((call) => call.path === "start")?.body).toMatchObject({ database: "DEV", productionConfirmed: true, target: { schema: "PROD" } });
+  });
+
+  it("rejects production approval if the connection settings change while the review is pending", async () => {
+    await openNamed();
+    let release!: () => Promise<unknown>;
+    guard.run.mockImplementation(
+      (options: { execute: (confirmed: boolean) => Promise<unknown> }) =>
+        new Promise((resolve, reject) => {
+          release = () => options.execute(true).then(resolve, reject);
+        }),
+    );
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    settings.productionDatabases = ["APP"];
+    await release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("confirm the new preview"));
+    expect(calls.some((call) => call.path === "start")).toBe(false);
   });
 
   it("keeps unsupported parameter metadata visible without claiming engine incompatibility", async () => {
@@ -977,51 +1207,149 @@ describe("public exact debugger launch dialog", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS'));
     expect(document.body.textContent).toContain("entire PACKAGE BODY");
     expect(document.body.textContent).toContain("implicitly commit");
-    expect(button("Compile debug information").disabled).toBe(true);
+    expect([...document.querySelectorAll("button")].some((element) => element.textContent?.trim() === "Compile debug information")).toBe(false);
+    expect(document.body.textContent).not.toContain("I confirm this object");
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(0);
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("123.45");
   });
 
-  it("compiles only after separate confirmation, preserves INVALID diagnostics and drafts, and never starts", async () => {
+  it("compiles only from Start, preserves INVALID diagnostics and drafts, and never starts the target", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     input("N", "987.654");
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(button("Compile debug information").disabled).toBe(true));
-    const confirmation = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!;
-    confirmation.click();
     await nextTick();
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("PLS-00201: missing name"));
-    await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect" && call.body.target?.metadataPreparation !== "debug_compile")).toHaveLength(2));
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("987.654");
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
+    expect(calls.find((call) => call.path === "compile")?.body.productionConfirmed).toBe(false);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
-    expect(tab.open).not.toHaveBeenCalled();
+    expect(tab.open).toHaveBeenCalled();
     button("Edit source").click();
     expect(tab.source).toHaveBeenCalledWith(expect.objectContaining({ schema: target.schema, initialEditing: true, request: { name: target.packageName, objectType: "PACKAGE_BODY" } }));
   });
 
+  it.each(["requires_compile", "unknown"] as const)("starts once after verified compilation and refreshed parameters for %s settings", async (state) => {
+    preparationState = state;
+    compileStatus = "VALID";
+    await launchPlDebug({ ...target, databaseType: state === "unknown" ? "oceanbase-oracle" : "oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    input("N", "123.45");
+    await nextTick();
+    const start = button("Start debugging");
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start")).toHaveLength(0);
+    start.click();
+    start.click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+    const compiled = calls.findIndex((call) => call.path === "compile");
+    const started = calls.findIndex((call) => call.path === "start");
+    expect(calls.slice(compiled + 1, started).filter((call) => call.path === "compile-status")).toHaveLength(1);
+    expect(calls.slice(compiled + 1, started).some((call) => call.path === "inspect" && call.body.target?.metadataPreparation !== "debug_compile")).toBe(true);
+    expect(calls[started]?.body.target.params[0]).toMatchObject({ inputState: "value", value: "123.45" });
+  });
+
+  it.each(["compile preview", "typed reinspection"] as const)("rejects a different frozen source from the %s before confirmation or compilation", async (changedRead) => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    await openNamed();
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("original")] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Load parameter types"));
+    if (changedRead === "compile preview") compileDefinition = "replacement";
+    else inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("replacement")] } };
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain(i18n.global.t("objects.sourceIdentityChanged")));
+    expect(calls.filter((call) => call.path === "inspect" && call.body.target?.metadataPreparation === "type_only")).toHaveLength(2);
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start")).toHaveLength(0);
+    expect(guard.run).not.toHaveBeenCalled();
+  });
+
+  it("compiles and starts the same verified frozen package source", async () => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    await openNamed();
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("original")] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Load parameter types"));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+  });
+
+  it.each(["unconfirmed release", "changed Oracle source", "changed OceanBase source"] as const)("does not start after %s", async (failure) => {
+    const oceanbase = failure === "changed OceanBase source";
+    preparationState = oceanbase ? "unknown" : "requires_compile";
+    compileStatus = "VALID";
+    compileReleaseState = failure === "unconfirmed release" ? "unconfirmed" : "released";
+    replaceDefinitionAfterCompile = failure !== "unconfirmed release";
+    await launchPlDebug({ ...target, databaseType: oceanbase ? "oceanbase-oracle" : "oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().compilationReceipt?.finished).toBe(true));
+    await vi.waitFor(() => expect(document.body.textContent).toContain(replaceDefinitionAfterCompile ? "Cannot confirm debug information" : "Resource release is not yet confirmed"));
+    expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
+  });
+
   it("recovers a compilation's lost response by the original status endpoint without replay", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     loseCompilation = true;
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
-    button("Compile debug information").click();
-    await vi.waitFor(() => expect(usePlDebugStore().compilationRef).not.toBeNull());
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compile response lost"));
     await usePlDebugStore().recoverCompilation();
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     expect(usePlDebugStore().compilationUnresolved).toBe(false);
   });
 
-  it("invalidates compilation confirmation when its target changes during production review", async () => {
+  it.each(["same version", "later ordinary compilation", "old Agent without proof"] as const)("recovers an OceanBase compilation with %s", async (version) => {
+    preparationState = "unknown";
+    compileStatus = "VALID";
+    loseCompilation = true;
+    oldCompilationAgent = version === "old Agent without proof";
+    await launchPlDebug({ ...target, databaseType: "oceanbase-oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compile response lost"));
+    await usePlDebugStore().recoverCompilation();
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile"]);
+    laterCompilation = version === "later ordinary compilation";
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    if (version === "same version") {
+      await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    } else {
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Cannot confirm debug information"));
+    }
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(version === "same version" ? ["compile", "start"] : ["compile"]);
+  });
+
+  it("does not continue to Start when the original source becomes dirty after compile submission", async () => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    const installed = "CREATE OR REPLACE PACKAGE BODY example AS END;";
+    tab.drafts.push({ id: "package-body", connectionId: "conn", database: "APP", sql: installed, originalSql: installed, objectSource: { schema: target.schema, name: target.packageName, objectType: "PACKAGE BODY" } });
     await openNamed();
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
+    let release!: () => void;
+    compileGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "compile")).toHaveLength(1));
+    tab.drafts[0]!.sql = "modified during DDL";
+    release();
+    await vi.waitFor(() => expect(usePlDebugStore().compilationReceipt?.finished).toBe(true));
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
+    expect(tab.drafts[0]!.sql).toBe("modified during DDL");
+    expect(button("Start debugging").disabled).toBe(true);
+  });
+
+  it("invalidates compilation confirmation when its target changes during production review", async () => {
+    preparationState = "requires_compile";
+    await openNamed();
     let release!: () => Promise<unknown>;
     guard.run.mockImplementation(
       (options: { execute: () => Promise<unknown> }) =>
@@ -1029,7 +1357,7 @@ describe("public exact debugger launch dialog", () => {
           release = () => options.execute().then(resolve, reject);
         }),
     );
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     await launchPlDebug({ ...target, objectName: "Other" });
     await nextTick();
@@ -1040,16 +1368,36 @@ describe("public exact debugger launch dialog", () => {
     expect(document.body.textContent).not.toContain("compilation preview changed");
   });
 
+  it("checks an implicit compile target against the resolved schema's original source again after approval", async () => {
+    preparationState = "requires_compile";
+    settings.productionDatabases = [target.schema];
+    const installed = "CREATE OR REPLACE PACKAGE BODY example AS END;";
+    tab.drafts.push({ id: "package-body", connectionId: "conn", database: "DEV", sql: installed, originalSql: installed, objectSource: { schema: target.schema, name: target.packageName, objectType: "PACKAGE BODY" } });
+    await launchPlDebug({ ...target, database: "DEV", schema: undefined });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    let release!: () => Promise<unknown>;
+    guard.run.mockImplementationOnce((options: { database: string; execute: (approved: boolean) => Promise<unknown> }) => {
+      expect(options.database).toBe(target.schema);
+      return new Promise((resolve, reject) => {
+        release = () => options.execute(true).then(resolve, reject);
+      });
+    });
+    await nextTick();
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    tab.drafts[0]!.sql = " \n";
+    await release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compilation preview changed"));
+    expect(calls.some((call) => call.path === "compile")).toBe(false);
+    expect(button("Start debugging").disabled).toBe(true);
+  });
+
   it("rereads current dictionary diagnostics separately from a retained DDL readback failure", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     compilationReadbackFailure = true;
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
-    button("Compile debug information").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("new dictionary diagnostic after DDL"));
-    expect(document.body.textContent).toContain("Current dictionary readback");
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("initial readback lost"));
     expect(document.body.textContent).toContain("initial readback lost");
     expect(usePlDebugStore().compilationReceipt?.ddlState).toBe("executed");
     expect(usePlDebugStore().compilationReceipt?.result?.readbackError).toBe("initial readback lost");
@@ -1059,21 +1407,19 @@ describe("public exact debugger launch dialog", () => {
     currentDiagnostic = "newer dictionary diagnostic";
     button("Preview debug compilation").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("newer dictionary diagnostic"));
+    expect(document.body.textContent).toContain("Current dictionary readback");
     expect(usePlDebugStore().compilationRef?.operationId).toBe(originalId);
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
   });
 
   it("does not query an original operation before its submission response or failure arrives", async () => {
+    preparationState = "requires_compile";
     await openNamed();
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
     let release!: () => void;
     compileGate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "compile")).toHaveLength(1));
     await nextTick();
     expect(calls.filter((call) => call.path === "compile-status")).toHaveLength(0);

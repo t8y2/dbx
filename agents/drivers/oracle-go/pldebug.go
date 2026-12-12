@@ -29,7 +29,7 @@ import (
 // schema and reuse whichever copy was installed first.
 
 const (
-	plDebugPackageName   = "DBX_PL_DEBUG_PACKAGE"
+	plDebugPackageName = "DBX_PL_DEBUG_PACKAGE"
 
 	// plDebugPendingLineVar names the package-body variable behind chunked
 	// DBX_FETCH_OUTPUT. Oracle 11g caps identifiers at 30 characters (128 only
@@ -37,8 +37,8 @@ const (
 	// whole body failed with PLS-00114 on 11g and took the debugger down with
 	// it (#14786).
 	plDebugPendingLineVar = "DBX_PLD_PENDING_LINE"
-	plDebugTimeoutMillis = int64(10 * 60 * 1000)
-	plDebugOpenTimeout   = 20 * time.Second
+	plDebugTimeoutMillis  = int64(10 * 60 * 1000)
+	plDebugOpenTimeout    = 20 * time.Second
 	// plDebugCallTimeout bounds every post-attach DBMS_DEBUG call: the helper
 	// package wrappers and the raw ATTACH/DETACH/DELETE_BREAKPOINT statements.
 	//
@@ -290,9 +290,14 @@ const (
 	// reason_enter (6) is what CONTINUE(break_any_call) reports on entering the
 	// routine the anonymous block calls, reason_line (9) is a step, and
 	// reason_breakpoint (3) is a caller-armed breakpoint being hit.
-	plDebugReasonEnter      = 6
-	plDebugReasonLine       = 9
-	plDebugReasonBreakpoint = 3
+	plDebugReasonEnter       = 6
+	plDebugReasonLine        = 9
+	plDebugReasonBreakpoint  = 3
+	plDebugReasonStarting    = 2
+	plDebugReasonReturn      = 7
+	plDebugReasonFinish      = 8
+	plDebugReasonInterrupt   = 10
+	plDebugReasonInstantiate = 20
 	// plDebugErrGetValuesUnavailable is the sentinel DBX_GET_VALUES returns when
 	// DBMS_DEBUG.GET_VALUES is absent (stock Oracle declares GET_VALUE instead).
 	// It is negative because every real DBMS_DEBUG result code is >= 0, so the

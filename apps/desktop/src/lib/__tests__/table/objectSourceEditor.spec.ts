@@ -40,6 +40,13 @@ describe("executeObjectSourceSave", () => {
     expect(api.executeScript).not.toHaveBeenCalled();
   });
 
+  it("passes an explicit unlimited read budget through an Informix source save", async () => {
+    const statements = ["CREATE TEMP VIEW v AS SELECT 1", "DROP VIEW v", "CREATE VIEW v AS SELECT 2"];
+    await executeObjectSourceSave("conn-1", "stores", "informix", statements, "app", 0);
+
+    expect(api.executeInTransaction).toHaveBeenCalledExactlyOnceWith("conn-1", "stores", statements, "app", undefined, undefined, 0);
+  });
+
   it("keeps non-Informix source saves on the existing per-statement path", async () => {
     await executeObjectSourceSave("conn-1", "app", "mysql", ["ALTER VIEW v AS SELECT 1", "", "ALTER VIEW v AS SELECT 2"], "public");
 

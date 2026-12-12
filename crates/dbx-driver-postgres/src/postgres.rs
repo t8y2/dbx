@@ -17564,7 +17564,7 @@ mod tests {
         drop(client);
 
         let result = execute_query_with_schema_and_max_rows_and_cancel(
-            &pool,
+            pool,
             Some(DatabaseType::Postgres),
             &schema,
             "SELECT COALESCE(SUM(t1.go_teu), 0) AS goYearTeu,

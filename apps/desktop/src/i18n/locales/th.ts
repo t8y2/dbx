@@ -9028,6 +9028,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Fuzzy Match: ค้นหา Key ที่มีข้อความตรง",
     valueSearchPlaceholder: "Value มีข้อความ...",
     allSearchPlaceholder: "Key หรือ Value มีข้อความ...",
+    keyGrid: "ตารางคีย์และค่า",
+    keyGridHint: "แสดงเฉพาะคีย์ที่โหลดแล้วและตรงกับตัวกรอง ตัวอย่างจะอ่านส่วนต้นของสตริงสูงสุด 20 รายการต่อหน้า ดูชนิดอื่นได้ในรายละเอียดคีย์",
     searchByKey: "Key",
     searchByValue: "ค่า",
     searchByAll: "ทั้งหมด",

@@ -8661,6 +8661,8 @@ export default {
     fuzzyMatchTitle: "Fuzzy match: search keys by plain text contains",
     valueSearchPlaceholder: "value contains...",
     allSearchPlaceholder: "key or value contains...",
+    keyGrid: "Key-value grid",
+    keyGridHint: "Only loaded keys matching the filter are shown. Previews read the start of up to 20 strings per page. Open key details for other types.",
     searchByKey: "Key",
     searchByValue: "Value",
     searchByAll: "All",

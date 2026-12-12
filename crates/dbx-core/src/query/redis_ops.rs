@@ -138,7 +138,11 @@ pub async fn redis_key_metadata_batch_in_db_core(
     connection_id: &str,
     db: u32,
     key_raws: &[String],
+    include_string_preview: bool,
 ) -> Result<Vec<RedisKeyMetadata>, String> {
+    if include_string_preview && key_raws.len() > 20 {
+        return Err("Redis string previews are limited to 20 keys per page".to_string());
+    }
     ensure_redis_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     let mut keys = Vec::with_capacity(key_raws.len());
@@ -150,7 +154,7 @@ pub async fn redis_key_metadata_batch_in_db_core(
             RedisConnection::Direct(con) => {
                 let mut con = con.lock().await;
                 redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::key_metadata_batch(&mut *con, &keys).await
+                redis_driver::key_metadata_batch_with_previews(&mut *con, &keys, include_string_preview).await
             }
             RedisConnection::Cluster(cluster) => {
                 redis_driver::ensure_cluster_database(cluster, db).await?;
@@ -159,7 +163,14 @@ pub async fn redis_key_metadata_batch_in_db_core(
                 let mut result = Vec::with_capacity(keys.len());
                 for key in &keys {
                     let mut con = redis_driver::cluster_key_connection_in_db(cluster, key, db).await?;
-                    result.extend(redis_driver::key_metadata_batch(&mut con, std::slice::from_ref(key)).await?);
+                    result.extend(
+                        redis_driver::key_metadata_batch_with_previews(
+                            &mut con,
+                            std::slice::from_ref(key),
+                            include_string_preview,
+                        )
+                        .await?,
+                    );
                 }
                 Ok(result)
             }

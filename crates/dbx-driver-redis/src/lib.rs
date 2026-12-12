@@ -163,6 +163,8 @@ pub struct RedisKeyMetadata {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_type: String,
     pub ttl: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub string_preview: Option<RedisBlob>,
 }
 
 /// The expiration shapes the Key Browser may apply to a batch of selected keys.
@@ -3624,10 +3626,52 @@ where
     for chunk in keys.chunks(SCAN_METADATA_PIPELINE_CHUNK) {
         let chunk_metadata = read_type_and_ttl_chunk(con, chunk).await?;
         for (key, (key_type, ttl)) in chunk.iter().zip(chunk_metadata) {
-            result.push(RedisKeyMetadata { key_raw: redis_key_bytes_to_raw(key), key_type, ttl });
+            result.push(RedisKeyMetadata { key_raw: redis_key_bytes_to_raw(key), key_type, ttl, string_preview: None });
         }
     }
     Ok(result)
+}
+
+/// Grid previews are opt-in. Keep ordinary scans and metadata backfill free of value reads.
+pub async fn key_metadata_batch_with_previews<C>(
+    con: &mut C,
+    keys: &[Vec<u8>],
+    include_string_preview: bool,
+) -> Result<Vec<RedisKeyMetadata>, String>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
+    let mut rows = key_metadata_batch(con, keys).await?;
+    if !include_string_preview {
+        return Ok(rows);
+    }
+
+    const PREVIEW_BYTES: usize = 512;
+    let mut pipeline = redis::pipe();
+    for (key, row) in keys.iter().zip(&rows) {
+        if row.key_type == "string" {
+            pipeline.cmd("GETRANGE").arg(key).arg(0).arg(PREVIEW_BYTES - 1);
+        }
+    }
+    if pipeline.is_empty() {
+        return Ok(rows);
+    }
+    let replies = con.req_packed_commands(&pipeline, 0, pipeline.len()).await.map_err(|error| error.to_string())?;
+    if replies.len() != pipeline.len() {
+        return Err("Redis did not return one preview per string key".to_string());
+    }
+    for (row, reply) in rows.iter_mut().filter(|row| row.key_type == "string").zip(replies) {
+        // A key may have changed type or have no read permission. Leave only that preview unavailable.
+        if let RedisRawValue::BulkString(bytes) = reply {
+            // A range can end inside a UTF-8 character. Preserve binary values with invalid interior bytes.
+            let end = match std::str::from_utf8(&bytes) {
+                Err(error) if bytes.len() == PREVIEW_BYTES && error.error_len().is_none() => error.valid_up_to(),
+                _ => bytes.len(),
+            };
+            row.string_preview = Some(redis_blob_from_bytes(&bytes[..end]));
+        }
+    }
+    Ok(rows)
 }
 
 async fn scan_keys_batch_inner<C>(

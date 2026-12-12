@@ -6066,6 +6066,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Qeyri-dəqiq uyğunluq: daxilində adi mətn olan açarları axtar",
     valueSearchPlaceholder: "dəyərdə bu mətn var...",
     allSearchPlaceholder: "açarda və ya dəyərdə bu mətn var...",
+    keyGrid: "Açar və dəyərlər",
+    keyGridHint: "Yalnız filtrə uyğun yüklənmiş açarlar göstərilir. Hər səhifədə 20-dək sətrin əvvəli oxunur. Digər növlər üçün açarın təfərrüatlarına baxın.",
     searchByKey: "Açar",
     searchByValue: "Dəyər",
     searchByAll: "Hamısı",

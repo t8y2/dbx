@@ -4040,6 +4040,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4220,11 +4221,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 

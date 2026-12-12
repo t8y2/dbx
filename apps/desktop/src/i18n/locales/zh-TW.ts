@@ -6596,6 +6596,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "模糊匹配：自動按包含關係搜尋 key",
     valueSearchPlaceholder: "值包含……",
     allSearchPlaceholder: "鍵或值包含……",
+    keyGrid: "鍵值表格",
+    keyGridHint: "僅顯示已載入且符合篩選條件的鍵。每頁最多預覽 20 個字串的開頭，其他類型請在鍵詳細資料中查看。",
     searchByKey: "鍵",
     searchByValue: "值",
     searchByAll: "全部",

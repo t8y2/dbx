@@ -8627,6 +8627,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "模糊匹配：自动按包含关系搜索 key",
     valueSearchPlaceholder: "按值内容搜索...",
     allSearchPlaceholder: "按 key 或值搜索...",
+    keyGrid: "键值表格",
+    keyGridHint: "仅显示已加载且符合筛选条件的键。每页最多预览 20 个字符串的开头，其他类型请在键详情中查看。",
     searchByKey: "键",
     searchByValue: "值",
     searchByAll: "全部",

@@ -6737,6 +6737,8 @@ export default withEnglishFallback({
     fuzzyMatchTitle: "Pencocokan fuzzy: cari key berdasarkan teks biasa yang terkandung",
     valueSearchPlaceholder: "nilai mengandung...",
     allSearchPlaceholder: "key atau nilai mengandung...",
+    keyGrid: "Tabel kunci dan nilai",
+    keyGridHint: "Hanya kunci yang sudah dimuat dan sesuai filter yang ditampilkan. Pratinjau membaca bagian awal maksimal 20 string per halaman. Lihat detail kunci untuk tipe lainnya.",
     searchByKey: "Key",
     searchByValue: "Nilai",
     searchByAll: "Semua",

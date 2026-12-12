@@ -2647,21 +2647,34 @@ impl AppState {
         self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
-            let connect_params =
-                agent_connect_params(&legacy_config, host, port, legacy_config.effective_database().unwrap_or(""))?;
             let mut client = self
                 .agent_manager
                 .spawn(&legacy_config.db_type, legacy_config.driver_profile.as_deref())
                 .await
                 .map_err(|err| sqlserver_legacy_driver_error(&err))?;
-            let response = client
-                .call_method_with_timeout::<serde_json::Value>(
-                    AgentMethod::TestConnection,
-                    connect_params,
-                    Some(agent_connect_timeout(&legacy_config)),
-                )
-                .await
-                .map_err(|err| sqlserver_legacy_driver_error(&err))?;
+            let response = self
+                .http_tunnels
+                .with_connection_errors(host, port, |attempt_port| {
+                    let legacy_config = &legacy_config;
+                    let client = &mut client;
+                    async move {
+                        let connect_params = agent_connect_params(
+                            legacy_config,
+                            host,
+                            attempt_port,
+                            legacy_config.effective_database().unwrap_or(""),
+                        )?;
+                        client
+                            .call_method_with_timeout::<serde_json::Value>(
+                                AgentMethod::TestConnection,
+                                connect_params,
+                                Some(agent_connect_timeout(legacy_config)),
+                            )
+                            .await
+                            .map_err(|err| sqlserver_legacy_driver_error(&err))
+                    }
+                })
+                .await?;
             client.disconnect().await.ok();
             return Ok(ConnectionTestResult::success(
                 "Connection successful (via SQL Server legacy compatibility driver)",
@@ -2705,14 +2718,20 @@ impl AppState {
                 .spawn(&legacy_config.db_type, legacy_config.driver_profile.as_deref())
                 .await
                 .map_err(|err| sqlserver_legacy_driver_error(&err))?;
-            client
-                .call_method_with_timeout::<serde_json::Value>(
-                    AgentMethod::Connect,
-                    connect_params,
-                    Some(agent_connect_timeout(&legacy_config)),
-                )
-                .await
-                .map_err(|err| sqlserver_legacy_driver_error(&err))?;
+            // Keep the persistent tunnel port in the agent's saved ConnectParams so automatic
+            // reconnects keep reaching the tunnel listener while still surfacing HTTP tunnel errors.
+            self.http_tunnels
+                .with_observed_connection_errors(host, port, || async {
+                    client
+                        .call_method_with_timeout::<serde_json::Value>(
+                            AgentMethod::Connect,
+                            connect_params,
+                            Some(agent_connect_timeout(&legacy_config)),
+                        )
+                        .await
+                        .map_err(|err| sqlserver_legacy_driver_error(&err))
+                })
+                .await?;
             return Ok(PoolKind::agent(client));
         }
 

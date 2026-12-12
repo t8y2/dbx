@@ -10824,6 +10824,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Si activé, une exécution sans sélection permet de choisir entre l’instruction courante et tout le SQL.",
     showStatementRunButtons: "Afficher les boutons d’exécution à gauche",
     showStatementRunButtonsDescription: "Afficher des boutons d’exécution par instruction dans la gouttière de l’éditeur SQL. Les raccourcis clavier et l’exécution par menu contextuel fonctionnent toujours si désactivé.",
+    notifySlowQueryCompletion: "Signaler la fin d’une requête lente en arrière-plan",
+    notifySlowQueryCompletionDescription: "Affiche un message si une requête réussit après au moins 10 secondes et que la fenêtre est inactive. Sur ordinateur, le système attire aussi votre attention. Sur le Web, le titre de l’onglet change temporairement.",
     locateCursorOnGutterExecute: "Déplacer le curseur au début de l’instruction lors de l’exécution depuis la gouttière",
     locateCursorOnGutterExecuteDescription: "Lors de l’exécution de SQL depuis la gouttière de l’éditeur, placer le curseur au début de l’instruction et donner le focus à l’éditeur (en conservant toute sélection qui se chevauche).",
     showLineNumbers: "Afficher les numéros de ligne",

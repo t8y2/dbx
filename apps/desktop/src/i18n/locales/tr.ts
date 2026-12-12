@@ -8654,6 +8654,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Etkinleştirildiğinde, seçim yapmadan çalıştırmak geçerli ifade ile tüm SQL arasında seçim yapmanızı sağlar.",
     showStatementRunButtons: "Soldaki çalıştırma düğmelerini göster",
     showStatementRunButtonsDescription: "SQL düzenleyici kenar çubuğunda ifade başına çalıştırma düğmelerini göster. Kapatıldığında klavye kısayolları ve bağlam menüsünden çalıştırma yine çalışır.",
+    notifySlowQueryCompletion: "Arka plandaki yavaş sorgu tamamlandığında bildir",
+    notifySlowQueryCompletionDescription: "Pencere etkin değilken en az 10 saniye süren bir sorgu başarıyla tamamlanırsa bildirim gösterir. Masaüstünde sistemin dikkat çekmesi istenir. Web sürümünde sekme başlığı geçici olarak değişir.",
     locateCursorOnGutterExecute: "Kenar çubuğundan çalıştırmada imleci ifade başına taşı",
     locateCursorOnGutterExecuteDescription: "Düzenleyici kenar çubuğundan SQL çalıştırıldığında imleci ifadenin başına konumlandırır ve düzenleyiciye odaklanır (çakışan seçimler korunur).",
     showLineNumbers: "Satır numaralarını göster",

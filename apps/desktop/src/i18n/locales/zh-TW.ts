@@ -9345,6 +9345,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "啟用後，無選取執行時可在目前語句與全部 SQL 之間臨時選擇。",
     showStatementRunButtons: "顯示左側執行按鈕",
     showStatementRunButtonsDescription: "在 SQL 編輯器左側顯示按語句執行的快捷按鈕。關閉後仍可透過快捷鍵和右鍵選單執行。",
+    notifySlowQueryCompletion: "背景慢查詢完成提醒",
+    notifySlowQueryCompletionDescription: "查詢耗時達 10 秒且成功時，若視窗未聚焦，顯示完成提示。桌面版也會請求系統提醒，網頁版會暫時變更分頁標題。",
     locateCursorOnGutterExecute: "左側執行後游標定位到語句首部",
     locateCursorOnGutterExecuteDescription: "透過編輯器左側執行按鈕運行 SQL 時，將游標移動到該語句的起始位置並聚焦編輯器（若存在重疊選取則保留選取）。",
     showLineNumbers: "顯示行號",

@@ -382,8 +382,8 @@ async fn mongo_find_documents_without_total_core(
     collation: Option<&str>,
 ) -> Result<MongoDocumentResult, String> {
     ensure_document_pool(state, connection_id).await?;
-    let (pool, mongo_write_source) = state.document_pool_with_mongo_source(connection_id, database, collection).await?;
-    let mut result: MongoDocumentResult = match &pool {
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    let result = match &pool {
         PoolKind::MongoDb(client) => {
             mongo_driver::find_documents_without_total(
                 client, database, collection, skip, limit, filter, projection, sort, collation,
@@ -414,7 +414,6 @@ async fn mongo_find_documents_without_total_core(
     if result.documents.is_empty() {
         ensure_collection_exists_for_query(state, connection_id, database, collection).await?;
     }
-    result.mongo_write_source = mongo_write_source;
     Ok(result)
 }
 
@@ -428,8 +427,8 @@ pub async fn mongo_find_one_core(
     options: Option<&str>,
 ) -> Result<MongoDocumentResult, String> {
     ensure_document_pool(state, connection_id).await?;
-    let (pool, mongo_write_source) = state.document_pool_with_mongo_source(connection_id, database, collection).await?;
-    let mut result: MongoDocumentResult = match &pool {
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    let result = match &pool {
         PoolKind::MongoDb(client) => {
             mongo_driver::find_one(client, database, collection, filter, projection, options).await
         }
@@ -451,7 +450,6 @@ pub async fn mongo_find_one_core(
     if result.documents.is_empty() {
         ensure_collection_exists_for_query(state, connection_id, database, collection).await?;
     }
-    result.mongo_write_source = mongo_write_source;
     Ok(result)
 }
 
@@ -1659,7 +1657,6 @@ mod tests {
         let result = MongoDocumentResult {
             documents: vec![serde_json::json!(1), serde_json::json!(2), serde_json::json!(3)],
             raw_documents: Some(vec!["1".to_string(), "2".to_string(), "3".to_string()]),
-            mongo_write_source: None,
             extended_documents: Some(vec![serde_json::json!(1), serde_json::json!(2), serde_json::json!(3)]),
             total: 3,
             total_is_exact: true,
@@ -1685,7 +1682,6 @@ mod tests {
                 "ok": 1
             })],
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: None,
             total: 1,
             total_is_exact: true,
@@ -1712,7 +1708,6 @@ mod tests {
         let empty = MongoDocumentResult {
             documents: vec![serde_json::json!({"databases": [], "ok": 1})],
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: None,
             total: 1,
             total_is_exact: true,
@@ -1726,7 +1721,6 @@ mod tests {
         let malformed = MongoDocumentResult {
             documents: vec![serde_json::json!({"ok": 1})],
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: None,
             total: 1,
             total_is_exact: true,
@@ -1910,92 +1904,13 @@ for line in sys.stdin:
             "database": null,
         }))
         .unwrap();
-        state.configs.write().await.insert("legacy".to_string(), config.clone());
-        state.insert_connection_pool("legacy".to_string(), PoolKind::agent(client), &config).await.unwrap();
+        state.configs.write().await.insert("legacy".to_string(), config);
+        state
+            .update_connection_pools(|connections| {
+                connections.insert("legacy".to_string(), PoolKind::agent(client));
+            })
+            .await;
         (state, directory)
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn mongo_read_receipt_rejects_repointed_pool_before_delete_dispatch() {
-        use crate::document_ops::{delete_document_core_with_source, DocumentDeleteId};
-
-        let hex = "507f1f77bcf86cd799439011";
-        let id = serde_json::json!({"$oid": hex}).to_string();
-        let capabilities = &[AgentCapability::MongoExactDocumentId.as_str()];
-        let (state, _source_dir) = legacy_mongo_state_with_capabilities(
-            "find_one",
-            serde_json::json!({"database":"app", "collection":"items", "filter":null, "projection":null, "options":null}),
-            serde_json::json!({"documents":[{"_id":hex}], "extended_documents":[{"_id":{"$oid":hex}}], "total":1}),
-            capabilities,
-        ).await;
-        let source = mongo_find_one_core(&state, "legacy", "app", "items", None, None, None)
-            .await
-            .unwrap()
-            .mongo_write_source
-            .unwrap();
-        let (replacement, _target_dir) = legacy_mongo_state_with_capabilities(
-            "delete_document",
-            serde_json::json!({"database":"app", "collection":"items", "id":id}),
-            serde_json::json!({"deleted_count":1}),
-            capabilities,
-        )
-        .await;
-
-        state.configs.write().await.get_mut("legacy").unwrap().host = "replacement".into();
-        let old_pool_error = delete_document_core_with_source(
-            &state,
-            "legacy",
-            "app",
-            "items",
-            DocumentDeleteId::Text(id.clone()),
-            None,
-            None,
-            Some(&source),
-        )
-        .await
-        .unwrap_err();
-        assert!(old_pool_error.contains("Refresh the results before writing"), "{old_pool_error}");
-        assert!(
-            state.document_pool_with_mongo_source("legacy", "app", "items").await.is_err(),
-            "the old pool cannot issue a new source under the saved replacement config",
-        );
-
-        let new_pool = replacement.pool_handle("legacy").await.unwrap();
-        let replacement_config = state.configs.read().await["legacy"].clone();
-        state.insert_connection_pool("legacy".into(), new_pool, &replacement_config).await.unwrap();
-        let new_pool_error = delete_document_core_with_source(
-            &state,
-            "legacy",
-            "app",
-            "items",
-            DocumentDeleteId::Text(id.clone()),
-            None,
-            None,
-            Some(&source),
-        )
-        .await
-        .unwrap_err();
-        assert!(new_pool_error.contains("Refresh the results before writing"), "{new_pool_error}");
-
-        let (_, current) = state.document_pool_with_mongo_source("legacy", "app", "items").await.unwrap();
-        let current = current.unwrap();
-        assert_ne!(current, source);
-        assert_eq!(
-            delete_document_core_with_source(
-                &state,
-                "legacy",
-                "app",
-                "items",
-                DocumentDeleteId::Text(id),
-                None,
-                None,
-                Some(&current),
-            )
-            .await
-            .unwrap(),
-            1
-        );
     }
 
     #[cfg(unix)]

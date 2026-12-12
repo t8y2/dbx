@@ -683,7 +683,6 @@ pub async fn find_documents(
         return Ok(crate::db::document_result::DocumentQueryResult {
             documents,
             raw_documents: None,
-            mongo_write_source: None,
             extended_documents: None,
             total: result.affected_rows,
             total_is_exact: true,
@@ -733,7 +732,6 @@ pub async fn find_documents(
     Ok(crate::db::document_result::DocumentQueryResult {
         documents,
         raw_documents: None,
-        mongo_write_source: None,
         extended_documents: None,
         total: result.affected_rows,
         total_is_exact: true,

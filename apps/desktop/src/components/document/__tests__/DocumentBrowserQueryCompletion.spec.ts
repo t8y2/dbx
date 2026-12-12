@@ -49,7 +49,6 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: backend.ensureConnected,
-    getConfig: () => undefined,
     listMongoCompletionFields: backend.listMongoCompletionFields,
   }),
 }));

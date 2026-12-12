@@ -34,7 +34,6 @@ const { store, settings, backend, platformState } = vi.hoisted(() => ({
     connectDb: vi.fn(),
     disconnectDb: vi.fn(),
     testConnectionWithInfo: vi.fn(),
-    isAgentInstalled: vi.fn(),
     listDatabases: vi.fn(),
     listPlugins: vi.fn(),
     listJdbcDrivers: vi.fn(),
@@ -44,7 +43,7 @@ const { store, settings, backend, platformState } = vi.hoisted(() => ({
     listInstalledAgentsLocal: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
-  platformState: { windows: true, desktop: true, showTls: false },
+  platformState: { windows: true, desktop: true },
 }));
 
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => store, CONNECTION_ATTEMPT_CANCELLED_MESSAGE: "cancelled" }));
@@ -126,7 +125,7 @@ vi.mock("@/components/ui/tabs", async () => {
     setup:
       (props, { slots }) =>
       () =>
-        props.value === "connection" || (platformState.showTls && props.value === "tls") ? h("div", slots.default?.()) : null,
+        props.value === "connection" ? h("div", slots.default?.()) : null,
   });
   return { Tabs: pass, TabsContent, TabsList: pass, TabsTrigger: pass };
 });
@@ -198,78 +197,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   platformState.windows = true;
   platformState.desktop = true;
-  platformState.showTls = false;
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
-  backend.isAgentInstalled.mockResolvedValue(true);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
 });
 
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
-});
-
-describe("native SQL Server encryption", () => {
-  async function chooseEncryption(label: string) {
-    const trigger = document.querySelector<HTMLButtonElement>("#sqlserver-encryption")!;
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await settle();
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((element) => element.textContent?.trim() === label);
-    expect(option).toBeTruthy();
-    option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await settle();
-    expect(trigger.textContent).toContain(label);
-  }
-
-  it("sends required encryption to Test and Save while preserving the certificate choice", async () => {
-    platformState.showTls = true;
-    const url_params = "applicationName={DBX; Client};trustServerCertificate=true";
-    await mountDialog(sqlServerConnection({ url_params }));
-    expect(document.querySelector("#sqlserver-encryption")?.textContent).toContain("Driver default");
-
-    await chooseEncryption("Require encryption");
-    expect(buttonByText("Legacy")?.disabled).toBe(true);
-    backend.testConnectionWithInfo.mockResolvedValue({ success: true, message: "Connection successful" });
-    buttonByText("Test")!.click();
-    await settle();
-    expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ url_params: url_params + ";encrypt=true" }));
-
-    buttonByText("Save")!.click();
-    await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ driver_profile: "sqlserver", url_params: url_params + ";encrypt=true" }));
-  });
-
-  it("keeps an explicit not-required choice on the native driver", async () => {
-    platformState.showTls = true;
-    await mountDialog(sqlServerConnection({ url_params: "encrypt=true" }));
-    expect(document.querySelector("#sqlserver-encryption")?.textContent).toContain("Require encryption");
-
-    await chooseEncryption("Do not require encryption");
-    expect(buttonByText("Legacy")?.disabled).toBe(false);
-    buttonByText("Save")!.click();
-    await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ driver_profile: "sqlserver", url_params: "encrypt=false" }));
-  });
-
-  it("keeps conflicting native aliases visible and blocks submission until corrected", async () => {
-    platformState.showTls = true;
-    await mountDialog(sqlServerConnection({ url_params: "encrypt=true;sqlserverEncryption=disabled" }));
-    expect(document.querySelector("#sqlserver-encryption")?.textContent).toContain("Invalid setting");
-    expect(buttonByText("Test")?.disabled).toBe(true);
-    expect(buttonByText("Save")?.disabled).toBe(true);
-    await chooseEncryption("Driver default");
-    expect(buttonByText("Save")?.disabled).toBe(false);
-  });
-
-  it("leaves legacy driver parameters outside the native control", async () => {
-    platformState.showTls = true;
-    await mountDialog(sqlServerConnection({ driver_profile: "sqlserver-legacy", url_params: "ssl=require;encrypt=strict" }));
-    expect(document.querySelector("#sqlserver-encryption")).toBeNull();
-    buttonByText("Save")!.click();
-    await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ driver_profile: "sqlserver-legacy", url_params: "ssl=require;encrypt=strict" }));
-  });
 });
 
 describe("SQL Server Windows authentication", () => {

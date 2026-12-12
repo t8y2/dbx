@@ -3,10 +3,8 @@
 import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isDataGridPrefixAppend } from "@/lib/dataGrid/dataGridInfiniteScroll";
-import type { CustomSaveHandler } from "@/composables/useDataGridEditor";
 
 const backend = vi.hoisted(() => ({
-  targetHost: "mongo-a",
   documentFindDocuments: vi.fn(),
   documentCountDocuments: vi.fn(),
   cancelQuery: vi.fn(),
@@ -21,7 +19,6 @@ const dataGrid = vi.hoisted(() => ({
   paginate: undefined as ((offset: number, limit: number) => Promise<void>) | undefined,
   reload: undefined as (() => Promise<void>) | undefined,
   save: undefined as ((changes: { dirtyRows: Map<number, Map<number, unknown>>; deletedRows: Set<number>; newRows: unknown[][]; newRowMeta: unknown[]; columns: string[]; rows: unknown[][] }) => Promise<void>) | undefined,
-  prepare: undefined as CustomSaveHandler["prepare"],
   resetInfiniteScrollState: undefined as ReturnType<typeof vi.fn> | undefined,
   prepareFullReload: undefined as ReturnType<typeof vi.fn> | undefined,
   previousResult: undefined as { rows: readonly unknown[]; appended_from_row_count?: number } | undefined,
@@ -73,7 +70,7 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 
 vi.mock("@/stores/connectionStore", () => ({
-  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected, getConfig: (id: string) => ({ id, name: "Mongo", host: backend.targetHost }), connectionStateRevision: () => 0 }),
+  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected }),
 }));
 
 vi.mock("@/stores/settingsStore", () => ({
@@ -98,7 +95,6 @@ vi.mock("@/components/grid/DataGrid.vue", () => {
         dataGrid.paginate = attrs.onPaginate as typeof dataGrid.paginate;
         dataGrid.reload = attrs.onReload as typeof dataGrid.reload;
         dataGrid.save = (props.customSaveHandler as { save?: typeof dataGrid.save } | undefined)?.save;
-        dataGrid.prepare = (props.customSaveHandler as CustomSaveHandler | undefined)?.prepare;
         const resetInfiniteScrollState = vi.fn();
         dataGrid.resetInfiniteScrollState = resetInfiniteScrollState;
         const prepareFullReload = vi.fn();
@@ -205,21 +201,17 @@ async function mountBrowser(databaseType: "mongodb" | "elasticsearch" = "mongodb
 }
 
 function documentResult(start: number, count: number, total: number, extra: Record<string, unknown> = {}) {
-  const documents = Array.from({ length: count }, (_, index) => {
-    const id = start + index;
-    return { _id: String(id), name: `row_${id}`, ...extra };
-  });
   return {
-    documents,
-    mongo_write_source: "read-scope-a",
-    extended_documents: documents,
+    documents: Array.from({ length: count }, (_, index) => {
+      const id = start + index;
+      return { _id: String(id), name: `row_${id}`, ...extra };
+    }),
     total,
     total_is_exact: true,
   };
 }
 
 beforeEach(async () => {
-  backend.targetHost = "mongo-a";
   vi.stubGlobal("localStorage", {
     getItem: () => null,
     setItem: () => undefined,
@@ -238,7 +230,6 @@ beforeEach(async () => {
   dataGrid.paginate = undefined;
   dataGrid.reload = undefined;
   dataGrid.save = undefined;
-  dataGrid.prepare = undefined;
   dataGrid.resetInfiniteScrollState = undefined;
   dataGrid.prepareFullReload = undefined;
   dataGrid.previousResult = undefined;
@@ -349,51 +340,6 @@ describe("DocumentBrowser infinite scroll (issue #6455)", () => {
     expect(dataGrid.pageOffset).toBe(0);
     expect(dataGrid.pageLimit).toBe(5);
     expect(dataGrid.resetInfiniteScrollState).toHaveBeenCalledTimes(1);
-  });
-
-  it("cannot prepare writes against old MongoDB rows after the same connection ID is retargeted", async () => {
-    backend.documentFindDocuments.mockResolvedValueOnce(documentResult(1, 2, 4));
-    await mountBrowser();
-    backend.targetHost = "mongo-b";
-
-    expect(() =>
-      dataGrid.prepare!({
-        dirtyRows: new Map([[0, new Map([[1, "draft"]])]]),
-        deletedRows: new Set(),
-        newRows: [],
-        newRowMeta: [],
-        columns: [...dataGrid.columns],
-        rows: dataGrid.rows as Parameters<NonNullable<CustomSaveHandler["prepare"]>>[0]["rows"],
-      }),
-    ).toThrow("Refresh the MongoDB results before writing");
-    expect(dataGrid.rows).toHaveLength(2);
-    expect(backend.documentUpdateDocument).not.toHaveBeenCalled();
-  });
-
-  it("refuses the confirmed BSON row after a page refresh reverses its order", async () => {
-    const hex = "507f1f77bcf86cd799439011";
-    const original = { _id: hex, name: "object ID" };
-    const typed = { ...original, _id: { $oid: hex } };
-    const text = { _id: hex, name: "string ID" };
-    backend.documentFindDocuments
-      .mockResolvedValueOnce({ documents: [original, text], mongo_write_source: "read-scope-a", extended_documents: [typed, text], total: 2 })
-      .mockResolvedValueOnce({ documents: [text, original], mongo_write_source: "read-scope-a", extended_documents: [text, typed], total: 2 });
-    await mountBrowser();
-    const plan = dataGrid.prepare!({
-      dirtyRows: new Map([[0, new Map([[1, "confirmed"]])]]),
-      deletedRows: new Set(),
-      newRows: [],
-      newRowMeta: [],
-      columns: [...dataGrid.columns],
-      rows: dataGrid.rows as Parameters<NonNullable<CustomSaveHandler["prepare"]>>[0]["rows"],
-    });
-    expect(plan.statements[0]).toContain(`ObjectId("${hex}")`);
-
-    await dataGrid.reload!();
-    await flushUi();
-
-    await expect(plan.save()).rejects.toThrow("The MongoDB result changed");
-    expect(backend.documentUpdateDocument).not.toHaveBeenCalled();
   });
 
   it("reloads from offset zero after saving with three segments loaded", async () => {

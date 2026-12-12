@@ -1420,23 +1420,6 @@ pub async fn apply_sync_snapshot_with_selection(
     }
     for config in &mut connections {
         scrub_connection_secrets(config);
-        if config.db_type == DatabaseType::Redis && config.save_password {
-            if let Some(payload) = &sensitive_payload {
-                for secret in payload
-                    .connection_secrets
-                    .iter()
-                    .filter(|secret| secret.connection_id == config.id && secret.secret.is_empty())
-                {
-                    match secret.key.as_str() {
-                        "password" => config.redis_password_provided = config.redis_auth_mode.is_some(),
-                        "redis_sentinel_password" => {
-                            config.redis_sentinel_password_provided = config.redis_sentinel_auth_mode.is_some()
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
     }
 
     let (
@@ -1484,12 +1467,7 @@ pub async fn apply_sync_snapshot_with_selection(
                         ) && connections
                             .iter()
                             .any(|config| config.id == secret.connection_id && !config.save_password);
-                        let sentinel_password_unsaved = secret.key == "redis_sentinel_password"
-                            && connections.iter().any(|config| {
-                                config.id == secret.connection_id
-                                    && crate::connection_secrets::redis_sentinel_password_is_transient(config)
-                            });
-                        !(forbidden_rocketmq_auth || password_like_secret_unsaved || sentinel_password_unsaved)
+                        !(forbidden_rocketmq_auth || password_like_secret_unsaved)
                     })
                     .map(|secret| SyncImportSecret {
                         connection_id: secret.connection_id.clone(),
@@ -2588,8 +2566,6 @@ fn valid_mqtt_filter(topic: &str) -> bool {
 
 fn scrub_connection_secrets(config: &mut ConnectionConfig) {
     normalize_rocketmq_credentials(config);
-    config.redis_password_provided = false;
-    config.redis_sentinel_password_provided = false;
     config.password.clear();
     for layer in &mut config.transport_layers {
         match layer {
@@ -2606,16 +2582,7 @@ fn scrub_connection_secrets(config: &mut ConnectionConfig) {
         }
     }
     config.redis_sentinel_password.clear();
-    let sql_server = config.db_type == DatabaseType::SqlServer
-        || config.db_type == DatabaseType::Jdbc
-            && config.connection_string.as_deref().is_some_and(|value| {
-                let value = value.trim_start().to_ascii_lowercase();
-                value.starts_with("jdbc:sqlserver:") || value.starts_with("jdbc:jtds:sqlserver:")
-            });
-    config.url_params = config
-        .url_params
-        .as_deref()
-        .and_then(|params| scrub_url_params(params, sql_server, config.db_type == DatabaseType::CloudflareD1));
+    config.url_params = config.url_params.as_deref().map(scrub_url_params);
     config.connection_string = None;
     config.init_script = None;
     scrub_mqtt_auth_secrets(config);
@@ -2634,123 +2601,29 @@ fn connection_has_inline_secrets(config: &ConnectionConfig) -> bool {
     scrubbed != *config
 }
 
-fn scrub_url_params(value: &str, sql_server: bool, cloudflare_d1: bool) -> Option<String> {
-    let mut output = String::with_capacity(value.len());
-    if sql_server {
-        let value = value.trim();
-        let params = value.trim_start_matches('?');
-        let (parts, unterminated) = dbx_types::models::connection::split_sqlserver_url_params(params);
-        if unterminated {
-            return None;
-        }
-        output.push_str(&value[..value.len() - params.len()]);
-        for (separator, part) in parts {
-            if let Some(separator) = separator {
-                output.push(separator);
-            }
-            push_scrubbed_url_param(&mut output, part, true, false);
-        }
-    } else if cloudflare_d1 {
-        push_delimited_url_params(&mut output, value, &['&', ';'], false);
-    } else {
-        // In regular query values a semicolon can be part of the secret itself.
-        for (index, part) in value.split('&').enumerate() {
-            if index > 0 {
-                output.push('&');
-            }
-            if let Some((key, _)) =
-                part.split_once('=').filter(|(key, _)| is_secret_url_param(&url_parameter_name(key), false))
+fn scrub_url_params(value: &str) -> String {
+    value
+        .split('&')
+        .map(|part| {
+            let Some((key, _value)) = part.split_once('=') else {
+                return part.to_string();
+            };
+            let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
+            if normalized.contains("password")
+                || normalized.contains("passphrase")
+                || normalized.contains("secret")
+                || normalized.contains("token")
+                || normalized.contains("apikey")
+                || normalized.contains("privatekey")
+                || normalized.contains("clientsecret")
             {
-                output.push_str(key);
-                output.push('=');
+                format!("{key}=")
             } else {
-                push_delimited_url_params(&mut output, part, &[';'], true);
+                part.to_string()
             }
-        }
-    }
-    Some(output)
-}
-
-fn push_delimited_url_params(output: &mut String, value: &str, separators: &[char], proxy_only: bool) {
-    for entry in value.split_inclusive(separators) {
-        let end = entry.len() - usize::from(entry.ends_with(separators));
-        let (part, separator) = entry.split_at(end);
-        push_scrubbed_url_param(output, part, false, proxy_only);
-        output.push_str(separator);
-    }
-}
-
-fn url_parameter_name(key: &str) -> String {
-    percent_encoding::percent_decode_str(key.trim().trim_start_matches('?'))
-        .decode_utf8_lossy()
-        .trim()
-        .to_ascii_lowercase()
-}
-
-fn is_secret_url_param(name: &str, sql_server: bool) -> bool {
-    let normalized = name.replace(['_', '-'], "");
-    ["password", "passphrase", "secret", "token", "apikey", "privatekey"].iter().any(|&key| normalized.contains(key))
-        || (sql_server && name == "pwd")
-}
-
-fn push_scrubbed_url_param(output: &mut String, part: &str, sql_server: bool, proxy_only: bool) {
-    let Some((key, value)) = part.split_once('=') else {
-        output.push_str(part);
-        return;
-    };
-    let name = url_parameter_name(key);
-    output.push_str(key);
-    output.push('=');
-    if matches!(name.as_str(), "proxy" | "http_proxy" | "https_proxy") {
-        push_proxy_without_userinfo(output, value, sql_server);
-    } else if proxy_only || !is_secret_url_param(&name, sql_server) {
-        output.push_str(value);
-    }
-}
-
-fn proxy_authority(url: &str) -> (&str, &str) {
-    static AUTHORITY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^((?:(?:[a-z][a-z0-9+.-]*:)?/{2,})?)([^/?#\\]*)")
-            .expect("valid proxy authority pattern")
-    });
-    let parts = AUTHORITY.captures(url).expect("the proxy authority can be empty");
-    (parts.get(1).unwrap().as_str(), parts.get(2).unwrap().as_str())
-}
-
-fn parsed_proxy_has_userinfo(value: &str) -> bool {
-    let has_userinfo = |url: &reqwest::Url| !url.username().is_empty() || url.password().is_some();
-    if let Ok(url) = reqwest::Url::parse(value) {
-        if url.has_host() {
-            return has_userinfo(&url);
-        }
-    }
-    // Use the driver's scheme-fallback decision. Constructing a Proxy does not open a connection.
-    reqwest::Proxy::all(value).is_ok()
-        && reqwest::Url::parse(&format!("http://{value}")).is_ok_and(|url| has_userinfo(&url))
-}
-
-fn push_proxy_without_userinfo(output: &mut String, value: &str, sql_server: bool) {
-    let trimmed = value.trim();
-    let unbraced = if sql_server { trimmed.strip_prefix('{').and_then(|url| url.strip_suffix('}')) } else { None };
-    let url = unbraced.unwrap_or(trimmed);
-    let (prefix, authority) = proxy_authority(url);
-    let decoded = prefix.is_empty().then(|| percent_encoding::percent_decode_str(url).decode_utf8_lossy());
-    let decoded_parts = decoded.as_deref().map(proxy_authority);
-    let encoded_scheme = decoded_parts.is_some_and(|(prefix, _)| !prefix.is_empty());
-    if let Some(at) = authority.rfind('@').filter(|_| !encoded_scheme) {
-        let start = value.len() - value.trim_start().len() + usize::from(unbraced.is_some()) + prefix.len();
-        output.push_str(&value[..start]);
-        output.push_str(&value[start + at + 1..]);
-        return;
-    }
-
-    // Preserve ordinary path/query/fragment text and drop only an ambiguous credential-bearing proxy value.
-    let encoded_userinfo =
-        decoded_parts.map_or_else(|| authority.contains("%40"), |(_, authority)| authority.contains('@'));
-    let parsed_userinfo = url.contains('@') && parsed_proxy_has_userinfo(url);
-    if !encoded_userinfo && !parsed_userinfo {
-        output.push_str(value);
-    }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn webdav_password_account(config: &WebDavConfig) -> String {
@@ -2796,19 +2669,7 @@ fn collect_connection_secrets(
     let config = &normalized;
     // A transient password must not become durable through a sync snapshot.
     if config.save_password {
-        if config.db_type == DatabaseType::Redis
-            && config.redis_auth_mode.is_some()
-            && config.redis_password_provided
-            && config.password.is_empty()
-        {
-            secrets.push(ConnectionSecretSnapshot {
-                connection_id: config.id.clone(),
-                key: "password".into(),
-                secret: String::new(),
-            });
-        } else {
-            push_secret(secrets, &config.id, "password", &config.password);
-        }
+        push_secret(secrets, &config.id, "password", &config.password);
     }
     push_secret(secrets, &config.id, "init_script", config.init_script.as_deref().unwrap_or(""));
     push_secret(secrets, &config.id, "url_params", config.url_params.as_deref().unwrap_or(""));
@@ -2831,21 +2692,7 @@ fn collect_connection_secrets(
             }
         }
     }
-    if !crate::connection_secrets::redis_sentinel_password_is_transient(config) {
-        if config.db_type == DatabaseType::Redis
-            && config.redis_sentinel_auth_mode.is_some()
-            && config.redis_sentinel_password_provided
-            && config.redis_sentinel_password.is_empty()
-        {
-            secrets.push(ConnectionSecretSnapshot {
-                connection_id: config.id.clone(),
-                key: "redis_sentinel_password".into(),
-                secret: String::new(),
-            });
-        } else {
-            push_secret(secrets, &config.id, "redis_sentinel_password", &config.redis_sentinel_password);
-        }
-    }
+    push_secret(secrets, &config.id, "redis_sentinel_password", &config.redis_sentinel_password);
     if let Some(connection_string) = &config.connection_string {
         push_secret(secrets, &config.id, "connection_string", connection_string);
     }
@@ -4006,10 +3853,6 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -4148,10 +3991,6 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -4533,10 +4372,6 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
-            redis_auth_mode: None,
-            redis_sentinel_auth_mode: None,
-            redis_password_provided: false,
-            redis_sentinel_password_provided: false,
             redis_sentinel_password: "sentinel".to_string(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -4710,40 +4545,6 @@ mod tests {
         assert_eq!(restored.connections[0].database.as_deref(), Some("app_db"));
         assert!(parse_snippet_snapshot(&content, Some("wrong-pass")).is_err());
         assert!(parse_snippet_snapshot(&content, None).is_err());
-    }
-
-    #[tokio::test]
-    async fn redis_sync_restores_intentional_empty_password_only_with_credentials() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = crate::persistence::test_storage::open(&dir.path().join("source.db")).await.unwrap();
-        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
-            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
-            "port": 26379, "username": "", "password": "", "save_password": true,
-            "redis_connection_mode": "sentinel", "redis_auth_mode": "password", "redis_password_provided": true,
-            "redis_sentinel_auth_mode": "password", "redis_sentinel_password": "test-sentinel-password"
-        }))
-        .unwrap();
-        source.save_connections(&[config]).await.unwrap();
-        let snapshot = build_sync_snapshot(&source, "test-version", None, Some("sync-password")).await.unwrap();
-        assert!(!snapshot.connections[0].redis_password_provided);
-        assert!(snapshot.connections[0].redis_sentinel_password.is_empty());
-        for restore_secrets in [false, true] {
-            let target =
-                crate::persistence::test_storage::open(&dir.path().join(format!("restore-{restore_secrets}.db")))
-                    .await
-                    .unwrap();
-            apply_sync_snapshot(
-                &target,
-                &snapshot,
-                ApplySnapshotOptions { secrets_passphrase: Some("sync-password"), restore_secrets },
-            )
-            .await
-            .unwrap();
-            let loaded = target.load_connections().await.unwrap();
-            assert_eq!(loaded[0].redis_password_provided, restore_secrets);
-            assert!(loaded[0].password.is_empty());
-            assert_eq!(loaded[0].redis_sentinel_password, if restore_secrets { "test-sentinel-password" } else { "" });
-        }
     }
 
     #[tokio::test]
@@ -5496,33 +5297,23 @@ mod tests {
     #[tokio::test]
     async fn saved_sync_passphrase_encrypts_snapshot_secrets_without_exposing_connection_passwords() {
         let storage = crate::persistence::test_storage::open(&temp_db_path("saved-sync-snapshot")).await.unwrap();
-        let mut connection = postgres_connection("pg", "db-secret");
-        let params = "https_proxy=http://fixture-user:fixture-secret@proxy.test:8080;no_proxy=localhost";
-        connection.url_params = Some(params.to_string());
-        storage.save_connections(&[connection]).await.unwrap();
+        storage.save_connections(&[postgres_connection("pg", "db-secret")]).await.unwrap();
 
         let plain_snapshot =
             build_sync_snapshot_with_saved_secrets(&storage, "test-version", None, None).await.unwrap();
         assert!(plain_snapshot.encrypted_secrets.is_none());
         assert_eq!(plain_snapshot.connections[0].password, "");
-        let public_params = Some("https_proxy=http://proxy.test:8080;no_proxy=localhost");
-        assert_eq!(plain_snapshot.connections[0].url_params.as_deref(), public_params);
 
         save_webdav_sync_secrets_preference(&storage, true, Some("sync-pass")).await.unwrap();
         let encrypted_snapshot =
             build_sync_snapshot_with_saved_secrets(&storage, "test-version", None, None).await.unwrap();
 
         assert_eq!(encrypted_snapshot.connections[0].password, "");
-        assert_eq!(encrypted_snapshot.connections[0].url_params.as_deref(), public_params);
         let encrypted = encrypted_snapshot.encrypted_secrets.as_ref().expect("encrypted secrets");
         let decrypted = decrypt_sensitive_payload(encrypted, "sync-pass").unwrap();
         assert!(decrypted.connection_secrets.iter().any(|secret| {
             secret.connection_id == "pg" && secret.key == "password" && secret.secret == "db-secret"
         }));
-        assert!(decrypted
-            .connection_secrets
-            .iter()
-            .any(|secret| { secret.connection_id == "pg" && secret.key == "url_params" && secret.secret == params }));
     }
 
     #[tokio::test]
@@ -5600,74 +5391,6 @@ mod tests {
         assert_eq!(restored_snippet.token, None);
     }
 
-    #[test]
-    fn scrub_cloud_sync_url_params_retains_public_options_and_uses_sql_server_quoting() {
-        for (params, sql_server, expected) in [
-            (
-                "?proxy=http://proxy-user:p%40ss@Proxy.test:8080/route@keep;HTTPS_PROXY=only-user@[::1]:8181&no_proxy=localhost",
-                false,
-                Some("?proxy=http://Proxy.test:8080/route@keep;HTTPS_PROXY=[::1]:8181&no_proxy=localhost"),
-            ),
-            (
-                "proxy=http%3A%2F%2Fproxy-user%3Asecret%40example.test%3A8080&https_proxy=http%3A%2F%2Fproxy.test%2Froute%40keep",
-                false,
-                Some("proxy=&https_proxy=http%3A%2F%2Fproxy.test%2Froute%40keep"),
-            ),
-            (
-                "proxy=direct;https_proxy=env;no_proxy=@localhost&applicationName=DBX; Client&other_proxy=ops@example.test",
-                false,
-                Some("proxy=direct;https_proxy=env;no_proxy=@localhost&applicationName=DBX; Client&other_proxy=ops@example.test"),
-            ),
-            (
-                "?%50WD={fixture-secret;secret}}tail};applicationName={DBX; Client}&sqlserverAuth=windows;proxy={https://user:fixture-secret@proxy.test?path=literal@keep}",
-                true,
-                Some("?%50WD=;applicationName={DBX; Client}&sqlserverAuth=windows;proxy={https://proxy.test?path=literal@keep}"),
-            ),
-            ("sqlserverAuth=windows;applicationName={reports}};PWD=fixture-secret", true, None),
-        ] {
-            assert_eq!(super::scrub_url_params(params, sql_server, !sql_server).as_deref(), expected);
-        }
-        assert_eq!(
-            super::scrub_url_params(
-                "password=fixture-part;fixture-secret&applicationName=DBX; Client;http_proxy=http://fixture-user@proxy.test",
-                false,
-                false,
-            )
-            .as_deref(),
-            Some("password=&applicationName=DBX; Client;http_proxy=http://proxy.test"),
-        );
-        assert_eq!(
-            super::scrub_url_params(
-                "proxy=https%3A%2F%2Fproxy.test%3Froute%3Downer@keep&https_proxy=http://fixture-user:fixture-secret%40proxy.test",
-                false,
-                true,
-            )
-            .as_deref(),
-            Some("proxy=&https_proxy="),
-        );
-    }
-
-    #[test]
-    fn cloud_sync_scrubs_userinfo_in_scheme_fallback_proxies() {
-        for proxy in [
-            "/fixture-user:fixture-secret@proxy.test",
-            r"\fixture-user:fixture-secret@proxy.test",
-            r"/\fixture-user:fixture-secret@proxy.test",
-            "https%3A%2F%2Fproxy.test%3Froute%3Downer@keep",
-        ] {
-            assert!(reqwest::Proxy::all(proxy).is_ok());
-            assert_eq!(
-                super::scrub_url_params(
-                    &format!("?proxy={proxy};https_proxy=/proxy.test/path@keep?via=user@keep&no_proxy=localhost"),
-                    false,
-                    true,
-                )
-                .as_deref(),
-                Some("?proxy=;https_proxy=/proxy.test/path@keep?via=user@keep&no_proxy=localhost"),
-            );
-        }
-    }
-
     #[tokio::test]
     async fn metadata_only_sync_roundtrip_preserves_public_url_params_and_target_secrets() {
         let source_directory = tempfile::tempdir().unwrap();
@@ -5682,14 +5405,12 @@ mod tests {
             .unwrap()
             .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
         let mut fresh = postgres_connection("fresh", "source-password");
-        fresh.db_type = DatabaseType::CloudflareD1;
-        fresh.url_params = Some("?proxy=http://first-user:source-proxy-secret@proxy.test:8080;no_proxy=localhost&http_proxy=https://second-user@proxy.test?route=public@keep&https_proxy=/fallback-user:fallback-secret@proxy.test&applicationName=dbx&PASSWORD=source-secret".to_string());
-        let public_params = Some("?proxy=http://proxy.test:8080;no_proxy=localhost&http_proxy=https://proxy.test?route=public@keep&https_proxy=&applicationName=dbx&PASSWORD=");
+        fresh.url_params = Some("applicationName=dbx&PASSWORD=source-secret&sslmode=require".to_string());
         let mut existing = fresh.clone();
         existing.id = "existing".to_string();
         source.save_connections(&[fresh, existing.clone()]).await.unwrap();
         existing.password = "target-password".to_string();
-        existing.url_params = Some("proxy=http://local-user:target-proxy-secret@local-proxy.test".to_string());
+        existing.url_params = Some("applicationName=local&PASSWORD=target-secret".to_string());
         target.save_connections(std::slice::from_ref(&existing)).await.unwrap();
         target.set_secret("existing", "init_script", "target-script").await.unwrap();
 
@@ -5698,9 +5419,6 @@ mod tests {
         let serialized = serde_json::to_string(&snapshot).unwrap();
         assert!(!serialized.contains("source-secret"));
         assert!(!serialized.contains("source-password"));
-        assert!(!serialized.contains("source-proxy-secret"));
-        assert!(!serialized.contains("second-user"));
-        assert!(!serialized.contains("fallback-secret"));
         let snapshot = serde_json::from_str(&serialized).unwrap();
         apply_sync_snapshot(
             &target,
@@ -5716,7 +5434,7 @@ mod tests {
             .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
         let loaded = target.load_connections().await.unwrap();
         let fresh = loaded.iter().find(|config| config.id == "fresh").unwrap();
-        assert_eq!(fresh.url_params.as_deref(), public_params);
+        assert_eq!(fresh.url_params.as_deref(), Some("applicationName=dbx&PASSWORD=&sslmode=require"));
         assert!(fresh.password.is_empty());
         let restored = loaded.iter().find(|config| config.id == "existing").unwrap();
         assert_eq!(restored.password, "target-password");
@@ -5775,12 +5493,10 @@ mod tests {
         .await
         .unwrap();
         assert!(managed_key_path(locked_directory.path()).exists());
-        assert!(unlocked_target
-            .load_connections()
-            .await
-            .unwrap()
-            .iter()
-            .all(|config| { config.url_params.as_deref() == public_params && config.password.is_empty() }));
+        assert!(unlocked_target.load_connections().await.unwrap().iter().all(|config| {
+            config.url_params.as_deref() == Some("applicationName=dbx&PASSWORD=&sslmode=require")
+                && config.password.is_empty()
+        }));
     }
 
     #[tokio::test]
@@ -6036,8 +5752,6 @@ mod tests {
         snapshot.schema_version = LEGACY_SNAPSHOT_SCHEMA_VERSION;
         snapshot.connections[0].password = "legacy-password".to_string();
         snapshot.connections[0].init_script = Some("CREATE SECRET legacy".to_string());
-        let params = "proxy=http://legacy-proxy-user:legacy-proxy-secret@proxy.test;no_proxy=localhost";
-        snapshot.connections[0].url_params = Some(params.to_string());
 
         let target =
             crate::persistence::test_storage::open(&temp_db_path("legacy-plaintext-sync-target")).await.unwrap();
@@ -6050,7 +5764,6 @@ mod tests {
         .unwrap();
         assert_eq!(target.get_secret("legacy", "password").await.unwrap().as_deref(), Some("legacy-password"));
         assert_eq!(target.get_secret("legacy", "init_script").await.unwrap().as_deref(), Some("CREATE SECRET legacy"));
-        assert_eq!(target.get_secret("legacy", "url_params").await.unwrap().as_deref(), Some(params));
 
         let metadata_only_target =
             crate::persistence::test_storage::open(&temp_db_path("legacy-plaintext-sync-metadata-only")).await.unwrap();
@@ -6063,10 +5776,6 @@ mod tests {
         .unwrap();
         assert_eq!(metadata_only_target.get_secret("legacy", "password").await.unwrap(), None);
         assert_eq!(metadata_only_target.get_secret("legacy", "init_script").await.unwrap(), None);
-        assert_eq!(
-            metadata_only_target.get_secret("legacy", "url_params").await.unwrap().as_deref(),
-            Some("proxy=http://proxy.test;no_proxy=localhost")
-        );
     }
 
     #[tokio::test]

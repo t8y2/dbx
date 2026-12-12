@@ -90,14 +90,14 @@ describe("connectionStore default schema", () => {
     expect(store.isDefaultSchema(connection.id, "public")).toBe(true);
     expect(store.connectedIds.has(connection.id)).toBe(true);
     expect(schemaLabels()).toEqual(["public", "archive"]);
-    expect(saveConnections.mock.lastCall?.[0]).toEqual([expect.objectContaining({ id: connection.id, default_schema: "public" })]);
+    expect(saveConnections).toHaveBeenLastCalledWith([expect.objectContaining({ id: connection.id, default_schema: "public" })]);
 
     await store.clearDefaultSchema(connection.id);
 
     expect(store.getConfig(connection.id)?.default_schema).toBeUndefined();
     expect(store.connectedIds.has(connection.id)).toBe(true);
     expect(schemaLabels()).toEqual(["archive", "public"]);
-    expect(saveConnections.mock.lastCall?.[0]).toEqual([expect.objectContaining({ id: connection.id, default_schema: undefined })]);
+    expect(saveConnections).toHaveBeenLastCalledWith([expect.objectContaining({ id: connection.id, default_schema: undefined })]);
   });
 
   it("does not persist synthetic Xugu scopes as a default schema", async () => {

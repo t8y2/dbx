@@ -36,7 +36,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: vi.fn().mockResolvedValue(undefined),
     getConfig: (id: string) => (id === mocks.connection.id ? mocks.connection : undefined),
-    connectionStateRevision: () => 0,
     lookupLocalCompletionTables: () => [],
     recordConnectionLostError: vi.fn(),
     refreshDatabase: mocks.refreshDatabase,

@@ -697,7 +697,6 @@ fn solr_docs_to_document_result(
     Ok(DocumentQueryResult {
         documents,
         raw_documents: Some(raw_documents),
-        mongo_write_source: None,
         extended_documents: None,
         total,
         total_is_exact: true,

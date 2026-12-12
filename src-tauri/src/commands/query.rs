@@ -297,7 +297,6 @@ pub async fn execute_multi(
     preserve_explicit_transaction: Option<bool>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
-    password_change_receipt: Option<uuid::Uuid>,
 ) -> Result<Vec<dbx_core::query::ExecuteMultiResult>, BackendError> {
     let execution_id = execution_id.filter(|id| !id.trim().is_empty());
     let registered_query = execution_id.as_ref().map(|id| {
@@ -307,28 +306,6 @@ pub async fn execute_multi(
         )
     });
     let cancel_token = registered_query.as_ref().map(|query| query.token());
-    if let Some(receipt) = password_change_receipt {
-        if !database.is_empty() || schema.is_some() || catalog.is_some() || client_session_id.is_some() {
-            return Err(BackendError::from_legacy_backend(
-                "A prepared password change requires its original connection context",
-            ));
-        }
-        let result = dbx_core::query::execute_prepared_password_change(
-            &state,
-            &connection_id,
-            "",
-            true,
-            receipt,
-            &sql,
-            cancel_token,
-            dbx_core::query::QueryExecutionOptions { max_rows, execution_id, ..Default::default() },
-        )
-        .await;
-        if let Some(registered) = registered_query {
-            registered.finish_with_late_cancel(&result, true);
-        }
-        return result.map_err(|error| error.into_backend_error());
-    }
     let progress = execution_id.as_ref().map(|execution_id| {
         let app = app.clone();
         let execution_id = execution_id.clone();

@@ -235,7 +235,6 @@ pub struct MongoInsertRequest {
     pub database: String,
     pub collection: String,
     pub doc_json: String,
-    pub mongo_write_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -331,7 +330,6 @@ pub struct MongoUpdateRequest {
     pub id: String,
     pub doc_json: String,
     pub routing: Option<String>,
-    pub mongo_write_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -342,7 +340,6 @@ pub struct MongoDeleteRequest {
     pub collection: String,
     pub id: String,
     pub routing: Option<String>,
-    pub mongo_write_source: Option<String>,
 }
 
 pub async fn list_databases(
@@ -782,15 +779,13 @@ pub async fn insert_document(
     Json(req): Json<MongoInsertRequest>,
 ) -> Result<Json<String>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Insert").await?;
-    let result = dbx_core::document_ops::insert_document_core_with_source(
+    let result = dbx_core::document_ops::insert_document_core(
         &state.app,
         &req.connection_id,
         &req.database,
         &req.collection,
         &req.doc_json,
         None,
-        false,
-        req.mongo_write_source.as_deref(),
     )
     .await
     .map_err(AppError::from)?;
@@ -822,7 +817,7 @@ pub async fn update_document(
     Json(req): Json<MongoUpdateRequest>,
 ) -> Result<Json<u64>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Update").await?;
-    let result = dbx_core::document_ops::update_document_core_with_source(
+    let result = dbx_core::document_ops::update_document_core(
         &state.app,
         &req.connection_id,
         &req.database,
@@ -830,7 +825,6 @@ pub async fn update_document(
         &req.id,
         &req.doc_json,
         req.routing.as_deref(),
-        req.mongo_write_source.as_deref(),
     )
     .await
     .map_err(AppError::from)?;
@@ -990,15 +984,13 @@ pub async fn delete_document(
     Json(req): Json<MongoDeleteRequest>,
 ) -> Result<Json<u64>, AppError> {
     ensure_writable(&state.app, &req.connection_id, "Delete").await?;
-    let result = dbx_core::document_ops::delete_document_core_with_source(
+    let result = dbx_core::document_ops::delete_document_core(
         &state.app,
         &req.connection_id,
         &req.database,
         &req.collection,
-        dbx_core::document_ops::DocumentDeleteId::Text(req.id),
+        &req.id,
         req.routing.as_deref(),
-        None,
-        req.mongo_write_source.as_deref(),
     )
     .await
     .map_err(AppError::from)?;
@@ -1048,9 +1040,8 @@ async fn ensure_find_one_write_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        clone_collection, create_collection, delete_document, drop_database, ensure_find_one_write_policy,
-        insert_document, update_document, MongoCloneCollectionRequest, MongoCollectionNameRequest,
-        MongoCollectionRequest,
+        clone_collection, create_collection, drop_database, ensure_find_one_write_policy, MongoCloneCollectionRequest,
+        MongoCollectionNameRequest, MongoCollectionRequest,
     };
     use crate::state::WebState;
     use axum::{
@@ -1091,35 +1082,6 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-dbx-mcp-request", HeaderValue::from_static("1"));
         headers
-    }
-
-    #[tokio::test]
-    async fn single_document_mongo_aliases_forward_explicit_source_receipts() {
-        let (state, dir) = test_web_state().await;
-        let body = serde_json::json!({
-            "connectionId": "missing", "database": "app", "collection": "docs",
-            "docJson": "{}", "id": "one", "mongoWriteSource": "stale"
-        });
-        let insert = insert_document(State(state.clone()), Json(serde_json::from_value(body.clone()).unwrap()))
-            .await
-            .unwrap_err();
-        let update = update_document(State(state.clone()), Json(serde_json::from_value(body.clone()).unwrap()))
-            .await
-            .unwrap_err();
-        let delete = delete_document(State(state.clone()), Json(serde_json::from_value(body.clone()).unwrap()))
-            .await
-            .unwrap_err();
-        for error in [insert, update, delete] {
-            assert!(error.message.contains("Refresh the results before writing"), "{}", error.message);
-        }
-        let mut legacy_body = body;
-        legacy_body.as_object_mut().unwrap().remove("mongoWriteSource");
-        let legacy_delete = delete_document(State(state.clone()), Json(serde_json::from_value(legacy_body).unwrap()))
-            .await
-            .unwrap_err();
-        assert!(legacy_delete.message.contains("Connection config not found"), "{}", legacy_delete.message);
-        drop(state);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

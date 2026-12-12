@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   listSchemas: vi.fn().mockResolvedValue(["APP_OWNER"]),
   listDatabases: vi.fn().mockResolvedValue([]),
   executeMulti: vi.fn().mockResolvedValue([{ columns: [], rows: [], execution_error: false }]),
-  preparePasswordRetirement: vi.fn().mockResolvedValue({ credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" }),
   retirePasswordAfterChange: vi.fn().mockResolvedValue(undefined),
   requestConfirmation: vi.fn().mockResolvedValue(true),
   toast: vi.fn(),
@@ -21,7 +20,7 @@ vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast
 vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: mocks.requestConfirmation }) }));
 vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (sql: string) => sql }) }));
 vi.mock("@/lib/tabs/tabUiState", () => ({ useTabUiState: () => ({ initialState: {}, track: vi.fn() }) }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: mocks.ensureConnected, preparePasswordRetirement: mocks.preparePasswordRetirement, retirePasswordAfterChange: mocks.retirePasswordAfterChange }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: mocks.ensureConnected, retirePasswordAfterChange: mocks.retirePasswordAfterChange }) }));
 vi.mock("@/lib/backend/api", () => ({ executeQuery: mocks.executeQuery, executeMulti: mocks.executeMulti, listSchemas: mocks.listSchemas, listDatabases: mocks.listDatabases }));
 vi.mock("@/components/ui/button", () => ({
   Button: defineComponent({
@@ -58,7 +57,7 @@ async function settle() {
 function mount(db_type: "oracle" | "oceanbase-oracle" = "oracle", extra: Partial<ConnectionConfig> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
-  const app = createApp(DatabaseUserAdmin, { connection: { id: "oracle", name: "Oracle test", db_type, password_retirement_proof: "fixture-proof", ...extra } as ConnectionConfig });
+  const app = createApp(DatabaseUserAdmin, { connection: { id: "oracle", name: "Oracle test", db_type, ...extra } as ConnectionConfig });
   app.mount(host);
   mountedPages.set(host, {
     refresh: async () => {
@@ -407,7 +406,7 @@ describe("Oracle management through the shared page", () => {
   });
   it("supports the old password for inferred Oracle JDBC through preview and dispatch", async () => {
     setup();
-    const connection = ref({ id: "oracle-jdbc", name: "Oracle JDBC", db_type: "jdbc", driver_profile: "oracle", username: "Reader", password: "saved-secret", save_password: true, password_retirement_proof: "fixture-proof" } as ConnectionConfig);
+    const connection = ref({ id: "oracle-jdbc", name: "Oracle JDBC", db_type: "jdbc", driver_profile: "oracle", username: "Reader", password: "saved-secret", save_password: true } as ConnectionConfig);
     const host = document.createElement("div");
     document.body.append(host);
     const app = createApp({ setup: () => () => h(DatabaseUserAdmin, { connection: connection.value }) });
@@ -431,7 +430,7 @@ describe("Oracle management through the shared page", () => {
     expect(document.body.textContent).not.toContain("new-secret");
     await click(en.userAdmin.applySql);
     expect(mocks.executeMulti.mock.calls[0][2]).toBe('ALTER USER "Reader" IDENTIFIED BY "new-secret" REPLACE "old-secret";');
-    expect(mocks.retirePasswordAfterChange).toHaveBeenCalledWith("oracle-jdbc", { credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" }, expect.any(Function));
+    expect(mocks.retirePasswordAfterChange).toHaveBeenCalledWith("oracle-jdbc", expect.any(String));
     expect(document.body.textContent).toContain(en.userAdmin.passwordChangedReconnect);
   });
   it.each([
@@ -446,7 +445,7 @@ describe("Oracle management through the shared page", () => {
   });
   it("masks a self-password preview and production confirmation, then retires the connection", async () => {
     setup();
-    const connection = ref({ id: "oracle", name: "Oracle test", db_type: "oracle", is_production: true, username: "reader", password_retirement_proof: "fixture-proof" } as ConnectionConfig);
+    const connection = ref({ id: "oracle", name: "Oracle test", db_type: "oracle", is_production: true, username: "reader" } as ConnectionConfig);
     const host = document.createElement("div");
     document.body.append(host);
     const app = createApp({ setup: () => () => h(DatabaseUserAdmin, { connection: connection.value }) });
@@ -470,27 +469,9 @@ describe("Oracle management through the shared page", () => {
     await click(en.userAdmin.applySql);
     expect(mocks.requestConfirmation.mock.calls[0][0].sql).toContain('IDENTIFIED BY "***"');
     expect(mocks.executeMulti.mock.calls[0][2]).toBe('ALTER USER "Reader" IDENTIFIED BY "test\';--pass";');
-    expect(mocks.retirePasswordAfterChange).toHaveBeenCalledWith("oracle", { credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" }, expect.any(Function));
+    expect(mocks.retirePasswordAfterChange).toHaveBeenCalledWith("oracle", expect.any(String));
     expect(document.body.textContent).toContain(en.userAdmin.passwordChangedReconnect);
   });
-  it("does not dispatch a password change stopped while its connection is being prepared", async () => {
-    setup();
-    const preparation = deferred<{ credentialRevision: string; runtimeReceipt: string }>();
-    mocks.preparePasswordRetirement.mockReturnValueOnce(preparation.promise);
-    mount("oracle", { username: "reader" });
-    await settle();
-    await click(en.userAdmin.changePassword);
-    await fill(en.userAdmin.newPassword, "fixture-change");
-    await click(en.userAdmin.previewSql);
-    await click(en.userAdmin.applySql);
-    expect(mocks.preparePasswordRetirement).toHaveBeenCalledOnce();
-    await click(en.oracleSecurity.stopBeforeDispatch);
-    preparation.resolve({ credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" });
-    await settle();
-    expect(mocks.executeMulti).not.toHaveBeenCalled();
-    expect(mocks.retirePasswordAfterChange).not.toHaveBeenCalled();
-  });
-
   it("invalidates a pending production confirmation when the principal changes", async () => {
     setup();
     const confirmation = deferred<boolean>();

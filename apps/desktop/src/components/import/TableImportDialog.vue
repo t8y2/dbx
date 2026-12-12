@@ -1924,17 +1924,9 @@ async function releaseTableImportSources() {
 }
 
 async function cancelImport() {
-  const requestedImport = importId.value;
-  if (!requestedImport) return;
+  if (!importId.value) return;
   cancelling.value = true;
-  let accepted = false;
-  try {
-    accepted = await api.cancelTableImport(requestedImport);
-  } catch (error) {
-    toast(String(error), 2500);
-  } finally {
-    if (!accepted && importId.value === requestedImport) cancelling.value = false;
-  }
+  await api.cancelTableImport(importId.value);
 }
 
 function schedulePreviewReload() {

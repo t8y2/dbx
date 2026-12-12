@@ -171,7 +171,6 @@ class MongoAgentTest {
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_RUN_COMMAND));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_INSERT_DOCUMENTS));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_FIND_CURSOR));
-        assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_EXACT_DOCUMENT_ID));
     }
 
     @Test
@@ -195,7 +194,6 @@ class MongoAgentTest {
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_RUN_COMMAND));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_INSERT_DOCUMENTS));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_FIND_CURSOR));
-        assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_EXACT_DOCUMENT_ID));
     }
 
     @Test
@@ -559,7 +557,7 @@ class MongoAgentTest {
 
     @Test
     void parsesPlainNumericDocumentIdsAsNumbers() {
-        // Older callers send number _id values as plain text.
+        // The grid sends number _id values as plain text; string IDs carry the string-id marker.
         assertEquals(108L, MongoAgent.parseId("108"));
         assertEquals(-7L, MongoAgent.parseId("-7"));
         assertEquals(1.5, MongoAgent.parseId("1.5"));
@@ -567,12 +565,12 @@ class MongoAgentTest {
         assertEquals("1e400", MongoAgent.parseId("1e400"));
         assertEquals(" 108", MongoAgent.parseId(" 108"));
         assertEquals("customer-42", MongoAgent.parseId("customer-42"));
-        assertEquals("108", MongoAgent.parseId("__dbx_mongo_string_id__\"108\""));
-        assertEquals(1.5, MongoAgent.parseId("{\"$numberDouble\":\"1.5\"}"));
+        assertEquals(List.of(108L, "108"), MongoAgent.parseIdCandidates("108"));
+        assertEquals(List.of("customer-42"), MongoAgent.parseIdCandidates("customer-42"));
     }
 
     @Test
-    void updateDocumentRpcDoesNotWriteStringIdAfterNumericIdMiss() {
+    void updateDocumentRpcRetriesStringIdAfterNumericIdMiss() {
         List<Document> filters = new ArrayList<>();
         MongoClient client = recordingIdFallbackMongoClient(filters);
         JsonObject params = new JsonObject();
@@ -589,12 +587,13 @@ class MongoAgentTest {
 
         JsonObject response = JsonParser.parseString(MongoAgent.handleRequest(request.toString(), client)).getAsJsonObject();
 
-        assertTrue(response.getAsJsonObject("error").get("message").getAsString().contains("No document matched _id"));
-        assertEquals(List.of(new Document("_id", 108L)), filters);
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(1, response.getAsJsonObject("result").get("modified_count").getAsLong());
+        assertEquals(List.of(new Document("_id", 108L), new Document("_id", "108")), filters);
     }
 
     @Test
-    void deleteDocumentRpcDoesNotWriteStringIdAfterNumericIdMiss() {
+    void deleteDocumentRpcRetriesStringIdAfterNumericIdMiss() {
         List<Document> filters = new ArrayList<>();
         MongoClient client = recordingIdFallbackMongoClient(filters);
         JsonObject params = new JsonObject();
@@ -611,8 +610,8 @@ class MongoAgentTest {
         JsonObject response = JsonParser.parseString(MongoAgent.handleRequest(request.toString(), client)).getAsJsonObject();
 
         assertFalse(response.has("error"), response.toString());
-        assertEquals(0, response.getAsJsonObject("result").get("deleted_count").getAsLong());
-        assertEquals(List.of(new Document("_id", 108L)), filters);
+        assertEquals(1, response.getAsJsonObject("result").get("deleted_count").getAsLong());
+        assertEquals(List.of(new Document("_id", 108L), new Document("_id", "108")), filters);
     }
 
     @Test
@@ -2616,13 +2615,14 @@ class MongoAgentTest {
 
     @SuppressWarnings("unchecked")
     private static MongoClient recordingIdFallbackMongoClient(List<Document> filters) {
+        int[] calls = {0};
         MongoCollection<Document> collection = (MongoCollection<Document>) Proxy.newProxyInstance(
             MongoCollection.class.getClassLoader(),
             new Class<?>[] {MongoCollection.class},
             (proxy, method, args) -> {
                 if ("updateOne".equals(method.getName()) || "deleteOne".equals(method.getName())) {
                     filters.add(new Document((Document) args[0]));
-                    boolean matched = "108".equals(((Document) args[0]).get("_id"));
+                    boolean matched = calls[0]++ > 0;
                     if ("updateOne".equals(method.getName())) {
                         return UpdateResult.acknowledged(matched ? 1 : 0, matched ? 1L : 0L, null);
                     }

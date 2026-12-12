@@ -348,19 +348,6 @@ describe("buildConnectionUrlCopy JDBC URL", () => {
     expect(buildConnectionUrlCopy({ ...oracle, oracle_connection_type: "sid" }, "jdbcUrl")).toBe("jdbc:oracle:thin:@ora.example.com:1521:ORCLPDB1");
   });
 
-  it("copies remembered Oracle formats using the same descriptor and driver", () => {
-    const oracle = config({ db_type: "oracle", host: "ora.example.com", port: 1521, database: "ORCL", oracle_connection_type: "descriptor_sid" });
-    expect(buildConnectionUrlCopy(oracle, "jdbcUrl")).toBe("jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora.example.com)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))");
-    expect(connectionUrlCopyFormats(oracle)).not.toContain("url");
-    expect(connectionUrlCopyFormats(oracle)).not.toContain("jdbcUrlWithCredentials");
-    const oci = buildConnectionUrlCopy({ ...oracle, driver_profile: "oci", oracle_connection_type: "descriptor_service_name" }, "jdbcUrl")!;
-    expect(oci).toBe("jdbc:oracle:oci8:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))");
-    expect(parseConnectionUrl(oci)).toMatchObject({ driverProfile: "oci", connectionString: oci, database: "ORCL" });
-    const legacy = buildConnectionUrlCopy({ ...oracle, oracle_connection_type: "legacy_service_name" }, "jdbcUrl")!;
-    expect(legacy).toBe("jdbc:oracle:thin:@ora.example.com:1521/ORCL");
-    expect(parseConnectionUrl(legacy)).toMatchObject({ connectionString: legacy, oracleConnectionType: "service_name", database: "ORCL" });
-  });
-
   it("keeps Oracle credentials verbatim when they are safe to embed", () => {
     const oracle = config({ db_type: "oracle", host: "ora.example.com", port: 1521, database: "ORCLPDB1", username: "app_user", password: "p^ss%40#y" });
     expect(buildConnectionUrlCopy(oracle, "jdbcUrlWithCredentials")).toBe("jdbc:oracle:thin:@//ora.example.com:1521/ORCLPDB1?user=app_user&password=p^ss%40#y");

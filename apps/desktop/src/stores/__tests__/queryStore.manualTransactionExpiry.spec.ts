@@ -37,7 +37,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: vi.fn().mockResolvedValue(undefined),
     getConfig: mocks.getConnectionConfig,
-    connectionStateRevision: () => 0,
     recordConnectionLostError: vi.fn(),
   }),
 }));

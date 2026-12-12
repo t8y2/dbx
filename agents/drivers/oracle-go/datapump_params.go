@@ -79,7 +79,6 @@ func (r datapumpStartRequest) validate() (reason, field string) {
 	if len(r.Schemas) > 0 && len(r.Tables) > 0 {
 		return "datapump_mode_conflict", "schemas"
 	}
-	var sourceOwner string
 	if r.Mode == datapumpModeSchema {
 		if len(r.Schemas) == 0 {
 			return "datapump_schemas_required", "schemas"
@@ -89,10 +88,6 @@ func (r datapumpStartRequest) validate() (reason, field string) {
 				return reason, field
 			}
 		}
-		if r.Kind == datapumpKindImport && len(r.Schemas) != 1 {
-			return "datapump_import_requires_single_schema", "schemas"
-		}
-		sourceOwner = r.Schemas[0]
 	} else {
 		if len(r.Tables) == 0 {
 			return "datapump_tables_required", "tables"
@@ -101,21 +96,6 @@ func (r datapumpStartRequest) validate() (reason, field string) {
 			if reason, field := datapumpValidateTableName(table); reason != "" {
 				return reason, field
 			}
-		}
-		// Separate NAME_EXPR and SCHEMA_EXPR filters select every combination.
-		// Require a single owner, or an entirely unqualified list.
-		owner, _, qualified := strings.Cut(r.Tables[0], ".")
-		if r.Kind == datapumpKindImport && !qualified {
-			return "datapump_import_requires_qualified_tables", "tables"
-		}
-		for _, table := range r.Tables[1:] {
-			nextOwner, _, nextQualified := strings.Cut(table, ".")
-			if qualified != nextQualified || (qualified && owner != nextOwner) {
-				return "datapump_tables_require_single_schema", "tables"
-			}
-		}
-		if qualified {
-			sourceOwner = owner
 		}
 	}
 	// remap 的 from/to 要么都填要么都空。
@@ -126,9 +106,6 @@ func (r datapumpStartRequest) validate() (reason, field string) {
 		return "datapump_remap_import_only", "remapSchemaFrom"
 	}
 	if r.RemapSchemaFrom != "" {
-		if r.RemapSchemaFrom != sourceOwner {
-			return "datapump_remap_source_mismatch", "remapSchemaFrom"
-		}
 		if reason, field := datapumpValidateName(r.RemapSchemaFrom, "remapSchemaFrom", 128); reason != "" {
 			return reason, field
 		}

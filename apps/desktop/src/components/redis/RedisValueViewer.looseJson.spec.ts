@@ -31,7 +31,7 @@ vi.mock("@/composables/useToast", () => ({
 }));
 
 vi.mock("@/lib/common/shikiJsonHighlighter", () => ({
-  createShikiJsonHighlighter: vi.fn().mockResolvedValue(() => ""),
+  createShikiJsonHighlighter: vi.fn().mockResolvedValue(undefined),
 }));
 
 // Render the editor body without mounting CodeMirror and its stores.
@@ -141,6 +141,49 @@ function viewButton(label: string): HTMLButtonElement {
   expect(button, `view button ${label}`).toBeDefined();
   return button!;
 }
+
+describe("RedisValueViewer PHP-serialized JSON (issue #16828)", () => {
+  function phpString(text: string) {
+    return `s:${new TextEncoder().encode(text).length}:"${text}";`;
+  }
+
+  it("shows the inner object as a read-only tree and keeps the original PHP value when decoding is off", async () => {
+    const raw = phpString('{"name":"测试","id":9007199254740993}');
+    mocks.redisGetValue.mockResolvedValue(stringValue(raw));
+    await mountViewer();
+    viewButton("redis.jsonView").click();
+    await settle();
+
+    expect(document.querySelector('[data-json-path="/name"]')?.textContent).toContain('"测试"');
+    expect(document.querySelector('[data-json-path="/id"]')?.textContent).toContain("9007199254740993");
+    expect(document.querySelector("textarea")).toBeNull();
+
+    viewButton("UTF-8").click();
+    viewButton("redis.codecNone").click();
+    await settle();
+    expect(document.querySelector("textarea")?.value).toBe(raw);
+  });
+
+  it("expands a JSON array in a PHP-serialized hash value", async () => {
+    const value = stringValue(phpString(' ["item"] '));
+    const field = stringValue("field").data.content;
+    mocks.redisGetValue.mockResolvedValue({ ...value, redis_type: "hash", data: { kind: "hash", items: [{ field, value: value.data.content }], total: 1 } });
+    await mountViewer();
+    document.querySelector<HTMLElement>("[data-redis-value-row]")!.click();
+    await settle();
+    viewButton("redis.jsonView").click();
+    await settle();
+    expect(document.querySelector('[data-json-path="/0"]')?.textContent).toContain('"item"');
+  });
+
+  it.each(["hello", "true", "9007199254740993", "{invalid}"])("leaves %s as a PHP string", async (text) => {
+    mocks.redisGetValue.mockResolvedValue(stringValue(phpString(text)));
+    await mountViewer();
+    viewButton("redis.jsonView").click();
+    await settle();
+    expect(document.querySelector(".json-tree")?.textContent).toBe(JSON.stringify(text));
+  });
+});
 
 describe("RedisValueViewer loose JSON view (issue #14384)", () => {
   it("opens Fastjson output indented and read-only in the JSON view", async () => {

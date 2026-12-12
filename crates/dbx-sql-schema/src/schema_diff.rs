@@ -1,4 +1,4 @@
-use dbx_sql_core::value_literals::quote_string_literal;
+use dbx_sql_core::value_literals::{quote_string_literal, recover_string_literal};
 use dbx_sql_dialect::postgres_index_key::decorate_postgres_index_key;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -1281,6 +1281,10 @@ fn rename_type_similarity(removed_side: &RenameTableFingerprint<'_>, added_side:
 /// the memo never hits anyway (every table a distinct signature).
 const RENAME_SIMILARITY_MEMO_LIMIT: usize = 65_536;
 
+/// One `(side, index, signature)` entry of the interning list: `side` is `0`
+/// for the removed side and `1` for the added side.
+type RenameSignatureEntry<'a> = (u8, usize, &'a [(&'a str, &'a str)]);
+
 fn intern_rename_signatures<'v>(
     removed_side: &'v [Option<RenameTableFingerprint<'v>>],
     added_side: &'v [Option<RenameTableFingerprint<'v>>],
@@ -1288,7 +1292,7 @@ fn intern_rename_signatures<'v>(
     // Sort every signature once and number the distinct ones. Comparing the
     // signatures themselves keeps the grouping exact (no hash collisions) and
     // avoids storing borrowed keys in a map.
-    let mut signatures: Vec<(u8, usize, &[(&str, &str)])> = Vec::with_capacity(removed_side.len() + added_side.len());
+    let mut signatures: Vec<RenameSignatureEntry<'v>> = Vec::with_capacity(removed_side.len() + added_side.len());
     for (index, fingerprint) in removed_side.iter().enumerate() {
         if let Some(fingerprint) = fingerprint {
             signatures.push((0, index, fingerprint.signature.as_slice()));
@@ -1344,11 +1348,11 @@ pub fn detect_renames(
     // `removed` names are target-side tables and `added` names source-side ones.
     let removed_side: Vec<Option<RenameTableFingerprint<'_>>> = removed
         .iter()
-        .map(|name| target_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(*detail)))
+        .map(|name| target_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
         .collect();
     let added_side: Vec<Option<RenameTableFingerprint<'_>>> = added
         .iter()
-        .map(|name| source_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(*detail)))
+        .map(|name| source_detail_map.get(name.as_str()).map(|detail| RenameTableFingerprint::new(detail)))
         .collect();
 
     // Tables with identical signatures score every pair the same way, so the
@@ -5443,9 +5447,14 @@ fn default_literal(
         return normalized.to_string();
     }
 
-    // Already a literal: `'x'` or a prefixed form like `x'1f'`.
+    // Already a literal: `'x'` or a prefixed form like `x'1f'`. A value that
+    // only opens a quote lost its terminator in metadata; recovering it keeps
+    // the rendered statement from swallowing the clauses that follow (#16581).
     let lowered = normalized.to_ascii_lowercase();
-    if normalized.starts_with('\'') || QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
+    if normalized.starts_with('\'') {
+        return recover_string_literal(normalized);
+    }
+    if QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
         return normalized.to_string();
     }
 
@@ -7905,6 +7914,36 @@ mod tests {
     /// below except the ones about `NOT NULL` columns actually describes.
     fn lit(default: &str, data_type: &str, source: DialectKind, extra: Option<&str>) -> String {
         default_literal(default, data_type, source, extra, true)
+    }
+
+    #[test]
+    fn mysql_string_defaults_recover_a_lost_terminator() {
+        // #16581: metadata reported the empty-string default as a lone quote.
+        // Emitting it verbatim produced `DEFAULT ' COMMENT '...'`, which is not
+        // valid SQL and swallowed the comment clause.
+        assert_eq!(lit("'", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("", "varchar(255)", DialectKind::Mysql, None), "''");
+        assert_eq!(lit("''", "varchar(255)", DialectKind::Mysql, None), "''");
+        // Complete literals still pass through untouched.
+        assert_eq!(lit("'a'", "varchar(255)", DialectKind::Mysql, None), "'a'");
+        assert_eq!(lit("'it''s'", "varchar(255)", DialectKind::Mysql, None), "'it''s'");
+        // A truncated non-empty literal keeps its payload.
+        assert_eq!(lit("'abc", "varchar(255)", DialectKind::Mysql, None), "'abc'");
+    }
+
+    #[test]
+    fn mysql_modify_column_keeps_the_comment_after_a_recovered_empty_default() {
+        // The reported statement shape: the unterminated default used to swallow
+        // ` COMMENT '产品名称'` (#16581).
+        let mut col = column("product_name", "varchar(255)", Some("产品名称"));
+        col.column_default = Some("'".to_string());
+        col.is_nullable = false;
+        col.character_set = Some("utf8mb4".to_string());
+        col.collation = Some("utf8mb4_unicode_ci".to_string());
+
+        let definition = column_def_with_charset(&col, DatabaseType::Mysql, None, true);
+        assert!(definition.ends_with("NOT NULL DEFAULT '' COMMENT '产品名称'"), "unexpected definition: {definition}");
+        assert!(!definition.contains("DEFAULT ' COMMENT"), "unexpected definition: {definition}");
     }
 
     use super::*;
@@ -18318,7 +18357,7 @@ mod dependency_scan_tests {
             })
             .collect();
         let target: Vec<TableSchemaDetail> = (0..count)
-            .map(|index| table(&format!("removed_{index}"), &[("id", "bigint"), ("shared", &format!("text"))]))
+            .map(|index| table(&format!("removed_{index}"), &[("id", "bigint"), ("shared", "text")]))
             .collect();
         let added: Vec<String> = source.iter().map(|detail| detail.name.clone()).collect();
         let removed: Vec<String> = target.iter().map(|detail| detail.name.clone()).collect();

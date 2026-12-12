@@ -77,7 +77,7 @@ describe("MQ topic column widths", () => {
     expect(resize.gridTemplateColumns.value.startsWith("550px 150px")).toBe(true);
     kind.value = "kafka";
     await nextTick();
-    expect(resize.gridTemplateColumns.value).toBe("minmax(180px, 1.6fr) 120px 140px minmax(150px, 1fr)");
+    expect(resize.gridTemplateColumns.value).toBe("minmax(180px, 1.6fr) 120px 140px 110px minmax(150px, 1fr)");
     kind.value = "rabbitmq";
     allVhosts.value = true;
     await nextTick();

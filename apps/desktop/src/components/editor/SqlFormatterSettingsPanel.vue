@@ -111,6 +111,7 @@ const indentStyleOptions: { value: SqlFormatterIndentStyle; labelKey: string }[]
   { value: "standard", labelKey: "settings.sqlFormatterIndentStyleStandard" },
   { value: "tabularLeft", labelKey: "settings.sqlFormatterIndentStyleTabularLeft" },
   { value: "tabularRight", labelKey: "settings.sqlFormatterIndentStyleTabularRight" },
+  { value: "tabularRightFirstKeyword", labelKey: "settings.sqlFormatterIndentStyleTabularRightFirstKeyword" },
 ];
 
 const layoutStyleOptions: { value: SqlFormatterLayoutStyle; labelKey: string }[] = [
@@ -234,7 +235,7 @@ function onIdentifierCase(value: any) {
 }
 
 function onIndentStyle(value: any) {
-  if (value === "standard" || value === "tabularLeft" || value === "tabularRight") updateOption("indentStyle", value);
+  if (value === "standard" || value === "tabularLeft" || value === "tabularRight" || value === "tabularRightFirstKeyword") updateOption("indentStyle", value);
 }
 
 function onLayoutStyle(value: any) {
@@ -695,9 +696,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterIndentStyle") }}</Label>
+            <Label for="sql-formatter-indent-style">{{ t("settings.sqlFormatterIndentStyle") }}</Label>
             <Select :model-value="settings.indentStyle" @update:model-value="onIndentStyle">
-              <SelectTrigger class="w-full">
+              <SelectTrigger id="sql-formatter-indent-style" class="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

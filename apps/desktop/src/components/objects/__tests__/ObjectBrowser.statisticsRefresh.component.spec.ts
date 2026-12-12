@@ -778,6 +778,31 @@ describe("MySQL table charset and collation pickers", () => {
     expect(document.querySelector("[data-test-danger-dialog]")).toBeNull();
     expect(mocks.executeQuery).not.toHaveBeenCalledWith(connection.id, "pgdemo", expect.stringContaining("ALTER TABLE"), expect.anything());
   });
+
+  it("keeps focus on a pressed picker trigger so WebKit cannot dismiss the popover (#16262)", async () => {
+    const host = await mountBrowser(ref("pgdemo"), ref("pgdemo"), "all");
+    await vi.waitFor(() => expect(host.textContent).toContain("utf8mb4_0900_ai_ci"));
+
+    // macOS WebKit focuses the nearest focusable ancestor instead of a pressed
+    // button; Reka treats that focusin as an outside focus and closes the picker
+    // the click just opened. The row-level mousedown guard must cancel it.
+    const trigger = tableRow(host, "a_utf8")!.querySelector<HTMLElement>("[data-object-charset-trigger]")!;
+    const triggerPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    trigger.dispatchEvent(triggerPress);
+    expect(triggerPress.defaultPrevented).toBe(true);
+
+    // Ctrl+click stays a context-menu gesture and inert cells keep their default.
+    const contextPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
+    trigger.dispatchEvent(contextPress);
+    expect(contextPress.defaultPrevented).toBe(false);
+    const inertPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    tableRow(host, "a_utf8")!.dispatchEvent(inertPress);
+    expect(inertPress.defaultPrevented).toBe(false);
+
+    // The guard must not swallow the click that opens the picker.
+    trigger.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-object-charset-option="latin1"]')).toBeTruthy());
+  });
 });
 
 describe("MySQL table auto-increment column (#13830)", () => {

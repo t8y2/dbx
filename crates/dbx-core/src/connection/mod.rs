@@ -1569,6 +1569,9 @@ pub fn sqlserver_legacy_agent_config(config: &ConnectionConfig) -> ConnectionCon
     let mut legacy_config = config.clone();
     legacy_config.driver_profile = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE.to_string());
     legacy_config.driver_label = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL.to_string());
+    // The agent only runs the init batches carried by this config, so it needs
+    // the same session options the native driver applies (error 1934 on 2008).
+    legacy_config.init_script = Some(db::sqlserver::sqlserver_session_init_script(config.init_script.as_deref()));
     legacy_config
 }
 
@@ -1636,6 +1639,9 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
+                if db::mysql::is_mysql_password_expired_error(&err) {
+                    return Err(err);
+                }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
                     log::info!(
@@ -1687,6 +1693,9 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
+            if db::mysql::is_mysql_password_expired_error(&err) {
+                return Err(err);
+            }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
                 log::info!(
@@ -4569,7 +4578,9 @@ impl AppState {
             }
             #[cfg(feature = "mq-admin")]
             DatabaseType::Mqtt => {
-                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&config)?;
+                let mut mqtt_source = config.clone();
+                self.hydrate_persisted_mqtt_saved_topics(&mut mqtt_source).await?;
+                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&mqtt_source)?;
                 let client = crate::mqtt::client::MqttClient::connect(mqtt_config).await?;
                 PoolKind::Mqtt(client)
             }
@@ -4821,6 +4832,59 @@ impl AppState {
         )
         .await;
         result.map(|_| "SSH tunnel connection successful".to_string())
+    }
+
+    /// Resets an expired MySQL account password using a single non-pooled sandbox
+    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
+    /// connection's configured transport layers, then cleans up any temporary
+    /// tunnel immediately.
+    pub async fn change_expired_mysql_password(
+        &self,
+        config: &ConnectionConfig,
+        new_password: &str,
+        credential_owner: Option<&str>,
+    ) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mysql {
+            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        }
+        if new_password.is_empty() {
+            return Err("New password cannot be empty".to_string());
+        }
+
+        let mut effective_config = config.clone();
+        if effective_config.password.is_empty() && !effective_config.save_password {
+            if let Some(session_password) =
+                self.session_credentials.get(credential_owner.unwrap_or(""), &effective_config.id)
+            {
+                effective_config.password = session_password;
+            }
+        }
+
+        let has_transport_layers = effective_config.has_effective_transport_layers();
+        let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
+        let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
+        let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let result = async {
+            let endpoint = prepared.endpoint?;
+            let (host, port) = (endpoint.host, endpoint.port);
+            let url = connection_url_for_endpoint(&effective_config, &host, port);
+            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+            let old_password = Some(effective_config.password.as_str());
+            db::mysql::change_expired_password(
+                &url,
+                Some(&effective_config.ca_cert_path),
+                old_password,
+                new_password,
+                connect_timeout,
+            )
+            .await
+        }
+        .await;
+
+        if has_transport_layers {
+            self.reset_connection_transport_for_config(connection_id, &effective_config).await;
+        }
+        result
     }
 
     pub async fn connection_host_port(
@@ -5111,14 +5175,18 @@ impl AppState {
             }
         }
 
-        let (remote_host, remote_port) = connection_remote_endpoint(config);
+        let (remote_host, remote_port) = if config.db_type == DatabaseType::Plugin {
+            self.plugin_host.resolve_remote_endpoint(config)?.unwrap_or_else(|| (String::new(), 0))
+        } else {
+            connection_remote_endpoint(config)
+        };
         // Plugin providers commonly declare no host/port binding (Kafka keeps
         // its endpoints in provider fields instead), so a static tunnel would
         // silently forward to an empty target and every downstream dial would
         // time out with no actionable hint. Fail here instead.
-        if config.db_type == DatabaseType::Plugin && remote_host.is_empty() {
+        if config.db_type == DatabaseType::Plugin && (remote_host.is_empty() || remote_port == 0) {
             return Err(
-                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
+                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields, an endpoint URL/host field, or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
                     .to_string(),
             );
         }
@@ -7443,6 +7511,22 @@ impl AppState {
         Ok(())
     }
 
+    /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
+    /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
+    /// never loses saved subscriptions or resurrects deleted ones.
+    pub async fn hydrate_persisted_mqtt_saved_topics(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mqtt {
+            return Ok(());
+        }
+        let Some(saved_topics) = self.storage.load_connection_mqtt_saved_topics(&config.id).await? else {
+            return Ok(());
+        };
+        if let Some(external_object) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external_object.insert("savedTopics".to_string(), saved_topics);
+        }
+        Ok(())
+    }
+
     pub async fn reset_connection_transport(&self, connection_id: &str) {
         if let Err(error) = self.reset_connection_transport_checked(connection_id).await {
             log::warn!("Transport reset is waiting for original debugger cleanup: {error}");
@@ -8781,6 +8865,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8808,6 +8896,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -9092,6 +9189,16 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
+fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Mqtt {
+        return;
+    }
+    if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+        external.remove("savedTopics");
+        external.remove("saved_topics");
+    }
+}
+
 /// 两个运行态连接配置是否视为同一连接（用于决定是否销毁连接池）。
 ///
 /// 忽略展示配置与 no-save 连接的临时密码，包括 RocketMQ auth.password。
@@ -9104,6 +9211,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9165,6 +9274,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.production_databases.clear();
         config.database_info = None;
 
+        strip_mqtt_saved_topics(&mut config);
         if config.db_type == DatabaseType::Nacos {
             if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
                 external.remove("managedNamespaces");
@@ -10110,6 +10220,89 @@ mod tests {
     }
 
     #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+    }
+
+    #[test]
     fn connection_configs_pool_equivalent_detects_saved_password_change() {
         let mut a = mysql_config(None);
         a.save_password = true;
@@ -10531,6 +10724,22 @@ mod tests {
         assert_eq!(legacy.driver_profile.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE));
         assert_eq!(legacy.driver_label.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL));
         assert!(sqlserver_uses_legacy_driver(&legacy));
+    }
+
+    #[test]
+    fn sqlserver_legacy_agent_config_carries_session_options_before_user_script() {
+        let mut config = mysql_config(Some("master"));
+        config.db_type = DatabaseType::SqlServer;
+        config.init_script = Some("SET LANGUAGE us_english;".to_string());
+
+        let legacy = sqlserver_legacy_agent_config(&config);
+        let script = legacy.init_script.as_deref().unwrap_or_default();
+
+        assert!(script.contains("SET ARITHABORT ON;"), "{script}");
+        assert!(script.contains("SET CONCAT_NULL_YIELDS_NULL ON;"), "{script}");
+        assert!(script.ends_with("SET LANGUAGE us_english;"), "user script must run last: {script}");
+        // The user's own connection config is not mutated.
+        assert_eq!(config.init_script.as_deref(), Some("SET LANGUAGE us_english;"));
     }
 
     #[test]
@@ -17304,6 +17513,108 @@ for line in sys.stdin:
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
     }
 
+    #[tokio::test]
+    async fn s3_plugin_transport_plan_targets_endpoint_and_rejects_missing_or_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.bin"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "plugin.bin"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "label": "S3 connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+
+        let mut config = config_of_type(DatabaseType::Plugin);
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.transport_layers = vec![TransportLayerConfig::Ssh(ssh_layer("ssh", ""))];
+
+        // Explicit host:port with HTTP protocol targets the exact S3 endpoint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        let plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 9000, .. } if host == "minio.internal"
+        ));
+
+        // Schemeless HTTPS endpoint defaults to port 443.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "https",
+            "endpoint": "s3.internal"
+        }));
+        let https_plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            https_plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 443, .. } if host == "s3.internal"
+        ));
+
+        // Invalid scheme fails with a clear endpoint error rather than dialing garbage.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": "ftp://s3.internal:21"
+        }));
+        let invalid_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(invalid_err.contains("unsupported URL scheme"), "err={invalid_err}");
+
+        // Explicitly blank endpoint still fails with the actionable transport-layer hint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": ""
+        }));
+        let missing_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(
+            missing_err.contains("Transport layers for this plugin connection need a remote host and port"),
+            "err={missing_err}"
+        );
+    }
+
     #[test]
     fn sqlserver_connection_remote_endpoint_parses_comma_and_colon_port() {
         let mut config = mysql_config(None);
@@ -17606,6 +17917,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

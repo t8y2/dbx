@@ -2,7 +2,7 @@ pub use dbx_sql::value_literals::quote_string_literal;
 pub use dbx_sql::value_literals::{
     format_ch_array_element, format_ch_array_sql_literal, format_pg_array_element, format_pg_array_sql_literal,
     format_postgres_vector_element, format_postgres_vector_sql_literal, is_postgres_vector_type,
-    quote_postgres_string_literal,
+    quote_postgres_string_literal, recover_string_literal,
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
@@ -24,6 +24,12 @@ mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mysql_batch;
+mod mysql_binary;
+use mysql_remote_read::CompressedSession;
+mod mysql_load;
+mod mysql_local_copy;
+mod mysql_remote_read;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -219,7 +225,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris => 1,
+            DatabaseType::Iris | DatabaseType::Oscar => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });
@@ -393,6 +399,7 @@ pub struct TransferRequest {
     pub quote_target_column_names: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
+    /// 0 selects a batch size automatically. A positive value is an explicit row count.
     pub batch_size: usize,
     /// Optional per-table source filter for this transfer.
     ///
@@ -3172,6 +3179,7 @@ fn keeps_backslash_literal(target_db: &DatabaseType) -> bool {
         DatabaseType::Oracle
             | DatabaseType::OceanbaseOracle
             | DatabaseType::Dameng
+            | DatabaseType::Oscar
             | DatabaseType::Xugu
             | DatabaseType::Sqlite
             | DatabaseType::Rqlite
@@ -3257,8 +3265,10 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        return trimmed.to_string();
+    // Quoted metadata: keep complete literals, recover the closing quote of a
+    // truncated one so the rendered statement never leaves a literal open.
+    if trimmed.starts_with('\'') {
+        return recover_string_literal(trimmed);
     }
     if is_mysql_numeric_base_type(data_type) && looks_like_numeric_literal(trimmed) {
         return trimmed.to_string();
@@ -6366,7 +6376,7 @@ fn generate_upsert_typed_for_transfer(
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {
     match (db_type, mode) {
-        (DatabaseType::Iris, _) => 1,
+        (DatabaseType::Iris | DatabaseType::Oscar, _) => 1,
         (DatabaseType::SqlServer, TransferMode::Append | TransferMode::Overwrite) => MAX_SQLSERVER_INSERT_ROWS,
         (
             DatabaseType::Hive
@@ -7455,7 +7465,7 @@ pub(crate) fn generate_insert_typed_sql_batches_from_value_rows_with_options(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -7658,7 +7668,7 @@ fn generate_insert_sql_batches_from_value_rows(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -12777,18 +12787,12 @@ where
                 }
 
                 if request.mode == TransferMode::Overwrite {
-                    let full_table = qualified_table(
+                    let truncate_sql = transfer_clear_table_sql(
                         &target_table,
                         &request.target_schema,
                         target_db_type,
                         request.target_catalog.as_deref(),
                     );
-                    let truncate_sql = match target_db_type {
-                        DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb => {
-                            format!("DELETE FROM {full_table}")
-                        }
-                        _ => format!("TRUNCATE TABLE {full_table}"),
-                    };
                     execute_on_pool(state, target_pool_key, &truncate_sql)
                         .await
                         .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
@@ -14369,7 +14373,16 @@ where
     let overrides_postgres_system_values = matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
     // Transfer data in batches
-    let batch_size = if request.batch_size == 0 { 1000 } else { request.batch_size };
+    let batch_size = mysql_batch::rows_per_page(
+        state,
+        request,
+        *source_db_type,
+        *target_db_type,
+        [source_pool_key, target_pool_key],
+        table_filter.is_some(),
+        &writable_columns,
+    )
+    .await;
     let mut offset: u64 = 0;
     let mut total_transferred: u64 = 0;
 
@@ -14405,6 +14418,49 @@ where
             terminal: false,
         });
         return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+    }
+
+    if mysql_local_copy::is_candidate(
+        request,
+        *source_db_type,
+        *target_db_type,
+        target_table_preexisting,
+        table_filter.is_some(),
+        &col_names,
+    ) {
+        let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+            .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
+            .unwrap_or(false);
+        if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
+            state,
+            request,
+            source_pool_key,
+            target_pool_key,
+            table,
+            &target_table,
+            &col_names,
+            &primary_key_columns,
+            skip_foreign_key_checks,
+        ))
+        .await?
+        {
+            log::info!("[transfer] {table}: MySQL server-side copy moved {copied} rows");
+            progress_callback(TransferProgress {
+                oracle_package_approval: None,
+                oracle_package_preflight: None,
+                oracle_routine_operation: None,
+                transfer_id: request.transfer_id.clone(),
+                table: table.to_string(),
+                table_index,
+                total_tables,
+                rows_transferred: copied,
+                total_rows,
+                status: TransferStatus::Running,
+                error: None,
+                terminal: false,
+            });
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
     }
 
     // COPY fast path: PG-family append/overwrite transfers stream the whole
@@ -14566,8 +14622,171 @@ where
         None
     };
 
+    // Compression reduces network traffic independently of the chosen row budget.
+    let mut compressed_reader = if request.batch_size == 0
+        && keyset_indexes.is_some()
+        && total_rows.is_some_and(|rows| rows > batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            source_pool_key,
+            mysql_remote_read::TransferSide::Source,
+        )
+        .await
+    } else {
+        None
+    };
+    let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+        .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
+        .unwrap_or(false);
+    if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
+        if expected_rows >= 40_000
+            && source.binary_utf8()
+            && request.source_connection_id != request.target_connection_id
+            && request.create_table
+            && matches!(request.mode, TransferMode::Append | TransferMode::Overwrite)
+            && !request.drop_target_before_create
+            && !target_table_preexisting
+            && !default_rows_only
+            && !skip_foreign_key_checks
+            && table_filter.is_none()
+            && mysql_load::supports_columns(&writable_columns)
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let loaded = mysql_load::try_copy(
+                source,
+                mysql_load::Plan {
+                    state,
+                    request,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    table: &target_table,
+                    target: &qualified,
+                    names: &write_col_names,
+                    columns: &writable_columns,
+                    expected_rows,
+                },
+            )
+            .await;
+            if !matches!(loaded, Ok(None)) {
+                compressed_reader.take().expect("MySQL bulk source").close().await;
+                let moved_rows = loaded?.expect("MySQL bulk result");
+                log::debug!("[transfer] {table}: LOAD DATA moved {moved_rows} rows in {:?}", started.elapsed());
+                progress_callback(TransferProgress {
+                    oracle_package_approval: None,
+                    oracle_package_preflight: None,
+                    oracle_routine_operation: None,
+                    transfer_id: request.transfer_id.clone(),
+                    table: table.to_string(),
+                    table_index,
+                    total_tables,
+                    rows_transferred: moved_rows,
+                    total_rows,
+                    status: TransferStatus::Running,
+                    error: None,
+                    terminal: false,
+                });
+                return Ok(TransferTableResult { moved_rows, source_row_count: total_rows });
+            }
+        }
+    }
+    let mut compressed_writer = if request.batch_size == 0
+        && request.source_connection_id != request.target_connection_id
+        && matches!(effective_mode, TransferMode::Append | TransferMode::Overwrite)
+        && !target_table_preexisting
+        && table_filter.is_none()
+        && !skip_foreign_key_checks
+        && total_rows.is_some_and(|rows| rows >= batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            target_pool_key,
+            mysql_remote_read::TransferSide::Target,
+        )
+        .await
+    } else {
+        None
+    };
+    let measure_phases = log::log_enabled!(log::Level::Debug);
+    let mut elapsed_read = std::time::Duration::ZERO;
+    let mut elapsed_encode = std::time::Duration::ZERO;
+    let mut elapsed_write = std::time::Duration::ZERO;
+    let mut prefetched_page: Option<(Result<db::QueryResult, String>, bool)> = None;
     // Query once for the whole table: caps every write batch page below.
     let write_hard_limit = transfer_write_mysql_hard_limit(state, target_pool_key).await;
+    if let (Some(source), Some(target), Some(packet_limit)) =
+        (compressed_reader.as_mut(), compressed_writer.as_mut(), write_hard_limit)
+    {
+        if packet_limit > TRANSFER_WRITE_SQL_FALLBACK_BYTES
+            && source.binary_utf8()
+            && target.binary_utf8()
+            && request.create_table
+            && !request.drop_target_before_create
+            && !default_rows_only
+            && total_rows.is_some_and(|rows| rows >= 40_000)
+            && mysql_binary::supports_columns(&writable_columns)
+            && primary_key_columns
+                .iter()
+                .all(|key| writable_columns.iter().any(|column| column.name == *key && column.is_primary_key))
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let copied = mysql_binary::copy(
+                source,
+                target,
+                mysql_binary::Plan {
+                    state,
+                    transfer_id: &request.transfer_id,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    target_table: &qualified,
+                    target_columns: &write_col_names,
+                    packet_limit,
+                },
+                |rows| {
+                    progress_callback(TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: request.transfer_id.clone(),
+                        table: table.to_string(),
+                        table_index,
+                        total_tables,
+                        rows_transferred: rows,
+                        total_rows,
+                        status: TransferStatus::Running,
+                        error: None,
+                        terminal: false,
+                    });
+                },
+            )
+            .await;
+            compressed_reader.take().expect("binary transfer source").close().await;
+            compressed_writer.take().expect("binary transfer target").close().await;
+            let copied = copied?;
+            log::debug!("[transfer] {table}: binary transfer moved {copied} rows in {:?}", started.elapsed());
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
+    }
     let transfer_result: Result<(), String> = async {
         if copy_rows.is_some() {
             // The COPY fast path already streamed the whole table.
@@ -14578,7 +14797,10 @@ where
                 return Err("Cancelled".to_string());
             }
 
-            let (mut result, mysql_spatial_markers) = if let Some(sql) = agent_transfer_sql.as_deref() {
+            let read_started = measure_phases.then(std::time::Instant::now);
+            let (mut result, mysql_spatial_markers) = if let Some((page, spatial_markers)) = prefetched_page.take() {
+                (page?, spatial_markers)
+            } else if let Some(sql) = agent_transfer_sql.as_deref() {
                 (
                     fetch_agent_transfer_batch(state, source_pool_key, request, sql, batch_size, &mut agent_cursor)
                         .await?,
@@ -14653,10 +14875,24 @@ where
                 // Cap the result at `batch_size` (not the 10k default row limit), so a
                 // large batch is never truncated into looking like a short final page.
                 (
-                    execute_on_pool_with_max_rows(state, source_pool_key, &sql, Some(batch_size)).await?,
+                    mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await?,
                     mysql_spatial_markers,
                 )
             };
+            if let Some(started) = read_started {
+                elapsed_read += started.elapsed();
+            }
+            if is_cancelled(&request.transfer_id).await {
+                return Err("Cancelled".to_string());
+            }
             let has_more = result.has_more;
             let row_count = result.rows.len();
             normalize_xugu_transfer_clobs(&mut result.rows, &writable_columns, &xugu_clob_indexes)?;
@@ -14712,66 +14948,129 @@ where
                     row.clear();
                 }
             }
-            let write_statements = if mysql_to_xugu || oracle_to_xugu {
-                mysql_xugu::write_batches(
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    request.target_catalog.as_deref(),
-                    SqlBatchLimits::for_database(
+            let write_rows = result.rows;
+            let elapsed_encode = &mut elapsed_encode;
+            let elapsed_write = &mut elapsed_write;
+            let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
+                (&write_col_names, &col_types, &target_table, &pk_columns, &effective_mode);
+            let mut writer = compressed_writer.as_mut();
+            let write_page = async move {
+                let encode_started = measure_phases.then(std::time::Instant::now);
+                let write_statements = if mysql_to_xugu || oracle_to_xugu {
+                    mysql_xugu::write_batches(
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
+                        request.target_catalog.as_deref(),
+                        SqlBatchLimits::for_database(
+                            target_db_type,
+                            max_transfer_write_rows(target_db_type, effective_mode),
+                        )
+                        .with_hard_sql_bytes(write_hard_limit),
+                        request.quote_target_column_names,
+                    )?
+                } else {
+                    generate_transfer_write_sql_batches_with_column_quoting(
+                        effective_mode,
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
                         target_db_type,
-                        max_transfer_write_rows(target_db_type, &effective_mode),
-                    )
-                    .with_hard_sql_bytes(write_hard_limit),
-                    request.quote_target_column_names,
-                )?
-            } else {
-                generate_transfer_write_sql_batches_with_column_quoting(
-                    &effective_mode,
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    target_db_type,
-                    &pk_columns,
-                    request.target_catalog.as_deref(),
-                    overrides_postgres_system_values,
-                    mysql_spatial_markers,
-                    request.quote_target_column_names,
-                    write_hard_limit,
-                )?
-            };
-            for (statement_index, batch_sql) in write_statements.iter().enumerate() {
-                execute_transfer_write_statement(
-                    state,
-                    target_pool_key,
-                    batch_sql,
-                    target_db_type,
-                    &target_table,
-                    &request.target_schema,
-                    writes_identity_insert_columns,
-                )
-                .await
-                .map_err(|e| {
-                    let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
-                    match absolute_row {
-                        Some(row) => format!(
-                            "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                        None => format!(
-                            "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                    }
-                })?;
-            }
+                        pk_columns,
+                        request.target_catalog.as_deref(),
+                        overrides_postgres_system_values,
+                        mysql_spatial_markers,
+                        request.quote_target_column_names,
+                        write_hard_limit,
+                    )?
+                };
+                if let Some(started) = encode_started {
+                    *elapsed_encode += started.elapsed();
+                }
+                drop(write_rows);
+                let write_started = measure_phases.then(std::time::Instant::now);
+                for (statement_index, batch_sql) in write_statements.iter().enumerate() {
+                    let result = match writer.as_deref_mut() {
+                        Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                            writer.write(state, target_pool_key, batch_sql).await
+                        }
+                        _ => {
+                            execute_transfer_write_statement(
+                                state,
+                                target_pool_key,
+                                batch_sql,
+                                target_db_type,
+                                target_table,
+                                &request.target_schema,
+                                writes_identity_insert_columns,
+                            )
+                            .await
+                        }
+                    };
+                    result.map_err(|e| {
+                        let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
+                        match absolute_row {
+                            Some(row) => format!(
+                                "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                            None => format!(
+                                "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                        }
+                    })?;
+                }
 
+                if let Some(started) = write_started {
+                    *elapsed_write += started.elapsed();
+                }
+                Ok::<_, String>(())
+            };
+
+            // One read may run ahead while the current page is written in order.
+            // Keep it in this task so failure drops the pending read before cleanup
+            // and database task-local policies remain in scope.
+            if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
+                let sql = keyset_pagination_sql(
+                    &col_names,
+                    table,
+                    &request.source_schema,
+                    source_db_type,
+                    &primary_key_columns,
+                    &keyset_cursor,
+                    batch_size,
+                );
+                let (sql, spatial_markers) =
+                    mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
+                let read_page = async {
+                    let started = measure_phases.then(std::time::Instant::now);
+                    let page = mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await;
+                    if let Some(started) = started {
+                        elapsed_read += started.elapsed();
+                    }
+                    // Consume the read error only after acknowledging the current write.
+                    Ok::<_, String>(page)
+                };
+                let (page, ()) = tokio::try_join!(biased; read_page, write_page)?;
+                prefetched_page = Some((page, spatial_markers));
+            } else {
+                write_page.await?;
+            }
             total_transferred += row_count as u64;
             log::info!("[transfer] {} batch +{} rows (total {})", table, row_count, total_transferred);
             offset += row_count as u64;
@@ -14804,6 +15103,20 @@ where
     }
     .await;
     close_agent_transfer_cursor(state, source_pool_key, &mut agent_cursor).await;
+    if let Some(reader) = compressed_reader {
+        reader.close().await;
+    }
+    if let Some(writer) = compressed_writer {
+        writer.close().await;
+    }
+    if measure_phases {
+        log::debug!(
+            "[transfer] {table}: read_ms={} build_ms={} write_ms={}",
+            elapsed_read.as_millis(),
+            elapsed_encode.as_millis(),
+            elapsed_write.as_millis()
+        );
+    }
     transfer_result?;
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {
@@ -19395,6 +19708,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
         // A string column whose default merely looks like a bit literal is still a string.
         assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+        // #16581: a lone quote is an empty-string default that lost its terminator.
+        assert_eq!(format_mysql_default_literal("'", "varchar(8)"), "''");
+        assert_eq!(format_mysql_default_literal("'abc", "varchar(8)"), "'abc'");
 
         let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
         assert_eq!(
@@ -25393,6 +25709,41 @@ SELECT 1 FROM dual"#
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("tinyint(1)")), "1");
         assert_eq!(escape_value_typed(&serde_json::json!(false), &DatabaseType::Mysql, Some("tinyint(1)")), "0");
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("bit(1)")), "b'1'");
+    }
+
+    #[test]
+    fn oscar_keeps_literal_backslashes_and_single_row_insert_batches() {
+        assert_eq!(
+            escape_value_typed(&serde_json::json!(r"C:\tmp\o'clock"), &DatabaseType::Oscar, None),
+            r"'C:\tmp\o''clock'"
+        );
+        assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Oscar, Some("BOOLEAN")), "TRUE");
+        assert_eq!(SqlBatchLimits::for_database(&DatabaseType::Oscar, 500).max_rows, 1);
+        assert!(!supports_primary_key_upsert(&DatabaseType::Oscar));
+
+        let rows = ["(1, 'Ada')".to_string(), "(2, 'Grace')".to_string()];
+        let limits = SqlBatchLimits { max_rows: 500, target_sql_bytes: 64 * 1024, hard_sql_bytes: None };
+        let batches = generate_insert_sql_batches_from_value_rows(
+            &["ID".to_string(), "NAME".to_string()],
+            &rows,
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            None,
+            limits,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(), 1),
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(), 1),
+            ]
+        );
     }
 
     #[test]

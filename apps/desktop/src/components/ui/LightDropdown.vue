@@ -16,6 +16,7 @@ export interface LightDropdownItem {
   disabled?: boolean;
   separatorBefore?: boolean;
   indentLevel?: number;
+  trailingAction?: { label: string; icon: Component };
 }
 
 const props = withDefaults(
@@ -75,6 +76,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
+  "update:open": [value: boolean];
+  "item-action": [value: string];
 }>();
 
 const triggerRef = ref<HTMLButtonElement>();
@@ -83,6 +86,7 @@ const open = ref(false);
 const x = ref(0);
 const y = ref(0);
 const minWidth = ref(0);
+let menuResizeObserver: ResizeObserver | null = null;
 
 const selectedItem = computed(() => props.items.find((item) => item.value === props.modelValue));
 const triggerIcon = computed(() => props.triggerIcon ?? selectedItem.value?.icon);
@@ -100,11 +104,15 @@ function onScroll(event: Event) {
 }
 
 function close() {
+  const wasOpen = open.value;
   open.value = false;
+  menuResizeObserver?.disconnect();
+  menuResizeObserver = null;
   document.removeEventListener("pointerdown", onOutsidePointerDown, true);
   document.removeEventListener("keydown", onKeydown);
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", close);
+  if (wasOpen) emit("update:open", false);
 }
 
 function updatePosition() {
@@ -138,8 +146,14 @@ function openMenu(focus?: "first" | "last") {
   if (props.disabled) return;
   updatePosition();
   open.value = true;
+  emit("update:open", true);
   nextTick(() => {
     fitPositionToViewport();
+    if (menuRef.value && typeof ResizeObserver !== "undefined") {
+      menuResizeObserver?.disconnect();
+      menuResizeObserver = new ResizeObserver(() => fitPositionToViewport());
+      menuResizeObserver.observe(menuRef.value);
+    }
     if (focus) {
       const items = menuItems();
       (focus === "first" ? items[0] : items[items.length - 1])?.focus();
@@ -224,7 +238,15 @@ function selectItemOnKeyboard(item: LightDropdownItem, event: MouseEvent) {
   if (event.detail === 0) selectItem(item);
 }
 
+function activateItemAction(item: LightDropdownItem) {
+  close();
+  triggerRef.value?.focus();
+  emit("item-action", item.value);
+}
+
 onBeforeUnmount(close);
+
+defineExpose({ close });
 </script>
 
 <template>
@@ -232,7 +254,9 @@ onBeforeUnmount(close);
     <slot name="trigger-icon" :open="open">
       <component :is="triggerIcon" v-if="triggerIcon" :class="triggerIconClass" />
     </slot>
-    <span v-if="showTriggerLabel">{{ triggerLabel ?? selectedItem?.label }}</span>
+    <slot v-if="showTriggerLabel" name="trigger-label">
+      <span>{{ triggerLabel ?? selectedItem?.label }}</span>
+    </slot>
     <ChevronDown v-if="showChevron" class="h-3 w-3 opacity-50" />
   </button>
   <Teleport to="body">
@@ -242,28 +266,41 @@ onBeforeUnmount(close);
       <template v-for="item in items" :key="item.value">
         <div v-if="item.separatorBefore" class="bg-border -mx-1 my-1 h-px" />
         <div v-if="item.groupLabel" class="px-1.5 py-1 text-[11px] font-medium text-muted-foreground">{{ item.groupLabel }}</div>
-        <LightTooltip :text="item.tooltip ?? ''" side="right" :delay="1000" :close-delay="0">
+        <div :class="item.trailingAction ? 'group/row relative' : 'contents'" role="presentation">
+          <LightTooltip :text="item.tooltip ?? ''" side="right" :delay="1000" :close-delay="0">
+            <button
+              type="button"
+              class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
+              :class="[itemClass, item.trailingAction && 'pe-8', highlightSelected && isItemSelected(item) ? selectedItemClass : '']"
+              :disabled="item.disabled"
+              :title="item.title"
+              :style="{ paddingInlineStart: `${0.375 + (item.indentLevel ?? 0) * 0.75}rem` }"
+              :role="item.role ?? 'menuitem'"
+              :aria-checked="item.role === 'menuitemradio' || item.role === 'menuitemcheckbox' ? isItemSelected(item) : undefined"
+              @pointerdown.prevent="selectItem(item)"
+              @click="selectItemOnKeyboard(item, $event)"
+            >
+              <Check v-if="checkPosition === 'left'" class="h-3 w-3 shrink-0" :class="[isItemSelected(item) ? selectedCheckClass : 'opacity-0']" />
+              <span v-if="item.leadingText" class="inline-flex h-5 w-6 shrink-0 items-center justify-center text-sm font-medium leading-none">
+                {{ item.leadingText }}
+              </span>
+              <component :is="item.icon" v-if="item.icon" :class="[itemIconClass, 'shrink-0 text-muted-foreground', item.iconClass]" />
+              <span class="truncate">{{ item.label }}</span>
+              <Check v-if="checkPosition === 'right' && isItemSelected(item)" class="ml-auto h-4 w-4 shrink-0" :class="selectedCheckClass" />
+            </button>
+          </LightTooltip>
           <button
+            v-if="item.trailingAction"
             type="button"
-            class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
-            :class="[itemClass, highlightSelected && isItemSelected(item) ? selectedItemClass : '']"
-            :disabled="item.disabled"
-            :title="item.title"
-            :style="{ paddingInlineStart: `${0.375 + (item.indentLevel ?? 0) * 0.75}rem` }"
-            :role="item.role ?? 'menuitem'"
-            :aria-checked="item.role === 'menuitemradio' || item.role === 'menuitemcheckbox' ? isItemSelected(item) : undefined"
-            @pointerdown.prevent="selectItem(item)"
-            @click="selectItemOnKeyboard(item, $event)"
+            role="menuitem"
+            :aria-label="item.trailingAction.label"
+            :title="item.trailingAction.label"
+            class="absolute end-0.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-fine:pointer-events-none pointer-fine:opacity-0 pointer-fine:group-hover/row:pointer-events-auto pointer-fine:group-hover/row:opacity-100 pointer-fine:focus-visible:pointer-events-auto pointer-fine:focus-visible:opacity-100"
+            @click="activateItemAction(item)"
           >
-            <Check v-if="checkPosition === 'left'" class="h-3 w-3 shrink-0" :class="[isItemSelected(item) ? selectedCheckClass : 'opacity-0']" />
-            <span v-if="item.leadingText" class="inline-flex h-5 w-6 shrink-0 items-center justify-center text-sm font-medium leading-none">
-              {{ item.leadingText }}
-            </span>
-            <component :is="item.icon" v-if="item.icon" :class="[itemIconClass, 'shrink-0 text-muted-foreground', item.iconClass]" />
-            <span class="truncate">{{ item.label }}</span>
-            <Check v-if="checkPosition === 'right' && isItemSelected(item)" class="ml-auto h-4 w-4 shrink-0" :class="selectedCheckClass" />
+            <component :is="item.trailingAction.icon" class="size-3.5" />
           </button>
-        </LightTooltip>
+        </div>
       </template>
       <slot />
     </div>

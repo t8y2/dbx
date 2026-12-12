@@ -121,6 +121,7 @@ import { isXuguPublicSynonymTreeNode, isXuguSchedulerJobTreeNode } from "@/lib/s
 import { xuguDatafileDetailRows, xuguTablespaceDetailRows } from "@/lib/sidebar/xuguTablespaces";
 // --- Drag and Drop ---
 import { useDragSort } from "@/composables/useDragSort";
+import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
@@ -1295,6 +1296,7 @@ const {
   startDrag,
   updateTarget,
   clearTarget,
+  consumeSuppressedClick: consumeSuppressedDragClick,
 } = useDragSort((draggedId, targetId, position) => {
   if (dragState.draggedType === PINNED_TREE_NODE_DRAG_TYPE) {
     connectionStore.reorderPinnedTreeNodes(draggedId, targetId, position);
@@ -1347,7 +1349,7 @@ const dragVisual = computed(() => {
 });
 
 function startPinnedOrderDrag(event: MouseEvent) {
-  if (event.button !== 0 || !canDragPinnedOrder()) return;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event) || !canDragPinnedOrder()) return;
   const draggedKey = pinnedSortKey();
   connectionStore.beginPinnedTreeNodeReorder(draggedKey);
   startDrag(event, draggedKey, PINNED_TREE_NODE_DRAG_TYPE, {
@@ -1376,8 +1378,6 @@ function updateTreeDragTarget(event: MouseEvent) {
 function clearTreeDragTarget() {
   clearTarget(isPinnedOrderDrag() ? pinnedSortKey() : activeNode.value.id);
 }
-
-const TABLE_REFERENCE_DRAG_THRESHOLD = 5;
 
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
@@ -1497,6 +1497,13 @@ function finishTableReferenceDrag() {
   document.removeEventListener("mousemove", onTableReferenceMouseMove, true);
   document.removeEventListener("mouseup", onTableReferenceMouseUp, true);
   document.removeEventListener("keydown", onTableReferenceDragKeydown, true);
+  document.removeEventListener("pointercancel", onTableReferenceDragCancel, true);
+  document.removeEventListener("contextmenu", onTableReferenceDragCancel, true);
+  window.removeEventListener("blur", onTableReferenceDragCancel);
+}
+
+function onTableReferenceDragCancel() {
+  finishTableReferenceDrag();
 }
 
 function onTableReferenceDragKeydown(event: KeyboardEvent) {
@@ -1518,10 +1525,12 @@ function tableVGroupDropTargetFor(payload: QueryEditorTableReferencePayload, eve
 
 function onTableReferenceMouseMove(event: MouseEvent) {
   if (!pendingTableReferenceDrag && !draggingTableReferencePayload) return;
+  if (!isPrimaryDragButtonHeld(event)) {
+    finishTableReferenceDrag();
+    return;
+  }
   if (pendingTableReferenceDrag && !draggingTableReferencePayload) {
-    const dx = event.clientX - pendingTableReferenceDrag.startX;
-    const dy = event.clientY - pendingTableReferenceDrag.startY;
-    if (Math.abs(dx) < TABLE_REFERENCE_DRAG_THRESHOLD && Math.abs(dy) < TABLE_REFERENCE_DRAG_THRESHOLD) return;
+    if (!hasExceededTreeNodeDragThreshold(pendingTableReferenceDrag.startX, pendingTableReferenceDrag.startY, event.clientX, event.clientY)) return;
     startTableReferenceDrag(pendingTableReferenceDrag.payload);
   }
   if (draggingTableReferencePayload) {
@@ -1539,6 +1548,7 @@ function onTableReferenceMouseMove(event: MouseEvent) {
 }
 
 function onTableReferenceMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
   const payload = draggingTableReferencePayload;
   if (payload) {
     suppressNextTableReferenceClick = true;
@@ -1565,7 +1575,7 @@ function onTableReferenceMouseUp(event: MouseEvent) {
 }
 
 function startTableReferenceMouseDrag(event: MouseEvent) {
-  if (event.button !== 0) return;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event)) return;
   const payload = tableReferenceDragPayload();
   if (!payload) return;
   event.preventDefault();
@@ -1574,9 +1584,14 @@ function startTableReferenceMouseDrag(event: MouseEvent) {
   document.addEventListener("mousemove", onTableReferenceMouseMove, true);
   document.addEventListener("mouseup", onTableReferenceMouseUp, true);
   document.addEventListener("keydown", onTableReferenceDragKeydown, true);
+  document.addEventListener("pointercancel", onTableReferenceDragCancel, true);
+  document.addEventListener("contextmenu", onTableReferenceDragCancel, true);
+  window.addEventListener("blur", onTableReferenceDragCancel);
 }
 
 function onRowMouseDown(event: MouseEvent) {
+  suppressNextTableReferenceClick = false;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event) || isInteractiveDragExclusionTarget(event.target)) return;
   if (canReorderTreeNode.value) {
     if (activeNode.value.vgroupKind === "databases") return;
     startDrag(event, activeNode.value.id, activeNode.value.type);
@@ -1625,7 +1640,7 @@ function onToggleMouseDown(event: MouseEvent) {
 }
 
 function onClick(event: MouseEvent) {
-  if (suppressNextTableReferenceClick) {
+  if (suppressNextTableReferenceClick || consumeSuppressedDragClick()) {
     suppressNextTableReferenceClick = false;
     event.preventDefault();
     event.stopPropagation();
@@ -1829,6 +1844,7 @@ function onKeydown(event: KeyboardEvent) {
               @blur="finishRename"
               @keydown.enter.prevent="finishRename"
               @keydown.escape.prevent="cancelRename"
+              @mousedown.stop
               @click.stop
             />
             <span

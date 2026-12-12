@@ -1469,9 +1469,11 @@ class KafkaAgentTest {
 
     @Test
     void peekCountMustStayWithinTheServiceLimit() {
-        assertEquals(100, KafkaAgent.validatedPeekCount(100));
+        assertEquals(10_000, KafkaAgent.validatedPeekCount(10_000));
+        assertEquals(10_000, KafkaAgent.latestPeekMessagesPerPartition(10_000, 1));
+        assertEquals(10_000, KafkaAgent.peekScanLimit(10_000, 1));
         assertThrows(IllegalArgumentException.class, () -> KafkaAgent.validatedPeekCount(0));
-        assertThrows(IllegalArgumentException.class, () -> KafkaAgent.validatedPeekCount(101));
+        assertThrows(IllegalArgumentException.class, () -> KafkaAgent.validatedPeekCount(10_001));
     }
 
     @Test
@@ -1661,6 +1663,50 @@ class KafkaAgentTest {
             Map.of(p0, 1L, p1, 100L),
             endOffsets
         ));
+    }
+
+    @Test
+    void peekCollectsTenThousandMessagesAcrossPolls() {
+        TopicPartition partition = new TopicPartition("events", 0);
+        int count = KafkaAgent.validatedPeekCount(10_000);
+        AtomicInteger nextOffset = new AtomicInteger();
+        List<Map<String, Object>> messages = KafkaAgent.collectPeekedMessages(
+            timeout -> {
+                List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+                for (int i = 0; i < 500; i++) {
+                    records.add(new ConsumerRecord<>("events", 0, nextOffset.getAndIncrement(), "key", new byte[0]));
+                }
+                return new ConsumerRecords<>(Map.of(partition, records));
+            },
+            () -> nextOffset.get() >= count,
+            ignored -> true,
+            List.of(partition),
+            count,
+            KafkaAgent.peekScanLimit(count, 1),
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+        assertEquals(count, messages.size());
+        assertEquals(9_999L, messages.get(count - 1).get("offset"));
+    }
+
+    @Test
+    void peekStopsBeforeTheEncodedPageExceedsItsByteBudget() {
+        TopicPartition tp = new TopicPartition("events", 0);
+        byte[] payload = "a".repeat(24 * 1024).getBytes(StandardCharsets.UTF_8);
+        AtomicInteger offset = new AtomicInteger();
+        List<Map<String, Object>> messages = KafkaAgent.collectPeekedMessages(
+            timeout -> new ConsumerRecords<>(Map.of(tp, List.of(
+                new ConsumerRecord<>("events", 0, offset.getAndIncrement(), "event", payload)
+            ))),
+            () -> offset.get() >= 10_000, ignored -> true, List.of(tp), 10_000, 10_000,
+            System.nanoTime() + Duration.ofSeconds(10).toNanos(), Duration.ofMillis(1)
+        );
+        assertTrue(messages.size() > 100 && messages.size() < 200);
+        assertEquals(messages.size() + 1, offset.get());
+        assertTrue(new com.google.gson.Gson().toJson(messages).getBytes(StandardCharsets.UTF_8).length
+            <= KafkaAgent.PEEK_PAGE_BYTES);
+        assertEquals((long) messages.size() - 1, messages.get(messages.size() - 1).get("offset"));
     }
 
     @Test

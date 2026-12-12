@@ -48,8 +48,10 @@ public final class KafkaAgent {
     private static final Duration PROBE_CLOSE_TIMEOUT = Duration.ofMillis(100);
     private static final int MAX_GROUP_QUERY_ADMINS = 12;
     private static final int GROUPS_PER_QUERY_ADMIN = 16;
-    private static final int MAX_PEEK_MESSAGE_COUNT = 100;
-    private static final int MAX_PEEK_SCAN_RECORDS = 1_000;
+    // Leave room for the RPC envelope and keep both agent and client memory bounded.
+    static final int PEEK_PAGE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_PEEK_MESSAGE_COUNT = 10_000;
+    private static final int BASE_PEEK_SCAN_RECORDS = 1_000;
     // 最新优先回扫时每批向窗口左侧推进的记录数，凑满配额或扫到窗口起点即停。
     private static final int REVERSE_PEEK_BATCH_RECORDS = 500;
     private static final int DEFAULT_SESSION_TIMEOUT_MS = 30_000;
@@ -2108,7 +2110,9 @@ public final class KafkaAgent {
             List<Map<String, Object>> messages = sortAndLimitPeekedMessages(
                 collection.messages, count, newestFirst ? PeekStartPosition.LATEST : startPosition
             );
-            return peekMessagesResult(messages, collection.incomplete);
+            Map<String, Object> result = peekMessagesResult(messages, collection.incomplete);
+            if (collection.resumeAt != null) result.put("resumeAt", collection.resumeAt);
+            return result;
         }
     }
 
@@ -2164,7 +2168,7 @@ public final class KafkaAgent {
             "org.apache.kafka.common.serialization.ByteArrayDeserializer");
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
-        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, count);
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, Math.min(count, 500));
         return props;
     }
 
@@ -2229,7 +2233,9 @@ public final class KafkaAgent {
                 if (remaining <= 0 || !recordFilter.include(record)) {
                     continue;
                 }
-                collection.messages.add(peekedMessageFromRecord(record));
+                Map<String, Object> message = collection.budgetedMessage(record);
+                if (message == null) return false;
+                collection.messages.add(message);
                 collection.remainingByPartition.put(partition, remaining - 1);
             }
         }
@@ -2317,7 +2323,9 @@ public final class KafkaAgent {
                 if (remaining <= 0 || !recordFilter.include(record)) {
                     continue;
                 }
-                collection.messages.add(peekedMessageFromRecord(record));
+                Map<String, Object> message = collection.budgetedMessage(record);
+                if (message == null) return false;
+                collection.messages.add(message);
                 collection.remainingByPartition.put(partition, remaining - 1);
             }
             // Seek backward only after the current batch is fully consumed; seeking earlier
@@ -2486,7 +2494,12 @@ public final class KafkaAgent {
                     partition,
                     ignored -> new ArrayDeque<>()
                 );
-                retainLatestPeekRecord(latestRecords, peekedMessageFromRecord(record), remaining);
+                Map<String, Object> message = collection.budgetedMessage(record);
+                if (message == null) {
+                    commitLatestPeekRange(rangeMessages, collection);
+                    return false;
+                }
+                retainLatestPeekRecord(latestRecords, message, remaining);
             }
         }
         boolean complete = rangeComplete.isComplete(collection);
@@ -2609,6 +2622,27 @@ public final class KafkaAgent {
     private static final class PeekCollectionState {
         private final List<Map<String, Object>> messages = new ArrayList<>();
         private final Map<TopicPartition, Integer> remainingByPartition = new HashMap<>();
+        private int remainingBytes = PEEK_PAGE_BYTES;
+        private Map<String, Object> resumeAt;
+
+        private Map<String, Object> budgetedMessage(ConsumerRecord<String, byte[]> record) {
+            // A single value larger than the page cannot fit even as Base64 alone.
+            if (record.value() == null || record.value().length <= PEEK_PAGE_BYTES) {
+                Map<String, Object> message = peekedMessageFromRecord(record);
+                int size = GSON.toJson(message).getBytes(StandardCharsets.UTF_8).length + 1;
+                if (size <= remainingBytes) {
+                    remainingBytes -= size;
+                    return message;
+                }
+            }
+            if (remainingBytes == PEEK_PAGE_BYTES) {
+                throw new IllegalArgumentException("Kafka message at partition " + record.partition()
+                    + ", offset " + record.offset() + " exceeds the 8 MiB browse page limit");
+            }
+            resumeAt = Map.of("partition", record.partition(), "offset", record.offset());
+            return null;
+        }
+
         private int scannedRecords;
         private boolean incomplete;
 
@@ -2804,13 +2838,13 @@ public final class KafkaAgent {
 
     static int peekScanLimit(int count, int readablePartitionCount, PeekStartPosition startPosition) {
         if (startPosition == PeekStartPosition.LATEST
-            && readablePartitionCount > MAX_PEEK_SCAN_RECORDS) {
+            && readablePartitionCount > BASE_PEEK_SCAN_RECORDS) {
             throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
+                "Kafka topic has more than " + BASE_PEEK_SCAN_RECORDS
                     + " readable partitions; select a partition to browse latest messages"
             );
         }
-        return MAX_PEEK_SCAN_RECORDS;
+        return Math.max(count, BASE_PEEK_SCAN_RECORDS);
     }
 
     /**
@@ -2820,13 +2854,8 @@ public final class KafkaAgent {
      */
     static int latestPeekMessagesPerPartition(int count, int readablePartitionCount) {
         int safePartitionCount = Math.max(1, readablePartitionCount);
-        if (safePartitionCount > MAX_PEEK_SCAN_RECORDS) {
-            throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
-                    + " readable partitions; select a partition to browse latest messages"
-            );
-        }
-        return Math.min(count, MAX_PEEK_SCAN_RECORDS / safePartitionCount);
+        int scanBudget = peekScanLimit(count, safePartitionCount, PeekStartPosition.LATEST);
+        return Math.min(count, scanBudget / safePartitionCount);
     }
 
     static boolean latestPeekBudgetLimited(int count, int readablePartitionCount) {

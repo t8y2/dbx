@@ -6,6 +6,7 @@ import { loadEditorTheme } from "@/lib/editor/editorThemes";
 import type { TableInfoTab, TableStructureEditorDraft } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
+  updateEditorSettings: vi.fn(),
   connection: {
     id: "ddl-tab-lifecycle",
     name: "PostgreSQL",
@@ -160,7 +161,13 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRe
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 const settings = reactive({ editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], theme: "default", fontSize: 13, fontFamily: "monospace", generateSqlQuoteIdentifiers: true, includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false } });
 vi.mock("@/stores/settingsStore", () => ({
-  useSettingsStore: () => ({ ...settings, updateEditorSettings: (patch: object) => Object.assign(settings.editorSettings, patch) }),
+  useSettingsStore: () => ({
+    ...settings,
+    updateEditorSettings: (patch: object) => {
+      mocks.updateEditorSettings(patch);
+      Object.assign(settings.editorSettings, patch);
+    },
+  }),
 }));
 vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: mocks.copyToClipboard }));
 vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: ref(true), themePalette: ref("custom"), activeCustomUiColors: ref({ background: "#ffffff" }) }) }));
@@ -411,6 +418,8 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(root.querySelector(".structure-ddl-editor")).toBeNull();
     expect(buttonWithText(root, "grid.copyDdl").disabled).toBe(true);
     expect(option().disabled).toBe(false);
+    // #16698: the swizzle belongs to this tab, not to the shared editor settings.
+    expect(mocks.updateEditorSettings).not.toHaveBeenCalled();
     option().click();
     await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain('"ID"'));
     expect(root.querySelector('[role="alert"]')).toBeNull();
@@ -455,8 +464,11 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(root.querySelector<HTMLButtonElement>('[role="switch"][id$="-includeDdlStorage"]')?.disabled).toBe(true);
     expect(root.querySelector('[role="switch"][id$="-includeDdlStorage"]')?.getAttribute("aria-checked")).toBe("true");
     expect(root.querySelector('[role="switch"][id$="-compactDdlSql"]')?.getAttribute("aria-checked")).toBe("false");
+    // Reset drops the local edit and re-renders the source with the switches the
+    // user still has on -- it does not silently adopt the editor defaults.
     buttonWithText(root, "structureEditor.resetDdl").click();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).not.toContain("PCTFREE"));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).not.toContain("-- draft"));
+    expect(root.querySelector(".cm-content")?.textContent).toContain("PCTFREE=0");
   });
 
   it("toggles OceanBase storage, copies the displayed DDL and protects an edited draft", async () => {
@@ -480,6 +492,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     toggle().click();
     await vi.waitFor(() => expect(content()).toContain("PCTFREE"), { timeout: 5000 });
+    expect(mocks.updateEditorSettings).not.toHaveBeenCalled();
     buttonWithText(root, "grid.copyDdl").click();
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(content()), { timeout: 5000 });
     const { EditorView } = await import("@codemirror/view");
@@ -492,8 +505,8 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(content()).toContain("PCTFREE");
     expect(content()).toContain("-- local edit");
     buttonWithText(root, "structureEditor.resetDdl").click();
-    await vi.waitFor(() => expect(content()).not.toContain("PCTFREE"), { timeout: 5000 });
-    expect(content()).not.toContain("-- local edit");
+    await vi.waitFor(() => expect(content()).not.toContain("-- local edit"), { timeout: 5000 });
+    expect(content()).toContain("PCTFREE");
     expect(mocks.loadObjectDdl).toHaveBeenCalledTimes(1);
   });
   it("restores cached DDL after switching to columns and back", async () => {

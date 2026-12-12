@@ -3504,17 +3504,20 @@ export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlPa
   for (const statement of statements) {
     const parts = splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true });
     hasImplicitBoundary ||= parts.length > 1;
-    if (!canMapResults) continue;
     for (const part of parts) {
       const keyword = sqlServerResultBatchKeywordAt(sql, part.from, parameterOptions);
+      if (keyword === "SELECT") selectCount += 1;
+      if (!canMapResults) continue;
       if (!keyword) {
         canMapResults = false;
-        break;
+        continue;
       }
-      if (keyword === "SELECT") selectCount += 1;
       ranges.push({ ...part, keyword });
     }
   }
+  // Only a SELECT yields a grid DBX paginates, sorts or attributes. A script
+  // without any SELECT keeps the single-statement path it has always used.
+  if (selectCount === 0) return undefined;
   if (canMapResults && selectCount > 1) return { statements: ranges, hasImplicitBoundary };
   if (canMapResults && hasImplicitBoundary && selectCount === 1 && ranges[ranges.length - 1]?.keyword === "SELECT" && ranges.slice(0, -1).every((range) => range.keyword === "USE")) {
     return { statements: ranges, hasImplicitBoundary, hasOnlyLeadingUse: true };

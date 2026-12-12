@@ -2882,6 +2882,10 @@ describe("SQL Server implicit SELECT batch ranges", () => {
     expect(sqlServerResultBatchRanges(sql)).toEqual({ hasImplicitBoundary: true });
   });
 
+  it.each(["INSERT INTO t (a) EXEC dbo.p", "UPDATE STATISTICS dbo.t\nWITH FULLSCAN", "BACKUP DATABASE x TO DISK = N'f.bak'\nWITH COMPRESSION"])("keeps a statement without a SELECT on the regular path (%s)", (sql) => {
+    expect(sqlServerResultBatchRanges(sql)).toBeUndefined();
+  });
+
   it.each(["SELECT id FROM a ORDER BY id\nDESC", "SELECT id,\nshow,\nSET#1,\nUSE#1,\nPRINT#1\nFROM a", "SELECT TOP 2\nWITH TIES id FROM a\nWITH /* a hint */ (NOLOCK) ORDER BY id"])("does not treat a multiline T-SQL continuation as a new statement (%s)", (first) => {
     expect(sqlServerResultBatchRanges(first)).toBeUndefined();
     const second = "SELECT id FROM b";

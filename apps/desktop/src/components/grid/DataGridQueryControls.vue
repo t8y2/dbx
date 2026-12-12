@@ -29,6 +29,7 @@ const props = withDefaults(
     columns: readonly string[];
     quickBuilderColumns?: readonly string[];
     commentByColumn?: ReadonlyMap<string, string>;
+    dateTimeColumns?: ReadonlySet<string>;
     conditionColumns: readonly DataGridConditionColumnOption[];
     identifierQuote?: string;
     databaseType?: DatabaseType;
@@ -270,6 +271,7 @@ onUnmounted(onResizeEnd);
               :apply-only-busy="applyOnlyBusy"
               :columns="[...(quickBuilderColumns ?? columns)]"
               :filtered-columns="quickFilteredColumns"
+              :date-time-columns="dateTimeColumns"
               :comment-by-column="commentByColumn"
               :mode-options="modeOptions"
               :column-search="columnSearch"

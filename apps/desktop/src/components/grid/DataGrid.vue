@@ -1564,6 +1564,17 @@ function onFilterModeOrderSaved() {
   filterModeOrderVersion.value += 1;
 }
 const filterBuilderColumnOptions = computed(() => filterBuilderColumns.value.map((column) => column.name));
+const filterDateTimeColumns = computed(() => {
+  const names = new Set<string>();
+  for (const { name, columnInfo } of filterBuilderColumns.value) {
+    if (temporalCellEditorConfig(columnInfo)?.kind !== "datetime") continue;
+    // SQL Server timestamp is a rowversion, and IoTDB precision timestamps use epoch values.
+    if (resolvedDatabaseType.value === "sqlserver" && columnInfo?.data_type.trim().toLowerCase() === "timestamp") continue;
+    if (iotdbTimestampPrecision(resolvedDatabaseType.value, columnInfo?.data_type)) continue;
+    names.add(name);
+  }
+  return names;
+});
 const structuredFilterCacheKey = computed(() => props.cacheKey || [props.connectionId ?? "", props.database ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? ""].join("\u0001"));
 const structuredFilterScopeKey = computed(() => [props.connectionId ?? "", props.database ?? "", props.schema ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? "", props.tableMeta?.columns.map((column) => column.name).join("\0") ?? ""].join("\u0001"));
 const sortBuilderScopeKey = computed(() =>
@@ -17256,6 +17267,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :where-pane-ratio="dataGridWhereRatio"
                   :columns="whereFilterColumns"
                   :quick-builder-columns="quickBuilderColumns"
+                  :date-time-columns="filterDateTimeColumns"
                   :comment-by-column="columnCommentMap"
                   :condition-columns="conditionColumns"
                   :identifier-quote="conditionIdentifierQuote"
@@ -17445,6 +17457,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :date-time-columns="filterDateTimeColumns"
           :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
@@ -17485,6 +17498,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :date-time-columns="filterDateTimeColumns"
           :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"

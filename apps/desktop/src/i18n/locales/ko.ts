@@ -7512,6 +7512,7 @@ export default withEnglishFallback({
     loadMorePending: "대기 항목 더 불러오기",
     noExpiry: "만료 없음",
     noExpiryOnly: "만료 없음만",
+    compactKeyTree: "간결한 트리",
     noExpiryOnlyTitle: "로드된 결과에서 만료 없음(TTL = -1) 키만 표시",
     noExpiryKeysEmpty: "로드된 결과에 만료 없음 키가 없습니다",
     filterKeyType: "유형으로 키 필터링",

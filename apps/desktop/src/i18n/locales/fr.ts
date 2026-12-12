@@ -7955,6 +7955,7 @@ export default withEnglishFallback({
     loadMorePending: "Charger plus d'entrées en attente",
     noExpiry: "sans expiration",
     noExpiryOnly: "Sans expiration uniquement",
+    compactKeyTree: "Arbre compact",
     noExpiryOnlyTitle: "Afficher uniquement les clés sans TTL dans les résultats chargés",
     noExpiryKeysEmpty: "Aucune clé sans expiration dans les résultats chargés",
     ttlCountdownTitle: "Compte à rebours local à partir du TTL au moment du chargement",

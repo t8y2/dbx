@@ -7865,6 +7865,7 @@ export default withEnglishFallback({
     loadMorePending: "Carregar mais entradas pendentes",
     noExpiry: "sem expiração",
     noExpiryOnly: "Somente sem expiração",
+    compactKeyTree: "Árvore compacta",
     noExpiryOnlyTitle: "Mostrar apenas chaves sem TTL nos resultados carregados",
     noExpiryKeysEmpty: "Nenhuma chave sem expiração nos resultados carregados",
     filterKeyType: "Filtrar chaves por tipo",

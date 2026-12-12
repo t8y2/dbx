@@ -6670,6 +6670,7 @@ export default withEnglishFallback({
     loadMorePending: "載入更多待處理項目",
     noExpiry: "永不過期",
     noExpiryOnly: "僅無過期",
+    compactKeyTree: "緊湊樹",
     noExpiryOnlyTitle: "在已載入的結果中僅顯示沒有過期時間（TTL = -1）的 key",
     noExpiryKeysEmpty: "已載入的結果中沒有無過期的 key",
     filterKeyType: "依類型篩選 Key",

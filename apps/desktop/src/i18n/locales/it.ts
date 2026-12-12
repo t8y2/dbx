@@ -7571,6 +7571,7 @@ export default withEnglishFallback({
     loadMorePending: "Carica altre voci in sospeso",
     noExpiry: "nessuna scadenza",
     noExpiryOnly: "Solo senza scadenza",
+    compactKeyTree: "Albero compatto",
     noExpiryOnlyTitle: "Mostra solo le chiavi senza TTL nei risultati caricati",
     noExpiryKeysEmpty: "Nessuna chiave senza scadenza nei risultati caricati",
     filterKeyType: "Filtra chiavi per tipo",

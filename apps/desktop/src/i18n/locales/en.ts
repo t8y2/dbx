@@ -8735,6 +8735,7 @@ export default {
     loadMorePending: "Load more pending entries",
     noExpiry: "no expiry",
     noExpiryOnly: "No expiry only",
+    compactKeyTree: "Compact tree",
     noExpiryOnlyTitle: "Show only keys without TTL in loaded results",
     noExpiryKeysEmpty: "No keys without expiry in loaded results",
     filterKeyType: "Filter keys by type",

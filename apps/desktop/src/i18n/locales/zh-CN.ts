@@ -8701,6 +8701,7 @@ export default withEnglishFallback({
     loadMorePending: "加载更多待处理条目",
     noExpiry: "永不过期",
     noExpiryOnly: "仅无过期",
+    compactKeyTree: "紧凑树",
     noExpiryOnlyTitle: "在已加载的结果中仅显示没有过期时间（TTL = -1）的 key",
     noExpiryKeysEmpty: "已加载的结果中没有无过期的 key",
     filterKeyType: "按类型筛选 Key",

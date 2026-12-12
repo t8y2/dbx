@@ -6796,6 +6796,7 @@ export default withEnglishFallback({
     loadMorePending: "Muat lebih banyak entri tertunda",
     noExpiry: "tanpa kedaluwarsa",
     noExpiryOnly: "Hanya tanpa kedaluwarsa",
+    compactKeyTree: "Pohon ringkas",
     noExpiryOnlyTitle: "Tampilkan hanya key tanpa TTL dalam hasil yang dimuat",
     noExpiryKeysEmpty: "Tidak ada key tanpa kedaluwarsa dalam hasil yang dimuat",
     ttlCountdownTitle: "Hitung mundur lokal dari TTL saat dimuat",

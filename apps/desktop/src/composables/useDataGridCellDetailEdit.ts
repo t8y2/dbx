@@ -99,6 +99,21 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
     lastSyncedDetailCellKey = null;
   }
 
+  function resyncDetailEdit() {
+    if (!isEditingDetail.value) return;
+    const detail = options.activeDetail.value;
+    if (options.activeTab.value === "valueEditor" && detail?.isEditable) {
+      const value = autoFormattedEditorText(editorText(detail.value, detail.colIndex), detail.type);
+      detailEditValue.value = value;
+      detailEditOriginalValue.value = value;
+      syncEditorFromDetailEdit();
+      lastSyncedDetailCellKey = `${detail.rowId}:${detail.colIndex}`;
+      isEditingDetail.value = true;
+      return;
+    }
+    resetDetailEdit();
+  }
+
   function syncEditorFromDetailEdit() {
     options.syncEditor(detailEditValue.value, options.activeDetail.value?.type);
   }
@@ -261,6 +276,7 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
     canCompareDetailJson,
     activeValueEditorActions,
     resetDetailEdit,
+    resyncDetailEdit,
     syncEditorFromDetailEdit,
     startDetailEdit,
     commitDetailEdit,

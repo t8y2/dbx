@@ -1329,6 +1329,7 @@ const {
   dangerSql,
   showResultChangesDialog,
   onResultChangesConfirm,
+  confirmReplaceResultGroupChanges,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1594,7 +1595,9 @@ async function requestMultiDbExecute() {
 const dialogs = useDialogSources();
 const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
-const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab);
+const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
+  confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+});
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
   openSqlFilePath,

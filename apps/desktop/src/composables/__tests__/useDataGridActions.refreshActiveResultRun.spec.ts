@@ -69,10 +69,20 @@ vi.mock("@/stores/settingsStore", () => ({
   }),
 }));
 
-vi.mock("@/composables/useDataGridEditor", () => ({
-  clearDataGridPendingSnapshot: mocks.clearDataGridPendingSnapshot,
-  clearDataGridPendingSnapshotsForTab: mocks.clearDataGridPendingSnapshotsForTab,
-}));
+vi.mock("@/composables/useDataGridEditor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/composables/useDataGridEditor")>();
+  return {
+    ...actual,
+    clearDataGridPendingSnapshot: vi.fn((cacheKey: string) => {
+      mocks.clearDataGridPendingSnapshot(cacheKey);
+      actual.clearDataGridPendingSnapshot(cacheKey);
+    }),
+    clearDataGridPendingSnapshotsForTab: vi.fn((tabId: string) => {
+      mocks.clearDataGridPendingSnapshotsForTab(tabId);
+      actual.clearDataGridPendingSnapshotsForTab(tabId);
+    }),
+  };
+});
 
 vi.mock("@/composables/useToast", () => ({
   useToast: () => ({ toast: mocks.toast }),
@@ -277,5 +287,130 @@ describe("useDataGridActions refreshActiveResultRun integration", () => {
     expect(tab().resultRuns).toHaveLength(3);
     expect(tab().result?.rows).toEqual([[7]]);
     expect(tab().result?.sourceLabel).toBe("app.t");
+  });
+
+  it("clears cached pending snapshots for every replaced result set when refreshing a multi-result query (#16677)", async () => {
+    mocks.executeMulti.mockResolvedValueOnce([resultOf([[1]]), resultOf([[2]])]).mockResolvedValueOnce([resultOf([[10]]), resultOf([[20]])]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useDataGridActions } = await import("@/composables/useDataGridActions");
+    const { resultGridInstanceKey } = await import("@/lib/tabs/tabPresentation");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = () => store.tabs.find((item) => item.id === tabId)!;
+    const actions = useDataGridActions(computed(() => tab()));
+
+    await store.executeCurrentSql("SELECT 1; SELECT 2");
+    expect(tab().results).toHaveLength(2);
+    store.setActiveResultIndex(tabId, 1);
+    const firstResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 0 });
+    const secondResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 1 });
+    mocks.clearDataGridPendingSnapshot.mockClear();
+
+    await actions.onReloadData(tabId, "SELECT 2", "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(firstResultKey);
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(secondResultKey);
+  });
+
+  it("guards whole-group manual refresh and skips auto-refresh when a non-active result carries a real cached draft", async () => {
+    mocks.executeMulti.mockResolvedValueOnce([resultOf([[1]]), resultOf([[2]])]).mockResolvedValueOnce([resultOf([[10]]), resultOf([[20]])]);
+    const { ref } = await import("vue");
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useDataGridActions } = await import("@/composables/useDataGridActions");
+    const { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor } = await import("@/composables/useDataGridEditor");
+    const { resultGridInstanceKey } = await import("@/lib/tabs/tabPresentation");
+    const { tabResultGroupPendingChangesState } = await import("@/lib/dataGrid/dataGridPendingChanges");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const tab = () => store.tabs.find((item) => item.id === tabId)!;
+
+    let decision: "proceed" | "cancelled" | "busy" = "cancelled";
+    const confirmReplacePendingResultChanges = vi.fn(async (candidateTab, options?: { allowPrompt?: boolean }) => {
+      const state = tabResultGroupPendingChangesState(candidateTab);
+      if (options?.allowPrompt === false) return state ? "busy" : "proceed";
+      return state === "pending" ? decision : state === "saving" ? "busy" : "proceed";
+    });
+    const actions = useDataGridActions(
+      computed(() => tab()),
+      { confirmReplacePendingResultChanges },
+    );
+
+    try {
+      await store.executeCurrentSql("SELECT 1; SELECT 2");
+      expect(tab().results).toHaveLength(2);
+      const firstResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 0 });
+      const secondResultKey = resultGridInstanceKey({ ...tab(), activeResultIndex: 1 });
+
+      // Stage a genuine uncommitted edit in Result 0 and cache it as if switching away to Result 1.
+      const firstResultEditor = useDataGridEditor({
+        result: computed(() => tab().results![0]!),
+        editable: computed(() => true),
+        tableMeta: computed(() => ({
+          tableName: "t1",
+          columns: [{ name: "value", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+          primaryKeys: ["value"],
+        })),
+        connectionId: computed(() => "mysql-1"),
+        database: computed(() => "app"),
+        databaseType: computed(() => "mysql"),
+        context: computed(() => "results" as const),
+        cacheKey: computed(() => firstResultKey),
+        tabId: computed(() => tabId),
+        resultViewGeneration: computed(() => tab().resultViewGeneration),
+        sql: computed(() => "SELECT 1"),
+        searchText: ref(""),
+        whereFilterInput: ref(""),
+        orderByInput: ref(""),
+        pageSize: ref(100),
+        currentPage: ref(1),
+        scrollerRef: ref(null),
+        getRowItem: (rowId: number) => ({
+          id: rowId,
+          sourceIndex: rowId,
+          data: tab().results![0]!.rows[rowId] ?? [],
+          isNew: false,
+          isDeleted: false,
+          isDirtyCol: [false],
+          status: "clean",
+        }),
+        onExecuteSql: computed(() => undefined),
+        emit: vi.fn(),
+      });
+      firstResultEditor.startEdit(0, 0);
+      firstResultEditor.editValue.value = "99";
+      firstResultEditor.commitEdit();
+      firstResultEditor.savePendingSnapshot(true, true);
+
+      store.setActiveResultIndex(tabId, 1);
+      expect(dataGridPendingChangesState(firstResultKey, tabId, tab().resultViewGeneration)).toBe("pending");
+      mocks.executeMulti.mockClear();
+      mocks.clearDataGridPendingSnapshot.mockClear();
+
+      // Auto-refresh must skip without prompting or clearing the cached draft in Result 0.
+      await actions.onReloadData(tabId, "SELECT 2", "", "", "", undefined, undefined, "auto-refresh");
+      expect(confirmReplacePendingResultChanges).toHaveBeenLastCalledWith(tab(), { allowPrompt: false });
+      expect(mocks.executeMulti).not.toHaveBeenCalled();
+      expect(mocks.clearDataGridPendingSnapshot).not.toHaveBeenCalled();
+      expect(dataGridPendingChangesState(firstResultKey, tabId, tab().resultViewGeneration)).toBe("pending");
+
+      // Cancelling manual refresh must also preserve Result 0's cached draft.
+      decision = "cancelled";
+      await actions.onReloadData(tabId, "SELECT 2", "", "", "", undefined, undefined, "refresh");
+      expect(confirmReplacePendingResultChanges).toHaveBeenLastCalledWith(tab(), { allowPrompt: true });
+      expect(mocks.executeMulti).not.toHaveBeenCalled();
+      expect(mocks.clearDataGridPendingSnapshot).not.toHaveBeenCalled();
+      expect(dataGridPendingChangesState(firstResultKey, tabId, tab().resultViewGeneration)).toBe("pending");
+
+      // Confirming manual refresh replaces the whole result group and clears both snapshots.
+      decision = "proceed";
+      await actions.onReloadData(tabId, "SELECT 2", "", "", "", undefined, undefined, "refresh");
+      expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
+      expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(firstResultKey);
+      expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(secondResultKey);
+      expect(dataGridPendingChangesState(firstResultKey, tabId, tab().resultViewGeneration)).toBeUndefined();
+      expect(tab().results?.map((item) => item.rows)).toEqual([[[10]], [[20]]]);
+    } finally {
+      clearDataGridPendingSnapshotsForTab(tabId);
+    }
   });
 });

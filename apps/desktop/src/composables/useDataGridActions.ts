@@ -15,6 +15,8 @@ import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
 import type { ColumnInfo, QueryTab } from "@/types/database";
 import { useToast } from "@/composables/useToast";
+import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { invalidateTableMetadataCache, loadTableColumns, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS } from "@/lib/metadata/tableMetadataCache";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
@@ -45,7 +47,11 @@ function visibleQuerySortColumns(columns: string[], hiddenColumnIndexes: number[
   return { resultColumns, columnIndex: visibleColumnIndex };
 }
 
-export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>) {
+export interface UseDataGridActionsOptions {
+  confirmReplacePendingResultChanges?: (tab: QueryTab, options?: { allowPrompt?: boolean }) => Promise<"proceed" | "cancelled" | "busy">;
+}
+
+export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>, options: UseDataGridActionsOptions = {}) {
   const { t } = useI18n();
   const { toast } = useToast();
   const connectionStore = useConnectionStore();
@@ -53,6 +59,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   const settingsStore = useSettingsStore();
   const pendingDataReloads = new Set<QueryTab>();
   const metadataRequests = new WeakMap<QueryTab, object>();
+
+  async function allowResultGroupReload(tab: QueryTab, intent?: DataGridReloadIntent): Promise<boolean> {
+    const allowPrompt = intent !== "auto-refresh";
+    if (options.confirmReplacePendingResultChanges) {
+      return (await options.confirmReplacePendingResultChanges(tab, { allowPrompt })) === "proceed";
+    }
+    const state = tabResultGroupPendingChangesState(tab);
+    if (!allowPrompt) return state === undefined;
+    if (state === "saving") {
+      toast(t("grid.queryWhileSaving"), 5000);
+      return false;
+    }
+    return state === undefined;
+  }
 
   // A data-grid action names the tab that emitted the event, so a queued
   // or late-routed event cannot fall back to whichever tab is active now.
@@ -328,6 +348,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     if (tab.mode === "data" && tableMetaForDataTab(tab)) {
+      if (intent === "auto-refresh" && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration)) return;
       if (pendingDataReloads.has(tab)) return;
       pendingDataReloads.add(tab);
       const registered = queryStore.tabs.includes(tab);
@@ -556,6 +577,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     if ((intent === "refresh" || intent === "auto-refresh" || intent === "row-identifier-change") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
       const resultGroupSql = tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
       if (!resultGroupSql.trim()) return;
+      if (!(await allowResultGroupReload(tab, intent))) return;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
@@ -569,6 +591,9 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         preserveResultDuringExecution: true,
         preserveActiveResultIndex: true,
       });
+      return;
+    }
+    if (tab.mode === "query" && intent === "auto-refresh" && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
     if (tab.resultSortedSql) {
@@ -603,6 +628,9 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
+      return;
+    }
+    if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
     await queryStore.executeCurrentTab();

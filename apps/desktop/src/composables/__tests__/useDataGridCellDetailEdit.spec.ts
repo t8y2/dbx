@@ -250,4 +250,45 @@ describe("useDataGridCellDetailEdit", () => {
 
     expect(editor.detailEditValue.value).toBe("plain text");
   });
+
+  it("resyncs or resets stale drafts when grid changes are discarded or reloaded (#16677)", async () => {
+    const activeDetail = ref<DataGridCellDetail | null>(detail("original"));
+    const activeTab = ref<"details" | "valueEditor">("valueEditor");
+    const syncEditor = vi.fn();
+    const editor = useDataGridCellDetailEdit({
+      activeDetail: computed(() => activeDetail.value),
+      activeTab,
+      jsonFormatted: computed(() => false),
+      databaseType: computed(() => "mysql"),
+      resultRows: computed(() => [["id", "original"]]),
+      getColumnInfo: () => undefined,
+      getRowItem: () => ({ sourceIndex: 0, isNew: false, isDeleted: false }),
+      hydrateLargeValueCell: async () => true,
+      applyCellValue: vi.fn(),
+      restoreCellValue: vi.fn(),
+      syncEditor,
+      refreshDetail: vi.fn(),
+      warnFormattedJsonEdit: vi.fn(),
+    });
+
+    await editor.startDetailEdit();
+    editor.detailEditValue.value = "unsaved draft";
+    expect(editor.hasPendingDetailEditorDraft.value).toBe(true);
+
+    activeDetail.value = detail("reloaded");
+    editor.resyncDetailEdit();
+    expect(editor.hasPendingDetailEditorDraft.value).toBe(false);
+    expect(editor.detailEditValue.value).toBe("reloaded");
+    expect(editor.detailEditOriginalValue.value).toBe("reloaded");
+    expect(syncEditor).toHaveBeenLastCalledWith("reloaded", "");
+
+    activeTab.value = "details";
+    await Promise.resolve();
+    await editor.startDetailEdit();
+    editor.detailEditValue.value = "details draft";
+    expect(editor.hasPendingDetailEditorDraft.value).toBe(true);
+    editor.resyncDetailEdit();
+    expect(editor.isEditingDetail.value).toBe(false);
+    expect(editor.hasPendingDetailEditorDraft.value).toBe(false);
+  });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { computed, createApp, nextTick, ref, type Ref } from "vue";
+import { computed, createApp, defineComponent, h, KeepAlive, nextTick, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridPendingSnapshot, dataGridPendingChangesState, DATA_GRID_QUICK_ENTRY_DRAFT_ROW_ID, useDataGridEditor, type CustomSaveHandler } from "@/composables/useDataGridEditor";
 import { clearDataGridClipboardCopy, parseDataGridClipboard, rememberDataGridClipboardCopy } from "@/lib/dataGrid/dataGridClipboard";
@@ -206,6 +206,168 @@ describe("pending result changes before execution", () => {
     app!.unmount();
     app = undefined;
     expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("clears pending state after committing when a snapshot was captured while editing (#16677)", async () => {
+    mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+    mocks.executeBatch.mockReset().mockResolvedValue({ affected_rows: 1 });
+    mocks.getConfig.mockReset().mockReturnValue(undefined);
+    mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+    const editor = mountEditor();
+    editor.startEdit(0, 2);
+    editor.editValue.value = "CC";
+    // Simulate a scroll or tab-switch snapshot landing while the cell editor is open.
+    editor.savePendingSnapshot(true, true);
+    editor.commitEdit();
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+
+    await editor.saveChanges();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Unmounting afterwards must not resurrect the stale cached editingCell either.
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("clears stale cached state after KeepAlive reactivation and commit, undo, or rollback (#16677)", async () => {
+    const show = ref(true);
+    let editor!: ReturnType<typeof useDataGridEditor>;
+    host = document.createElement("div");
+    document.body.append(host);
+    const GridChild = defineComponent({
+      setup() {
+        editor = createEditor(undefined, true, key, undefined, [["AA", null, "BB"]]);
+        editor.discardChanges();
+        return () => h("div");
+      },
+    });
+    app = createApp({
+      setup() {
+        return () => h(KeepAlive, null, { default: () => (show.value ? h(GridChild) : null) });
+      },
+    });
+    app.mount(host);
+
+    editor.applyCellValue(0, 2, "CC");
+    show.value = false;
+    await nextTick();
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+
+    show.value = true;
+    await nextTick();
+    editor.undoPendingChange();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Even after a subsequent unmount, the old deactivated snapshot is gone.
+    app.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("ignores untouched blank rows and unmodified cell editors while protecting modified inline drafts (#16677)", async () => {
+    const editor = mountEditor();
+    editor.addRow();
+    await nextTick();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Unmounting with only an untouched blank row and unmodified editor must stay clean.
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    const second = mountEditor();
+    second.startEdit(0, 2);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // A genuinely modified inline draft must still block query execution after unmount.
+    const third = mountEditor();
+    third.startEdit(0, 2);
+    third.editValue.value = "CC";
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+  });
+
+  it("cancels a debounced scroll snapshot when saving so stale edits cannot be written back (#16677)", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+      mocks.executeBatch.mockReset().mockResolvedValue({ affected_rows: 1 });
+      mocks.getConfig.mockReset().mockReturnValue(undefined);
+      mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+      const editor = mountEditor();
+      editor.applyCellValue(0, 2, "CC");
+      editor.recordScrollPosition({ top: 120, left: 0 });
+      await editor.saveChanges();
+      vi.advanceTimersByTime(200);
+
+      expect(editor.hasPendingChanges.value).toBe(false);
+      expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+      app!.unmount();
+      app = undefined;
+      expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears pending state when an unmounted save succeeds and keeps it when an unmounted save fails (#16677)", async () => {
+    mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+    mocks.getConfig.mockReset().mockReturnValue(undefined);
+    mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+    let resolveSave!: (value: { affected_rows: number }) => void;
+    mocks.executeBatch.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<{ affected_rows: number }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    const first = mountEditor();
+    first.startEdit(0, 2);
+    first.editValue.value = "CC";
+    first.savePendingSnapshot(true, true);
+    first.commitEdit();
+    const saving = first.saveChanges();
+    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(1));
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("saving");
+
+    resolveSave({ affected_rows: 1 });
+    await saving;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    let rejectSave!: (error: Error) => void;
+    mocks.executeBatch.mockImplementationOnce(
+      () =>
+        new Promise<{ affected_rows: number }>((_resolve, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    const second = mountEditor();
+    second.applyCellValue(0, 2, "DD");
+    const failing = second.saveChanges();
+    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(2));
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("saving");
+
+    rejectSave(new Error("write failed"));
+    await failing;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
   });
 });
 

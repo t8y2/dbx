@@ -4454,6 +4454,8 @@ export default withEnglishFallback({
     createCollectionSuccess: '"{name}" kolleksiyası yaradıldı',
     elasticsearchViewMapping: "Sahə uyğunlaşdırmasına bax",
     elasticsearchViewSettings: "İndeks parametrlərinə bax",
+    elasticsearchNewFieldHint: "Hərf və ya rəqəmlə başlayın. Sonra _ və - də istifadə oluna bilər. Sorğunu redaktorda yoxlayın və icra edin.",
+    elasticsearchFieldExists: "Bu sahə artıq mövcuddur. Başqa ad seçin.",
     elasticsearchViewStats: "İndeks statistikasına bax",
     elasticsearchClearIndex: "İndeks məlumatlarını təmizlə",
     elasticsearchClearIndexMessage: "Bu, {index} indeksindəki bütün sənədləri silir. Sahə uyğunlaşdırması, parametrlər və ləqəblər saxlanılır. Davam edilsin?",

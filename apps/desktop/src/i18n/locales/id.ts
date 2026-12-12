@@ -4790,6 +4790,8 @@ export default withEnglishFallback({
     createCollectionSuccess: 'Koleksi "{name}" dibuat',
     elasticsearchViewMapping: "Lihat Mapping",
     elasticsearchViewSettings: "Lihat Pengaturan Indeks",
+    elasticsearchNewFieldHint: "Awali dengan huruf atau angka. Setelah itu, _ dan - juga diperbolehkan. Periksa dan jalankan permintaan di editor.",
+    elasticsearchFieldExists: "Kolom ini sudah ada. Gunakan nama lain.",
     elasticsearchViewStats: "Lihat Statistik Indeks",
     elasticsearchClearIndex: "Hapus Data Indeks",
     elasticsearchClearIndexMessage: "Ini akan menghapus setiap dokumen di indeks {index}. Mapping, pengaturan, dan alias tetap dipertahankan. Lanjutkan?",

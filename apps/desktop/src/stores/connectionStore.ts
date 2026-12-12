@@ -151,6 +151,7 @@ import {
   objectListSchemaForConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
+import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
 import { createSidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
@@ -787,7 +788,7 @@ export const useConnectionStore = defineStore("connection", () => {
   /** Child lists too large for the tree, by parent node id; only their projected page lives in treeNodes. */
   const pagedTreeLists = new Map<string, PagedTreeList>();
   /** The sidebar search as a label predicate, so hidden matches can be mounted. */
-  let pagedTreeSearch: ((label: string) => boolean) | null = null;
+  let pagedTreeSearch: ((label: string, node: TreeNode) => boolean) | null = null;
   /** Children brought into view past the page, by parent node id: located, created, or new since the previous list. */
   const requestedPagedTreeNodeIds = new Map<string, Set<string>>();
   /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
@@ -3337,7 +3338,14 @@ export const useConnectionStore = defineStore("connection", () => {
   async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
     const trimmed = query.trim();
     const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
-    pagedTreeSearch = matcher ? (label) => matcher(label) !== null : null;
+    const exactNameOnly = options.matchMode === "exact" && !options.regexMode;
+    pagedTreeSearch = matcher
+      ? (label, node) => {
+          if (matcher(label)) return true;
+          const alias = !exactNameOnly && sidebarDatabaseAlias(node);
+          return !!alias && !!matcher(alias);
+        }
+      : null;
     if (pagedTreeSearch) {
       // A page restored from the persisted tree cache has no full list to search
       // yet; loading it applies the search while projecting.

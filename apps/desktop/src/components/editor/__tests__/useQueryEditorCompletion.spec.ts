@@ -575,6 +575,44 @@ describe("QueryEditor completion provider ownership", () => {
     expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
   });
 
+  it.each([
+    ["SELECT", "SELECT FROM users", "SELECT".length],
+    ["SELECT DISTINCT", "SELECT DISTINCT FROM users", "SELECT DISTINCT".length],
+    ["a projection comma", "SELECT id, FROM users", "SELECT id,".length],
+    ["UPDATE ... SET", "UPDATE users SET WHERE id = 1", "UPDATE users SET".length],
+    ["an assignment comma", "UPDATE users SET id = 1, WHERE id = 1", "UPDATE users SET id = 1,".length],
+  ])("opens SQL completion for a space after %s", async (_clause, modelValue, cursor) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+    const position = schema.length + cursor;
+    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+    completion.scheduleDeferredCompletionTrigger(currentView, " ");
+    const implicit = provide(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(startCompletion).toHaveBeenCalledWith(currentView);
+    expect((await implicit)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
+  it.each([
+    ["inside a nested SELECT expression", "SELECT (SELECT 1 WHERE) FROM users", "SELECT (SELECT 1 WHERE".length],
+    ["after a CASE condition", "SELECT CASE WHEN id = 1 AND END FROM users", "SELECT CASE WHEN id = 1 AND".length],
+    ["after an UPDATE assignment value", "UPDATE users SET id = 1 WHERE id = 1", "UPDATE users SET id = 1".length],
+    ["inside an UPDATE assignment expression", "UPDATE users SET id = COALESCE(1, WHERE id = 1", "UPDATE users SET id = COALESCE(1,".length],
+  ])("does not open SQL completion for a space %s (#15925)", async (_clause, modelValue, cursor) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+    const position = schema.length + cursor;
+    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+    completion.scheduleDeferredCompletionTrigger(currentView, " ");
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(startCompletion).not.toHaveBeenCalled();
+    await expect(provide(false)).resolves.toBeNull();
+  });
+
   it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {
     let resolve!: (result: SqlCompletionAnalysisResult) => void;
     const pending = new Promise<SqlCompletionAnalysisResult>((done) => {

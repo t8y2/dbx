@@ -57,6 +57,13 @@ use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
 mod credential_reset;
 pub use credential_reset::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
 
+#[path = "mcp_connection_update.rs"]
+mod mcp_connection_update;
+pub use mcp_connection_update::{
+    McpConnectionCredentialTarget, McpConnectionCredentialUpdate, McpCredentialUpdateAttempt,
+    McpCredentialUpdateOutcome, McpSkippedConnectionSummary, McpUpdateConnectionsResult, McpUpdatedConnectionSummary,
+};
+
 const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
 const URL_PARAMS_SECRET_KEY: &str = "url_params";

@@ -1998,6 +1998,8 @@ export interface BatchStatementExecutionItem {
   from: number;
   to: number;
   status: BatchStatementExecutionStatus;
+  /** Wall-clock time the statement started running; drives the live elapsed display while it is `running`. */
+  startedAt?: number;
   executionTimeMs?: number;
   affectedRows?: number;
   error?: string;

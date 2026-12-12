@@ -152,16 +152,11 @@ fn read_dropped_file_chunk(
         entry.clone()
     };
     let mut file = File::open(&entry.path).map_err(|error| format!("cannot open file: {error}"))?;
-    // Verify and read from the same open handle so reopening the path cannot
-    // substitute a different file after the check.
+    // fstat the OPEN fd (no path race): the file on disk must still be the
+    // one the drop granted, not a path that was swapped out afterwards.
     let opened = file.metadata().map_err(|error| format!("cannot stat file: {error}"))?;
-    if let Some(expected) = entry.identity {
-        #[cfg(windows)]
-        let actual =
-            Some(super::windows_file_identity(&file).map_err(|error| format!("cannot identify file: {error}"))?);
-        #[cfg(not(windows))]
-        let actual = file_identity(&opened);
-        if actual != Some(expected) {
+    if let Some((dev, ino)) = entry.identity {
+        if file_identity(&opened) != Some((dev, ino)) {
             log::warn!("plugin drop: file behind a granted entry was replaced since the drop (plugin: {plugin_id})");
             return Err("file changed since the drop was granted".to_string());
         }

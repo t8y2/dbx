@@ -20,7 +20,7 @@ export interface ForeignKeyDrillBackEntry {
   view?: ForeignKeyDrillBackView;
   /** table-data 到达身份（与 tableMeta 同形，matchesNavigationDataTab 的比对口径） */
   arrivedAt?: { connectionId: string; database: string; catalog?: string; schema?: string; tableName: string };
-  /** query 路径到达时执行的 SQL（跳转结果落地后 resultSqlForGrid(tab) 应等于它：单结果看 resultBaseSql，组内替换看 result.sourceStatement） */
+  /** query 路径到达时执行的 SQL（跳转结果落地后与 resultSqlForGrid(tab) 按去尾分号/空白的归一口径相等：单结果看 resultBaseSql，组内替换看 result.sourceStatement——构建 SQL 带 `;` 而 sourceStatement 经切分不带，见 drillBackPaneSqlIdentity） */
   arrivedSql?: string;
   /** 返回目标描述：tableTarget 为源表名，queryResult 为上一个结果 */
   label?: string;
@@ -171,7 +171,18 @@ export function foreignKeyDrillBackEntryMatchesTab(entry: ForeignKeyDrillBackEnt
   // matches the drilled-in result. The SQL behind the DISPLAYED result
   // (`result?.sourceStatement`) is the canonical arrival identity in both
   // layouts — same helper the grid itself uses (resultSqlForGrid).
-  return !!entry.arrivedSql && resultSqlForGrid(tab) === entry.arrivedSql;
+  return !!entry.arrivedSql && drillBackPaneSqlIdentity(resultSqlForGrid(tab)) === drillBackPaneSqlIdentity(entry.arrivedSql);
+}
+
+/**
+ * 语句归一化的比对口径：构建器生成的 SELECT 以 `;` 结尾（LimitOffset 形态），
+ * 而结果面板的两类身份一个含分号（单结果的 resultBaseSql 直存构建 SQL）、
+ * 一个不含（sourceStatement 经语句切分剥掉终止分号与首尾空白）。匹配键两侧
+ * 都去掉尾部分号/空白后比较，两种面板身份同时成立；批次 SQL 与成员语句依旧
+ * 不相等，不会误配。
+ */
+function drillBackPaneSqlIdentity(sql: string): string {
+  return sql.trim().replace(/[\s;]+$/, "");
 }
 
 // ---- 返回落地的视口重放交接 ----

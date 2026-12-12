@@ -138,13 +138,16 @@ beforeEach(() => {
   // the WHERE condition that selects the referenced row (backend bridge)
   mocks.buildDataGridColumnValueFilterCondition.mockImplementation(async ({ columnName, rawValue }: { columnName: string; rawValue: string }) => `\`${columnName}\` = ${rawValue}`);
   // SELECT builder (backend bridge): mirror the pieces the callers pass so the
-  // executed SQL surfaces the target table, condition and page limit
+  // executed SQL surfaces the target table, condition and page limit. The
+  // trailing semicolon mirrors the real LimitOffset builder (sql_dialect/
+  // table_select.rs): the pane identity is the SPLIT statement (semicolon
+  // stripped), so this pins the drill match against that normalization.
   mocks.buildTableSelectSql.mockImplementation(async (options: any) => {
     const qualifier = options.includeDatabaseName && options.database ? `${options.database}.` : options.schema ? `${options.schema}.` : "";
     const parts: string[] = ["SELECT * FROM", `${qualifier}${options.tableName}`];
     if (options.whereInput) parts.push("WHERE", options.whereInput);
     parts.push("LIMIT", String(options.limit ?? 100));
-    return parts.join(" ");
+    return `${parts.join(" ")};`;
   });
   mocks.executeMulti.mockImplementation(async (_connectionId: string, _database: string, sql: string) => [resultFor(sql)]);
   mocks.executeMultiWithProgress.mockImplementation(async (_c: string, _d: string, sql: string, onProgress: (p: unknown) => void) => {

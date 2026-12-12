@@ -163,6 +163,24 @@ describe("foreignKeyDrillBackEntryMatchesTab (query result arrival)", () => {
   it("rejects an entry without arrivedSql", () => {
     expect(foreignKeyDrillBackEntryMatchesTab({ restore: { kind: "queryResult", sql: "SELECT 1" } }, queryTab({ sql: "SELECT 1" }))).toBe(false);
   });
+
+  it("matches despite the builder's trailing semicolon: the pane identity is the split statement", () => {
+    // The LimitOffset SELECT builder emits `... LIMIT 100;`. The single-result
+    // pane keeps that verbatim in resultBaseSql, while the displayed result's
+    // sourceStatement comes from the statement splitter, which strips the
+    // terminating semicolon. Both pane shapes must satisfy the arrival match —
+    // an exact-string compare against sourceStatement withdrew the entry right
+    // after landing and the Back control never rendered (MySQL regression).
+    const arrived = "SELECT * FROM `customers` WHERE `id` = 7 LIMIT 100;";
+    const entry = queryEntry({ arrivedSql: arrived });
+    // single-result pane: identity falls to resultBaseSql (with the semicolon)
+    expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ resultBaseSql: arrived }))).toBe(true);
+    // multi-result pane: identity is the split sourceStatement (without it)
+    expect(foreignKeyDrillBackEntryMatchesTab(entry, queryTab({ result: displayedResult("SELECT * FROM `customers` WHERE `id` = 7 LIMIT 100"), resultBaseSql: "SELECT 1; SELECT 2" }))).toBe(true);
+    // a different statement (or the batch SQL) still does not satisfy the entry
+    expect(foreignKeyDrillBackEntryMatchesTab(queryEntry({ arrivedSql: arrived }), queryTab({ result: displayedResult("SELECT * FROM other_table LIMIT 100"), resultBaseSql: "SELECT 1; SELECT 2" }))).toBe(false);
+    expect(foreignKeyDrillBackEntryMatchesTab(queryEntry({ arrivedSql: arrived }), queryTab({ resultBaseSql: "SELECT 1; SELECT 2;" }))).toBe(false);
+  });
 });
 
 describe("foreignKeyDrillTableTargetFromTab", () => {

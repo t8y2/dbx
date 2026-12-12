@@ -8,6 +8,7 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { useTabScroll } from "@/composables/useTabScroll";
 import ResultSetNavigatorPopoverContent from "@/components/layout/ResultSetNavigatorPopoverContent.vue";
 import { filterResultItems, type ResultItem } from "@/components/layout/resultSetNavigator";
+import type { FloatingSide } from "@/lib/common/floatingViewportPosition";
 
 const props = withDefaults(
   defineProps<{
@@ -19,10 +20,12 @@ const props = withDefaults(
     displayMode?: "tabs" | "list";
     hasSiblingRunTabs?: boolean;
     connectionColor?: string;
+    tooltipSide?: FloatingSide;
   }>(),
   {
     displayMode: "tabs",
     hasSiblingRunTabs: false,
+    tooltipSide: "top",
   },
 );
 const emit = defineEmits<{
@@ -158,7 +161,7 @@ watch(
     <template v-else>
       <div class="relative h-full min-w-0 flex-1">
         <div ref="scroller" class="result-set-scroll flex h-full items-center gap-1 overflow-x-auto overflow-y-hidden px-1" @scroll="updateScrollButtons" @wheel="onTabsWheel">
-          <LightTooltip v-for="item in items" :key="item.index" :text="item.label || item.title || t('tabs.resultN', { n: item.n })" :delay="150" :close-delay="0" nowrap>
+          <LightTooltip v-for="item in items" :key="item.index" :text="item.label || item.title || t('tabs.resultN', { n: item.n })" :side="tooltipSide" :delay="150" :close-delay="0" nowrap>
             <Button size="sm" :variant="active && activeIndex === item.index ? 'default' : 'ghost'" class="h-6 max-w-48 shrink-0 px-2 text-xs" :data-active="active && activeIndex === item.index ? 'true' : undefined" :aria-pressed="active && activeIndex === item.index" @click="select(item)">
               <span v-if="connectionColor" data-result-connection-color class="mr-1 h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor }" aria-hidden="true" />
               <span class="truncate">{{ item.displayLabel || item.label || t("tabs.resultN", { n: item.n }) }}</span>

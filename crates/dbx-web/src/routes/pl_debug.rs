@@ -279,6 +279,7 @@ mod tests {
             .route("/connection/list", get(crate::routes::connection::load_connections))
             .route("/connection/mcp/remove", post(crate::routes::connection::mcp_remove_connection))
             .route("/connection/mcp/add", post(crate::routes::connection::mcp_add_connection))
+            .route("/connection/mcp/update", post(crate::routes::connection::mcp_update_connection))
             .route("/connection/mcp/duplicate", post(crate::routes::connection::mcp_duplicate_connection))
             .route("/connection/write-unlock", post(crate::routes::connection::unlock_connection_writes))
             .route("/connection/write-unlock/lock", post(crate::routes::connection::lock_connection_writes))
@@ -936,6 +937,37 @@ for line in sys.stdin:
                 && *closes == 0),
             "{outcomes:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_update_cannot_mutate_another_browsers_debug_connection() {
+        let (_directory, state, routes) = fixture(false).await;
+        configure_agent(&state, &routes).await;
+        let original = state.app.configs.read().await.get("conn").unwrap().clone();
+        state.app.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy {
+                read_only: false,
+                allowed_connection_ids: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        start_session(&state, &routes, "first").await;
+        state.sessions.write().await.insert("second".into());
+
+        let body = serde_json::json!({
+            "target": { "mode": "connectionId", "connectionId": "conn" },
+            "username": "hijacked"
+        });
+        let response = routes.post("/connection/mcp/update", Some("dbx_session=second"), body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let stored = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(stored.iter().find(|c| c.id == "conn").unwrap().username, original.username);
+        assert_eq!(events(&state, "pl_debug_close"), 0);
+        state.app.shutdown(std::time::Duration::from_secs(1)).await;
     }
 
     #[tokio::test]

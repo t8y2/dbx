@@ -352,4 +352,80 @@ describe("createSidebarSearchHighlightResolver", () => {
     expect(mongoResolver(mongoCollection)?.matchLabel("users")).toEqual([[0, 5]]);
     expect(dorisResolver(mongoDb)).toBeNull();
   });
+
+  it("applies matchMode (contains/exact) to scoped database table search highlights and partition children (#16496)", () => {
+    const matchedPartition: TreeNode = { id: "p1", label: "orders_p101", type: "table" };
+    const parentTable: TreeNode = {
+      id: "t-parent",
+      label: "orders",
+      type: "table",
+      children: [{ id: "t-parent:__partitions", label: "tree.partitions", type: "group-partitions", children: [matchedPartition] }],
+    };
+    const exactTable: TreeNode = { id: "t1", label: "t_101", type: "table", comment: "批次101" };
+    const fuzzyOnlyTable: TreeNode = { id: "t2", label: "t_1001", type: "table", comment: "批次1001" };
+    const dottedTable: TreeNode = { id: "t3", label: "v1.0_backup", type: "table" };
+    const database: TreeNode = {
+      id: "conn:shop",
+      label: "shop",
+      type: "database",
+      children: [exactTable, fuzzyOnlyTable, parentTable, dottedTable],
+    };
+
+    const scoped = collectScopedSidebarSearchQueries({
+      nodes: [database],
+      tableQueries: { "conn:shop": "101" },
+      indexQueries: {},
+      indexSearchConnectionIds: new Set(),
+      includeIndexSearch: false,
+    });
+
+    const containsResolver = createSidebarSearchHighlightResolver({
+      globalQuery: "",
+      regexMode: false,
+      matchMode: "contains",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: scoped.scopedTableQueries,
+      scopedIndexQueries: null,
+    })!;
+    expect(highlightedTexts("t_101", containsResolver(exactTable)!.matchLabel("t_101"))).toEqual(["101"]);
+    expect(highlightedTexts("批次101", containsResolver(exactTable)!.matchComment!("批次101"))).toEqual(["101"]);
+    expect(containsResolver(fuzzyOnlyTable)!.matchLabel("t_1001")).toEqual([]);
+    expect(highlightedTexts("orders_p101", containsResolver(matchedPartition)!.matchLabel("orders_p101"))).toEqual(["101"]);
+
+    const exactScoped = collectScopedSidebarSearchQueries({
+      nodes: [database],
+      tableQueries: { "conn:shop": "t_101" },
+      indexQueries: {},
+      indexSearchConnectionIds: new Set(),
+      includeIndexSearch: false,
+    });
+    const exactResolver = createSidebarSearchHighlightResolver({
+      globalQuery: "",
+      regexMode: false,
+      matchMode: "exact",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: exactScoped.scopedTableQueries,
+      scopedIndexQueries: null,
+    })!;
+    expect(highlightedTexts("t_101", exactResolver(exactTable)!.matchLabel("t_101"))).toEqual(["t_101"]);
+    expect(exactResolver(exactTable)!.matchComment).toBeNull();
+    expect(exactResolver(fuzzyOnlyTable)!.matchLabel("t_1001")).toEqual([]);
+
+    const dottedScoped = collectScopedSidebarSearchQueries({
+      nodes: [database],
+      tableQueries: { "conn:shop": "v1.0" },
+      indexQueries: {},
+      indexSearchConnectionIds: new Set(),
+      includeIndexSearch: false,
+    });
+    const dottedResolver = createSidebarSearchHighlightResolver({
+      globalQuery: "",
+      regexMode: false,
+      matchMode: "contains",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: dottedScoped.scopedTableQueries,
+      scopedIndexQueries: null,
+    })!;
+    expect(highlightedTexts("v1.0_backup", dottedResolver(dottedTable)!.matchLabel("v1.0_backup"))).toEqual(["v1.0"]);
+  });
 });

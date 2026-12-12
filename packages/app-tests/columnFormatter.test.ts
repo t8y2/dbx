@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { applyColumnFormatter, buildColumnFormatterKey, getSupportedTimeZoneOptions, resolveColumnFormatter, normalizeColumnFormatter, type ColumnFormatterConfig } from "../../apps/desktop/src/lib/dataGrid/columnFormatter.ts";
+import { applyColumnFormatter, buildColumnFormatterKey, DataGridDateTimePatterns, DateTimePatterns, formatTemporalRowsForExport, getSupportedTimeZoneOptions, resolveColumnFormatter, normalizeColumnFormatter, type ColumnFormatterConfig } from "../../apps/desktop/src/lib/dataGrid/columnFormatter.ts";
 import timezone from "dayjs/plugin/timezone";
 import utc from "dayjs/plugin/utc";
 import dayjs from "dayjs";
@@ -100,6 +100,27 @@ test("formats Oracle timestamp fractional precision in the data grid", () => {
   assert.equal(applyColumnFormatter("2024-02-25 13:02:15.123456", { kind: "datetime", unit: "auto", pattern: "YYYY/MM/DD HH:mm:ss.SSS", timezone: undefined }), "2024/02/25 13:02:15.123");
 });
 
+test("offers and applies DD/MM/YYYY display formats", () => {
+  assert.ok(DateTimePatterns.includes("DD/MM/YYYY"));
+  assert.ok(DateTimePatterns.includes("DD/MM/YYYY HH:mm:ss"));
+  assert.ok(DataGridDateTimePatterns.includes("DD/MM/YYYY"));
+  assert.ok(DataGridDateTimePatterns.includes("DD/MM/YYYY HH:mm:ss"));
+
+  assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY", timezone: undefined }), "25/02/2024");
+  assert.equal(
+    applyColumnFormatter("2024-02-25 13:02:15", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY HH:mm:ss", timezone: undefined }),
+    "25/02/2024 13:02:15",
+  );
+  assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "", timezone: undefined }), "2024-02-25 00:00:00");
+});
+
+test("formats temporal export values with DD/MM/YYYY patterns", () => {
+  assert.deepEqual(
+    formatTemporalRowsForExport([["2024-02-25 13:02:15"]], ["TIMESTAMP"], "DD/MM/YYYY HH:mm:ss"),
+    [["25/02/2024 13:02:15"]],
+  );
+});
+
 test("formats only strict Mongo shell date wrappers", () => {
   for (const unit of ["auto", "seconds", "milliseconds"] as const) {
     const formatter: ColumnFormatterConfig = { kind: "datetime", unit, pattern: "YYYY-MM-DD HH:mm:ss.SSSZ", timezone: "Asia/Shanghai" };
@@ -197,4 +218,16 @@ test("applies safe custom formatter templates", () => {
 test("resolves saved custom formatter references", () => {
   assert.deepEqual(resolveColumnFormatter({ kind: "custom-ref", formatterId: "fmt_1" }, { fmt_1: { id: "fmt_1", name: "User label", template: "user:${value}" } }), { kind: "custom-template", template: "user:${value}" });
   assert.equal(resolveColumnFormatter({ kind: "custom-ref", formatterId: "missing" }, {}), undefined);
+});
+
+test("normalizes and applies binary UUID column formatters for Oracle RAW(16) values", () => {
+  assert.deepEqual(normalizeColumnFormatter({ kind: "binary-uuid" }), { kind: "binary-uuid" });
+  assert.deepEqual(normalizeColumnFormatter({ kind: "binary-uuid-swapped" }), { kind: "binary-uuid-swapped" });
+  const row = ["0x2aa8e2903ab140c7b5889ced0009e8c1", "2AA8E2903AB140C7B5889CED0009E8C1", "0x1234", null];
+  assert.equal(applyColumnFormatter(row[0], { kind: "binary-uuid" }), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[1], { kind: "binary-uuid" }), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[0], { kind: "binary-uuid-swapped" }), "3ab140c7-e290-2aa8-b588-9ced0009e8c1");
+  assert.equal(applyColumnFormatter(row[2], { kind: "binary-uuid" }), "0x1234");
+  assert.equal(applyColumnFormatter(row[3], { kind: "binary-uuid" }), "NULL");
+  assert.deepEqual(row, ["0x2aa8e2903ab140c7b5889ced0009e8c1", "2AA8E2903AB140C7B5889CED0009E8C1", "0x1234", null]);
 });

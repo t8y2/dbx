@@ -101,6 +101,34 @@ function groupToggle(container: HTMLElement, index = 0): HTMLButtonElement {
   return container.querySelectorAll<HTMLButtonElement>('button[data-test="group-toggle"]')[index];
 }
 
+it("reveals selected rows in large groups without changing selection, and respects search and disabled groups", async () => {
+  const picked = ["table_00002", "customer_order_special"];
+  const { state, container, app } = mountTree({ groups: [LARGE_TABLES, VIEWS], disabledGroups: ["VIEW"], selection: { TABLE: picked, VIEW: ["v1"] } });
+  try {
+    const toggle = container.querySelector<HTMLInputElement>('[data-test="selected-only"]')!;
+    toggle.click();
+    await nextTick();
+    expect(itemCheckbox(container, "TABLE", picked[0])).not.toBeNull();
+    expect(itemCheckbox(container, "TABLE", picked[1])).not.toBeNull();
+    expect(itemCheckbox(container, "TABLE", "table_00003")).toBeNull();
+    expect(itemCheckbox(container, "VIEW", "v1")).toBeNull();
+    expect(state.selection).toEqual({ TABLE: picked, VIEW: ["v1"] });
+    await typeSearch(container, "customer");
+    expect(itemCheckbox(container, "TABLE", picked[0])).toBeNull();
+    expect(itemCheckbox(container, "TABLE", picked[1])?.checked).toBe(true);
+    itemCheckbox(container, "TABLE", picked[1]).click();
+    await nextTick();
+    expect(container.textContent).toContain("common.noResults");
+    expect(state.selection).toEqual({ TABLE: [picked[0]], VIEW: ["v1"] });
+    toggle.click();
+    await nextTick();
+    expect(itemCheckbox(container, "TABLE", picked[1])?.checked).toBe(false);
+  } finally {
+    app.unmount();
+    container.remove();
+  }
+});
+
 function expandGroup(container: HTMLElement, kind: string) {
   container.querySelector<HTMLButtonElement>(`[data-test="group-${kind}"] button[data-test="group-expand"]`)!.click();
 }

@@ -68,6 +68,8 @@ async fn finish_transfer_channel(state: &Arc<WebState>, transfer_id: &str, chann
 pub struct StartTransferRequest {
     pub request: TransferRequest,
     pub operation_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub skip_target_foreign_key_checks: bool,
 }
 
 #[derive(Deserialize)]
@@ -87,10 +89,14 @@ pub async fn start_transfer(
     Json(body): Json<StartTransferRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let operation_timeout_secs = body.operation_timeout_secs;
+    let skip_target_foreign_key_checks = body.skip_target_foreign_key_checks;
     let req = body.request;
     transfer::check_data_charset_transfer(&state.app, &req).await.map_err(AppError::from)?;
     transfer::validate_transfer_request(&req).map_err(AppError::from)?;
     transfer::validate_transfer_operation_timeout(operation_timeout_secs).map_err(AppError::from)?;
+    transfer::validate_transfer_target_foreign_key_checks(&state.app, &req, skip_target_foreign_key_checks)
+        .await
+        .map_err(AppError::from)?;
 
     // Demo mode skips connection-backed validation: the simulated web build may not
     // carry the requested connections, and the spawned task reports failures as
@@ -208,16 +214,20 @@ pub async fn start_transfer(
 
         let task_transfer_id = req.transfer_id.clone();
         let progress_channel_for_run = progress_channel.clone();
-        let terminal = dbx_core::transfer_runner::run_transfer(
-            app,
-            req,
-            source_db_type,
-            target_db_type,
-            source_pool_key,
-            target_pool_key,
-            history,
-            operation_timeout_secs,
-            move |progress| send_transfer_progress(&progress_channel_for_run, &progress),
+        let checks_disabled_pool = skip_target_foreign_key_checks.then(|| target_pool_key.clone());
+        let terminal = transfer::with_transfer_target_foreign_key_checks_disabled(
+            checks_disabled_pool,
+            dbx_core::transfer_runner::run_transfer(
+                app,
+                req,
+                source_db_type,
+                target_db_type,
+                source_pool_key,
+                target_pool_key,
+                history,
+                operation_timeout_secs,
+                move |progress| send_transfer_progress(&progress_channel_for_run, &progress),
+            ),
         )
         .await;
         send_transfer_progress(&progress_channel, &terminal);
@@ -463,7 +473,11 @@ mod tests {
         let transfer_id = req.transfer_id.clone();
         let response = start_transfer(
             State(state.clone()),
-            Json(StartTransferRequest { request: req, operation_timeout_secs: None }),
+            Json(StartTransferRequest {
+                request: req,
+                operation_timeout_secs: None,
+                skip_target_foreign_key_checks: false,
+            }),
         )
         .await
         .unwrap();
@@ -471,7 +485,11 @@ mod tests {
 
         let duplicate = start_transfer(
             State(state.clone()),
-            Json(StartTransferRequest { request: transfer_request("src", "dst", &dir), operation_timeout_secs: None }),
+            Json(StartTransferRequest {
+                request: transfer_request("src", "dst", &dir),
+                operation_timeout_secs: None,
+                skip_target_foreign_key_checks: false,
+            }),
         )
         .await
         .unwrap_err();
@@ -543,7 +561,11 @@ mod tests {
         let transfer_id = req.transfer_id.clone();
         let _ = start_transfer(
             State(state.clone()),
-            Json(StartTransferRequest { request: req, operation_timeout_secs: None }),
+            Json(StartTransferRequest {
+                request: req,
+                operation_timeout_secs: None,
+                skip_target_foreign_key_checks: false,
+            }),
         )
         .await
         .unwrap();

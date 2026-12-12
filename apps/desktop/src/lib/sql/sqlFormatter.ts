@@ -1,11 +1,12 @@
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, sqlFormatterOptions, type SqlFormatterIndentStyle, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
-import { formatSqlLayout, type SqlLayoutOptions } from "@/lib/sql/layout";
+import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
+import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
-export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "cypher" | "generic";
+export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "tdengine" | "cypher" | "generic";
 
 export const MAX_SQL_FORMAT_CHARS = 1_000_000;
 
@@ -180,6 +181,11 @@ export function sqlFormatDialectForDbType(dbType: string | null | undefined): Sq
       return "dameng";
     case "duckdb":
       return "duckdb";
+    // TDengine keeps its own dialect so DBX's text passes keep its comment rules (`--` needs no trailing whitespace, `#` is not a comment)
+    // while formatting with the MySQL grammar, whose `allowFirstCharNumber` identifiers tokenize durations like `INTERVAL(1m)` that
+    // the generic grammar rejects: its NUMBER rule ends in `(?![\w\p{Alphabetic}])` and its identifiers cannot start with a digit.
+    case "tdengine":
+      return "tdengine";
     case "neo4j":
       return "cypher";
     default:
@@ -190,6 +196,9 @@ export function sqlFormatDialectForDbType(dbType: string | null | undefined): Sq
 function formatterLanguage(dialect: SqlFormatDialect) {
   switch (dialect) {
     case "mysql":
+    // TDengine formats with the MySQL grammar but stays a distinct dialect
+    // (see sqlFormatDialectForDbType).
+    case "tdengine":
       return "mysql";
     case "postgres":
       return "postgresql";
@@ -439,6 +448,62 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
   return marker ? sql.split(marker).join(":") : sql;
 }
 
+// MySQL scripts wrap routine bodies in a client-side `DELIMITER <token>` directive.
+// The token is not SQL: sql-formatter reads `$$` as the start of a string literal and
+// swallows the rest of the script into it, which then collapses routine indentation,
+// inserts blank lines between statements and even splits `IF ... THEN` (issue #16497).
+//
+// Each directive block is swapped for a placeholder before formatting and restored
+// byte-for-byte afterwards, so the routine body never reaches the lexer.
+//
+// The directive positions come from `splitSqlStatementRanges`, which already skips
+// comments and string literals and matches the keyword case-insensitively: a raw line
+// regex would take a `DELIMITER ;` inside a block comment or a literal for the block
+// terminator. The placeholder is a block comment so a keyword-case setting cannot
+// rewrite it before the restore step runs.
+function protectMysqlDelimiterBlocks(sql: string, dialect: SqlFormatDialect): { sql: string; blocks: string[]; namespace: number } {
+  if (dialect !== "mysql" && dialect !== "generic") return { sql, blocks: [], namespace: 0 };
+
+  const commands: MysqlDelimiterCommand[] = [];
+  splitSqlStatementRanges(sql, "mysql", undefined, commands);
+  if (commands.length === 0) return { sql, blocks: [], namespace: 0 };
+
+  let namespace = 0;
+  while (sql.includes(`__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_`)) namespace += 1;
+
+  // A custom delimiter remains active through the next `DELIMITER ;` or EOF,
+  // and may separate several statements within that range.
+  const blocks: string[] = [];
+  let result = "";
+  let cursor = 0;
+  for (let index = 0; index < commands.length; index += 1) {
+    const start = commands[index];
+    if (start.delimiter === ";") continue;
+    let closeIndex = -1;
+    for (let next = index + 1; next < commands.length; next += 1) {
+      if (commands[next].delimiter === ";") {
+        closeIndex = next;
+        break;
+      }
+    }
+    const end = closeIndex >= 0 ? commands[closeIndex].to : sql.length;
+    result += sql.slice(cursor, start.from);
+    result += `/*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_${blocks.length}__*/`;
+    blocks.push(sql.slice(start.from, end));
+    cursor = end;
+    if (closeIndex < 0) break;
+    index = closeIndex;
+  }
+  if (blocks.length === 0) return { sql, blocks: [], namespace: 0 };
+  result += sql.slice(cursor);
+  return { sql: result, blocks, namespace };
+}
+
+function restoreMysqlDelimiterBlocks(sql: string, blocks: readonly string[], namespace: number): string {
+  if (blocks.length === 0) return sql;
+  return sql.replace(new RegExp(`/\\*\\s*__DBX_MYSQL_DELIMITER_BLOCK_${namespace}_(\\d+)__\\s*\\*/`, "g"), (match, index) => blocks[Number(index)] ?? match);
+}
+
 // Doris range partitions list their bounds as bracketed tuple lists, e.g.
 // `PARTITION p202001 VALUES [("2020-01-01"), ("2020-02-01"))`. Neither
 // sql-formatter's MySQL grammar nor its generic grammar accepts the `[(`
@@ -448,6 +513,10 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
 // scan copies comments and quoted spans verbatim, so a `VALUES [` inside a
 // string literal or a comment is never touched.
 //
+// Doris closes the list with `)` rather than `]` (the `[` is a Doris-only
+// opener), so the scan ends at the first `)` outside any tuple instead of
+// waiting for a `]` that never comes. A `]` closer ends the list too, so a
+// hand-written `]` form is masked the same way.
 // Doris closes the list with `)` rather than `]` (the `[` is a Doris-only
 // opener), so the scan ends at the first `)` outside any tuple instead of
 // waiting for a `]` that never comes. A `]` closer ends the list too, so a
@@ -683,7 +752,10 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const commentProtection = protectBlockCommentLineEndings(routineComments?.sql ?? sql, dialect);
   const emptyLineProtection = emptyLineMode === "remove" ? null : protectCodeEmptyLines(commentProtection.sql, dialect, emptyLineMode === "single");
   const sqlWithProtectedEmptyLines = emptyLineProtection?.sql ?? commentProtection.sql;
-  const protectedInput = dialect === "duckdb" ? protectDuckDbPrefixAliasSeparators(sqlWithProtectedEmptyLines) : { sql: sqlWithProtectedEmptyLines, marker: null };
+  // MySQL `DELIMITER` blocks are not SQL; masking them keeps sql-formatter from
+  // reading the delimiter token as a string and swallowing the routine body.
+  const delimiterBlocksProtection = protectMysqlDelimiterBlocks(sqlWithProtectedEmptyLines, dialect);
+  const protectedInput = dialect === "duckdb" ? protectDuckDbPrefixAliasSeparators(delimiterBlocksProtection.sql) : { sql: delimiterBlocksProtection.sql, marker: null };
   // Doris range-partition value lists (`VALUES [(...), (...)]`) cannot be
   // parsed by either grammar, so mask them before formatting and restore them
   // in finalizeFormattedSql below.
@@ -703,7 +775,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         }
       : options;
   const resolvedDialect =
-    dialect === "mysql"
+    dialect === "mysql" || dialect === "tdengine"
       ? resolveMysqlFunctionSafeDialect(sqlFormatter)
       : dialect === "clickhouse"
         ? resolveClickHouseIdentifierSafeDialect(sqlFormatter)
@@ -741,7 +813,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       return formatted;
     }
     const restoredDuckDbAliases = restoreDuckDbPrefixAliasSeparators(formatted, protectedInput.marker);
-    const restoredPartitionValues = restoreDorisPartitionValues(restoredDuckDbAliases, partitionValuesProtection.values, partitionValuesProtection.namespace);
+    const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
+    const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
     const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredPartitionValues, normalizedSettings, dialect) : applySqlFormatterLayout(restoredPartitionValues, normalizedSettings, dialect);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;
@@ -767,6 +840,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     newlineBeforeSemicolon: normalizedSettings.newlineBeforeSemicolon,
   };
   const usesDefaultStyle = normalizedSettings.layoutStyle === "dbx" && normalizedSettings.indentStyle === "standard";
+  const usesTabularRightFirstKeyword = normalizedSettings.indentStyle === "tabularRightFirstKeyword";
 
   const formatOnce = async (input: string): Promise<string> => {
     if (normalizedSettings.customRulesEnabled) {
@@ -776,6 +850,15 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       // Retry the original input through the saved base layout, without rule-only
       // empty-line markers or spacing overrides. The disabled flag bounds the retry.
       return formatSqlText(sql, dialect, { ...normalizedSettings, customRulesEnabled: false });
+    }
+    if (usesTabularRightFirstKeyword) {
+      const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+      if (primary !== null) return primary;
+      if (language !== "postgresql") {
+        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        if (pgFallback !== null) return pgFallback;
+      }
+      return formatWithFallback(input);
     }
     const laidOut = usesDefaultStyle ? await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions }) : null;
     return laidOut ?? formatWithFallback(input);
@@ -839,6 +922,8 @@ function maskStringAndCommentSpans(sql: string, dialect: SqlFormatDialect, prote
 
   const isIdentifierPart = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
   const supportsNestedBlockComments = dialect === "postgres" || dialect === "sqlserver" || dialect === "clickhouse";
+  // TDengine literals escape a quote with a backslash like MySQL's, but follow their own comment rules.
+  const supportsBackslashEscapes = dialect === "mysql" || dialect === "tdengine";
   const isMysqlDashComment = (c: string | undefined) => c === undefined || c.charCodeAt(0) <= 32 || c.charCodeAt(0) === 127;
 
   const dollarQuoteTagAt = (position: number): string | null => {
@@ -929,7 +1014,7 @@ function maskStringAndCommentSpans(sql: string, dialect: SqlFormatDialect, prote
       const postgresEscapeString = dialect === "postgres" && (sql[i - 2] === "E" || sql[i - 2] === "e") && !isIdentifierPart(sql[i - 3]);
       while (i < len) {
         const c = sql[i];
-        if ((dialect === "mysql" || postgresEscapeString) && c === "\\" && i + 1 < len) {
+        if ((supportsBackslashEscapes || postgresEscapeString) && c === "\\" && i + 1 < len) {
           i += 2;
           continue;
         }
@@ -952,7 +1037,7 @@ function maskStringAndCommentSpans(sql: string, dialect: SqlFormatDialect, prote
       const start = i;
       i++;
       while (i < len) {
-        if (dialect === "mysql" && sql[i] === "\\" && i + 1 < len) {
+        if (supportsBackslashEscapes && sql[i] === "\\" && i + 1 < len) {
           i += 2;
           continue;
         }
@@ -1028,7 +1113,7 @@ function keepLogicalOperatorsOnSameLine(sql: string, dialect: SqlFormatDialect =
 }
 
 function normalizeLikeOperatorCase(sql: string, settings: SqlFormatterSettings, dialect: SqlFormatDialect): string {
-  if ((dialect !== "mysql" && dialect !== "sqlite") || settings.keywordCase === "preserve") return sql;
+  if ((dialect !== "mysql" && dialect !== "tdengine" && dialect !== "sqlite") || settings.keywordCase === "preserve") return sql;
 
   // sql-formatter classifies LIKE as a reserved function in these dialects,
   // so an operator follows functionCase instead of keywordCase. Only adjust
@@ -1173,6 +1258,7 @@ export async function formatSqlForEditing(sql: string, dialect: SqlFormatDialect
 /**
  * 压缩 SQL 时使用的方言。不同方言对引号、注释、转义的处理不同：
  * - `mysql`：保留 MySQL 可执行注释与 optimizer hint；单引号字符串支持反斜杠转义
+ * - `tdengine`：字符串反斜杠转义同 `mysql`，但 `--` 注释不要求后随空白且不支持 `#` 注释
  * - `postgres`：支持 dollar-quoted 字符串
  * - `sqlserver`：支持方括号标识符
  * - `generic` / 其它：仅处理标准单/双引号与块/行注释
@@ -1210,6 +1296,8 @@ export function compressSqlText(sql: string, dialect: SqlCompressDialect = "gene
   const isWhitespace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
   const isIdentifierPart = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_$]/.test(c);
   const isMysqlDashComment = (c: string | undefined) => c === undefined || c.charCodeAt(0) <= 32 || c.charCodeAt(0) === 127;
+  // TDengine literals escape a quote with a backslash like MySQL's, but follow their own comment rules.
+  const supportsBackslashEscapes = dialect === "mysql" || dialect === "tdengine";
   const supportsNestedBlockComments = dialect === "postgres" || dialect === "sqlserver" || dialect === "clickhouse";
 
   const dollarQuoteTagAt = (position: number): string | null => {
@@ -1323,8 +1411,8 @@ export function compressSqlText(sql: string, dialect: SqlCompressDialect = "gene
       const postgresEscapeString = dialect === "postgres" && (sql[i - 2] === "E" || sql[i - 2] === "e") && !isIdentifierPart(sql[i - 3]);
       while (i < len) {
         const c = sql[i];
-        // MySQL strings and PostgreSQL E'...' strings use backslash escapes.
-        if ((dialect === "mysql" || postgresEscapeString) && c === "\\" && i + 1 < len) {
+        // MySQL/TDengine strings and PostgreSQL E'...' strings use backslash escapes.
+        if ((supportsBackslashEscapes || postgresEscapeString) && c === "\\" && i + 1 < len) {
           emit(c);
           emit(sql[i + 1]);
           i += 2;
@@ -1350,7 +1438,7 @@ export function compressSqlText(sql: string, dialect: SqlCompressDialect = "gene
       emit('"');
       i++;
       while (i < len) {
-        if (dialect === "mysql" && sql[i] === "\\" && i + 1 < len) {
+        if (supportsBackslashEscapes && sql[i] === "\\" && i + 1 < len) {
           emit(sql[i]);
           emit(sql[i + 1]);
           i += 2;

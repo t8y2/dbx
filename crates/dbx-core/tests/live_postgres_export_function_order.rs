@@ -166,6 +166,7 @@ async fn live_postgres_export_restores_tables_that_depend_on_functions() {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
         },
         &export_path,
         tokio_util::sync::CancellationToken::new(),

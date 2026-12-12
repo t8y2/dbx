@@ -155,3 +155,14 @@ test("gives up when a single key still comes back unusable", async () => {
     stub.restore();
   }
 });
+
+test("autofills every supported UI locale except the source", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { SOURCE_LOCALE, TARGET_LOCALES } = await import("./i18n-autofill.mjs");
+  const index = readFileSync(new URL("../../apps/desktop/src/i18n/index.ts", import.meta.url), "utf8");
+  const declaration = index.match(/const supportedLocales: Locale\[\] = \[([^\]]*)\]/);
+  assert.ok(declaration, "supportedLocales declaration not found in apps/desktop/src/i18n/index.ts");
+  const supported = [...declaration[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+
+  assert.deepEqual([...TARGET_LOCALES].sort(), supported.filter((locale) => locale !== SOURCE_LOCALE).sort());
+});

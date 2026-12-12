@@ -398,7 +398,7 @@ describe("TableStructureEditor column filters, statistics, and index SQL editing
     expect(visibleColumnNames()).toEqual(["created_at", "id", "title"]);
   });
 
-  it("displays table statistics next to table comment and falls back to folded Oracle owner when exactIdentity is not forced", async () => {
+  it("lazy-loads table statistics on demand, supports Oracle folded fallback, and refreshes on click", async () => {
     mocks.connection = {
       id: "structure-feature-test",
       name: "Oracle",
@@ -407,10 +407,17 @@ describe("TableStructureEditor column filters, statistics, and index SQL editing
       driver_label: "Oracle",
     };
     const stats: ObjectStatistics[] = [{ name: "EVENTS", schema: "SCOTT", estimated_rows: 1250, total_bytes: 65536 }];
-    mocks.listObjectStatistics.mockResolvedValueOnce([]).mockResolvedValueOnce(stats);
+    const refreshedStats: ObjectStatistics[] = [{ name: "EVENTS", schema: "SCOTT", estimated_rows: 2500, total_bytes: 131072 }];
+    mocks.listObjectStatistics.mockResolvedValueOnce([]).mockResolvedValueOnce(stats).mockResolvedValueOnce([]).mockResolvedValueOnce(refreshedStats);
 
     const root = await mountEditor({ database: "orcl", schema: "scott", tableName: "events", exactIdentity: false });
 
+    // Opening table structure must not trigger statistics queries eagerly.
+    expect(mocks.listObjectStatistics).not.toHaveBeenCalled();
+    const loadButton = root.querySelector<HTMLButtonElement>("[data-load-table-statistics]");
+    expect(loadButton).not.toBeNull();
+
+    loadButton!.click();
     await vi.waitFor(() => {
       const statsEl = root.querySelector("[data-structure-table-statistics]");
       expect(statsEl?.textContent).toContain("1,250");
@@ -418,6 +425,15 @@ describe("TableStructureEditor column filters, statistics, and index SQL editing
     });
     expect(mocks.listObjectStatistics).toHaveBeenNthCalledWith(1, "structure-feature-test", "orcl", "scott", true);
     expect(mocks.listObjectStatistics).toHaveBeenNthCalledWith(2, "structure-feature-test", "orcl", "scott", false);
+
+    const refreshButton = root.querySelector<HTMLButtonElement>("[data-refresh-table-statistics]");
+    expect(refreshButton).not.toBeNull();
+    refreshButton!.click();
+    await vi.waitFor(() => {
+      const statsEl = root.querySelector("[data-structure-table-statistics]");
+      expect(statsEl?.textContent).toContain("2,500");
+      expect(statsEl?.textContent).toContain("128");
+    });
   });
 
   it("does not fall back to uppercase Oracle statistics when exactIdentity is true", async () => {
@@ -431,11 +447,17 @@ describe("TableStructureEditor column filters, statistics, and index SQL editing
     mocks.listObjectStatistics.mockResolvedValue([]);
 
     const root = await mountEditor({ database: "orcl", schema: "scott", tableName: "events", exactIdentity: true });
+    expect(mocks.listObjectStatistics).not.toHaveBeenCalled();
+
+    const loadButton = root.querySelector<HTMLButtonElement>("[data-load-table-statistics]");
+    expect(loadButton).not.toBeNull();
+    loadButton!.click();
+
     await vi.waitFor(() => expect(mocks.listObjectStatistics).toHaveBeenCalledTimes(1));
-    await nextTick();
+    await vi.waitFor(() => expect(root.querySelector("[data-table-statistics-unavailable]")).not.toBeNull());
 
     expect(mocks.listObjectStatistics).toHaveBeenCalledWith("structure-feature-test", "orcl", "scott", true);
-    expect(root.querySelector("[data-structure-table-statistics]")).toBeNull();
+    expect(root.querySelector("[data-refresh-table-statistics]")).not.toBeNull();
   });
 
   it("edits a new index name in SQL preview and moves standalone CREATE INDEX SQL to a query tab", async () => {

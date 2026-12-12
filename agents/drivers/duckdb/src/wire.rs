@@ -269,6 +269,8 @@ pub struct DuckDbWorkerExecuteParams {
     pub sql: String,
     #[serde(default)]
     pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     #[serde(default)]
     pub max_rows: Option<usize>,
     /// Temporarily preserve source row order while executing this query.

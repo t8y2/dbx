@@ -1,6 +1,16 @@
-<script setup lang="ts">
-import { Compartment, EditorState } from "@codemirror/state";
+<script lang="ts">
 import { EditorView } from "@codemirror/view";
+
+const kvValueEditorLayoutTheme = EditorView.theme({
+  "&": { height: "100%", fontSize: "var(--dbx-editor-font-size, 13px)" },
+  ".cm-scroller": { fontFamily: "var(--dbx-editor-font-family, ui-monospace)", overflow: "auto" },
+  ".cm-content": { minHeight: "13rem", fontFamily: "var(--dbx-editor-font-family, ui-monospace)" },
+  "&.cm-focused": { outline: "none" },
+});
+</script>
+
+<script setup lang="ts">
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { basicSetup } from "codemirror";
 import { json } from "@codemirror/lang-json";
 import { sql } from "@codemirror/lang-sql";
@@ -12,6 +22,9 @@ import { nginx } from "@codemirror/legacy-modes/mode/nginx";
 import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useTheme } from "@/composables/useTheme";
+import { resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
+import { editorThemeAppearanceFor, loadEditorTheme } from "@/lib/editor/editorThemes";
 import type { KvValueFormat } from "@/lib/kv/kvValueFormat";
 import { useSettingsStore } from "@/stores/settingsStore";
 
@@ -30,10 +43,14 @@ const props = withDefaults(
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const host = ref<HTMLElement>();
 const settingsStore = useSettingsStore();
+const { isDark, themePalette, activeCustomUiColors } = useTheme();
+const themeCompartment = new Compartment();
 const languageCompartment = new Compartment();
 const readOnlyCompartment = new Compartment();
 const wordWrapCompartment = new Compartment();
 let view: EditorView | null = null;
+let mountGeneration = 0;
+let themeRevision = 0;
 
 function languageExtension(format: KvValueFormat) {
   if (format === "json") return json();
@@ -55,29 +72,54 @@ function wordWrapExtension(wordWrap = settingsStore.editorSettings.wordWrap) {
   return wordWrap ? EditorView.lineWrapping : [];
 }
 
-onMounted(() => {
-  if (!host.value) return;
+async function resolveThemeExtension(): Promise<Extension | null> {
+  const settings = settingsStore.editorSettings;
+  const appAppearance = editorThemeAppearanceFor(isDark.value ? "dark" : "light", themePalette.value, themePalette.value === "custom" ? activeCustomUiColors.value : undefined);
+  try {
+    return await loadEditorTheme(settings.theme, appAppearance, resolveEditorThemeColors(settings), themePalette.value);
+  } catch {
+    return null;
+  }
+}
+
+async function applyTheme(): Promise<void> {
+  const revision = ++themeRevision;
+  const target = view;
+  if (!target) return;
+  const extension = await resolveThemeExtension();
+  if (!extension || view !== target || revision !== themeRevision) return;
+  target.dispatch({ effects: themeCompartment.reconfigure(extension) });
+}
+
+async function mountEditor(): Promise<void> {
+  const target = host.value;
+  if (!target) return;
+  const generation = ++mountGeneration;
+  const revision = ++themeRevision;
+  const theme = await resolveThemeExtension();
+  if (generation !== mountGeneration || host.value !== target || view) return;
   view = new EditorView({
-    parent: host.value,
+    parent: target,
     state: EditorState.create({
       doc: props.modelValue,
       extensions: [
         basicSetup,
+        themeCompartment.of(theme ?? []),
         languageCompartment.of(languageExtension(props.format)),
         readOnlyCompartment.of(readOnlyExtensions(props.readOnly)),
         wordWrapCompartment.of(wordWrapExtension()),
-        EditorView.theme({
-          "&": { height: "100%", fontSize: "13px", backgroundColor: "transparent" },
-          ".cm-scroller": { fontFamily: "var(--dbx-editor-font-family, ui-monospace)", overflow: "auto" },
-          ".cm-content": { minHeight: "13rem" },
-          "&.cm-focused": { outline: "none" },
-        }),
+        kvValueEditorLayoutTheme,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) emit("update:modelValue", update.state.doc.toString());
         }),
       ],
     }),
   });
+  if (revision !== themeRevision) void applyTheme();
+}
+
+onMounted(() => {
+  void mountEditor();
 });
 
 watch(
@@ -103,7 +145,17 @@ watch(
   (wordWrap) => view?.dispatch({ effects: wordWrapCompartment.reconfigure(wordWrapExtension(wordWrap)) }),
 );
 
+watch(
+  () => [isDark.value, themePalette.value, activeCustomUiColors.value, settingsStore.editorSettings.theme, settingsStore.editorSettings.activeCustomThemeId, settingsStore.editorSettings.customThemeColors, settingsStore.editorSettings.customThemes],
+  () => {
+    void applyTheme();
+  },
+  { deep: true },
+);
+
 onBeforeUnmount(() => {
+  mountGeneration += 1;
+  themeRevision += 1;
   view?.destroy();
   view = null;
 });

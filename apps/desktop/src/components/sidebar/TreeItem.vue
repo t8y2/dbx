@@ -92,9 +92,11 @@ import { findTreeNodeById } from "@/lib/sql/newQueryContext";
 import { resolveDatabaseVGroupDropTarget, resolveTableVGroupDropTarget, setTableVGroupDropTargetNodeId, tableVGroupDropTargetNodeId, tableVGroupDropTargetPosition } from "@/lib/sidebar/sidebarTableVGroupDrag";
 import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
 import { isCancelSearchShortcut, isExecuteSqlShortcut, isFocusSearchShortcut } from "@/lib/editor/keyboardShortcuts";
+import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { connectionDetailRows, type ConnectionDetailRow } from "@/lib/connection/connectionDetailRows";
 import { hexToRgba } from "@/lib/common/color";
-import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
+import { sidebarDisplayTableName, sidebarHiddenTablePrefixLength } from "@/lib/sidebar/sidebarTableNameDisplay";
+import { buildHighlightSegments, matchJoinedAliasHighlightRanges, projectHiddenPrefixHighlightRanges, type SidebarNodeHighlightMatcher, type SidebarSearchHighlightSegment } from "@/lib/sidebar/sidebarSearchHighlight";
 import { shouldMeasureSidebarLabelOverflow } from "@/lib/sidebar/sidebarLabelTooltip";
 import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as orderSelectedTreeNodes, supportsSidebarModifierSelection, treeSelectionRangeIdsByIndex, treeSelectionRangeIds } from "@/lib/sidebar/sidebarTreeSelection";
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
@@ -119,11 +121,12 @@ import { isXuguPublicSynonymTreeNode, isXuguSchedulerJobTreeNode } from "@/lib/s
 import { xuguDatafileDetailRows, xuguTablespaceDetailRows } from "@/lib/sidebar/xuguTablespaces";
 // --- Drag and Drop ---
 import { useDragSort } from "@/composables/useDragSort";
+import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { shouldActivateTreeNodeOnSingleClick } from "@/lib/sidebar/treeNodeClick";
+import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
 const { t } = useI18n();
 
@@ -484,12 +487,90 @@ function treeNodeSecondaryValue(node: TreeNode): string | undefined {
   return sidebarTreeSecondaryValue(node, t, node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined);
 }
 
+function isTableNameDisplayNode(node: TreeNode): boolean {
+  return node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" || node.type === "vector-collection" || node.type === "elasticsearch-index";
+}
+
 function visibleLabel(node: TreeNode): string {
   const withValidity = (label: string) => (node.valid === false ? `${label} · INVALID` : label);
-  if (node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" || node.type === "vector-collection" || node.type === "elasticsearch-index") {
+  if (isTableNameDisplayNode(node)) {
     return withValidity(sidebarDisplayTableName(node.label, settingsStore.editorSettings.sidebarHiddenTablePrefixes));
   }
   return withValidity(displayLabel(node));
+}
+
+let labelHighlightCache: { node: TreeNode; matcher: SidebarNodeHighlightMatcher; text: string; prefixesKey: string | null; result: SidebarSearchHighlightSegment[] | null } | null = null;
+let commentHighlightCache: { node: TreeNode; matcher: SidebarNodeHighlightMatcher; text: string; result: SidebarSearchHighlightSegment[] | null } | null = null;
+let secondaryHighlightCache: { node: TreeNode; matcher: SidebarNodeHighlightMatcher; text: string; aliasesKey: string | null; result: SidebarSearchHighlightSegment[] | null } | null = null;
+
+function labelHighlightSegments(node: TreeNode): SidebarSearchHighlightSegment[] | null {
+  const matcher = sidebarTreeContext?.getSearchHighlight?.(node);
+  if (!matcher) {
+    labelHighlightCache = null;
+    return null;
+  }
+  if (isTableNameDisplayNode(node)) {
+    const rawLabel = node.label;
+    const prefixes = settingsStore.editorSettings.sidebarHiddenTablePrefixes;
+    const prefixesKey = prefixes.length > 0 ? prefixes.join("\0") : "";
+    if (labelHighlightCache && labelHighlightCache.node === node && labelHighlightCache.matcher === matcher && labelHighlightCache.text === rawLabel && labelHighlightCache.prefixesKey === prefixesKey) {
+      return labelHighlightCache.result;
+    }
+    const ranges = matcher.matchLabel(rawLabel);
+    let result: SidebarSearchHighlightSegment[] | null = null;
+    if (ranges.length > 0) {
+      const hiddenPrefixLength = sidebarHiddenTablePrefixLength(rawLabel, prefixes);
+      const displayed = hiddenPrefixLength > 0 ? `...${rawLabel.slice(hiddenPrefixLength)}` : rawLabel;
+      result = buildHighlightSegments(displayed, projectHiddenPrefixHighlightRanges(rawLabel.length, hiddenPrefixLength, ranges));
+    }
+    labelHighlightCache = { node, matcher, text: rawLabel, prefixesKey, result };
+    return result;
+  }
+  const text = displayLabel(node);
+  if (labelHighlightCache && labelHighlightCache.node === node && labelHighlightCache.matcher === matcher && labelHighlightCache.text === text && labelHighlightCache.prefixesKey === null) {
+    return labelHighlightCache.result;
+  }
+  const result = buildHighlightSegments(text, matcher.matchLabel(text));
+  labelHighlightCache = { node, matcher, text, prefixesKey: null, result };
+  return result;
+}
+
+function commentHighlightSegments(node: TreeNode, comment: string | null): SidebarSearchHighlightSegment[] | null {
+  if (!comment) {
+    commentHighlightCache = null;
+    return null;
+  }
+  const matcher = sidebarTreeContext?.getSearchHighlight?.(node);
+  if (!matcher?.matchComment) {
+    commentHighlightCache = null;
+    return null;
+  }
+  if (commentHighlightCache && commentHighlightCache.node === node && commentHighlightCache.matcher === matcher && commentHighlightCache.text === comment) {
+    return commentHighlightCache.result;
+  }
+  const result = buildHighlightSegments(comment, matcher.matchComment(comment));
+  commentHighlightCache = { node, matcher, text: comment, result };
+  return result;
+}
+
+function secondaryHighlightSegments(node: TreeNode, secondary: string | undefined): SidebarSearchHighlightSegment[] | null {
+  if (!secondary) {
+    secondaryHighlightCache = null;
+    return null;
+  }
+  const matcher = sidebarTreeContext?.getSearchHighlight?.(node);
+  if (!matcher?.matchSecondary) {
+    secondaryHighlightCache = null;
+    return null;
+  }
+  const aliases = node.type === "elasticsearch-index" ? node.searchAliases : undefined;
+  const aliasesKey = aliases?.length ? aliases.join("\0") : null;
+  if (secondaryHighlightCache && secondaryHighlightCache.node === node && secondaryHighlightCache.matcher === matcher && secondaryHighlightCache.text === secondary && secondaryHighlightCache.aliasesKey === aliasesKey) {
+    return secondaryHighlightCache.result;
+  }
+  const result = aliases?.length ? buildHighlightSegments(secondary, matchJoinedAliasHighlightRanges(aliases, matcher.matchSecondary)) : buildHighlightSegments(secondary, matcher.matchSecondary(secondary));
+  secondaryHighlightCache = { node, matcher, text: secondary, aliasesKey, result };
+  return result;
 }
 
 function hasActiveObjectNameFilter(node: TreeNode): boolean {
@@ -1049,6 +1130,7 @@ function onTableSearchControlKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     return;
   }
+  if (handleTextInputCaseShortcut(event, settingsStore.editorSettings.shortcuts)) return;
   // Let the app-level shortcut handler open the database default query while
   // the table-search input remains focused. Other tree-local key handling
   // must stay contained in the search control.
@@ -1214,6 +1296,7 @@ const {
   startDrag,
   updateTarget,
   clearTarget,
+  consumeSuppressedClick: consumeSuppressedDragClick,
 } = useDragSort((draggedId, targetId, position) => {
   if (dragState.draggedType === PINNED_TREE_NODE_DRAG_TYPE) {
     connectionStore.reorderPinnedTreeNodes(draggedId, targetId, position);
@@ -1266,7 +1349,7 @@ const dragVisual = computed(() => {
 });
 
 function startPinnedOrderDrag(event: MouseEvent) {
-  if (event.button !== 0 || !canDragPinnedOrder()) return;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event) || !canDragPinnedOrder()) return;
   const draggedKey = pinnedSortKey();
   connectionStore.beginPinnedTreeNodeReorder(draggedKey);
   startDrag(event, draggedKey, PINNED_TREE_NODE_DRAG_TYPE, {
@@ -1295,8 +1378,6 @@ function updateTreeDragTarget(event: MouseEvent) {
 function clearTreeDragTarget() {
   clearTarget(isPinnedOrderDrag() ? pinnedSortKey() : activeNode.value.id);
 }
-
-const TABLE_REFERENCE_DRAG_THRESHOLD = 5;
 
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
@@ -1416,6 +1497,13 @@ function finishTableReferenceDrag() {
   document.removeEventListener("mousemove", onTableReferenceMouseMove, true);
   document.removeEventListener("mouseup", onTableReferenceMouseUp, true);
   document.removeEventListener("keydown", onTableReferenceDragKeydown, true);
+  document.removeEventListener("pointercancel", onTableReferenceDragCancel, true);
+  document.removeEventListener("contextmenu", onTableReferenceDragCancel, true);
+  window.removeEventListener("blur", onTableReferenceDragCancel);
+}
+
+function onTableReferenceDragCancel() {
+  finishTableReferenceDrag();
 }
 
 function onTableReferenceDragKeydown(event: KeyboardEvent) {
@@ -1437,10 +1525,12 @@ function tableVGroupDropTargetFor(payload: QueryEditorTableReferencePayload, eve
 
 function onTableReferenceMouseMove(event: MouseEvent) {
   if (!pendingTableReferenceDrag && !draggingTableReferencePayload) return;
+  if (!isPrimaryDragButtonHeld(event)) {
+    finishTableReferenceDrag();
+    return;
+  }
   if (pendingTableReferenceDrag && !draggingTableReferencePayload) {
-    const dx = event.clientX - pendingTableReferenceDrag.startX;
-    const dy = event.clientY - pendingTableReferenceDrag.startY;
-    if (Math.abs(dx) < TABLE_REFERENCE_DRAG_THRESHOLD && Math.abs(dy) < TABLE_REFERENCE_DRAG_THRESHOLD) return;
+    if (!hasExceededTreeNodeDragThreshold(pendingTableReferenceDrag.startX, pendingTableReferenceDrag.startY, event.clientX, event.clientY)) return;
     startTableReferenceDrag(pendingTableReferenceDrag.payload);
   }
   if (draggingTableReferencePayload) {
@@ -1458,6 +1548,7 @@ function onTableReferenceMouseMove(event: MouseEvent) {
 }
 
 function onTableReferenceMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
   const payload = draggingTableReferencePayload;
   if (payload) {
     suppressNextTableReferenceClick = true;
@@ -1484,7 +1575,7 @@ function onTableReferenceMouseUp(event: MouseEvent) {
 }
 
 function startTableReferenceMouseDrag(event: MouseEvent) {
-  if (event.button !== 0) return;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event)) return;
   const payload = tableReferenceDragPayload();
   if (!payload) return;
   event.preventDefault();
@@ -1493,9 +1584,14 @@ function startTableReferenceMouseDrag(event: MouseEvent) {
   document.addEventListener("mousemove", onTableReferenceMouseMove, true);
   document.addEventListener("mouseup", onTableReferenceMouseUp, true);
   document.addEventListener("keydown", onTableReferenceDragKeydown, true);
+  document.addEventListener("pointercancel", onTableReferenceDragCancel, true);
+  document.addEventListener("contextmenu", onTableReferenceDragCancel, true);
+  window.addEventListener("blur", onTableReferenceDragCancel);
 }
 
 function onRowMouseDown(event: MouseEvent) {
+  suppressNextTableReferenceClick = false;
+  if (!isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event) || isInteractiveDragExclusionTarget(event.target)) return;
   if (canReorderTreeNode.value) {
     if (activeNode.value.vgroupKind === "databases") return;
     startDrag(event, activeNode.value.id, activeNode.value.type);
@@ -1544,7 +1640,7 @@ function onToggleMouseDown(event: MouseEvent) {
 }
 
 function onClick(event: MouseEvent) {
-  if (suppressNextTableReferenceClick) {
+  if (suppressNextTableReferenceClick || consumeSuppressedDragClick()) {
     suppressNextTableReferenceClick = false;
     event.preventDefault();
     event.stopPropagation();
@@ -1574,8 +1670,7 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
+  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1589,8 +1684,7 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
+  if (props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default" && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
@@ -1750,6 +1844,7 @@ function onKeydown(event: KeyboardEvent) {
               @blur="finishRename"
               @keydown.enter.prevent="finishRename"
               @keydown.escape.prevent="cancelRename"
+              @mousedown.stop
               @click.stop
             />
             <span
@@ -1764,7 +1859,12 @@ function onKeydown(event: KeyboardEvent) {
                   'font-semibold': isLoginUserNode(),
                 },
               ]"
-              >{{ visibleLabel(node) }}</span
+              ><template v-if="labelHighlightSegments(node)"
+                ><template v-for="(segment, index) in labelHighlightSegments(node)" :key="index"
+                  ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
+                  ><template v-else>{{ segment.text }}</template></template
+                ><template v-if="node.valid === false"> · INVALID</template></template
+              ><template v-else>{{ visibleLabel(node) }}</template></span
             >
             <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
               {{ groupConnectionIds.length }}
@@ -1783,7 +1883,14 @@ function onKeydown(event: KeyboardEvent) {
             </button>
             <span v-if="treeNodeSecondaryValue(node)" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :class="usesFullWidthLabel ? 'shrink-0' : 'max-w-[55%] shrink'" :title="node.type === 'elasticsearch-index' ? undefined : treeNodeSecondaryValue(node)">
               <Link2 v-if="node.type === 'elasticsearch-index'" class="h-3 w-3 shrink-0 text-sky-400" />
-              <span class="min-w-0 truncate">{{ treeNodeSecondaryValue(node) }}</span>
+              <span class="min-w-0 truncate"
+                ><template v-if="secondaryHighlightSegments(node, treeNodeSecondaryValue(node))"
+                  ><template v-for="(segment, index) in secondaryHighlightSegments(node, treeNodeSecondaryValue(node))" :key="index"
+                    ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
+                    ><template v-else>{{ segment.text }}</template></template
+                  ></template
+                ><template v-else>{{ treeNodeSecondaryValue(node) }}</template></span
+              >
             </span>
             <button
               v-if="canDragPinnedOrder()"
@@ -1839,14 +1946,26 @@ function onKeydown(event: KeyboardEvent) {
               {{ t("editor.defaultSchema") }}
             </Badge>
           </div>
-          <span v-if="trailingComment && !isRightAlignedComment()" class="sidebar-object-comment ml-4 min-w-0 flex-1 truncate text-left" :class="{ 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel }">{{ trailingComment }}</span>
+          <span v-if="trailingComment && !isRightAlignedComment()" class="sidebar-object-comment ml-4 min-w-0 flex-1 truncate text-left" :class="{ 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel }"
+            ><template v-if="commentHighlightSegments(node, trailingComment)"
+              ><template v-for="(segment, index) in commentHighlightSegments(node, trailingComment)" :key="index"
+                ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
+                ><template v-else>{{ segment.text }}</template></template
+              ></template
+            ><template v-else>{{ trailingComment }}</template></span
+          >
           <span v-if="isRightAlignedComment() && trailingCommentMaxWidth > 0" class="min-w-0 flex-1" aria-hidden="true" />
           <span
             v-if="isRightAlignedComment() && trailingCommentMaxWidth > 0"
             class="sidebar-object-comment sidebar-object-comment--right min-w-0 shrink-0 truncate text-left"
             :class="{ 'sidebar-object-comment--windows': useWindowsSidebarCommentFont }"
             :style="{ marginLeft: `${trailingCommentGapPx}px`, maxWidth: `${trailingCommentMaxWidth}px` }"
-            >{{ trailingComment }}</span
+            ><template v-if="commentHighlightSegments(node, trailingComment)"
+              ><template v-for="(segment, index) in commentHighlightSegments(node, trailingComment)" :key="index"
+                ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
+                ><template v-else>{{ segment.text }}</template></template
+              ></template
+            ><template v-else>{{ trailingComment }}</template></span
           >
         </div>
         <span v-if="node.type === 'connection' && node.connectionId && connectionStore.connectedIds.has(node.connectionId)" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
@@ -2089,5 +2208,25 @@ function onKeydown(event: KeyboardEvent) {
 
 :root.dark .tree-item-connection-tint.tree-item-highlight::before {
   background-color: var(--warning-bg) !important;
+}
+
+.sidebar-search-highlight {
+  background-color: rgba(250, 204, 21, 0.42);
+  color: inherit;
+  font-weight: inherit;
+  border-radius: 2px;
+  padding: 0;
+}
+
+:root.dark .sidebar-search-highlight {
+  background-color: rgba(245, 158, 11, 0.36);
+}
+
+.tree-item-active .sidebar-search-highlight {
+  background-color: rgba(250, 204, 21, 0.52);
+}
+
+:root.dark .tree-item-active .sidebar-search-highlight {
+  background-color: rgba(245, 158, 11, 0.44);
 }
 </style>

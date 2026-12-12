@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -100,7 +100,7 @@ const emit = defineEmits<{
 }>();
 
 const activeTrackingTaskId = ref<string | null | undefined>(props.taskId);
-const isReexecuting = ref(false);
+let skippingTrackedTaskReset = false;
 watch(
   () => props.taskId,
   (val) => {
@@ -266,7 +266,9 @@ const targetTableStrategy = computed<TransferStrategy>({
 const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
-const batchSize = ref(1000);
+const skipTargetForeignKeyChecks = ref(false);
+const batchSize = ref<number | "">("");
+const requestedBatchSize = computed(() => Math.max(0, Math.trunc(Number(batchSize.value) || 0)));
 const operationTimeoutMode = ref<"inherit" | "custom">("inherit");
 const operationTimeoutSecs = ref(DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS);
 const showSqlPreviewConfirm = ref(false);
@@ -406,6 +408,12 @@ function requestedTableFilters(): Record<string, string> | undefined {
 
 const sourceTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)));
 const targetTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value)));
+const showTargetForeignKeyChecks = computed(() => {
+  const config = store.getConfig(targetConnectionId.value);
+  const profile = config?.driver_profile?.trim().toLowerCase();
+  const statelessTunnel = config?.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && layer.protocol === "navicat_mysql");
+  return config?.db_type === "mysql" && (!profile || profile === "mysql") && !statelessTunnel && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
+});
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
 function structureOverwriteSupported(): boolean {
@@ -467,6 +475,9 @@ function databaseOptionLabel(connectionId: string, option: string): string {
 
 const sourceDatabaseName = computed(() => decodedDatabase(sourceConnectionId.value, sourceDatabase.value));
 const targetDatabaseName = computed(() => decodedDatabase(targetConnectionId.value, targetDatabase.value));
+watch([targetConnectionId, targetDatabaseName, showTargetForeignKeyChecks], () => {
+  skipTargetForeignKeyChecks.value = false;
+});
 const operationTimeoutValid = computed(() => operationTimeoutMode.value === "inherit" || (Number.isInteger(operationTimeoutSecs.value) && operationTimeoutSecs.value >= 0 && operationTimeoutSecs.value <= MAX_QUERY_TIMEOUT_SECS));
 
 function connectionQueryTimeoutSecs(connectionId: string): number {
@@ -945,11 +956,8 @@ watch(
   [open, () => props.taskId],
   async ([val, taskId]) => {
     if (!val || taskId) return;
-    if (isReexecuting.value) {
-      isReexecuting.value = false;
-      return;
-    }
     void taskStore.initFromStorage();
+    if (props.reexecuteTask || skippingTrackedTaskReset) return;
     if (currentConfig().oraclePackageDrafts?.length) {
       const sameContext = [
         [props.prefillConnectionId, sourceConnectionId.value],
@@ -1006,7 +1014,8 @@ function resetState(cancelTaskLoad = true) {
   targetTableNameCase.value = "preserve";
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
-  batchSize.value = 1000;
+  skipTargetForeignKeyChecks.value = false;
+  batchSize.value = "";
   operationTimeoutMode.value = "inherit";
   operationTimeoutSecs.value = DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   tableFilters.value = {};
@@ -1136,8 +1145,9 @@ async function requestStartTransfer() {
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
     ownershipPolicy: "preserve",
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" ? operationTimeoutSecs.value : undefined,
+    ...(showTargetForeignKeyChecks.value && skipTargetForeignKeyChecks.value ? { skipTargetForeignKeyChecks: true } : {}),
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
     dropTargetConfirmed: false,
@@ -1165,12 +1175,20 @@ async function requestStartTransfer() {
   }
 }
 
+function needsPostgresSnapshotWarning(request: api.TransferRequest): boolean {
+  if (request.content === "structureOnly" || request.tables.length < 2) return false;
+  const source = transferDatabaseTypeForConnection(store.getConfig(request.sourceConnectionId));
+  const target = transferDatabaseTypeForConnection(store.getConfig(request.targetConnectionId));
+  return transferObjectFamily(source) === "postgres" && transferObjectFamily(target) === "postgres";
+}
+
 function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: boolean) {
   isSubmitting.value = true;
   rememberTransferPackageDrafts();
   const deployment = packageDeployment.value;
   startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
+    sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
       ? () => {
           void disposeOracleRoutineDeployment(deployment);
@@ -1242,7 +1260,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
@@ -1349,7 +1367,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
-  batchSize.value = config.batchSize;
+  batchSize.value = config.batchSize || "";
   operationTimeoutMode.value = config.operationTimeoutSecs === undefined ? "inherit" : "custom";
   operationTimeoutSecs.value = config.operationTimeoutSecs ?? DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   pendingSelectedObjectsPrefill.value = Object.keys(config.objects).length > 0 ? JSON.parse(JSON.stringify(config.objects)) : null;
@@ -1360,18 +1378,18 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   sourceConnectionId.value = config.sourceConnectionId;
   if (isCatalogCapable(config.sourceConnectionId)) {
     await loadCatalogs(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     if (config.sourceCatalog && sourceCatalog.value !== config.sourceCatalog) {
       skipSourceCatalogWatch.value = true;
       sourceCatalog.value = config.sourceCatalog;
     }
     if (sourceCatalog.value) {
       await loadDatabasesForCatalog(config.sourceConnectionId, sourceCatalog.value, "source", isTaskLoadStale);
-      if (isTaskLoadStale()) return;
+      if (isTaskLoadStale()) return false;
     }
   } else {
     await loadDatabases(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   }
   const sourceConfig = store.getConfig(config.sourceConnectionId);
   const sourceDatabaseOption = encodedDatabase(config.sourceConnectionId, config.sourceDatabase);
@@ -1384,7 +1402,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
     sourceSchema.value = config.sourceDatabase;
   } else if (isSchemaAware(sourceConfig?.db_type)) {
     await loadSchemas(config.sourceConnectionId, config.sourceDatabase, "source", config.sourceSchema ?? "", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
@@ -1392,10 +1410,11 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   try {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
     savedConfigSnapshot.value = configSnapshot(currentConfig());
     if (!taskId) activeTaskId.value = "";
+    return true;
   } finally {
     if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
   }
@@ -1443,23 +1462,18 @@ async function loadTaskIntoForm(task: TransferTask) {
 
 async function handleReexecuteTask(task: ExportTask) {
   if (!task.dataTransferRequest || isSubmitting.value) return;
-  isReexecuting.value = true;
   activeTrackingTaskId.value = null;
-  emit("update:taskId", null);
+  if (props.taskId) {
+    // Clearing progress mode must not apply the normal open prefill.
+    skippingTrackedTaskReset = true;
+    emit("update:taskId", null);
+    void nextTick(() => {
+      skippingTrackedTaskReset = false;
+    });
+  }
   const config = transferConfigFromRequest(task.dataTransferRequest);
-  await loadConfigIntoForm(config);
-  await requestStartTransfer();
+  if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
-
-watch(
-  () => props.reexecuteTask,
-  async (task) => {
-    if (!task) return;
-    emit("update:reexecuteTask", null);
-    if (!trackedTransferTask.value && isSubmitting.value) return;
-    await handleReexecuteTask(task);
-  },
-);
 
 /** Runs the action immediately, or asks for confirmation when the form has unsaved changes. */
 function requestDiscardableAction(action: () => void) {
@@ -1519,6 +1533,7 @@ const confirmationSummary = computed(() => {
   return t("transfer.startConfirmMessage", { source, target, count });
 });
 
+const confirmationSourceSnapshotWarning = computed(() => confirmationRequest.value && needsPostgresSnapshotWarning(confirmationRequest.value));
 const confirmationStrategy = computed(() => (confirmationRequest.value ? transferStrategyLabel(confirmationRequest.value) : ""));
 const confirmationTitle = computed(() => {
   if (!confirmationRequest.value) return "";
@@ -1779,7 +1794,7 @@ async function requestTransferConfirmation(request: api.TransferRequest, preview
   const accepted = await confirmTransferWithProductionSafety({
     request,
     connection: store.getConfig(request.targetConnectionId),
-    reviewText,
+    reviewText: request.skipTargetForeignKeyChecks ? `${t("transfer.skipTargetForeignKeyChecks")}\n${t("transfer.skipTargetForeignKeyChecksRisk")}\n\n${reviewText}` : reviewText,
     source: t("transfer.title"),
     confirm: () =>
       new Promise((resolve) => {
@@ -1863,6 +1878,15 @@ async function saveConfigTask() {
     toast(t("transfer.tasks.saveFailed", { message }), 5000);
   }
 }
+watch(
+  () => props.reexecuteTask,
+  (task) => {
+    if (!task) return;
+    emit("update:reexecuteTask", null);
+    if (open.value) return handleReexecuteTask(task);
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -2104,6 +2128,13 @@ async function saveConfigTask() {
               </div>
               <p v-if="rebuildDisabledHint" class="text-xs text-muted-foreground">{{ rebuildDisabledHint }}</p>
               <p v-if="xuguTransferHint" class="text-xs text-amber-600">{{ xuguTransferHint }}</p>
+              <div v-if="showTargetForeignKeyChecks" class="space-y-1">
+                <div class="flex items-center gap-3">
+                  <Label for="transfer-skip-target-foreign-key-checks" class="text-xs">{{ t("transfer.skipTargetForeignKeyChecks") }}</Label>
+                  <Switch id="transfer-skip-target-foreign-key-checks" v-model="skipTargetForeignKeyChecks" size="sm" />
+                </div>
+                <p class="text-xs text-muted-foreground">{{ t("transfer.skipTargetForeignKeyChecksHint") }}</p>
+              </div>
               <div v-if="!isXuguTransferPair" class="flex items-center gap-3">
                 <Label class="text-xs shrink-0">{{ t("transfer.targetTableNameCase") }}</Label>
                 <Select v-model="targetTableNameCase">
@@ -2135,8 +2166,8 @@ async function saveConfigTask() {
                 <Switch id="transfer-quote-target-column-names" v-model="quoteTargetColumnNames" size="sm" />
               </div>
               <div class="flex items-center gap-3">
-                <Label class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
-                <Input v-model.number="batchSize" type="number" min="100" max="10000" step="100" class="h-7 text-xs w-24" />
+                <Label for="transfer-batch-size" class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
+                <Input id="transfer-batch-size" v-model="batchSize" type="number" min="100" max="10000" step="100" :placeholder="t('transfer.batchSizeAuto')" class="h-7 text-xs w-24" />
               </div>
               <div class="space-y-1">
                 <div class="flex items-center gap-3">
@@ -2212,6 +2243,13 @@ async function saveConfigTask() {
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
       <DialogFooter class="gap-2">
         <Button variant="outline" size="sm" @click="resolveStartDecision(false)">
           {{ t("transfer.cancel") }}
@@ -2235,8 +2273,15 @@ async function saveConfigTask() {
     :close-on-confirm="false"
     @confirm="resolveStartDecision(true)"
   >
-    <template v-if="confirmationPreview?.oraclePackages" #options>
-      <div class="mb-3 space-y-2">
+    <template #options>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="mb-3 space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
+      <div v-if="confirmationPreview?.oraclePackages" class="mb-3 space-y-2">
         <p v-if="confirmationPreview.oraclePackages.skipped.length" class="max-h-24 overflow-auto text-sm text-muted-foreground">
           {{ t("transfer.structurePlanSkipped") }}: {{ confirmationPreview.oraclePackages.skipped.map((identity) => `${identity.kind.replaceAll("_", " ")} ${identity.owner}.${identity.name}`).join("; ") }}
         </p>

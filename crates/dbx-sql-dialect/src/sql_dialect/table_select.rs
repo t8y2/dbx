@@ -191,6 +191,17 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::Binary => {
                 (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "B")
             }
+            // MySQL protocol servers other than MySQL itself (MatrixOne, HighGo's
+            // MySQL endpoint, ...) may have no `left(json, integer)` overload: a JSON
+            // column holding a non-string scalar fails the whole preview with
+            // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+            // MySQL coerces JSON implicitly, and `CAST(json AS CHAR)` renders the
+            // same text there. The cast is verified against MySQL and MatrixOne
+            // only; other MySQL-protocol servers, HighGo's MySQL compatibility
+            // mode included, are unverified.
+            Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::TextCast => {
+                (format!("LEFT(CAST({quoted} AS CHAR), {prefix_size}) AS {quoted}"), "T")
+            }
             Some(DatabaseType::Mysql) => (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "T"),
             Some(DatabaseType::Postgres) if kind == LargeValuePreviewKind::Binary => {
                 (format!("substring({quoted} from 1 for {prefix_size}) AS {quoted}"), "B")
@@ -223,7 +234,15 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             _ => return None,
         };
         let marker = if database_type == Some(DatabaseType::Mysql) {
-            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({quoted})) AS {marker_alias}")
+            // The marker must measure exactly the text the preview above exposed, so
+            // JSON columns are measured after the same cast and never hand a raw JSON
+            // value to `LENGTH()`.
+            let measured = if kind == LargeValuePreviewKind::TextCast {
+                format!("CAST({quoted} AS CHAR)")
+            } else {
+                quoted.clone()
+            };
+            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {
@@ -497,6 +516,17 @@ pub fn build_table_data_select_sql_with_database(
             format!(
                 "SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} FETCH FIRST {limit} ROWS ONLY"
             )
+        }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset = options
+                .offset
+                .filter(|offset| *offset > 0)
+                .map(|offset| format!(" OFFSET {offset}"))
+                .unwrap_or_default();
+            format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
         }
         TablePaginationStrategy::Rownum => {
             let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
@@ -775,7 +805,11 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // Same first-page rendering: this bounded summary path never offsets,
+        // and a bare `LIMIT` is valid in both engines' grammar.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_columns} FROM {table}{order_by} LIMIT {limit};")
         }
     }

@@ -303,4 +303,10 @@ test("maps DBX formatter settings to sql-formatter options", () => {
       },
     },
   );
+
+  assert.equal(sqlFormatterOptions({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" }).indentStyle, "tabularRight");
+  assert.equal(normalizeSqlFormatterSettings({ indentStyle: "tabularRightFirstKeyword" }).indentStyle, "tabularRightFirstKeyword");
+  const roundTrip = parseSqlFormatterConfig(serializeSqlFormatterConfig({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" }));
+  assert.equal(roundTrip.ok, true);
+  if (roundTrip.ok) assert.equal(roundTrip.settings.indentStyle, "tabularRightFirstKeyword");
 });

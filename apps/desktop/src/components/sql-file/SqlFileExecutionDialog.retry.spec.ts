@@ -238,6 +238,13 @@ function findButton(label: string): HTMLButtonElement {
   return button!;
 }
 
+function findCheckbox(label: string): HTMLInputElement {
+  const wrapper = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.trim() === label);
+  const checkbox = wrapper?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect(checkbox, `checkbox ${label}`).toBeDefined();
+  return checkbox!;
+}
+
 async function mountReadyDialog(onOpenChange = vi.fn()) {
   root = document.createElement("div");
   document.body.append(root);
@@ -597,6 +604,36 @@ describe("SqlFileExecutionDialog retries", () => {
     await vi.waitFor(() => expect(root!.textContent).toContain("sqlFile.status.done"));
   });
 
+  it.each([true, false])("sends the selected native MySQL autocommit setting (%s)", async (disableAutocommit) => {
+    await mountReadyDialog();
+    const label = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.trim() === "sqlFile.mysqlDisableAutocommit");
+    const input = label?.querySelector<HTMLInputElement>("input");
+    expect(input?.checked).toBe(true);
+    if (!disableAutocommit) {
+      input!.click();
+      await nextTick();
+    }
+    await completeFirstExecution();
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].mysqlDisableAutocommit).toBe(disableAutocommit ? true : undefined);
+    expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+  });
+
+  it("defaults to continuing on error and restores the choice after leaving manual mode", async () => {
+    await mountReadyDialog();
+    const continueOnError = findCheckbox("sqlFile.continueOnError");
+    const manualTransaction = findCheckbox("toolbar.manualTransaction");
+    expect(continueOnError.checked).toBe(true);
+    manualTransaction.click();
+    await nextTick();
+    expect(continueOnError.checked).toBe(false);
+    expect(continueOnError.disabled).toBe(true);
+    manualTransaction.click();
+    await nextTick();
+    expect(continueOnError.checked).toBe(true);
+    await completeFirstExecution();
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].continueOnError).toBe(true);
+  });
+
   async function enableManualTransaction() {
     await mountReadyDialog();
     const label = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.includes("toolbar.manualTransaction"));
@@ -610,6 +647,7 @@ describe("SqlFileExecutionDialog retries", () => {
     await completeFirstExecution();
     await vi.waitFor(() => expect(findButton("toolbar.commit").disabled).toBe(false));
     expect(mocks.beginManualTransaction).toHaveBeenCalledWith("mysql-1", "");
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].mysqlDisableAutocommit).toBeUndefined();
     expect(mocks.executeSqlFiles.mock.calls[0]![0]).toMatchObject({ txnSessionId: "txn-1", continueOnError: false, skipRelationalConstraints: false });
     expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
@@ -1321,13 +1359,13 @@ describe("SqlFileExecutionDialog closeOnSuccess option (#12891)", () => {
     await mountReadyDialog();
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBeNull();
 
-    const toggleButton = findButton("sqlFile.closeOnSuccess");
-    toggleButton.click();
+    const checkbox = findCheckbox("sqlFile.closeOnSuccess");
+    checkbox.click();
     await nextTick();
 
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBe("true");
 
-    toggleButton.click();
+    checkbox.click();
     await nextTick();
 
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBe("false");

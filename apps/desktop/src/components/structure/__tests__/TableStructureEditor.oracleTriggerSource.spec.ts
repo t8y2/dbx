@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import TableStructureEditor from "../TableStructureEditor.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -64,6 +64,11 @@ const definition = `CREATE OR REPLACE TRIGGER "${owner}"."${name}" BEFORE INSERT
 let raw: ObjectSource;
 let app: App | undefined;
 const drafts: TableStructureEditorDraft[] = [];
+
+beforeAll(async () => {
+  // Load the real lazy editor before timing the first mount on a cold CI worker.
+  await import("../TriggerStatementEditor.vue");
+});
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubGlobal(

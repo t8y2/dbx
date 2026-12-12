@@ -22,6 +22,22 @@ const ASCII_SYMBOLS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 // stored credential for clients that never percent-decode.
 const ENCODED_ASCII_SYMBOLS = "%21%22%23%24%25%26%27%28%29%2A%2B%2C-.%2F%3A%3B%3C=%3E%3F%40%5B%5C%5D%5E_%60%7B%7C%7D~";
 
+describe("openGauss URL round trips", () => {
+  it("imports different ports and bracketed IPv6 with the openGauss driver", () => {
+    const connection = config({ db_type: "opengauss", host: "primary.example.test:15400,[2001:db8::8]:15401", port: 15400, password: " p=& ", ssl: true });
+    for (const format of ["jdbcUrl", "jdbcUrlWithCredentials"] as const) {
+      const url = buildConnectionUrlCopy(connection, format)!;
+      const parsed = parseConnectionUrl(url);
+      expect(parsed).toMatchObject({ dbType: "opengauss", driverProfile: "opengauss", host: connection.host, port: 15400, database: "appdb", ssl: true, urlParams: "ssl=true" });
+      expect(parsed.password).toBe(format === "jdbcUrlWithCredentials" ? connection.password : "");
+    }
+  });
+
+  it("rejects an empty endpoint within a list", () => {
+    expect(() => parseConnectionUrl("jdbc:opengauss://primary.example.test:15400,,standby.example.test:15401/appdb")).toThrow("Invalid connection URL");
+  });
+});
+
 describe("OceanBase copy readability and compatibility", () => {
   const oceanbase = (overrides: Partial<ConnectionUrlCopyConfig> = {}) => config({ db_type: "mysql", driver_profile: "oceanbase", port: 2881, username: "admin@tenant@cluster", ...overrides });
 

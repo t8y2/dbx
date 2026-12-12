@@ -242,6 +242,21 @@ describe("tableImport", () => {
     expect(importDataTypeForDatabase("decimal", "oracle")).toBe("BINARY_DOUBLE");
   });
 
+  it("suggests native Oscar data types including CLOB for text and JSON columns", () => {
+    expect(suggestImportTargetDataTypes(["id", "active", "amount", "created_on", "created_at", "notes", "payload"], [[1001, true, "12.5", "2026-07-07", "2026-07-07 08:15:00", "invoice", { nested: true }]], "oscar")).toEqual({
+      id: "BIGINT",
+      active: "BOOLEAN",
+      amount: "DOUBLE",
+      created_on: "DATE",
+      created_at: "TIMESTAMP",
+      notes: "CLOB",
+      payload: "CLOB",
+    });
+    expect(importDataTypeForDatabase("text", "oscar")).toBe("CLOB");
+    expect(importDataTypeForDatabase("json", "oscar")).toBe("CLOB");
+    expect(suggestDataTypeForGenerator("fixed:abc", "oscar")).toBe("CLOB");
+  });
+
   it("supports auto-generator keys and previews", () => {
     expect(TABLE_IMPORT_GENERATOR_OPTIONS.map((opt) => opt.value)).toEqual(["uuid", "uuid_simple", "current_timestamp", "current_date", "sequence", "fixed"]);
 

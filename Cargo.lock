@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.77"
+version = "0.6.79"
 dependencies = [
  "anyhow",
  "axum",
@@ -2230,7 +2230,9 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
  "wry",
+ "x11rb",
  "zip",
 ]
 
@@ -2254,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.148"
+version = "0.4.151"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2277,6 +2279,7 @@ dependencies = [
  "arc-swap",
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -2306,6 +2309,7 @@ dependencies = [
  "minijinja",
  "mongodb",
  "mysql_async",
+ "mysql_common",
  "nix 0.31.3",
  "notify",
  "percent-encoding",
@@ -2470,12 +2474,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
 name = "dbx-driver-sqlserver"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dbx-driver-support",
  "dbx-sql-core",
@@ -2483,8 +2489,11 @@ dependencies = [
  "dbx-types",
  "futures",
  "log",
+ "open",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlparser",
  "tiberius",
  "tokio",
@@ -2579,6 +2588,7 @@ dependencies = [
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -2600,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.148"
+version = "0.4.151"
 dependencies = [
  "async-trait",
  "axum",
@@ -2787,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.77"
+version = "0.6.79"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -5968,7 +5978,7 @@ dependencies = [
 [[package]]
 name = "mysql_async"
 version = "0.37.0"
-source = "git+https://github.com/t8y2/mysql_async.git?rev=4cd84d86bb86b060320ce3459561e8093e4422fa#4cd84d86bb86b060320ce3459561e8093e4422fa"
+source = "git+https://github.com/t8y2/mysql_async.git?rev=9841c72453e613c0ea5b3bbda703e7ca9a562440#9841c72453e613c0ea5b3bbda703e7ca9a562440"
 dependencies = [
  "bytes",
  "crossbeam-queue",
@@ -12106,9 +12116,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wl-clipboard-rs"
-version = "0.9.3"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9651471a32e87d96ef3a127715382b2d11cc7c8bb9822ded8a7cc94072eb0a3"
+checksum = "959c7ac3b8afde864f7a7448ac16f29b2b83350b7eccbf77fb781c3999aa6848"
 dependencies = [
  "libc",
  "log",

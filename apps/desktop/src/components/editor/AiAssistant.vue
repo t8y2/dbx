@@ -1,6 +1,7 @@
 <script lang="ts">
 // Aliased because `<script setup>` imports the same binding and the two blocks
 // share one module scope.
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { reactive as createReactiveMap } from "vue";
 
 /**
@@ -2735,7 +2736,7 @@ function selectModeActionItem(action: AiActionSelection) {
 }
 
 const { databaseOptions, loadDatabaseOptions } = useDatabaseOptions();
-const { loadSchemaOptions, getSchemaOptionsForDb, isLoadingSchemas } = useSchemaOptions();
+const { loadSchemaOptions, getSchemaOptionsForDb, getSchemaOptionsError, isLoadingSchemas } = useSchemaOptions();
 
 // Dameng presents schemas as its top-level namespace, unlike the other
 // connection types that rely on the shared database-options loader.
@@ -2907,11 +2908,45 @@ const aiSchemaOptions = computed(() => {
   return getSchemaOptionsForDb(connection.id, aiSchemaDatabaseKey.value);
 });
 
+// A refresh that fails keeps the previous list on screen (#16628), so the picker
+// has to say that the list it shows is not the one the database just returned.
+const aiSchemaRefreshFailed = computed(() => {
+  const connection = boundConnection.value;
+  if (!connection) return false;
+  return !!getSchemaOptionsError(connection.id, aiSchemaDatabaseKey.value);
+});
+
 async function loadAiSchemas() {
   const connection = boundConnection.value;
   if (!connection || !showAiSchemaSelector.value) return;
-  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value);
+  // Opening the picker is the user's explicit "show me the current schemas"
+  // signal. A list can go stale without a target change (CREATE SCHEMA in
+  // another client), so re-read it instead of trusting the shared cache
+  // (#16609).
+  await loadSchemaOptions(connection.id, aiSchemaDatabaseKey.value, true);
 }
+
+// #16609: the schema picker used to load only when it was opened, so a list
+// cached before the chat was retargeted (often just `public`) survived the
+// database switch and hid schemas created later in the new target. Follow the
+// editor toolbar's pattern and treat a target change as a metadata boundary:
+// force a fresh read for the new database instead of reusing the old answer.
+watch([boundConnectionId, aiSchemaDatabaseKey], ([connectionId, database], [previousConnectionId, previousDatabase]) => {
+  if (!connectionId || !database || !showAiSchemaSelector.value) return;
+  // Not `immediate`, so the first callback already carries a real previous
+  // binding. Only a move between two bound targets is a retarget: a binding
+  // arriving from empty (an unbound chat's first connection, or its first
+  // database) is the initial selection settling, and the picker reads that
+  // list when it is first opened.
+  const targetChanged = !!previousConnectionId && previousConnectionId === connectionId && !!previousDatabase && previousDatabase !== database;
+  const connectionChanged = !!previousConnectionId && previousConnectionId !== connectionId;
+  if (!targetChanged && !connectionChanged) return;
+  // Passive refresh, like the toolbar's prefetch: it is not a request to
+  // connect, so a connection the user closed in the sidebar stays closed. The
+  // picker re-reads when the user opens it.
+  if (connectionStore.isConnectionClosedByUser(connectionId)) return;
+  void loadSchemaOptions(connectionId, database, true).catch(() => {});
+});
 
 async function loadDatabases(connection = boundConnection.value): Promise<string[]> {
   if (!connection || !supportsAiAssistantContext(connection.db_type)) return [];
@@ -3854,6 +3889,7 @@ async function openMessageMention(mention: AiMessageMention) {
     if (mention.kind === "sqlFile") {
       const file = await savedSqlStore.ensureFileContent(mention.id);
       if (file) {
+        await refreshSavedSqlEditorPositions();
         const tabId = queryStore.openSavedSql(file);
         connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
       }
@@ -8016,6 +8052,8 @@ async function openExternalUrl(url: string) {
                 </div>
                 <div v-if="showAiSchemaSelector" class="flex min-w-0 max-w-full flex-none items-center gap-1">
                   <Layers class="h-3 w-3 shrink-0 text-foreground/40" />
+                  <!-- The previous list survives a failed refresh (#16628), so mark it instead of pretending it is current. -->
+                  <AlertTriangle v-if="aiSchemaRefreshFailed" class="h-3 w-3 shrink-0 text-amber-500" :title="t('ai.schemaRefreshFailed')" :aria-label="t('ai.schemaRefreshFailed')" data-ai-schema-refresh-failed />
                   <SearchableSelect
                     :model-value="boundSchema || ''"
                     :options="aiSchemaOptions.length ? aiSchemaOptions : boundSchema ? [boundSchema] : []"
@@ -8922,11 +8960,14 @@ async function openExternalUrl(url: string) {
   padding: 0.5em 0.75em;
   margin: 0.3em 0;
   overflow-x: auto;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-ai-code-font-size, 0.75rem);
 }
 .ai-markdown :deep(pre code) {
   background: none;
   padding: 0;
-  font-family: ui-monospace, monospace;
+  font-family: inherit;
+  font-size: inherit;
 }
 .ai-markdown :deep(table) {
   border-collapse: collapse;
@@ -8997,8 +9038,13 @@ html.dbx-legacy-webview.dark .ai-markdown :deep(.ai-markdown-table-wrap:hover::-
 }
 
 .ai-code-block {
-  font-family: ui-monospace, monospace;
+  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
   font-size: var(--dbx-ai-code-font-size, 0.75rem);
+}
+
+.ai-code-block :deep(code) {
+  font-family: inherit;
+  font-size: inherit;
 }
 
 .ai-message-scroll :deep([data-slot="scroll-area-viewport"]) {

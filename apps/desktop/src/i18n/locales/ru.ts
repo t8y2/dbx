@@ -5690,6 +5690,7 @@ export default withEnglishFallback({
     createCollection: "Создать коллекцию",
     createCollectionNamePlaceholder: "Имя коллекции",
     createCollectionSuccess: "Коллекция «{name}» создана",
+    elasticsearchViewByAlias: "Просмотреть данные по псевдониму",
     elasticsearchViewMapping: "Просмотреть mapping",
     elasticsearchViewSettings: "Просмотреть настройки индекса",
     elasticsearchViewStats: "Просмотреть статистику индекса",

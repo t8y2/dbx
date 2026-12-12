@@ -4426,6 +4426,7 @@ export default withEnglishFallback({
     createCollection: "Koleksiyon Oluştur",
     createCollectionNamePlaceholder: "Koleksiyon adı",
     createCollectionSuccess: '"{name}" koleksiyonu oluşturuldu',
+    elasticsearchViewByAlias: "Takma Ada Göre Verileri Görüntüle",
     elasticsearchViewMapping: "Eşlemeyi Görüntüle",
     elasticsearchViewSettings: "Dizin Ayarlarını Görüntüle",
     elasticsearchViewStats: "Dizin İstatistiklerini Görüntüle",

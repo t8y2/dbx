@@ -6011,6 +6011,7 @@ export default withEnglishFallback({
     createCollection: "新建集合",
     createCollectionNamePlaceholder: "集合名称",
     createCollectionSuccess: "已创建集合「{name}」",
+    elasticsearchViewByAlias: "按别名查看数据",
     elasticsearchViewMapping: "查看 Mapping",
     elasticsearchViewSettings: "查看索引配置",
     elasticsearchViewStats: "查看索引统计",

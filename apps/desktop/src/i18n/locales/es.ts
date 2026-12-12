@@ -5717,6 +5717,7 @@ export default withEnglishFallback({
     createCollection: "Crear colección",
     createCollectionNamePlaceholder: "Nombre de la colección",
     createCollectionSuccess: 'Se creó la colección "{name}"',
+    elasticsearchViewByAlias: "Ver datos por alias",
     elasticsearchViewMapping: "Ver mapping",
     elasticsearchViewSettings: "Ver configuración del índice",
     elasticsearchViewStats: "Ver estadísticas del índice",

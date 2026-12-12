@@ -1,4 +1,4 @@
-import { nextTick, ref, watch, type Ref } from "vue";
+import { ref, watch, type Ref } from "vue";
 import { useCellDetailEditor, type UseCellDetailEditorReturn } from "@/composables/useCellDetailEditor";
 import { isSaveShortcut } from "@/lib/editor/keyboardShortcuts";
 import { useTheme } from "@/composables/useTheme";
@@ -27,10 +27,7 @@ export function useDataGridCellDetail(options: { detail: Ref<DataGridCellDetail>
     folding: true,
   });
 
-  watch(geometryPreviewOpen, async (open) => {
-    if (!open) return;
-    await nextTick();
-    const canvas = geometryCanvas.value;
+  watch(geometryCanvas, (canvas) => {
     const detail = options.detail.value;
     if (canvas && detail.value !== null && detail.value !== undefined) renderWktOnCanvas(canvas, String(detail.value));
   });

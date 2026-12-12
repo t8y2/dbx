@@ -1212,6 +1212,70 @@ impl ConnectionConfig {
         self.database.as_deref().filter(|database| !database.trim().is_empty()).or_else(|| self.default_database())
     }
 
+    /// Resolve the SQL dialect type for SQL safety/risk checks. Generic JDBC
+    /// connections targeting Informix or GBase 8s inherit Informix-family rules
+    /// (`db:owner.table` qualifiers and `DATABASE <db>` switching) while every
+    /// other connection keeps its configured `db_type`.
+    pub fn effective_sql_database_type(&self) -> DatabaseType {
+        if self.db_type != DatabaseType::Jdbc {
+            return self.db_type;
+        }
+        let url = self
+            .connection_string
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+            .map(str::to_ascii_lowercase);
+        if let Some(url) = url.as_deref() {
+            if url.starts_with("jdbc:informix-sqli:") {
+                return DatabaseType::Informix;
+            }
+            if url.starts_with("jdbc:gbasedbt-sqli:") {
+                return DatabaseType::Gbase8s;
+            }
+        }
+        let driver = self
+            .jdbc_driver_class
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        if let Some(driver) = driver.as_deref() {
+            if driver == "com.informix.jdbc.ifxdriver" {
+                return DatabaseType::Informix;
+            }
+            if driver == "com.gbasedbt.jdbc.driver" {
+                return DatabaseType::Gbase8s;
+            }
+        }
+        match self.driver_profile.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("informix") => DatabaseType::Informix,
+            Some("gbase8s") => DatabaseType::Gbase8s,
+            _ => self.db_type,
+        }
+    }
+
+    /// Return the configured Informix / GBase 8s server instance name
+    /// (`INFORMIXSERVER` / `GBASEDBTSERVER`) when explicitly specified on the
+    /// connection, used to distinguish same-instance `db@server:table`
+    /// references from remote-server references.
+    pub fn informix_family_server_name(&self) -> Option<String> {
+        let dedicated = match self.effective_sql_database_type() {
+            DatabaseType::Informix => self.informix_server.trim(),
+            DatabaseType::Gbase8s => self.gbase_server.trim(),
+            _ => return None,
+        };
+        if !dedicated.is_empty() {
+            return Some(dedicated.to_string());
+        }
+        for source in [self.url_params.as_deref(), self.connection_string.as_deref()].into_iter().flatten() {
+            if let Some(server) = extract_informix_server_param(source) {
+                return Some(server);
+            }
+        }
+        None
+    }
+
     fn default_database(&self) -> Option<&'static str> {
         match self.db_type {
             DatabaseType::Postgres => match self.driver_profile.as_deref() {
@@ -3119,6 +3183,52 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .get(..prefix.len())
         .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
         .then(|| &value[prefix.len()..])
+}
+
+fn extract_informix_server_param(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.starts_with("__DBX_SAVED_CREDENTIAL__:") {
+        return None;
+    }
+    let param_block = if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let tail = if let Some(slash) = after_scheme.find('/') {
+            after_scheme[slash + 1..].split_once(':').map(|(_, params)| params).unwrap_or("")
+        } else {
+            // Skip `host[:port]` authority (including bracketed IPv6) before reading `:param=value`
+            // so the port colon is not mistaken for the start of Informix/GBase 8s properties.
+            let mut authority_end = if after_scheme.starts_with('[') {
+                after_scheme.find(']').map(|idx| idx + 1).unwrap_or(after_scheme.len())
+            } else {
+                after_scheme.find([':', ';', '?', '#']).unwrap_or(after_scheme.len())
+            };
+            if let Some(after_host) = after_scheme[authority_end..].strip_prefix(':') {
+                let port_digits = after_host.bytes().take_while(u8::is_ascii_digit).count();
+                if port_digits > 0
+                    && after_host.as_bytes().get(port_digits).is_none_or(|b| matches!(b, b':' | b';' | b'?' | b'#'))
+                {
+                    authority_end += 1 + port_digits;
+                }
+            }
+            after_scheme[authority_end..].strip_prefix(':').unwrap_or("")
+        };
+        tail.split('#').next().unwrap_or(tail)
+    } else {
+        trimmed.trim_start_matches([':', ';'])
+    };
+    for segment in param_block.split(';') {
+        let Some((key, value)) = segment.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if !value.is_empty()
+            && (key.eq_ignore_ascii_case("INFORMIXSERVER") || key.eq_ignore_ascii_case("GBASEDBTSERVER"))
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result<String, String> {
@@ -5866,5 +5976,24 @@ mod tests {
         let url = "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(ADDRESS=(PROTOCOL=TCP)(HOST=db2)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=orcl)))";
         let err = super::rewrite_jdbc_url_host(url, "127.0.0.1", 11521).unwrap_err();
         assert!(err.contains("single ADDRESS entry"), "{err}");
+    }
+
+    #[test]
+    fn informix_family_server_name_extracts_server_with_or_without_database_path() {
+        for (url, expected) in [
+            (
+                "jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.utf8",
+                Some("ol_srv"),
+            ),
+            ("jdbc:informix-sqli://127.0.0.1:9088:INFORMIXSERVER=ol_srv", Some("ol_srv")),
+            ("jdbc:gbasedbt-sqli://[::1]:9088:GBASEDBTSERVER=ol_srv;DB_LOCALE=zh_CN.utf8", Some("ol_srv")),
+            ("jdbc:informix-sqli://db.internal:INFORMIXSERVER=ol_srv", Some("ol_srv")),
+            ("jdbc:informix-sqli://127.0.0.1:9088/DB_DEFAULT", None),
+        ] {
+            let mut config = mysql_config("informix", "secret", None);
+            config.db_type = DatabaseType::Jdbc;
+            config.connection_string = Some(url.to_string());
+            assert_eq!(config.informix_family_server_name().as_deref(), expected, "url={url}");
+        }
     }
 }

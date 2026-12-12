@@ -53,11 +53,19 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     public static String jdbcUrl(ConnectParams params) {
+        String rawConnectionString = params.getConnection_string();
+        String connectionString = rawConnectionString == null ? "" : rawConnectionString.trim();
+        String rawDatabase = params.getDatabase();
+        String trimmedDatabase = rawDatabase == null ? "" : rawDatabase.trim();
+        if (!connectionString.isEmpty()) {
+            return trimmedDatabase.isEmpty()
+                ? connectionString
+                : replaceDatabaseInConnectionString(connectionString, trimmedDatabase);
+        }
+
         String rawUrlParams = params.getUrl_params();
         String extraParams = rawUrlParams == null ? "" : trimEnd(trimStart(rawUrlParams.trim(), ':', ';'), ';');
-        String rawDatabase = params.getDatabase();
-        String database = rawDatabase == null || rawDatabase.trim().isEmpty()
-            ? "sysmaster" : rawDatabase.trim();
+        String database = trimmedDatabase.isEmpty() ? "sysmaster" : trimmedDatabase;
 
         // Determine INFORMIXSERVER: from dedicated field, url_params, or default
         String informixServer = params.getInformix_server();
@@ -80,6 +88,62 @@ public final class InformixAgent extends AbstractJdbcAgent {
         }
         return "jdbc:informix-sqli://" + params.getHost() + ":" + params.getPort() + "/" + database + ":"
             + String.join(";", jdbcParams);
+    }
+
+    static String replaceDatabaseInConnectionString(String connectionString, String database) {
+        String target = database == null ? "" : database.trim();
+        if (connectionString == null || connectionString.isEmpty() || target.isEmpty()) {
+            return connectionString == null ? "" : connectionString;
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char ch = target.charAt(i);
+            if (ch == ':' || ch == ';' || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '\r' || ch == '\n') {
+                throw new IllegalArgumentException("Invalid Informix database name for JDBC URL: " + target);
+            }
+        }
+        int schemeEnd = connectionString.indexOf("://");
+        if (schemeEnd < 0) {
+            return connectionString;
+        }
+        int authorityStart = schemeEnd + 3;
+        int databaseStart = connectionString.indexOf('/', authorityStart);
+        if (databaseStart >= 0) {
+            int suffixStart = connectionString.length();
+            for (int i = databaseStart + 1; i < connectionString.length(); i++) {
+                char ch = connectionString.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') {
+                    suffixStart = i;
+                    break;
+                }
+            }
+            return connectionString.substring(0, databaseStart + 1) + target + connectionString.substring(suffixStart);
+        }
+        int i = authorityStart;
+        if (i < connectionString.length() && connectionString.charAt(i) == '[') {
+            int closeBracket = connectionString.indexOf(']', i + 1);
+            i = closeBracket >= 0 ? closeBracket + 1 : connectionString.length();
+        } else {
+            while (i < connectionString.length()) {
+                char ch = connectionString.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') {
+                    break;
+                }
+                i++;
+            }
+        }
+        if (i < connectionString.length() && connectionString.charAt(i) == ':') {
+            int portStart = i + 1;
+            int portEnd = portStart;
+            while (portEnd < connectionString.length() && Character.isDigit(connectionString.charAt(portEnd))) {
+                portEnd++;
+            }
+            if (portEnd > portStart && (portEnd == connectionString.length()
+                || connectionString.charAt(portEnd) == ':' || connectionString.charAt(portEnd) == ';'
+                || connectionString.charAt(portEnd) == '?' || connectionString.charAt(portEnd) == '#')) {
+                i = portEnd;
+            }
+        }
+        return connectionString.substring(0, i) + "/" + target + connectionString.substring(i);
     }
 
     private static String defaultInformixServer(String host) {

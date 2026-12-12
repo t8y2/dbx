@@ -102,7 +102,7 @@ pub async fn query_plugin_data(
         return Err("Connection is not open".to_string());
     }
     require_sql_connection(&config)?;
-    super::read_only_gate::require_single_read_only_statement(&request.sql, config.db_type)
+    super::read_only_gate::require_single_read_only_statement(&request.sql, config.effective_sql_database_type())
         .map_err(|error| error.to_string())?;
 
     let max_rows = request.max_rows.unwrap_or(DEFAULT_PLUGIN_DATA_MAX_ROWS).clamp(1, MAX_PLUGIN_DATA_MAX_ROWS);

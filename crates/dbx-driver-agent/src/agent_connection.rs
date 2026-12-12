@@ -108,6 +108,8 @@ pub fn agent_connect_params_with_role(
         DatabaseType::Kingbase | DatabaseType::Highgo | DatabaseType::Uxdb | DatabaseType::Vastbase
     ) {
         postgres_like_agent_database(config, database).to_string()
+    } else if matches!(config.db_type, DatabaseType::Informix | DatabaseType::Gbase8s) {
+        informix_family_explicit_database(config, database).unwrap_or("").to_string()
     } else if is_h2_file_connection(config) {
         h2_agent_database(config)
     } else {
@@ -124,6 +126,8 @@ pub fn agent_connect_params_with_role(
         DatabaseType::Kingbase | DatabaseType::Highgo | DatabaseType::Uxdb | DatabaseType::Vastbase
     ) {
         postgres_like_agent_jdbc_connection_string(config, host, port, database)
+    } else if matches!(config.db_type, DatabaseType::Informix | DatabaseType::Gbase8s) {
+        informix_family_jdbc_connection_string(config, host, port, database)?
     } else if config.db_type == DatabaseType::SapHana {
         sap_hana_jdbc_connection_string(config, host, port, database)
     } else if matches!(config.db_type, DatabaseType::Trino | DatabaseType::PrestoSql) {
@@ -197,6 +201,85 @@ pub fn agent_connect_params_with_role(
         params["tenant"] = serde_json::json!(cnosdb_tenant(config));
     }
     Ok(params)
+}
+
+fn informix_family_explicit_database<'a>(config: &'a ConnectionConfig, database: &'a str) -> Option<&'a str> {
+    let target = database.trim();
+    if target.is_empty() {
+        return None;
+    }
+    // When a custom JDBC URL is configured without an explicit `config.database`,
+    // `effective_database()` falls back to Informix's default `"sysmaster"`. Keep
+    // the URL's embedded database unless `config.database` was explicitly set or
+    // the caller requested a specific non-default database.
+    let has_custom_url = config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty());
+    let config_db_missing = config.database.as_deref().is_none_or(|db| db.trim().is_empty());
+    if has_custom_url
+        && config_db_missing
+        && config.effective_database().is_some_and(|default_db| default_db.eq_ignore_ascii_case(target))
+    {
+        return None;
+    }
+    Some(target)
+}
+
+fn informix_family_jdbc_connection_string(
+    config: &ConnectionConfig,
+    host: &str,
+    port: u16,
+    database: &str,
+) -> Result<String, String> {
+    let Some(raw_url) = config.connection_string.as_deref().map(str::trim).filter(|url| !url.is_empty()) else {
+        return Ok(String::new());
+    };
+    let mut url = if host != config.host || port != config.port {
+        crate::models::connection::rewrite_jdbc_url_host(raw_url, host, port)?
+    } else {
+        raw_url.to_string()
+    };
+    if let Some(target_database) = informix_family_explicit_database(config, database) {
+        url = rewrite_informix_family_jdbc_url_database(&url, target_database)?;
+    }
+    Ok(url)
+}
+
+fn rewrite_informix_family_jdbc_url_database(url: &str, database: &str) -> Result<String, String> {
+    let database = database.trim();
+    if database.is_empty() {
+        return Ok(url.to_string());
+    }
+    if database.chars().any(|ch| matches!(ch, ':' | ';' | '/' | '\\' | '?' | '#' | '\r' | '\n')) {
+        return Err(format!("Invalid Informix/GBase 8s database name for JDBC URL: '{database}'"));
+    }
+    let Some(scheme_end) = url.find("://") else {
+        return Ok(url.to_string());
+    };
+    let authority_start = scheme_end + 3;
+    if let Some(slash_rel) = url[authority_start..].find('/') {
+        let database_start = authority_start + slash_rel + 1;
+        let suffix_rel = url[database_start..].find([':', ';', '?', '#']).unwrap_or(url.len() - database_start);
+        let suffix = &url[database_start + suffix_rel..];
+        return Ok(format!("{}{}{}", &url[..database_start], database, suffix));
+    }
+    // Handle URLs without a `/database` segment such as `jdbc:informix-sqli://host:9088:INFORMIXSERVER=srv`.
+    let rest = &url[authority_start..];
+    let mut authority_end = authority_start;
+    if rest.starts_with('[') {
+        if let Some(close_bracket) = rest.find(']') {
+            authority_end += close_bracket + 1;
+        }
+    } else {
+        authority_end += rest.find([':', ';', '?', '#']).unwrap_or(rest.len());
+    }
+    if let Some(after_host) = url[authority_end..].strip_prefix(':') {
+        let port_digits = after_host.bytes().take_while(u8::is_ascii_digit).count();
+        if port_digits > 0
+            && after_host.as_bytes().get(port_digits).is_none_or(|b| matches!(b, b':' | b';' | b'?' | b'#'))
+        {
+            authority_end += 1 + port_digits;
+        }
+    }
+    Ok(format!("{}/{}{}", &url[..authority_end], database, &url[authority_end..]))
 }
 
 fn cnosdb_tenant(config: &ConnectionConfig) -> String {
@@ -1813,5 +1896,59 @@ mod tests {
             params["connection_string"],
             "jdbc:trino://127.0.0.1:15443/hive?SSL=true&source=dbx&SSLVerification=NONE"
         );
+    }
+
+    #[test]
+    fn informix_and_gbase8s_custom_jdbc_url_rewrites_target_database_and_forwarded_host() {
+        for (db_type, url) in [
+            (
+                DatabaseType::Informix,
+                "jdbc:informix-sqli://db.internal:9088/DB_DEFAULT:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.utf8",
+            ),
+            (
+                DatabaseType::Gbase8s,
+                "jdbc:gbasedbt-sqli://db.internal:9088/DB_DEFAULT:GBASEDBTSERVER=ol_srv;DB_LOCALE=zh_CN.utf8",
+            ),
+        ] {
+            let mut cfg = config(db_type, None);
+            cfg.host = "db.internal".to_string();
+            cfg.port = 9088;
+            cfg.connection_string = Some(url.to_string());
+
+            // Initial connect with no explicit config.database preserves URL database even when
+            // Informix's effective_database() defaults to sysmaster.
+            let initial_db = cfg.effective_database().unwrap_or("");
+            let initial = agent_connect_params(&cfg, "db.internal", 9088, initial_db).unwrap();
+            assert_eq!(initial["connection_string"], url);
+            assert_eq!(initial["database"], "");
+
+            // Explicit target database rewrites the URL database segment and forwards host/port.
+            let mut switched = cfg.clone();
+            switched.database = Some("DB_A".to_string());
+            let params = agent_connect_params(&switched, "127.0.0.1", 19088, "DB_A").unwrap();
+            let expected = url.replace("db.internal:9088/DB_DEFAULT", "127.0.0.1:19088/DB_A");
+            assert_eq!(params["connection_string"], expected);
+            assert_eq!(params["database"], "DB_A");
+
+            // Switching explicitly to sysmaster also rewrites the URL when config.database is set.
+            let mut sysmaster = cfg.clone();
+            sysmaster.database = Some("sysmaster".to_string());
+            let sysmaster_params = agent_connect_params(&sysmaster, "db.internal", 9088, "sysmaster").unwrap();
+            assert_eq!(sysmaster_params["connection_string"], url.replace("/DB_DEFAULT:", "/sysmaster:"));
+            assert_eq!(sysmaster_params["database"], "sysmaster");
+
+            // Crafted database names must not inject colon/semicolon JDBC parameters.
+            let mut injected = cfg.clone();
+            injected.database = Some("DB_A:INFORMIXSERVER=evil".to_string());
+            assert!(agent_connect_params(&injected, "db.internal", 9088, "DB_A:INFORMIXSERVER=evil").is_err());
+        }
+
+        // URL without a `/database` path inserts `/DB_A` before colon parameters.
+        let mut no_db_url = config(DatabaseType::Informix, Some("DB_A"));
+        no_db_url.host = "db.internal".to_string();
+        no_db_url.port = 9088;
+        no_db_url.connection_string = Some("jdbc:informix-sqli://db.internal:9088:INFORMIXSERVER=ol_srv".to_string());
+        let params = agent_connect_params(&no_db_url, "db.internal", 9088, "DB_A").unwrap();
+        assert_eq!(params["connection_string"], "jdbc:informix-sqli://db.internal:9088/DB_A:INFORMIXSERVER=ol_srv");
     }
 }

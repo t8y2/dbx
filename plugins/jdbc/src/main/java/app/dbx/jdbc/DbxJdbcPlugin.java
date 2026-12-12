@@ -683,7 +683,7 @@ public final class DbxJdbcPlugin {
             } catch (Exception | LinkageError error) {
                 state.largeValues.releaseSince(checkpoint);
                 if ("connect".equals(method)
-                    && (state.sharedConnection == null || !isPostgresJdbcUrl(optionalText(connection, "connection_string")))) {
+                    && (state.sharedConnection == null || !isDatabaseScopedJdbcUrl(optionalText(connection, "connection_string")))) {
                     closeSharedConnection();
                     state.closing = true;
                     LOGICAL_SESSIONS.remove(id, state);
@@ -866,8 +866,11 @@ public final class DbxJdbcPlugin {
         if (exactIdentity && !driverQuirks(connection).useOracleMetadata()) {
             throw new SQLException("Exact metadata identity is not supported for this JDBC dialect");
         }
-        if (isPostgresJdbcUrl(optionalText(connection, "connection_string"))) {
-            database = postgresDatabase(params);
+        String connectionString = optionalText(connection, "connection_string");
+        if (isDatabaseScopedJdbcUrl(connectionString)) {
+            database = isPostgresJdbcUrl(connectionString)
+                ? postgresDatabase(params)
+                : informixFamilyDatabase(params);
             if (database != null) {
                 ObjectNode targeted = connection.deepCopy();
                 targeted.put("database", database);
@@ -1366,12 +1369,13 @@ public final class DbxJdbcPlugin {
             configureOrdinaryAutoCommit(state.sharedConnection);
             return state.sharedConnection;
         }
-        boolean postgres = isPostgresJdbcUrl(url);
-        if (postgres && state.sharedConnection != null
+        boolean databaseScoped = isDatabaseScopedJdbcUrl(url);
+        if (databaseScoped && state.sharedConnection != null
             && (state.manualTransactionActive || hasActiveQuerySession(state.sharedConnection))) {
-            throw new SQLException("Cannot change PostgreSQL database while a transaction or query session is active");
+            String dialectLabel = isPostgresJdbcUrl(url) ? "PostgreSQL" : "Informix/GBase 8s";
+            throw new SQLException("Cannot change " + dialectLabel + " database while a transaction or query session is active");
         }
-        if (!postgres) closeSharedConnection();
+        if (!databaseScoped) closeSharedConnection();
 
         JdbcUrlCredentials urlCredentials = extractJdbcUrlCredentials(url);
         url = urlCredentials.url;
@@ -1400,7 +1404,7 @@ public final class DbxJdbcPlugin {
         // SQLException; Hive/Inceptor drivers may throw UnsupportedOperationException for optional
         // methods, which aborts connect before the intended driver is reached.
         Connection opened = connectWithRegisteredDriver(url, properties);
-        if (postgres) {
+        if (databaseScoped) {
             try {
                 configureOrdinaryAutoCommit(opened);
             } catch (SQLException | RuntimeException | Error error) {
@@ -3210,6 +3214,9 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
             addDatabasesFromSqlitePragma(conn, result);
         }
+        if (result.isEmpty() && isInformixFamilyJdbcUrl(optionalText(connection, "connection_string"))) {
+            addDatabasesFromInformixCatalog(conn, result);
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3243,6 +3250,23 @@ public final class DbxJdbcPlugin {
             try (ResultSet rs = statement.executeQuery("SHOW DATABASES")) {
                 while (rs.next()) {
                     addDatabase(result, rs.getString(1));
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static void addDatabasesFromInformixCatalog(Connection conn, ArrayNode result) {
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) {
+                return;
+            }
+            try (ResultSet rs = statement.executeQuery("SELECT name FROM sysmaster:sysdatabases ORDER BY name")) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null) {
+                        addDatabase(result, name.trim());
+                    }
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -5197,7 +5221,7 @@ public final class DbxJdbcPlugin {
 
     private static String connectionKey(JsonNode connection) {
         String connectionString = optionalText(connection, "connection_string");
-        if (isPostgresJdbcUrl(connectionString)) connectionString = jdbcUrl(connection);
+        if (isDatabaseScopedJdbcUrl(connectionString)) connectionString = jdbcUrl(connection);
         String jdbcxSecurityKey = isJdbcxUrl(connectionString)
             ? "|jdbcxHighPrivilegeExtensions=" + jdbcxHighPrivilegeExtensionsEnabled(connection)
             : "";
@@ -5258,6 +5282,7 @@ public final class DbxJdbcPlugin {
     static String jdbcUrl(JsonNode connection) {
         String url = appendJdbcUrlParams(optionalText(connection, "connection_string"), optionalText(connection, "url_params"));
         url = postgresDatabaseUrl(url, postgresDatabase(connection));
+        url = informixFamilyDatabaseUrl(url, informixFamilyDatabase(connection));
         return jdbcUrlWithPasswordKey(url, optionalText(connection, "password"));
     }
 
@@ -5265,9 +5290,73 @@ public final class DbxJdbcPlugin {
         return url != null && url.startsWith("jdbc:postgresql:");
     }
 
+    private static boolean isInformixFamilyJdbcUrl(String url) {
+        return urlMatchesPrefix(url, "jdbc:informix-sqli:") || urlMatchesPrefix(url, "jdbc:gbasedbt-sqli:");
+    }
+
+    private static boolean isDatabaseScopedJdbcUrl(String url) {
+        return isPostgresJdbcUrl(url) || isInformixFamilyJdbcUrl(url);
+    }
+
     private static String postgresDatabase(JsonNode node) {
         String database = node.path("database").asText(null);
         return database == null || database.isBlank() ? null : database;
+    }
+
+    private static String informixFamilyDatabase(JsonNode node) {
+        String database = node.path("database").asText(null);
+        if (database == null) return null;
+        String trimmed = database.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String informixFamilyDatabaseUrl(String url, String database) {
+        if (!isInformixFamilyJdbcUrl(url) || database == null) return url;
+        for (int i = 0; i < database.length(); i++) {
+            char ch = database.charAt(i);
+            if (ch == ':' || ch == ';' || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '\r' || ch == '\n') {
+                throw new IllegalArgumentException("Invalid Informix/GBase 8s JDBC database name: " + database);
+            }
+        }
+        int schemeEnd = url.indexOf("://");
+        if (schemeEnd < 0) return url;
+        int authorityStart = schemeEnd + 3;
+        int slash = url.indexOf('/', authorityStart);
+        if (slash >= 0) {
+            int suffixStart = url.length();
+            for (int i = slash + 1; i < url.length(); i++) {
+                char ch = url.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') {
+                    suffixStart = i;
+                    break;
+                }
+            }
+            return url.substring(0, slash + 1) + database + url.substring(suffixStart);
+        }
+        int i = authorityStart;
+        if (i < url.length() && url.charAt(i) == '[') {
+            int closeBracket = url.indexOf(']', i + 1);
+            i = closeBracket >= 0 ? closeBracket + 1 : url.length();
+        } else {
+            while (i < url.length()) {
+                char ch = url.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') break;
+                i++;
+            }
+        }
+        if (i < url.length() && url.charAt(i) == ':') {
+            int portStart = i + 1;
+            int portEnd = portStart;
+            while (portEnd < url.length() && Character.isDigit(url.charAt(portEnd))) {
+                portEnd++;
+            }
+            if (portEnd > portStart && (portEnd == url.length()
+                || url.charAt(portEnd) == ':' || url.charAt(portEnd) == ';'
+                || url.charAt(portEnd) == '?' || url.charAt(portEnd) == '#')) {
+                i = portEnd;
+            }
+        }
+        return url.substring(0, i) + "/" + database + url.substring(i);
     }
 
     private static String postgresDatabaseUrl(String url, String database) {
@@ -5467,7 +5556,9 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean jdbcUrlUsesColonProperties(String base) {
-        return urlMatchesPrefix(base, "jdbc:db2:") || urlMatchesPrefix(base, "jdbc:informix-sqli:");
+        return urlMatchesPrefix(base, "jdbc:db2:")
+            || urlMatchesPrefix(base, "jdbc:informix-sqli:")
+            || urlMatchesPrefix(base, "jdbc:gbasedbt-sqli:");
     }
 
     private static boolean jdbcUrlHasColonProperties(String base) {

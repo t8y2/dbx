@@ -201,3 +201,15 @@ it("shows the all-results re-query hint when a page scope is present without alt
   const note = document.querySelector<HTMLElement>("[data-export-all-results-hint]");
   expect(note?.textContent).toBe(hint);
 });
+
+it("uses the download icon on the trigger, matching the export dialogs", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({ render: () => h(DataGridExportMenu, { items: [{ value: "csv", label: "CSV" }], label: "Export", onSelect: vi.fn() }) });
+  app.use(i18n);
+  app.mount(host);
+  unmount = () => app.unmount();
+  const icon = host.querySelector("button svg")!;
+  expect(icon.getAttribute("class")).toContain("lucide-download");
+  expect(icon.getAttribute("class")).not.toContain("lucide-upload");
+});

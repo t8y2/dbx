@@ -4867,4 +4867,130 @@ mod tests {
         );
         assert_eq!(relational_constraint_bypass_kind(&target(DatabaseType::Oracle)), None);
     }
+
+    #[test]
+    fn oracle_mode_sql_file_with_prompt_and_plsql_splits_and_plans_cleanly() {
+        let plsql = "\
+declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function;
+end;";
+        let script = format!(
+            "prompt 表rdata_query_function数据变更...\n{plsql}\n/\nprompt 插入记录\nINSERT INTO T (ID) VALUES (1);\nPROMPT 第二条记录\nINSERT INTO T (ID) VALUES (2);\nPROMPT 完成\n"
+        );
+
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let statements = split_sql_file_import_statements_with_control(&script, Some(db_type), None);
+            assert_eq!(statements.len(), 3, "{db_type:?}: {statements:?}");
+            assert_eq!(statements[0].sql, plsql);
+            assert_eq!(statements[1].sql, "INSERT INTO T (ID) VALUES (1)");
+            assert_eq!(statements[2].sql, "INSERT INTO T (ID) VALUES (2)");
+
+            let planned = plan_sql_file_statements(&statements, Some(db_type), None, false, None);
+            assert_eq!(planned.len(), 2, "{db_type:?}");
+            assert_eq!(planned[0].statement.sql, plsql);
+            assert_eq!(
+                planned[1].statement.sql,
+                "INSERT ALL\nINTO T (ID) VALUES (1)\nINTO T (ID) VALUES (2)\nSELECT 1 FROM dual"
+            );
+        }
+
+        let gauss = split_sql_file_import_statements_with_control(&script, Some(DatabaseType::Gaussdb), None);
+        assert_eq!(gauss.len(), 3);
+        assert_eq!(gauss[0].sql, plsql);
+
+        let opengauss_a =
+            split_sql_file_import_statements_with_control(&script, Some(DatabaseType::OpenGauss), Some("A"));
+        assert_eq!(opengauss_a.len(), 3);
+        assert_eq!(opengauss_a[0].sql, plsql);
+
+        let opengauss_b = split_sql_file_import_statements_with_control(
+            "PROMPT hello\nSELECT 1;",
+            Some(DatabaseType::OpenGauss),
+            Some("B"),
+        );
+        assert!(opengauss_b[0].sql.starts_with("PROMPT hello"));
+    }
+
+    #[tokio::test]
+    async fn streaming_oracle_mode_sql_file_ignores_prompt_directives_and_executes_statements() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Gaussdb] {
+            let dir = std::env::temp_dir().join(format!("dbx-sql-file-oracle-prompt-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+            let state = crate::connection::AppState::new(storage);
+            let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "oracle-prompt-stream",
+                "name": "Oracle prompt stream test",
+                "db_type": db_type,
+                "host": "localhost",
+                "port": 1521,
+                "username": "",
+                "password": "",
+                "database": null
+            }))
+            .unwrap();
+            state.configs.write().await.insert(config.id.clone(), config);
+
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            let session_pool_key =
+                state.session_pool_key_for_test("oracle-prompt-stream", None, "sql-file-oracle-prompt").await;
+            state
+                .update_connection_pools(|connections| {
+                    connections
+                        .insert("oracle-prompt-stream".to_string(), crate::connection::PoolKind::Sqlite(pool.clone()));
+                    connections.insert(session_pool_key, crate::connection::PoolKind::Sqlite(pool.clone()));
+                })
+                .await;
+
+            let path = temporary_sql_file(
+                "prompt 表side_effects数据变更...\n\
+                 CREATE TABLE side_effects(value INTEGER);\n\
+                 PROMPT Don't fail; /* display text\n\
+                 INSERT INTO side_effects VALUES (1);\n\
+                 prompt 更新数据\n\
+                 UPDATE side_effects SET value = 42 WHERE value = 1;\n\
+                 PROMPT 变更完成 'unclosed_eof"
+                    .as_bytes(),
+            )
+            .await;
+            let request = SqlFileRequest {
+                txn_session_id: None,
+                execution_id: "oracle-prompt".to_string(),
+                connection_id: "oracle-prompt-stream".to_string(),
+                database: String::new(),
+                schema: None,
+                file_path: path.to_string_lossy().to_string(),
+                continue_on_error: false,
+                selected_tables: None,
+                part_cooldown_ms: 0,
+                skip_relational_constraints: false,
+                failure_log_enabled: true,
+                resolve_includes: false,
+                mysql_disable_autocommit: false,
+                encoding: Default::default(),
+            };
+            let mut progress = Vec::new();
+
+            let result =
+                execute_sql_file_path(&state, &request, &path, CancellationToken::new(), Instant::now(), |event| {
+                    progress.push(event)
+                })
+                .await;
+
+            assert!(result.is_ok(), "{db_type:?} failed: {result:?}");
+            let terminal = progress.last().expect("terminal progress");
+            assert_eq!(terminal.status, SqlFileStatus::Done, "{db_type:?}");
+            assert_eq!(terminal.success_count, 3, "{db_type:?}");
+            assert_eq!(terminal.failure_count, 0, "{db_type:?}");
+            let value = crate::db::sqlite::execute_query(&pool, "SELECT value FROM side_effects").await.unwrap().rows
+                [0][0]
+                .as_i64();
+            assert_eq!(value, Some(42), "{db_type:?}");
+
+            let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+    }
 }

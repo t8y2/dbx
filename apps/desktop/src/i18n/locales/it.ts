@@ -878,6 +878,8 @@ export default withEnglishFallback({
     pluginIncompatible: "Il plugin non è compatibile",
     loadingTitle: "Caricamento di {title}",
     compatibilityErrors: "Controllo di compatibilità non riuscito",
+    temporaryConnectionConsentTitle: "Accesso temporaneo al database",
+    temporaryConnectionConsent: "Consentire al plugin «{name}» di aprire una sessione di database temporanea in sola lettura nell'area di lavoro corrente?",
   },
   auth: {
     rateLimited: "Riprova tra {seconds} s",

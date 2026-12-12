@@ -4,6 +4,10 @@ import { createApp, nextTick, ref, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstalledPlugin, PluginWorkbenchContribution } from "@/types/database";
 
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main" }),
+}));
+
 const mocks = vi.hoisted(() => ({
   readPluginUiEntry: vi.fn(),
   readPluginUiAsset: vi.fn(),

@@ -859,6 +859,8 @@ export default withEnglishFallback({
     clipboardReadConsent: "«{name}» запрашивает чтение системного буфера обмена. Его рабочая область получит текущее содержимое буфера обмена (возможно, содержащее скопированные вами пароли или токены). Разрешить чтение в этом запуске?",
     clipboardReadConsentTitle: "Запрос на чтение буфера обмена",
     compatibilityErrors: "Проверка совместимости не удалась",
+    temporaryConnectionConsentTitle: "Временный доступ к базе данных",
+    temporaryConnectionConsent: "Разрешить плагину «{name}» открыть временный сеанс базы данных только для чтения в текущей рабочей области?",
   },
   auth: {
     rateLimited: "Повторите попытку через {seconds} с",

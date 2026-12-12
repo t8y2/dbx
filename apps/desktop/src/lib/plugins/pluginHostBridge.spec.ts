@@ -1897,7 +1897,11 @@ describe("plugin SDK source", () => {
       getPlanCapabilities: (connectionId: string) => Promise<unknown>;
       explainPlan: (request: unknown) => Promise<unknown>;
       getTableMetadata: (context: unknown) => Promise<unknown>;
-      connections: { getEditFields: (connectionId: string) => Promise<unknown>; openEdit: (request: unknown) => Promise<unknown> };
+      connections: {
+        getEditFields: (connectionId: string) => Promise<unknown>;
+        openEdit: (request: unknown) => Promise<unknown>;
+        openTemporaryReadOnlyQuery: (params: unknown) => Promise<unknown>;
+      };
       setTitle: (title: string | null) => Promise<unknown>;
       getTitle: () => Promise<unknown>;
       workbench: {
@@ -1972,6 +1976,35 @@ describe("plugin SDK source", () => {
     await expect(result).resolves.toEqual({ opened: true });
     expect(editor.openEdit).toHaveBeenCalledExactlyOnceWith(request);
     expect(JSON.stringify(postMessage.mock.calls)).not.toContain("fresh-secret");
+  });
+
+  it.each([true, false])("opens native temporary queries only with manifest permission (%s)", async (permitted) => {
+    const sdkMessages: unknown[] = [];
+    const sdk = loadSdk(sdkMessages);
+    const postMessage = vi.fn(sdk.receiveHostMessage);
+    const target = { postMessage } as unknown as Window;
+    const openTemporaryReadOnlyQuery = vi.fn().mockResolvedValue(true);
+    const bridge = new PluginHostBridge(plugin(permitted ? ["host.connections:temporary-read"] : []), workbench, {}, () => target, {
+      invoke: vi.fn(),
+      notify: vi.fn(),
+      sendBinary: vi.fn(),
+      readAsset: vi.fn(),
+      openTemporaryReadOnlyQuery,
+    });
+    bridge.sendInit();
+    await sdk.dbxPlugin!.ready;
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: expect.objectContaining({ temporaryReadOnlyQuery: permitted }) }), "*");
+
+    const params = { assetId: "sample-asset" };
+    const result = sdk.dbxPlugin!.connections.openTemporaryReadOnlyQuery(params);
+    expect(bridge.handleWindowMessage({ source: target, data: firstRequest(sdkMessages) } as MessageEvent)).toBe(true);
+    if (permitted) {
+      await expect(result).resolves.toEqual({ opened: true });
+      expect(openTemporaryReadOnlyQuery).toHaveBeenCalledExactlyOnceWith("sample", params);
+    } else {
+      await expect(result).rejects.toThrow("host.connections:temporary-read");
+      expect(openTemporaryReadOnlyQuery).not.toHaveBeenCalled();
+    }
   });
 
   it("plainifies reactive (Proxy) params before postMessage", () => {

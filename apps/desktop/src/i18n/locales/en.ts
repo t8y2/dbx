@@ -827,6 +827,8 @@ export default {
     openUrlPrompt: "Plugin {name} wants to open this URL in your browser.",
     dataAccessConsent: '"{name}" wants to read data from the connection "{connection}". While that connection is open, the plugin can run read-only queries on it until you revoke access in the Plugin Center. Allow?',
     dataAccessConsentTitle: "Data Access Request",
+    temporaryConnectionConsentTitle: "Temporary database access",
+    temporaryConnectionConsent: 'Allow the plugin "{name}" to open temporary read-only database sessions in this workbench?',
     mcpToolsBadge: "MCP tools",
     mcpToolsBadgeHint: "This plugin provides MCP tools. Enable and authorize them in Settings → MCP → Capabilities.",
     mcpToolsFilter: "Only plugins with MCP tools ({count})",

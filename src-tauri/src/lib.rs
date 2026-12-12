@@ -2951,6 +2951,7 @@ pub fn run() {
             commands::plugins::list_active_plugins,
             commands::plugins::stop_plugin,
             commands::plugins::invoke_plugin,
+            commands::plugins::open_plugin_temporary_connection,
             commands::plugin_download::download_plugin_file,
             commands::plugin_download::cancel_plugin_download,
             commands::plugins::invoke_plugin_connection_action,

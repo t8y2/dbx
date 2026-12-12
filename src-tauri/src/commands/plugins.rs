@@ -2,20 +2,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use dbx_core::agent_service::AgentProgressEvent;
 use dbx_core::jdbc::{
     self, JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcMavenInstallRequest, JdbcPluginStatus,
 };
-use dbx_core::models::connection::ConnectionConfig;
+use dbx_core::models::connection::{ConnectionConfig, DatabaseType, PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX};
 use dbx_core::plugins::{
     ActivePluginSession, InstalledPlugin, InstalledPluginInfo, PluginConnectionActionResult,
     PluginFilesystemListResult, PluginFilesystemMutationResult, PluginFilesystemReadResult, PluginInstallPolicy,
     PluginInstallResponse, PluginMarketplace, PluginMarketplaceInstallRequest, PluginPackageInstaller,
     PluginRepository, PluginRepositoryCatalogResult, PluginRollbackResponse, PluginTrustStore, PluginTrustedKey,
-    PluginUiAsset,
+    PluginUiAsset, PLUGIN_PREPARE_TEMPORARY_CONNECTION_METHOD, PLUGIN_TEMPORARY_CONNECTION_PERMISSION,
 };
 
 use super::connection::AppState;
@@ -467,6 +467,130 @@ pub async fn invoke_plugin(
 ) -> Result<serde_json::Value, String> {
     let timeout = timeout_ms.map(|milliseconds| Duration::from_millis(milliseconds.clamp(1, 120_000)));
     state.plugin_host.invoke(&plugin_id, &method, params, None, timeout).await
+}
+
+/// Native-only response from the plugin sidecar. The workbench receives
+/// neither this response nor the database credentials it carries.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PreparedTemporaryConnection {
+    db_type: TemporaryDatabaseType,
+    name: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    database: Option<String>,
+    #[serde(default)]
+    ssl: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TemporaryDatabaseType {
+    Mysql,
+    Oracle,
+}
+
+impl PreparedTemporaryConnection {
+    fn into_config(self) -> Result<ConnectionConfig, String> {
+        let host = self.host.trim();
+        let is_hostname = !host.is_empty()
+            && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+        if !(is_hostname || host.parse::<std::net::IpAddr>().is_ok())
+            || self.port == 0
+            || self.name.trim().is_empty()
+            || self.username.is_empty()
+            || self.password.is_empty()
+        {
+            return Err("The plugin returned an invalid temporary connection".into());
+        }
+        let (db_type, driver_profile) = match self.db_type {
+            TemporaryDatabaseType::Mysql => (DatabaseType::Mysql, None),
+            TemporaryDatabaseType::Oracle => {
+                if self.database.as_deref().is_none_or(|name| name.trim().is_empty()) {
+                    return Err("The plugin must provide the Oracle service name".into());
+                }
+                (DatabaseType::Oracle, Some(dbx_core::oracle_oci::ORACLE_OCI_DRIVER_PROFILE))
+            }
+        };
+        // Deserialize with the standard ConnectionConfig defaults. Endpoint
+        // parameters are intentionally limited to the fields in the sidecar protocol.
+        serde_json::from_value(serde_json::json!({
+            "id": format!("{PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX}{}", uuid::Uuid::new_v4()),
+            "name": self.name.trim(),
+            "db_type": db_type,
+            "driver_profile": driver_profile,
+            "host": host,
+            "port": self.port,
+            "username": self.username,
+            "password": self.password,
+            "database": self.database,
+            "ssl": self.ssl,
+            "oracle_connection_type": (db_type == DatabaseType::Oracle).then_some("service_name"),
+            "one_time": true,
+            "save_password": false,
+            "read_only": true
+        }))
+        .map_err(|_| "The plugin returned an invalid temporary connection".into())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn prepares_native_temporary_read_only_connections() {
+    let endpoint = serde_json::json!({
+        "dbType": "oracle",
+        "name": "Reports",
+        "host": "127.0.0.1",
+        "port": 1521,
+        "username": "fixture",
+        "password": "fixture-password",
+        "database": "reports"
+    });
+    let config =
+        serde_json::from_value::<PreparedTemporaryConnection>(endpoint.clone()).unwrap().into_config().unwrap();
+    assert!(config.id.starts_with(PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX));
+    assert_eq!(config.db_type, DatabaseType::Oracle);
+    assert_eq!(config.driver_profile.as_deref(), Some(dbx_core::oracle_oci::ORACLE_OCI_DRIVER_PROFILE));
+    assert_eq!(config.oracle_connection_type.as_deref(), Some("service_name"));
+    assert!(config.one_time && config.read_only && !config.save_password);
+
+    let mut unsupported = endpoint;
+    unsupported["dbType"] = serde_json::json!("postgres");
+    assert!(serde_json::from_value::<PreparedTemporaryConnection>(unsupported).is_err());
+}
+
+#[tauri::command]
+pub async fn open_plugin_temporary_connection(
+    state: State<'_, Arc<AppState>>,
+    window: WebviewWindow,
+    plugin_id: String,
+    params: serde_json::Value,
+) -> Result<ConnectionConfig, String> {
+    if window.label() != "main" {
+        return Err("Temporary plugin connections require the main workspace".into());
+    }
+    let prepared: PreparedTemporaryConnection = state
+        .plugin_host
+        .invoke(
+            &plugin_id,
+            PLUGIN_PREPARE_TEMPORARY_CONNECTION_METHOD,
+            params,
+            Some(PLUGIN_TEMPORARY_CONNECTION_PERMISSION),
+            Some(Duration::from_secs(30)),
+        )
+        .await
+        .map_err(|_| "The plugin could not prepare a temporary read-only connection".to_string())?;
+    let config = prepared.into_config()?;
+    let mut public_config = config.clone();
+    public_config.username.clear();
+    public_config.password.clear();
+    super::connection::connect_db_inner(state, config, None).await.map_err(|_| {
+        "Could not open the temporary connection. Check the asset, account and database driver in the plugin."
+            .to_string()
+    })?;
+    Ok(public_config)
 }
 
 #[tauri::command]

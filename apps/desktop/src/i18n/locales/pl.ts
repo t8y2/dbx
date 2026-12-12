@@ -458,6 +458,8 @@ export default withEnglishFallback({
     workbenchUnavailableFallback: "Obszar roboczy wtyczki jest niedostępny",
     pluginIncompatible: "Wtyczka jest niezgodna",
     loadingTitle: "Wczytywanie: {title}",
+    temporaryConnectionConsentTitle: "Tymczasowy dostęp do bazy danych",
+    temporaryConnectionConsent: "Czy zezwolić wtyczce „{name}” na otwarcie tymczasowej sesji bazy danych tylko do odczytu w bieżącym obszarze roboczym?",
   },
   auth: {
     rateLimited: "Spróbuj ponownie za {seconds} s",

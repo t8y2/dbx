@@ -888,6 +888,8 @@ export default withEnglishFallback({
     pluginIncompatible: "플러그인이 호환되지 않습니다",
     loadingTitle: "{title} 로드 중",
     compatibilityErrors: "호환성 검사 실패",
+    temporaryConnectionConsentTitle: "임시 데이터베이스 액세스",
+    temporaryConnectionConsent: "플러그인 \"{name}\"이(가) 현재 워크스페이스에서 임시 읽기 전용 데이터베이스 세션을 열도록 허용하시겠습니까?",
   },
   auth: {
     rateLimited: "{seconds}초 후에 다시 시도해 주세요",

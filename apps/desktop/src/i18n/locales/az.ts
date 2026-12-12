@@ -147,6 +147,8 @@ export default withEnglishFallback({
     uninstallDependentsBody: "{name} hələ bu saxlanmış bağlantılar tərəfindən istifadə olunur. Bağlantını silmək onun saxlanmış tənzimləmələrini də silir:",
     uninstallDependentsConfirm: "Bağlantıları sil və qaldır",
     batchUninstallDependentsSkipped: "Bu praqinlərin hələ saxlanmış bağlantıları var və silinmədi: {names}. İstifadə etdikləri bağlantıları nəzərdən keçirib silmək üçün praqinləri tək-tək silin.",
+    temporaryConnectionConsentTitle: "Müvəqqəti verilənlər bazası girişi",
+    temporaryConnectionConsent: "«{name}» plagininə cari iş masasında müvəqqəti yalnız oxuma verilənlər bazası sessiyası açmağa icazə verilsin?",
   },
   cellTransform: {
     title: "Çevirmə önizləməsi",

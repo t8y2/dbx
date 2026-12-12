@@ -885,6 +885,8 @@ export default withEnglishFallback({
     pluginIncompatible: "O plugin não é compatível",
     loadingTitle: "Carregando {title}",
     compatibilityErrors: "Falha na verificação de compatibilidade",
+    temporaryConnectionConsentTitle: "Acesso temporário ao banco de dados",
+    temporaryConnectionConsent: "Permitir que o plugin \"{name}\" abra uma sessão temporária de banco de dados somente leitura na área de trabalho atual?",
   },
   auth: {
     rateLimited: "Tente novamente em {seconds}s",

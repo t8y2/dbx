@@ -78,7 +78,8 @@ export function executionCandidateForMode(candidates: SqlExecutionCandidate[], m
 }
 
 export function resolveExecutableSql(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number }): string {
-  if (selectedSql.length > 0) return selectedSql.trim();
+  const trimmedSelection = selectedSql.trim();
+  if (trimmedSelection) return trimmedSelection;
 
   if (options?.mode === "current" && options.cursorPos !== undefined) {
     return fullSql;
@@ -88,7 +89,8 @@ export function resolveExecutableSql(fullSql: string, selectedSql: string, optio
 }
 
 export async function resolveExecutableSqlWithBackend(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number; databaseType?: DatabaseType; syntaxDialect?: SqlStatementSyntaxDialect; mongoQueryLanguage?: MongoQueryLanguage }): Promise<string> {
-  if (selectedSql.length > 0) return selectedSql.trim();
+  const trimmedSelection = selectedSql.trim();
+  if (trimmedSelection) return trimmedSelection;
 
   if (options?.databaseType === "mongodb" && options.mongoQueryLanguage === "sql") {
     if (options.mode === "current" && options.cursorPos !== undefined) {

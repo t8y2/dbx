@@ -356,10 +356,9 @@ describe("connectionStore timeout recovery", () => {
       loadEditorSettings: vi.fn().mockResolvedValue({
         globalConnectTimeoutSecs: 20,
         globalQueryTimeoutSecs: 60,
-        queryTimeoutInheritConnectionIds: ["inherited"],
         timeoutInheritanceMigrationVersion: 1,
       }),
-      loadConnections: vi.fn().mockResolvedValue([postgresConnection({ id: "custom", connect_timeout_secs: 45, query_timeout_secs: 300 }), postgresConnection({ id: "inherited", query_timeout_secs: 30 })]),
+      loadConnections: vi.fn().mockResolvedValue([postgresConnection({ id: "custom", connect_timeout_secs: 45, query_timeout_secs: 300 })]),
       loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
       loadSidebarLayout: vi.fn().mockResolvedValue(null),
       loadTableVGroups: vi.fn().mockResolvedValue({}),
@@ -372,13 +371,10 @@ describe("connectionStore timeout recovery", () => {
     const { useSettingsStore } = await import("@/stores/settingsStore");
     const settingsStore = useSettingsStore();
     const { useConnectionStore } = await import("@/stores/connectionStore");
-    const connectionStore = useConnectionStore();
-    await connectionStore.initFromDisk();
+    await useConnectionStore().initFromDisk();
 
     expect(settingsStore.editorSettings.globalQueryTimeoutSecs).toBe(60);
     expect(settingsStore.editorSettings.globalConnectTimeoutSecs).toBe(20);
-    expect(connectionStore.getConfig("inherited")).toMatchObject({ query_timeout_secs: 60, query_timeout_inherit: true });
-    expect(connectionStore.getConfig("custom")).toMatchObject({ query_timeout_secs: 300, query_timeout_inherit: false });
     expect(saveEditorSettings).toHaveBeenCalledWith(expect.objectContaining({ globalQueryTimeoutSecs: 60, globalConnectTimeoutSecs: 20 }));
   });
 
@@ -1035,9 +1031,10 @@ describe("connectionStore timeout recovery", () => {
     const firstAttempt = connectDb.mock.calls[0]?.[1];
 
     const disconnect = store.disconnect(connection.id);
-    await vi.waitFor(() => expect(disconnectDb).toHaveBeenCalledWith(connection.id, firstAttempt, { protectTransactions: true, forgetSessionPassword: false }));
-    expect(store.connectedIds.has(connection.id)).toBe(true);
-    expect(store.treeNodes[0]?.isExpanded).toBe(true);
+    expect(disconnectDb).toHaveBeenCalledWith(connection.id, firstAttempt);
+    expect(store.connectedIds.has(connection.id)).toBe(false);
+    expect(store.treeNodes[0]?.isLoading).toBe(false);
+    expect(store.treeNodes[0]?.isExpanded).toBe(false);
 
     await store.connect(connection);
     expect(connectDb).toHaveBeenCalledTimes(2);
@@ -1068,7 +1065,6 @@ describe("connectionStore timeout recovery", () => {
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
       connectDb,
-      connectionIsOpen: vi.fn().mockResolvedValue(false),
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       disconnectDb,
       listInstalledAgents: vi.fn().mockResolvedValue([]),
@@ -1087,7 +1083,7 @@ describe("connectionStore timeout recovery", () => {
     const firstAttempt = connectDb.mock.calls[0]?.[1];
 
     const disconnect = store.disconnect(connection.id);
-    await vi.waitFor(() => expect(disconnectDb).toHaveBeenCalledWith(connection.id, firstAttempt, { protectTransactions: true, forgetSessionPassword: false }));
+    expect(disconnectDb).toHaveBeenCalledWith(connection.id, firstAttempt);
 
     await expect(store.connect(connection)).rejects.toThrow("reconnect failed");
     expect(store.connectionErrors[connection.id]).toBe("reconnect failed");
@@ -1130,7 +1126,7 @@ describe("connectionStore timeout recovery", () => {
     const activeAttempt = connectDb.mock.calls[0]?.[1];
 
     await store.disconnect(connection.id);
-    expect(disconnectDb).toHaveBeenCalledWith(connection.id, activeAttempt, { protectTransactions: true, forgetSessionPassword: false });
+    expect(disconnectDb).toHaveBeenCalledWith(connection.id, activeAttempt);
     expect(store.connectedIds.has(connection.id)).toBe(false);
 
     resolveConnect(connection.id);

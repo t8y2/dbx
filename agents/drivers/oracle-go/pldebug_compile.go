@@ -180,18 +180,11 @@ func (e *plDebugNativeCompileEntry) execute(ctx context.Context, conn *sql.Conn,
 		return
 	}
 	e.update(map[string]interface{}{"ddlState": "executed"})
-	sources, sourceErr := plDebugNativeCompileSources(ctx, conn, unit)
-	if sourceErr != nil {
-		e.update(map[string]interface{}{"sourceVersionError": sourceErr.Error()})
-	}
 	observed, err := plDebugNativeCompileReadback(ctx, conn, unit)
 	if err != nil {
 		e.update(map[string]interface{}{"readbackError": err.Error()})
 	} else {
 		e.update(map[string]interface{}{"readback": observed})
-		if sourceErr == nil && observed["diagnosticsComplete"] == true {
-			e.update(map[string]interface{}{"postCompileSources": sources})
-		}
 	}
 }
 

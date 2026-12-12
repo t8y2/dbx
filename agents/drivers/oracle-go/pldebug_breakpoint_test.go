@@ -22,7 +22,6 @@ type plDebugBreakpointTestConnector struct {
 	stops                                 []plDebugNativeStop
 	stopIndex                             int
 	sets, deletes                         int
-	setIdentity                           []interface{}
 	toggles                               int
 	toggleEnabled                         bool
 	toggleError                           error
@@ -93,12 +92,8 @@ func (c *plDebugBreakpointTestConnection) ExecContext(ctx context.Context, query
 	}
 	if strings.Contains(query, "SYS.DBMS_DEBUG.SET_BREAKPOINT") {
 		c.state.sets++
-		for i, arg := range args[:4] {
-			var want interface{}
-			if c.state.setIdentity != nil {
-				want = c.state.setIdentity[i]
-			}
-			if arg.Value != want {
+		for _, arg := range args[:4] {
+			if arg.Value != nil {
 				return nil, errors.New("current program received an invented identity")
 			}
 		}

@@ -115,6 +115,7 @@ test("database rename uses a maintenance connection and mutates state only after
   assert.ok(rename.includes("api.executeQuery(node.connectionId, maintenanceDatabase, preflightSql)"));
   assert.ok(rename.includes("database: maintenanceDatabase"));
   assert.ok(rename.includes("executeAsScript: true"));
+  assert.ok(rename.includes("beforeExecute: () => connectionStore.closeDatabaseConnection(node.connectionId!, node.label)"));
   assert.ok(rename.includes("if (executed === undefined) return"));
 
   const executionIndex = rename.indexOf("const executed = await executeTreeNodeSqlWithProductionGuard");

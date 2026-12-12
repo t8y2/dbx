@@ -439,11 +439,12 @@ describe("openTabsPersistence detached connection tabs", () => {
 describe("openTabsPersistence oversized SQL", () => {
   const oversizedSql = `-- head\n${"SELECT 1;\n".repeat(MAX_PERSISTED_TAB_SQL_CHARS / 10)}`;
 
-  it("keeps oversized editor text when serialized without a recovery file plan", () => {
-    const [saved] = serializeOpenTabs([queryTab({ sql: oversizedSql })]);
+  it("truncates an oversized editor body and records the original length", () => {
+    const [saved] = serializeOpenTabs([queryTab({ sql: oversizedSql })]).map((tab) => tab as Record<string, unknown>);
 
-    expect(saved.sql).toBe(oversizedSql);
-    expect(saved.sqlTruncated).toBeUndefined();
+    expect((saved.sql as string).length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+    expect(saved.sqlTruncated).toBe(true);
+    expect(saved.sqlTruncatedChars).toBe(oversizedSql.length);
   });
 
   it("reports the full body as a spill and leaves small tabs alone", () => {
@@ -455,8 +456,6 @@ describe("openTabsPersistence oversized SQL", () => {
     expect(spills[0].sql).toBe(oversizedSql);
     expect(savedTabs.map((tab) => tab.id)).toEqual(["big", "small"]);
     expect(savedTabs[0].sqlTruncated).toBe(true);
-    expect(savedTabs[0].sqlTruncatedChars).toBe(oversizedSql.length);
-    expect(savedTabs[0].sql).toHaveLength(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(savedTabs[1].sql).toBe("SELECT 1");
     expect(savedTabs[1].sqlTruncated).toBeUndefined();
   });
@@ -484,37 +483,20 @@ describe("openTabsPersistence oversized SQL", () => {
     expect(saved.sqlRecoveryPath).toBe("/tmp/recovery/t1.sql");
   });
 
-  it("binds a full SQL body once to every matching result role and preserves distinct bodies", () => {
-    const sortedSql = `${oversizedSql} ORDER BY 1`;
+  it("truncates redundant SQL copies (lastExecutedSql, resultBases, result runs)", () => {
     const [saved] = serializeOpenTabs([
       queryTab({
         sql: "SELECT 1",
         lastExecutedSql: oversizedSql,
         resultBaseSql: oversizedSql,
-        resultSortedSql: sortedSql,
+        resultSortedSql: oversizedSql,
         resultRuns: [{ id: "run-1", title: "Result", sequence: 1, sql: oversizedSql, createdAt: 1 }],
       }),
     ]);
 
-    expect(saved.resultSqlContents).toHaveLength(2);
-    expect(saved.resultSqlBindings).toEqual({ lastExecutedSql: 0, resultBaseSql: 0, resultSortedSql: 1 });
-    expect(saved.resultRuns?.[0]?.resultSqlBindings).toEqual({ sql: 0 });
-    const restored = restoreOpenTabsPayload({ tabs: [saved] }).tabs[0]!;
-    expect(restored.lastExecutedSql === oversizedSql).toBe(true);
-    expect(restored.resultBaseSql === oversizedSql).toBe(true);
-    expect(restored.resultSortedSql === sortedSql).toBe(true);
-    expect(restored.resultRuns?.[0]?.sql === oversizedSql).toBe(true);
-    expect(restored.sql).toBe("SELECT 1");
-  });
-
-  it("keeps an ambiguous legacy result SQL unavailable after a second save", () => {
-    const preview = oversizedSql.slice(0, MAX_PERSISTED_TAB_SQL_CHARS - 1);
-    const restored = restoreOpenTabsPayload({ tabs: [queryTab({ sql: "SELECT 1", lastExecutedSql: preview })] }).tabs[0]!;
-    const [saved] = serializeOpenTabs([restored]);
-    expect(saved.resultSqlBindings).toEqual({ lastExecutedSql: null });
-    expect(saved.resultSqlContents).toBeUndefined();
-    const reopened = restoreOpenTabsPayload({ tabs: [saved] }).tabs[0]!;
-    expect(reopened.lastExecutedSql).toBeUndefined();
-    expect(reopened.resultSqlRecovery).toEqual({ lastExecutedSql: null });
+    expect(saved.lastExecutedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+    expect(saved.resultBaseSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+    expect(saved.resultSortedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+    expect(saved.resultRuns?.[0]?.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
   });
 });

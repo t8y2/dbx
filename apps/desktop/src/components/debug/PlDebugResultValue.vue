@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Check, Copy, Download, Eye } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { plDebugRead } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
@@ -10,20 +9,8 @@ import type { PlDebugSessionRef } from "@/lib/debug/plDebugProtocol";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { downloadBinaryCellPayload } from "@/lib/dataGrid/binaryCellDownload";
 import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
-import JsonTree from "@/components/common/JsonTree.vue";
-import { parseJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
 
-const props = defineProps<{
-  result: PlDebugResultReference;
-  session?: PlDebugSessionRef;
-  generation?: number;
-  name: string;
-  composite?: boolean;
-  autoOpen?: boolean;
-  /** Cursor cells share their enclosing result's reader. */
-  resultOwner?: string;
-  readPage?: (request: { generation: string; resultId: string; offset: number; limit: number }) => Promise<Record<string, unknown> | unknown[]>;
-}>();
+const props = defineProps<{ result: PlDebugResultReference; session: PlDebugSessionRef; generation: number; name: string }>();
 const { t } = useI18n();
 interface Page {
   offset: number;
@@ -31,7 +18,7 @@ interface Page {
   eof: boolean;
   data: string;
 }
-const identity = computed(() => JSON.stringify([props.resultOwner, props.session, props.generation, props.result, props.composite, props.autoOpen]));
+const identity = computed(() => JSON.stringify([props.session, props.generation, props.result]));
 const pages = ref<Record<number, Page>>({});
 const positions = ref([0]);
 const position = ref(0);
@@ -41,42 +28,27 @@ const exporting = ref(false);
 const exportCancelled = ref(false);
 const error = ref<string | null>(null);
 const copied = ref(false);
-const compositeValue = ref<Record<string, unknown> | null>(null);
 let revision = 0;
-watch(
-  identity,
-  () => {
-    revision++;
-    pages.value = {};
-    positions.value = [0];
-    position.value = 0;
-    expanded.value = false;
-    busy.value = false;
-    exporting.value = false;
-    exportCancelled.value = false;
-    error.value = null;
-    copied.value = false;
-    compositeValue.value = null;
-    if (props.autoOpen) void show();
-  },
-  { immediate: true },
-);
+watch(identity, () => {
+  revision++;
+  pages.value = {};
+  positions.value = [0];
+  position.value = 0;
+  expanded.value = false;
+  busy.value = false;
+  exporting.value = false;
+  exportCancelled.value = false;
+  error.value = null;
+  copied.value = false;
+});
 onBeforeUnmount(() => revision++);
 const current = computed(() => pages.value[positions.value[position.value]!]);
 const unit = computed(() => (props.result.encoding === "base64" ? "B" : "UTF-16"));
 
-async function readCachedPage(offset: number, version: number): Promise<Page> {
+async function readPage(offset: number, version: number): Promise<Page> {
   if (pages.value[offset]) return pages.value[offset];
   const result = props.result;
-  const request = { generation: result.generation, resultId: result.resultId, offset, limit: 32000 };
-  let response: Record<string, unknown> | unknown[];
-  if (props.readPage) {
-    if (!props.resultOwner) throw new Error("The result owner is unavailable");
-    response = await props.readPage(request);
-  } else {
-    if (!props.session || props.generation === undefined) throw new Error("The debug result session is unavailable");
-    response = await plDebugRead({ ...props.session, generation: props.generation, kind: "result_page", params: request });
-  }
+  const response = await plDebugRead({ ...props.session, generation: props.generation, kind: "result_page", params: { generation: result.generation, resultId: result.resultId, offset, limit: 32000 } });
   if (version !== revision) throw new Error("The result view changed");
   if (
     Array.isArray(response) ||
@@ -116,15 +88,8 @@ async function show(next = false) {
   expanded.value = true;
   copied.value = false;
   try {
-    await readCachedPage(offset, version);
+    await readPage(offset, version);
     if (version !== revision) return;
-    if (props.composite && props.result.complete && !props.result.truncated && props.result.encoding === "utf16") {
-      const text = (await readAll(version)).join("");
-      if (version !== revision || exportCancelled.value) return;
-      const value = parseJsonPreservingLargeNumbers(text);
-      if (!value || typeof value !== "object" || Array.isArray(value) || !["record", "collection", "object"].includes(String((value as Record<string, unknown>).kind))) throw new Error("The composite result did not contain a typed value");
-      compositeValue.value = value as Record<string, unknown>;
-    }
     if (next) {
       positions.value = [...positions.value.slice(0, position.value + 1), offset];
       position.value++;
@@ -134,21 +99,6 @@ async function show(next = false) {
   } finally {
     if (version === revision) busy.value = false;
   }
-}
-
-async function readAll(version: number): Promise<string[]> {
-  const result = props.result;
-  if (!Number.isSafeInteger(result.length) || result.length < 0 || result.length > 16 * 1024 * 1024) throw new Error("The result exceeds its verified export budget");
-  const chunks: string[] = [];
-  let offset = 0;
-  do {
-    const page = await readCachedPage(offset, version);
-    if (version !== revision || exportCancelled.value) return [];
-    chunks.push(page.data);
-    offset = page.nextOffset;
-    if (page.eof) break;
-  } while (offset < result.length);
-  return chunks;
 }
 
 async function copyPage() {
@@ -172,8 +122,16 @@ async function save() {
   exportCancelled.value = false;
   error.value = null;
   try {
-    const chunks = await readAll(version);
-    if (version !== revision || exportCancelled.value) return;
+    if (!Number.isSafeInteger(result.length) || result.length < 0 || result.length > 16 * 1024 * 1024) throw new Error("The result exceeds its verified export budget");
+    const chunks: string[] = [];
+    let offset = 0;
+    do {
+      const page = await readPage(offset, version);
+      if (version !== revision || exportCancelled.value) return;
+      chunks.push(page.data);
+      offset = page.nextOffset;
+      if (page.eof) break;
+    } while (offset < result.length);
     let data: string | Uint8Array;
     if (result.encoding === "base64") {
       const bytes = chunks.map((chunk) => Uint8Array.from(atob(chunk), (character) => character.charCodeAt(0)));
@@ -203,24 +161,17 @@ async function save() {
 </script>
 
 <template>
-  <div class="min-w-48 space-y-2 text-xs">
+  <div class="min-w-48 space-y-2">
     <div class="flex flex-wrap items-center gap-2">
-      <span v-if="autoOpen" class="dbx-editor-font-family font-medium">{{ name }}</span>
       <span class="text-muted-foreground">{{ result.length.toLocaleString() }} {{ unit }}</span>
       <span v-if="!result.complete" class="text-amber-600 dark:text-amber-400">{{ t("plDebug.results.partial") }}</span>
-      <div class="ml-auto flex items-center gap-1">
-        <Button v-if="!expanded && !autoOpen" size="icon" variant="ghost" class="h-7 w-7" :disabled="busy" :title="t('plDebug.results.open')" :aria-label="t('plDebug.results.open')" @click="show()"><Eye class="h-3.5 w-3.5" /></Button>
-        <Button v-if="current" size="icon" variant="ghost" class="h-7 w-7" :disabled="busy" :title="t('plDebug.results.copyPage')" :aria-label="t('plDebug.results.copyPage')" @click="copyPage"><Check v-if="copied" class="h-3.5 w-3.5" /><Copy v-else class="h-3.5 w-3.5" /></Button>
-        <Button size="icon" variant="ghost" class="h-7 w-7" :disabled="busy" :title="t(result.complete ? 'plDebug.results.save' : 'plDebug.results.savePrefix')" :aria-label="t(result.complete ? 'plDebug.results.save' : 'plDebug.results.savePrefix')" @click="save"
-          ><Download class="h-3.5 w-3.5"
-        /></Button>
-        <Button v-if="(exporting || (busy && composite)) && !exportCancelled" size="sm" variant="ghost" @click="exportCancelled = true">{{ t("common.cancel") }}</Button>
-      </div>
+      <Button v-if="!expanded" size="sm" variant="outline" :disabled="busy" @click="show()">{{ t("plDebug.results.open") }}</Button>
+      <Button size="sm" variant="outline" :disabled="busy" @click="save">{{ t(result.complete ? "plDebug.results.save" : "plDebug.results.savePrefix") }}</Button>
+      <Button v-if="exporting && !exportCancelled" size="sm" variant="ghost" @click="exportCancelled = true">{{ t("common.cancel") }}</Button>
       <span v-if="busy" role="status">{{ t(exportCancelled ? "common.stopping" : "common.loading") }}</span>
     </div>
     <template v-if="expanded">
-      <div v-if="compositeValue" class="dbx-editor-font-family max-h-96 overflow-auto rounded border bg-muted/30 p-2 text-xs" :aria-label="name"><JsonTree :value="compositeValue" :initial-expanded-depth="3" /></div>
-      <pre v-else-if="current" class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/30 p-2 dbx-editor-font-family text-xs" :aria-label="name">{{ current.data }}</pre>
+      <pre v-if="current" class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/30 p-2 font-mono text-xs" :aria-label="name">{{ current.data }}</pre>
       <div class="flex flex-wrap items-center gap-2">
         <span v-if="current" class="text-muted-foreground">{{ t("plDebug.results.range", { from: result.length === 0 ? 0 : current.offset + 1, to: current.nextOffset, total: result.length, unit }) }}<span v-if="result.encoding === 'base64'"> · Base64</span></span>
         <Button
@@ -236,19 +187,10 @@ async function save() {
           >{{ t("plDebug.results.previous") }}</Button
         >
         <Button v-if="current && !current.eof" size="sm" variant="outline" :disabled="busy" @click="show(true)">{{ t("plDebug.results.next") }}</Button>
-        <Button v-if="(error && !current) || (composite && result.complete && !result.truncated && !compositeValue)" size="sm" variant="outline" :disabled="busy" @click="show()">{{ t("common.retry") }}</Button>
+        <Button v-if="current" size="sm" variant="ghost" :disabled="busy" @click="copyPage">{{ copied ? t("plDebug.variables.copied") : t("plDebug.results.copyPage") }}</Button>
+        <Button v-if="error && !current" size="sm" variant="outline" :disabled="busy" @click="show()">{{ t("common.retry") }}</Button>
       </div>
     </template>
     <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
   </div>
 </template>
-
-<style scoped>
-:deep(.json-tree-null) {
-  font-style: normal;
-}
-
-:deep(.json-tree-bracket) {
-  font-weight: 500;
-}
-</style>

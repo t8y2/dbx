@@ -15,7 +15,7 @@ import {
 } from "@/lib/sql/queryTimeout";
 
 describe("queryTimeout", () => {
-  it("gives CREATE INDEX CONCURRENTLY a dedicated long budget instead of a short configured timeout", () => {
+  it("gives CREATE INDEX CONCURRENTLY a dedicated long budget instead of the 60s default", () => {
     expect(CONCURRENT_INDEX_QUERY_TIMEOUT_SECS).toBe(1800);
     expect(CONCURRENT_INDEX_QUERY_TIMEOUT_SECS).toBeGreaterThan(30);
     expect(frontendQueryTimeoutDelayMs(CONCURRENT_INDEX_QUERY_TIMEOUT_SECS)).toBe(1_800_000);
@@ -158,7 +158,7 @@ END pkg_utils;`;
   it("keeps the existing frontend guard for other database types", () => {
     expect(frontendQueryTimeoutSecsForSql("SELECT * FROM sample_records LIMIT 2000", "mysql", 30)).toBe(30);
     expect(frontendQueryTimeoutSecsForSql("SELECT SLEEP(30)", "mysql", 10)).toBe(10);
-    expect(queryTimeoutSecsForConnection({ query_timeout_secs: undefined })).toBe(0);
+    expect(queryTimeoutSecsForConnection({ query_timeout_secs: undefined })).toBe(60);
   });
 
   it("does not schedule frontend timeouts beyond the browser timer limit", () => {
@@ -174,6 +174,6 @@ END pkg_utils;`;
   });
 
   it("falls back safely when an inherited global timeout is invalid", () => {
-    expect(queryTimeoutSecsForConnection({ query_timeout_inherit: true }, Number.NaN)).toBe(0);
+    expect(queryTimeoutSecsForConnection({ query_timeout_inherit: true }, Number.NaN)).toBe(60);
   });
 });

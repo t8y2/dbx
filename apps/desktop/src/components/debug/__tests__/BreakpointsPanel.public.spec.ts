@@ -6,14 +6,10 @@ import { EditorView } from "@codemirror/view";
 import type { PlDebugSnapshot, PlDebugReceipt } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugBreakpoint, PlDebugSourceRef } from "@/lib/backend/pl-debug-tauri";
 
-vi.mock("vue-i18n", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("vue-i18n")>()),
-  useI18n: () => ({ t: (key: string) => key }),
-}));
+vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-const connection = vi.hoisted(() => ({ revision: 1 }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [], getConfig: () => ({ db_type: "oracle" }), connectionStateRevision: () => connection.revision }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [], getConfig: () => ({ db_type: "oracle" }) }) }));
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { theme: "light", fontSize: 14, fontFamily: "monospace", shortcuts: {} } }) }));
 vi.mock("@/lib/editor/editorThemes", () => ({ loadEditorTheme: async () => [], editorFontTheme: () => [] }));
 vi.mock("@/composables/useTheme", async () => {
@@ -36,8 +32,6 @@ let failCommand: boolean;
 let loseResponse: boolean;
 let failInventory: boolean;
 let coreError: Record<string, unknown> | null;
-let nextSource: PlDebugSourceRef | null;
-let rejectChangedLogicalSource: boolean;
 const receipts = new Map<string, PlDebugReceipt>();
 const requests: Array<{ path: string; body: Record<string, any> }> = [];
 const source: PlDebugSourceRef = {
@@ -51,14 +45,11 @@ const source: PlDebugSourceRef = {
   objectType: "PROCEDURE",
   owner: "Exact Owner",
   name: "Mixed.Name\n",
-  objectId: "123",
-  namespace: 1,
   source: "PROCEDURE exact AS\nBEGIN NULL;\nEND;",
 };
 
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: vi.fn() });
-  connection.revision = 1;
   pinia = createPinia();
   setActivePinia(pinia);
   store = usePlDebugStore();
@@ -96,8 +87,6 @@ beforeEach(() => {
   app = null;
   failCommand = loseResponse = failInventory = false;
   coreError = null;
-  nextSource = null;
-  rejectChangedLogicalSource = false;
   requests.length = 0;
   receipts.clear();
   vi.stubGlobal(
@@ -108,65 +97,41 @@ beforeEach(() => {
       requests.push({ path, body });
       let result: unknown;
       if (path === "bootstrap") result = { serverEpoch: "epoch", heartbeatSeconds: 3600, leaseSeconds: 120, cleanupSeconds: 60 };
-      else if (path === "start" && nextSource) {
-        inventory = [];
-        snapshot = {
-          ...snapshot,
-          sessionId: "reopened",
-          startOperationId: body.operationId,
-          revision: 2,
-          generation: 1,
-          stopRevision: nextSource.stopRevision,
-          state: "paused",
-          executionStopped: false,
-          executionOutcome: "pending",
-          releaseState: "open",
-          runtimeExited: false,
-          sourceRef: nextSource,
-          target: body.target,
-        };
-        const receipt: PlDebugReceipt = { serverEpoch: "epoch", sessionId: snapshot.sessionId, operationId: body.operationId, generation: 1, revision: 2, state: "succeeded", dispatched: true, result: snapshot, error: null };
-        receipts.set(body.operationId, receipt);
-        result = receipt;
-      } else if (path === "status") result = snapshot;
-      else if (path === "discard-results") result = null;
+      else if (path === "status") result = snapshot;
       else if (path === "operation") result = body.operationId === "start" ? { serverEpoch: "epoch", sessionId: "session", operationId: "start", generation: 1, revision: 2, state: "succeeded", dispatched: true, result: snapshot, error: null } : receipts.get(body.operationId);
       else if (path === "operate") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1 };
-        const stale = body.params?.logicalSource !== undefined && rejectChangedLogicalSource;
-        if (!failCommand && !stale) {
-          if (body.action === "set_breakpoints" && body.params.rules && body.params.registrationId) inventory = inventory.map((item) => (item.breakpointNumber === body.params.breakpointNumber && item.registrationId === body.params.registrationId ? { ...item, ...body.params.rules } : item));
+        if (!failCommand) {
+          if (body.action === "set_breakpoints" && body.params.rules) inventory = inventory.map((item) => (item.breakpointNumber === body.params.breakpointNumber && item.registrationId === body.params.registrationId ? { ...item, ...body.params.rules } : item));
           else if (body.action === "set_breakpoints")
             inventory.push({
               owned: true,
               registrationId: body.operationId,
-              sourceRefId: body.params.logicalSource ? `logical:${body.operationId}` : body.params.sourceRefId,
-              sourceRevision: body.params.logicalSource ? 1 : body.params.sourceRevision,
-              breakpointNumber: 77 + inventory.length,
+              sourceRefId: body.params.sourceRefId,
+              sourceRevision: body.params.sourceRevision,
+              breakpointNumber: 77,
               line: body.params.line,
               nativeLine: body.params.line,
               localActive: true,
               name: source.name,
               owner: source.owner,
               kind: "PROCEDURE",
-              ...body.params.rules,
             });
           else if (body.action === "delete_breakpoints") inventory = inventory.filter((item) => item.breakpointNumber !== body.params.breakpointNumber || item.registrationId !== body.params.registrationId);
           else if (body.action === "set_breakpoint_enabled") inventory = inventory.map((item) => (item.breakpointNumber === body.params.breakpointNumber && item.registrationId === body.params.registrationId ? { ...item, localActive: body.params.enabled } : item));
           else if (body.action === "resume") snapshot = { ...snapshot, stopRevision: 8, line: "2", reason: 3, breakpointRuleEvents: [{ sequence: 1, stopRevision: 8, breakpointNumber: 77, message: "server final message", warning: "server condition warning" }] };
-          else if (body.action === "close") snapshot = { ...snapshot, state: "ended", executionStopped: true, executionOutcome: "cancelled", releaseState: "released", runtimeExited: true };
           else throw new Error(`Unexpected action ${body.action}`);
         }
         result = {
           serverEpoch: "epoch",
-          sessionId: snapshot.sessionId,
+          sessionId: "session",
           operationId: body.operationId,
           generation: 1,
           revision: snapshot.revision,
-          state: failCommand || stale ? "failed" : "succeeded",
-          dispatched: !stale,
-          result: coreError || stale ? null : { ok: !failCommand, result: failCommand ? 77 : 0, message: failCommand ? "native breakpoint refused" : "", snapshot },
-          error: stale ? { code: "agent_call_failed", operationOutcome: "not_started", detail: { message: "logical breakpoint source changed; confirm its location again" } } : coreError,
+          state: failCommand ? "failed" : "succeeded",
+          dispatched: true,
+          result: coreError ? null : { ok: !failCommand, result: failCommand ? 77 : 0, message: failCommand ? "native breakpoint refused" : "", snapshot },
+          error: coreError,
         };
         receipts.set(body.operationId, result as PlDebugReceipt);
         if (loseResponse) {
@@ -176,8 +141,6 @@ beforeEach(() => {
       } else if (path === "read" && body.kind === "breakpoints") {
         if (failInventory) throw new TypeError("inventory response lost");
         result = { breakpoints: inventory };
-      } else if (path === "read" && body.kind === "stack") {
-        result = { frames: [], stopRevision: snapshot.stopRevision };
       } else throw new Error(`Unexpected boundary ${path}`);
       return new Response(JSON.stringify(result), { status: 200 });
     }),
@@ -192,175 +155,6 @@ afterEach(() => {
 });
 
 const writes = () => requests.filter((request) => request.path === "operate");
-
-async function reopenSource(overrides: Partial<PlDebugSourceRef> = {}) {
-  await store.close();
-  store.reset();
-  nextSource = { ...source, id: "reopened:target", sourceRevision: 2, stopRevision: 1, nativeFrameId: 1, ...overrides };
-  await store.start("conn", "APP", { schema: "Exact Owner", objectType: "PROCEDURE", objectName: "Mixed.Name\n" }, { riskAccepted: true, expectedConnectionRevision: "epoch:1" });
-  await store.refreshBreakpoints();
-}
-
-it("restores verified same-source breakpoint settings against the new native session exactly once", async () => {
-  const rules = { condition: "n > 10", ignoreCount: 4, message: "  keep spacing  " };
-  await store.toggleSourceBreakpoint(2);
-  await store.updateOwnedBreakpointRules(store.breakpoints[0]!, rules);
-  await store.toggleSourceBreakpoint(3);
-  await reopenSource();
-  expect(store.breakpoints).toEqual([]);
-  await store.restoreSameSourceBreakpoints();
-  await store.restoreSameSourceBreakpoints();
-  const restored = writes().filter((call) => call.body.sessionId === "reopened");
-  expect(restored).toHaveLength(2);
-  expect(restored[0]?.body).toMatchObject({ action: "set_breakpoints", params: { sourceRefId: "reopened:target", sourceRevision: 2, nativeFrameId: 1, stopRevision: 1, line: 2, rules } });
-  expect(store.breakpoints.find((entry) => entry.line === 2)).toMatchObject(rules);
-  expect(store.nativeBreakpointLines).toEqual([2, 3]);
-});
-
-it.each([true, false])("restores a saved callee before the first resume (current source available: %s)", async (currentSourceAvailable) => {
-  snapshot = { ...snapshot, logicalBreakpointRestore: true };
-  store.publicSnapshot = snapshot;
-  store.status = { ...store.status!, logicalBreakpointRestore: true };
-  const rules = { condition: "n > 10", ignoreCount: 2, message: "callee" };
-  await store.toggleSourceBreakpoint(2);
-  await store.updateOwnedBreakpointRules(store.breakpoints[0]!, rules);
-
-  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
-  if (!currentSourceAvailable) {
-    snapshot = { ...snapshot, sourceRef: undefined, sourceMappingState: "unavailable" };
-    store.publicSnapshot = snapshot;
-    store.status = { ...store.status!, sourceRef: undefined, sourceMappingState: "unavailable" };
-    expect(store.currentSourceRef).toBeNull();
-  }
-  await store.resume();
-
-  const operations = writes().filter((call) => call.body.sessionId === "reopened");
-  expect(operations.map((call) => call.body.action)).toEqual(["set_breakpoints", "resume"]);
-  expect(operations[0]?.body.params).toEqual({
-    line: 2,
-    stopRevision: 1,
-    rules,
-    logicalSource: { owner: source.owner, name: source.name, objectId: source.objectId, objectType: source.objectType, namespace: 1, source: source.source, program: source.name },
-  });
-  const callee = { ...source, stopRevision: 8, id: "current:callee" };
-  store.status = { ...store.status!, sourceRef: callee, sourceMappingState: "verified" };
-  await store.refreshBreakpoints();
-  expect(store.nativeBreakpointLines).toEqual([2]);
-  const restoredRegistration = store.breakpoints[0]!.registrationId;
-  await store.toggleSourceBreakpoint(2);
-  expect(writes().at(-1)?.body).toMatchObject({ action: "delete_breakpoints", params: { registrationId: restoredRegistration } });
-});
-
-it("keeps a changed callee breakpoint available for explicit confirmation", async () => {
-  snapshot = { ...snapshot, logicalBreakpointRestore: true };
-  store.publicSnapshot = snapshot;
-  store.status = { ...store.status!, logicalBreakpointRestore: true };
-  await store.toggleSourceBreakpoint(2);
-  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
-  rejectChangedLogicalSource = true;
-  await store.resume();
-  expect(
-    writes()
-      .filter((call) => call.body.sessionId === "reopened")
-      .map((call) => call.body.action),
-  ).toEqual(["set_breakpoints", "resume"]);
-
-  const changedCallee = { ...source, stopRevision: 8, sourceRevision: 3, source: "PROCEDURE exact AS\nBEGIN OTHER_CALL;\nEND;" };
-  snapshot = { ...snapshot, sourceRef: changedCallee };
-  store.publicSnapshot = snapshot;
-  store.status = { ...store.status!, sourceRef: changedCallee, sourceMappingState: "verified" };
-  await store.refreshBreakpoints();
-  const saved = store.pendingNativeBreakpoints[0]!;
-  expect(saved.sourceChanged).toBe(true);
-  await store.restoreNativeBreakpoint(saved, () => true);
-  expect(writes().at(-1)?.body).toMatchObject({ action: "set_breakpoints", params: { line: 2, sourceRefId: changedCallee.id, sourceRevision: 3 } });
-});
-
-it("does not re-register a callee after recovering the same paused generation", async () => {
-  snapshot = { ...snapshot, logicalBreakpointRestore: true };
-  store.publicSnapshot = snapshot;
-  store.status = { ...store.status!, logicalBreakpointRestore: true };
-  await store.toggleSourceBreakpoint(2);
-  await reopenSource({ name: "CALLER", objectId: "456", source: "PROCEDURE CALLER AS\nBEGIN CALLEE;\nEND;" });
-  await store.restoreSameSourceBreakpoints();
-  store.publicSnapshot = null;
-  store.recoveryRequired = true;
-  await store.recover();
-  await store.refreshBreakpoints();
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened" && call.body.action === "set_breakpoints")).toHaveLength(1);
-});
-
-it("requires the original line to be confirmed on the real panel after the source changes", async () => {
-  const rules = { condition: "n > 10", ignoreCount: 3, message: "Check the new line" };
-  await store.toggleSourceBreakpoint(2);
-  await store.updateOwnedBreakpointRules(store.breakpoints[0]!, rules);
-  await reopenSource({ source: "PROCEDURE exact AS\nBEGIN other_call;\nEND;" });
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-  root = document.createElement("div");
-  document.body.append(root);
-  app = createApp(BreakpointsPanel);
-  app.use(pinia).mount(root);
-  expect(root.textContent).toContain("plDebug.breakpoints.sourceChanged");
-  const enable = root.querySelector<HTMLButtonElement>('button[title="plDebug.breakpoints.enable"]')!;
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-  vi.stubGlobal("confirm", confirm);
-  enable.click();
-  expect(confirm).toHaveBeenCalledTimes(1);
-  await nextTick();
-  const enableOriginalLine = () => root.querySelector<HTMLButtonElement>('button[title="plDebug.breakpoints.enable"]')!;
-  await vi.waitFor(() => expect(enableOriginalLine().disabled).toBe(false));
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-  enableOriginalLine().click();
-  expect(confirm).toHaveBeenCalledTimes(2);
-  expect(store.error).toBeNull();
-  await vi.waitFor(() => expect(store.nativeBreakpointLines).toEqual([2]));
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toMatchObject([{ body: { params: { line: 2, sourceRefId: "reopened:target", rules } } }]);
-  expect(store.pendingNativeBreakpoints).toEqual([]);
-});
-
-it("keeps a saved disabled breakpoint inactive and a changed connection revision isolated", async () => {
-  await store.toggleSourceBreakpoint(2);
-  await store.setOwnedBreakpointEnabled(store.breakpoints[0]!, false);
-  await reopenSource();
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-  expect(store.pendingNativeBreakpoints).toMatchObject([{ line: 2, enabled: false, sourceChanged: false }]);
-  connection.revision += 1;
-  store.status = { ...store.status! };
-  expect(store.pendingNativeBreakpoints).toEqual([]);
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-});
-
-it("recovers an automatic restore using its original receipt after a lost reply", async () => {
-  await store.toggleSourceBreakpoint(2);
-  await reopenSource();
-  loseResponse = true;
-  await expect(store.restoreSameSourceBreakpoints()).rejects.toThrow("original response lost");
-  expect(store.recoveryRequired).toBe(true);
-  await store.recover();
-  await store.refreshBreakpoints();
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(1);
-  expect(store.nativeBreakpointLines).toEqual([2]);
-});
-
-it("does not restore on an uncertain inventory or when the next confirmed read already has the breakpoint", async () => {
-  await store.toggleSourceBreakpoint(2);
-  await reopenSource();
-  inventory = [{ owned: true, registrationId: "existing-agent-registration", sourceRefId: "reopened:target", sourceRevision: 2, breakpointNumber: 88, localActive: true, line: 2 }];
-  failInventory = true;
-  await expect(store.refreshBreakpoints()).rejects.toThrow("inventory response lost");
-  await store.restoreSameSourceBreakpoints();
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-  failInventory = false;
-  await store.refreshBreakpoints();
-  await store.restoreSameSourceBreakpoints();
-  expect(store.nativeBreakpointLines).toEqual([2]);
-  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
-});
 
 it("creates, disables, enables and deletes through the shared public API with original source/registration identities", async () => {
   await store.toggleSourceBreakpoint(2);

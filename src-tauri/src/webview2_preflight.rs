@@ -182,61 +182,10 @@ pub(crate) struct Diagnostics {
     pub windows_build: Option<String>,
 }
 
-/// Health of the WebView2 runtime as seen by this process.
-///
-/// Distinguishing these three states is what keeps DBX from blaming security
-/// software for a broken runtime installation:
-/// - [`Available`](WebView2RuntimeHealth::Available): the runtime files were
-///   found or the installation check was bypassed. Window creation is untested.
-/// - [`Missing`](WebView2RuntimeHealth::Missing): nothing registered; Tauri would
-///   show its generic English dialog and fail. Show install guidance.
-/// - [`RegisteredButDamaged`](WebView2RuntimeHealth::RegisteredButDamaged): a
-///   version is registered (so Tauri's own version check passes!) but the runtime
-///   files are gone/corrupted. This is the state that produced the misleading
-///   "enterprise compatibility mode" dialog on one affected client: the window
-///   creation failed for minutes while DBX blamed AV blocking. Tell the user to
-///   repair WebView2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WebView2RuntimeHealth {
-    Available,
-    Missing,
-    RegisteredButDamaged,
-}
-
-impl WebView2RuntimeHealth {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Missing => "missing",
-            Self::RegisteredButDamaged => "registered_but_damaged",
-        }
-    }
-}
-
-/// Directory names that may host the Evergreen runtime: per-machine 32/64-bit and
-/// per-user installations.
-fn evergreen_application_roots() -> Vec<(std::path::PathBuf, &'static str)> {
-    let mut roots = Vec::new();
-    if let Some(program_files_x86) = env_non_empty_os("ProgramFiles(x86)") {
-        roots.push((
-            std::path::PathBuf::from(program_files_x86).join("Microsoft\\EdgeWebView\\Application"),
-            "program_files_x86",
-        ));
-    }
-    if let Some(program_files) = env_non_empty_os("ProgramFiles") {
-        roots.push((
-            std::path::PathBuf::from(program_files).join("Microsoft\\EdgeWebView\\Application"),
-            "program_files",
-        ));
-    }
-    if let Some(local_appdata) = env_non_empty_os("LOCALAPPDATA") {
-        roots.push((
-            std::path::PathBuf::from(local_appdata).join("Microsoft\\EdgeWebView\\Application"),
-            "local_appdata",
-        ));
-    }
-    roots
-}
+// The pure location/health classifier lives in `webview2_location` so its tests
+// can run without the tauri-linked test binary (see that module's docs).
+pub(crate) use crate::webview2_location::WebView2RuntimeHealth;
+use crate::webview2_location::{evergreen_application_roots_from, runtime_health_from};
 
 /// Use the same bundled runtime path as Tauri's builder before probing the
 /// runtime. On machines with an old system runtime, querying it before Tauri
@@ -262,10 +211,6 @@ fn fixed_runtime_folder() -> Option<std::path::PathBuf> {
     })
 }
 
-fn has_fixed_runtime_files(folder: &std::path::Path) -> bool {
-    folder.join("msedgewebview2.exe").is_file()
-}
-
 /// Classify the WebView2 runtime state before Tauri is built.
 ///
 /// `RegisteredButDamaged` requires both (a) a registry/loader-reported version and
@@ -278,36 +223,23 @@ pub(crate) fn runtime_health() -> WebView2RuntimeHealth {
     if std::env::var_os("DBX_SKIP_WEBVIEW2_RUNTIME_CHECK").is_some_and(|value| value == "1") {
         return WebView2RuntimeHealth::Available;
     }
+    // A fixed runtime is located by folder only; querying the registry first would
+    // waste a loader start and must not override the bundled installer.
     if let Some(folder) = fixed_runtime_folder() {
-        return if has_fixed_runtime_files(&folder) {
-            WebView2RuntimeHealth::Available
-        } else {
-            WebView2RuntimeHealth::RegisteredButDamaged
-        };
+        return runtime_health_from(Some(&folder), None, &[]);
     }
-    let registered_version =
-        registry_webview2_version().map(|(version, _source)| version).or_else(|| api_webview2_version(None));
-    let Some(registered_version) = registered_version else {
-        return WebView2RuntimeHealth::Missing;
+    let (registered_version, registered_location) = match registry_webview2_entry() {
+        Some((version, location, _source)) => (Some(version), location),
+        None => (None, None),
     };
-    let mut runtime_files_found = false;
-    for (root, _source) in evergreen_application_roots() {
-        if root.join(&registered_version).join("msedgewebview2.exe").is_file() {
-            return WebView2RuntimeHealth::Available;
-        }
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
-        for entry in entries.flatten() {
-            let candidate = entry.path().join("msedgewebview2.exe");
-            if candidate.is_file() {
-                runtime_files_found = true;
-            }
-        }
-    }
-    if runtime_files_found {
-        WebView2RuntimeHealth::Available
-    } else {
-        WebView2RuntimeHealth::RegisteredButDamaged
-    }
+    let registered_version = registered_version.or_else(|| api_webview2_version(None));
+    let roots = evergreen_application_roots_from(
+        registered_location.as_deref(),
+        env_non_empty("ProgramFiles(x86)").as_deref(),
+        env_non_empty("ProgramFiles").as_deref(),
+        env_non_empty("LOCALAPPDATA").as_deref(),
+    );
+    runtime_health_from(None, registered_version.as_deref(), &roots)
 }
 
 // Keep aligned with the fatal CSS @layer probe in apps/desktop/index.html.
@@ -410,20 +342,26 @@ fn detect_runtime_version(fixed_runtime_folder: Option<&str>) -> (Option<String>
     }
 }
 
-/// Read the Evergreen runtime version from EdgeUpdate's per-machine (64-bit and
-/// WOW6432Node) and per-user registry hives.
-fn registry_webview2_version() -> Option<(String, &'static str)> {
+/// Read the Evergreen runtime record from EdgeUpdate's per-machine (64-bit and
+/// WOW6432Node) and per-user registry hives: the `pv` version and the `location`
+/// folder the runtime is actually installed in.
+fn registry_webview2_entry() -> Option<(String, Option<String>, &'static str)> {
     let locations: [(HKEY, &str, u32, &'static str); 3] = [
         (HKEY_LOCAL_MACHINE, EDGE_UPDATE_CLIENT_KEY, KEY_READ | KEY_WOW64_64KEY, "registry_hklm"),
         (HKEY_LOCAL_MACHINE, EDGE_UPDATE_CLIENT_KEY_WOW, KEY_READ, "registry_hklm"),
         (HKEY_CURRENT_USER, EDGE_UPDATE_CLIENT_KEY, KEY_READ, "registry_hkcu"),
     ];
     for (root, path, access, source) in locations {
-        if let Some(version) = reg_read_string_value(root, path, "pv", access) {
-            return Some((version, source));
-        }
+        let Some(version) = reg_read_string_value(root, path, "pv", access) else { continue };
+        let location = reg_read_string_value(root, path, "location", access);
+        return Some((version, location, source));
     }
     None
+}
+
+/// Version-only view of [`registry_webview2_entry`] for the diagnostics snapshot.
+fn registry_webview2_version() -> Option<(String, &'static str)> {
+    registry_webview2_entry().map(|(version, _location, source)| (version, source))
 }
 
 /// Ask the WebView2 loader for the browser version. Passing `None` queries the

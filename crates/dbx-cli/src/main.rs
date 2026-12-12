@@ -1265,6 +1265,13 @@ mod tests {
             Ok(config)
         }
 
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
+        }
+
         async fn duplicate_connection_for_mcp(
             &self,
             _source_id: &str,
@@ -1373,6 +1380,13 @@ mod tests {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
         }
 
         async fn duplicate_connection_for_mcp(

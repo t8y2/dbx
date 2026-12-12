@@ -1190,6 +1190,11 @@ export async function saveEditorSettings(settings: unknown, patch?: unknown): Pr
 export interface GlobalSearchSettings {
   roots: string[];
   extensions: string[];
+  matchMode?: "precise" | "enhanced";
+  showQuickFilters?: boolean;
+  itemTypes?: Record<string, boolean>;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
 }
 
 export function loadGlobalSearchSettings(): Promise<GlobalSearchSettings | null> {
@@ -1874,6 +1879,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
     if (!isTauriCommandUnavailable(error, "test_connection_with_info")) throw error;
     return normalizeConnectionTestResult(await testConnection(config), config);
   }
+}
+
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  return invokeBackend("change_expired_password", { config, newPassword });
 }
 
 // ---------------------------------------------------------------------------

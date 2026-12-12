@@ -1698,10 +1698,29 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("lists APINebula first among the sponsored partner presets", () => {
+    const preset = getAiProviderPresetOption("apinebula");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS[0]).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "apinebula",
+      label: "APINebula",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://apinebula.ai/v1",
+      requiresApiKey: true,
+      apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+      descriptionKey: "ai.apinebulaDescription",
+      badgeKey: "ai.apinebulaSponsored",
+    });
+    expect(getAiProviderPreset("openai-compatible", "https://apinebula.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://APINEBULA.AI/v1/ ")).toBe("apinebula");
+  });
+
   it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
     const preset = getAiProviderPresetOption("x6ai");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
     expect(preset).toMatchObject({
       id: "x6ai",
       label: "x6.ai",

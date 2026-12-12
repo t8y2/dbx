@@ -2,7 +2,7 @@
 import { createApp, defineComponent, h, reactive, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { effectiveUpdateInfo, isNewerRemoteVersion, isPreparedUpdateObsolete, resolveReleaseTagUrl, resolveUpdateReleaseUrl, shouldOpenUpdateDialog, useAppUpdater } from "@/composables/useAppUpdater";
+import { deriveAppUpdateStatus, appUpdateCheckError, effectiveUpdateInfo, isNewerRemoteVersion, isPreparedUpdateObsolete, resolveReleaseTagUrl, resolveUpdateReleaseUrl, shouldOpenUpdateDialog, useAppUpdater } from "@/composables/useAppUpdater";
 import { displayAppVersion } from "@/lib/app/promotedBuild";
 const mocks = vi.hoisted(() => ({
   checkForUpdates: vi.fn(),
@@ -1286,5 +1286,57 @@ describe("promoted build recognition on the beta channel (#14739)", () => {
     expect(updater.updateCheckMessage.value).toBe(message);
     expect(mocks.downloadUpdate).not.toHaveBeenCalled();
     expect(mocks.discardDownloadedUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("app update status reporting (#16630)", () => {
+  it("ranks the reported beta build below the releases the changelog lists", () => {
+    // 报者环境：DBX 0.6.77-beta.20261129.1，更新日志已列出 0.6.78。比较本身必须认为有新版本。
+    expect(isNewerRemoteVersion("0.6.78", "0.6.77-beta.20261129.1")).toBe(true);
+    expect(isNewerRemoteVersion("0.6.77", "0.6.77-beta.20261129.1")).toBe(true);
+    expect(isNewerRemoteVersion("0.6.79-beta.20261208.1", "0.6.77-beta.20261129.1")).toBe(true);
+    // 相同版本、更高版本、预发布后缀差异
+    expect(isNewerRemoteVersion("0.6.77-beta.20261129.1", "0.6.77-beta.20261129.1")).toBe(false);
+    expect(isNewerRemoteVersion("0.6.77-beta.20261129.1", "0.6.77-beta.20261130.1")).toBe(false);
+    expect(isNewerRemoteVersion("0.6.78", "0.6.78-beta.20261129.1")).toBe(true);
+    expect(isNewerRemoteVersion("0.6.77-beta.20261130.1", "0.6.78")).toBe(false);
+    // issue 正文里的无点号写法同样按预发布标识符排序
+    expect(isNewerRemoteVersion("0.6.78", "0.6.77-beta.202611291")).toBe(true);
+    // v 前缀、空白与畸形字符串不得抛异常
+    expect(isNewerRemoteVersion("v0.6.78", "0.6.77-beta.20261129.1")).toBe(true);
+    expect(() => isNewerRemoteVersion("", "")).not.toThrow();
+    expect(() => isNewerRemoteVersion("  ", "0.6.77-beta.20261129.1")).not.toThrow();
+    expect(() => isNewerRemoteVersion("not-a-version", "0.6.*")).not.toThrow();
+  });
+
+  it("only claims up to date after a finished comparison", () => {
+    // 没有结果（从未检查、结果丢失）与检查失败都不算“已是最新”。
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: false, hasCheckResult: false })).toBe("unchecked");
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: true, hasCheckResult: false })).toBe("failed");
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: true, hasCheckResult: false })).not.toBe("upToDate");
+    // 只有比较完成且没有更新的版本时才是 upToDate。
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: false, hasCheckResult: true, latestVersion: "0.6.77" })).toBe("upToDate");
+    expect(deriveAppUpdateStatus({ updateAvailable: true, checkFailed: false, hasCheckResult: true, latestVersion: "0.6.78" })).toBe("available");
+  });
+
+  it("reports an ignored release as ignored instead of up to date", () => {
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: false, hasCheckResult: true, latestVersion: "0.6.78", ignoredVersion: "0.6.78" })).toBe("ignored");
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: false, hasCheckResult: true, latestVersion: "v0.6.78", ignoredVersion: "0.6.78" })).toBe("ignored");
+    // 忽略的是更高的版本时，当前检查结果仍按比较结果呈现。
+    expect(deriveAppUpdateStatus({ updateAvailable: false, checkFailed: false, hasCheckResult: true, latestVersion: "0.6.77", ignoredVersion: "0.6.79" })).toBe("upToDate");
+  });
+
+  it("shares the failure text of a failed check with the settings surfaces", async () => {
+    mocks.checkForUpdates.mockRejectedValue(new Error("offline"));
+    const updater = mount();
+    await updater.checkUpdates({ silent: true });
+
+    expect(updater.updateCheckFailed.value).toBe(true);
+    expect(appUpdateCheckError.value).not.toBe("");
+
+    mocks.checkForUpdates.mockResolvedValue({ ...info, update_available: false, latest_version: "1.0.0" });
+    await updater.checkUpdates({ silent: true });
+
+    expect(appUpdateCheckError.value).toBe("");
   });
 });

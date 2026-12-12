@@ -5,6 +5,7 @@ import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import type { TransferObjectKind } from "@/lib/backend/api";
 import { Square, CheckSquare, MinusSquare, Search, ChevronRight, X } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
 import { matchBulkObjectNames } from "./transferSelections";
 
 const { t } = useI18n();
@@ -60,6 +61,7 @@ watch(localSearch, (v) => {
 });
 
 const searchQuery = computed(() => localSearch.value.trim().toLowerCase());
+const selectedOnly = ref(false);
 
 function isVirtualizedGroup(group: ObjectTreeGroup): boolean {
   return group.items.length > VIRTUALIZED_GROUP_ITEM_LIMIT;
@@ -137,10 +139,9 @@ function toggleGroupAll(kind: TransferObjectKind, items: string[]) {
 
 const filteredGroups = computed<ObjectTreeGroup[]>(() => {
   const query = searchQuery.value;
-  if (!query) {
-    return props.groups;
-  }
-  return props.groups.map((group) => {
+  const groups = selectedOnly.value ? props.groups.filter((group) => !isGroupDisabled(group.kind)).map((group) => ({ ...group, items: group.items.filter((name) => selectedSet(group.kind).has(name)) })) : props.groups;
+  if (!query) return selectedOnly.value ? groups.filter((group) => group.items.length > 0) : groups;
+  const filtered = groups.map((group) => {
     const prefixMatches: string[] = [];
     const substringMatches: string[] = [];
     for (const name of group.items) {
@@ -153,6 +154,7 @@ const filteredGroups = computed<ObjectTreeGroup[]>(() => {
     }
     return { ...group, items: [...prefixMatches, ...substringMatches] };
   });
+  return selectedOnly.value ? filtered.filter((group) => group.items.length > 0) : filtered;
 });
 
 function shouldAutoExpandGroup(group: ObjectTreeGroup): boolean {
@@ -188,8 +190,8 @@ watch(
 
 // Searching must reveal matching groups even when a large group starts
 // collapsed. The virtualized branch still bounds the resulting DOM.
-watch(searchQuery, (query) => {
-  if (!query) return;
+watch([searchQuery, selectedOnly], ([query, only]) => {
+  if (!query && !only) return;
   const next = new Set(expanded.value);
   for (const group of filteredGroups.value) {
     if (group.items.length > 0) next.add(group.kind);
@@ -305,7 +307,7 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
 <template>
   <div class="flex flex-col flex-1 min-h-0 gap-2.5">
     <!-- Sticky top bar: search input and action buttons -->
-    <div class="flex items-center gap-2 shrink-0">
+    <div class="flex flex-wrap items-center gap-2 shrink-0">
       <div class="relative flex-1 min-w-0">
         <Search class="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60 pointer-events-none" />
         <input
@@ -322,10 +324,14 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
       <Button data-test="bulk-open" variant="outline" size="sm" @click="toggleBulkInput">
         {{ t("transfer.bulkSelectObjects") }}
       </Button>
+      <label v-if="groups.length" class="flex h-8 shrink-0 cursor-pointer items-center gap-1.5 text-xs">
+        <input v-model="selectedOnly" type="checkbox" class="h-3.5 w-3.5" data-test="selected-only" />
+        {{ t("transfer.selectedObjectsOnly") }}
+      </label>
       <Button v-if="allVisibleEnabledSelected" variant="outline" size="sm" @click="deselectAll">
         {{ t("transfer.deselectAll") }}
       </Button>
-      <Button v-else variant="outline" size="sm" @click="selectAllEnabled">
+      <Button v-else-if="!selectedOnly" variant="outline" size="sm" @click="selectAllEnabled">
         {{ t("transfer.selectAll") }}
       </Button>
     </div>
@@ -372,6 +378,9 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
 
     <div v-else-if="groups.length === 0" class="py-4 text-center text-sm text-muted-foreground">
       {{ t("transfer.noObjects") }}
+    </div>
+    <div v-else-if="selectedOnly && filteredGroups.length === 0" class="py-4 text-center text-sm text-muted-foreground">
+      {{ t("common.noResults") }}
     </div>
 
     <!-- Independent scroll area for tree groups. mr-4 keeps this box's own

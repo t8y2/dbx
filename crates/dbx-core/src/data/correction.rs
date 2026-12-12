@@ -498,9 +498,11 @@ mod tests {
                         column: "name".to_string(),
                         source: json!("Bob"),
                         target: json!("Bobby"),
+                        representation_only: false,
                     }],
                 }],
                 ignored_only_count: 0,
+                representation_only_count: 0,
             },
             sync_statements: vec![
                 "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES (1, 'Ada');".to_string(),

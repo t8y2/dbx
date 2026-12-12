@@ -135,6 +135,9 @@ function completedSession(): DataCompareSession {
       targetTable: "ORDERS",
       keyColumns: ["ID"],
       label: "Oracle source → Oracle target",
+      // These tests cover transaction handling, not the strict-mode execution
+      // warning, so they run under the type-based mode and execute immediately.
+      valueComparison: "normalized",
     },
     progress: null,
     batchResults: [

@@ -178,6 +178,7 @@ async fn run_live_mysql_data_compare_two_databases_with_differences() {
     let preparation = prepare_data_compare_from_tables(
         &state,
         DataCompareFromTablesOptions {
+            value_comparison: Default::default(),
             source_connection_id: connection_id.clone(),
             source_database: source_database.clone(),
             source_schema: source_database.clone(),

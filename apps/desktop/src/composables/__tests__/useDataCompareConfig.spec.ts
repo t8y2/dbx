@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DataCompareConfigSnapshot } from "../useDataCompareConfig";
 
 const CONFIG_KEY = "dbx-data-compare-configs";
 
-function snapshot(overrides: Record<string, unknown> = {}) {
+function snapshot(overrides: Partial<DataCompareConfigSnapshot> = {}): DataCompareConfigSnapshot {
   return {
     sourceConnectionId: "src",
     sourceDatabase: "app",
@@ -18,6 +19,7 @@ function snapshot(overrides: Record<string, unknown> = {}) {
     keyColumnsByTable: { users: ["user_id"] },
     globalIgnoredColumns: ["updated_at"],
     ignoredColumnsByTable: { orders: ["amount"] },
+    valueComparison: "normalized",
     ...overrides,
   };
 }
@@ -113,6 +115,39 @@ describe("useDataCompareConfig", () => {
     expect(updated?.selectedSourceTables).toEqual(["logs"]);
     expect(updated?.keyColumnsByTable).toEqual({});
     expect(updated?.updatedAt).toBeGreaterThan(1);
+  });
+
+  it("persists, restores, updates and duplicates the value comparison mode", async () => {
+    const { useDataCompareConfig } = await import("../useDataCompareConfig");
+    const state = useDataCompareConfig();
+    const created = state.createConfig("Compare by type", snapshot());
+
+    expect(created.valueComparison).toBe("normalized");
+    const stored = (): Array<Record<string, unknown>> => JSON.parse(localStorage.getItem(CONFIG_KEY) ?? "[]") as Array<Record<string, unknown>>;
+    expect(stored()[0]!.valueComparison).toBe("normalized");
+
+    state.updateConfig(created.id, { valueComparison: "strict" });
+    expect(state.configs.value[0]!.valueComparison).toBe("strict");
+    expect(stored()[0]!.valueComparison).toBe("strict");
+
+    state.updateConfig(created.id, { valueComparison: "normalized" });
+    const copy = state.duplicateConfig(created.id);
+    expect(copy?.valueComparison).toBe("normalized");
+
+    vi.resetModules();
+    const { useDataCompareConfig: reloaded } = await import("../useDataCompareConfig");
+    expect(reloaded().configs.value[0]!.valueComparison).toBe("normalized");
+  });
+
+  it("falls back to strict for configs saved without a valid value comparison mode", async () => {
+    const legacy = { ...snapshot(), name: "Legacy", id: "legacy" } as Record<string, unknown>;
+    delete legacy.valueComparison;
+    localStorage.setItem(CONFIG_KEY, JSON.stringify([legacy, { ...snapshot(), name: "Invalid", id: "invalid", valueComparison: "fuzzy" }]));
+
+    const { useDataCompareConfig } = await import("../useDataCompareConfig");
+    const state = useDataCompareConfig();
+
+    expect(state.configs.value.map((config) => config.valueComparison)).toEqual(["strict", "strict"]);
   });
 
   it("sanitizes stored configs and preserves an explicitly cleared match-column list", async () => {

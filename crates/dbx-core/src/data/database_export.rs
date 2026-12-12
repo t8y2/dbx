@@ -10842,6 +10842,69 @@ mod tests {
     }
 
     #[test]
+    fn oracle_large_blob_over_32kb_export_and_reimport_round_trip_preserves_bytes() {
+        let blob_a: Vec<u8> = (0..36_001usize).map(|idx| (idx % 256) as u8).collect();
+        let blob_b: Vec<u8> = (0..40_123usize).map(|idx| ((idx * 7 + 13) % 256) as u8).collect();
+        let hex_a: String = blob_a.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex_b: String = blob_b.iter().map(|byte| format!("{byte:02x}")).collect();
+
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableName": "LOB_ROUNDTRIP",
+            "columns": ["ID", "B", "TXT"],
+            "columnTypes": ["NUMBER", "BLOB", "VARCHAR2"],
+            "rows": [
+                [1, format!("0x{hex_a}"), "first-large"],
+                [2, "0x00ff0102", "inline-between"],
+                [3, format!("0x{hex_b}"), "second-large"],
+                [4, "0x", "empty"],
+                [5, null, "null"]
+            ]
+        }))
+        .unwrap();
+
+        let exported_sql = build_export_sql_insert(options).unwrap();
+        let split = crate::sql::split_sql_statements_for_database(&exported_sql, DatabaseType::Oracle);
+        assert_eq!(split.len(), 5);
+
+        // Re-import streaming split in small chunks must produce the exact same statements.
+        let mut streaming = super::SqlStatementSplitter::with_options(super::SqlParsingOptions::for_database_type(
+            DatabaseType::Oracle,
+        ));
+        let mut streamed = Vec::new();
+        for piece in exported_sql.as_bytes().chunks(512) {
+            streamed.extend(streaming.push_chunk(std::str::from_utf8(piece).expect("UTF-8 export SQL")));
+        }
+        streamed.extend(streaming.finish());
+        assert_eq!(streamed, split);
+
+        let verify_chunked_blob = |statement: &str, expected_hex: &str, expected_id: usize| {
+            assert!(statement.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\nBEGIN\n"), "{statement}");
+            assert!(statement.ends_with("RAISE;\nEND;\nEND;"), "{statement}");
+            assert!(statement.contains(&format!("VALUES ({expected_id}, dbx_blob_blk.dbx_lob_0,")), "{statement}");
+            assert!(!statement.contains("EXECUTE IMMEDIATE"));
+            let mut reassembled = String::new();
+            for line in statement.lines() {
+                if let Some(rest) = line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ") {
+                    let (amount_str, chunk_part) = rest.split_once(", HEXTORAW('").expect("WRITEAPPEND syntax");
+                    let amount: usize = amount_str.parse().expect("numeric amount");
+                    let chunk = chunk_part.strip_suffix("'));").expect("WRITEAPPEND suffix");
+                    assert!(amount > 0 && amount <= 1000, "amount {amount} exceeds 1000-byte Oracle 10g chunk bound");
+                    assert_eq!(chunk.len(), amount * 2);
+                    reassembled.push_str(chunk);
+                }
+            }
+            assert_eq!(reassembled, expected_hex);
+        };
+
+        verify_chunked_blob(&split[0], &hex_a, 1);
+        assert!(split[1].contains("VALUES (2, TO_BLOB(HEXTORAW('00ff0102')), 'inline-between')"), "{}", split[1]);
+        verify_chunked_blob(&split[2], &hex_b, 3);
+        assert!(split[3].contains("VALUES (4, EMPTY_BLOB(), 'empty')"), "{}", split[3]);
+        assert!(split[4].contains("VALUES (5, NULL, 'null')"), "{}", split[4]);
+    }
+
+    #[test]
     fn non_oracle_timestamp_exports_keep_existing_literals() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Postgres),

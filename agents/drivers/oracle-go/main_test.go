@@ -6160,6 +6160,16 @@ func TestIndexVisibilityMissingOnlyMatchesTheVisibilityColumn(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "unquoted column whose name ends with the word",
+			err:  errors.New("ORA-00904: OTHER_VISIBILITY: invalid identifier"),
+			want: false,
+		},
+		{
+			name: "visibility is the qualifier, not the rejected column",
+			err:  errors.New(`ORA-00904: "VISIBILITY"."STATUS": invalid identifier`),
+			want: false,
+		},
+		{
 			name: "other rejected column",
 			err:  errors.New(`ORA-00904: "I"."STATUS": invalid identifier`),
 			want: false,

@@ -3433,6 +3433,8 @@ func (s *server) resetIndexVisibility() {
 	s.indexVisibilityUnsupported = false
 }
 
+var oracleIndexVisibilityMissingRegexp = regexp.MustCompile(`(?i)\bORA-00904:[ \t]*(?:(?:"(?:[^"\r\n]|"")*"|[A-Z0-9_$#]+)\.)*(?:"VISIBILITY"|VISIBILITY)[ \t]*:`)
+
 // indexVisibilityMissing reports whether err is the dictionary rejecting the
 // VISIBILITY column itself. An ORA-00904 about another column, or about a column
 // whose name merely starts with VISIBILITY (VISIBILITY_FLAG), must not flip a
@@ -3441,16 +3443,7 @@ func indexVisibilityMissing(err error) bool {
 	if err == nil {
 		return false
 	}
-	message := strings.ToUpper(err.Error())
-	if !strings.Contains(message, "ORA-00904") {
-		return false
-	}
-	// Oracle names the rejected identifier, normally quoted: "I"."VISIBILITY".
-	// The unquoted form still ends the name with the column followed by the reason.
-	if strings.Contains(message, `"VISIBILITY"`) {
-		return true
-	}
-	return strings.Contains(message, "VISIBILITY: INVALID IDENTIFIER")
+	return oracleIndexVisibilityMissingRegexp.MatchString(err.Error())
 }
 
 func (s *server) queryIndexMetadata(queryTemplate string, args []any) (*sql.Rows, error) {

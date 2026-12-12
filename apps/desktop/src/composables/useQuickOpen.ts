@@ -389,6 +389,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const enabledSearchItemTypes = shallowRef(getGlobalSearchItemTypes());
   const displayedSearchQuery = ref("");
   const selectedIndex = ref(0);
+  const databaseScopeId = ref("");
   const resultPageLimit = ref(QUICK_OPEN_MAX_RESULTS);
   const remoteItems = shallowRef<QuickOpenItem[]>([]);
   let resultsDisplayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -987,6 +988,18 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     }
     return result;
   });
+
+  const databaseScopes = computed(() => {
+    if (quickOpenScopeIds.value.length !== 1) return [];
+    const connectionId = quickOpenScopeIds.value[0];
+    return searchableMetadataItems.value.filter((item) => item.type === "database" && item.connectionId === connectionId && item.database);
+  });
+  const databaseScope = computed(() => databaseScopes.value.find((item) => item.id === databaseScopeId.value));
+
+  function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog">): boolean {
+    const scope = databaseScope.value;
+    return !scope || (scope.connectionId === item.connectionId && scope.database === item.database && scope.catalog === item.catalog);
+  }
 
   // Update the local inverted index only when stable local sources change —
   // never when ephemeral remote search results arrive or clear on keystrokes.
@@ -2160,7 +2173,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         [...databases.values()].filter((context) => !context.catalog).map((context) => context.database),
       );
       if (defaultDatabase) addDatabase(defaultDatabase);
-      const matchingDatabases = [...databases.values()].filter(({ database }) => {
+      const matchingDatabases = [...databases.values()].filter(({ database, catalog }) => {
+        if (!matchesDatabaseScope({ connectionId: conn.id, database, catalog })) return false;
         if (!matchesQuickSearchContext({ connectionName: conn.name, database }, query)) return false;
         // Apply the database-as-schema alias before the global context budget;
         // otherwise a matching ninth database can be truncated before the
@@ -2557,10 +2571,11 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     scheduleResultDisplay();
   });
 
-  // Changing the connection scope re-runs the current query immediately, without retyping.
-  watch(quickOpenScopeIds, () => {
+  // Publish the scoped snapshot before the new remote results arrive.
+  watch([quickOpenScopeIds, () => databaseScope.value?.id], () => {
     resultPageLimit.value = QUICK_OPEN_MAX_RESULTS;
     scheduleRemoteSearch(searchQuery.value);
+    refreshDisplayedResults();
   });
 
   if (options.category) {
@@ -2671,7 +2686,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       const appendEnabled = (source: readonly QuickOpenItem[]) => {
         for (let index = 0; index < source.length; index++) {
           const item = source[index]!;
-          if (enabledItemTypes[globalSearchItemType(item)]) result.push(item);
+          if (enabledItemTypes[globalSearchItemType(item)] && matchesDatabaseScope(item)) result.push(item);
         }
       };
       appendEnabled(searchableMetadataItems.value);
@@ -2692,7 +2707,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
 
     const evaluateEntry = (entry: QuickSearchIndexEntry<QuickOpenItem>) => {
       const item = entry.result;
-      if (!enabledItemTypes[globalSearchItemType(item)]) return;
+      if (!enabledItemTypes[globalSearchItemType(item)] || !matchesDatabaseScope(item)) return;
       const key = entry.dedupeKey ?? quickOpenItemKey(item);
       if (seen.has(key) || !matchesIndexedQuickSearchQuery(entry, parsedQuery)) return;
 
@@ -2836,8 +2851,17 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   }
 
   const homeItems = computed<QuickOpenItem[]>(() => {
-    const activeConnectionId = connectionStore.activeConnectionId;
     const enabledItemTypes = enabledSearchItemTypes.value;
+    if (databaseScope.value) {
+      const scopedItems: QuickOpenItem[] = [];
+      for (const item of searchableMetadataItems.value) {
+        if (!enabledItemTypes[globalSearchItemType(item)] || !matchesDatabaseScope(item)) continue;
+        scopedItems.push(item);
+        if (scopedItems.length >= RECENT_QUICK_OPEN_LIMIT) break;
+      }
+      return scopedItems;
+    }
+    const activeConnectionId = connectionStore.activeConnectionId;
     // Resolve history against the complete current sources without building a
     // full Map across tens of thousands of indexed metadata entries.
     const recentIds = new Set(recentQuickOpenEntries.value.map((entry) => entry.id));
@@ -3026,6 +3050,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     scopeConnectionIds: quickOpenScopeIds,
     scopeActive: computed(() => isQuickOpenScopeActive()),
     setScopeConnectionIds: setQuickOpenScopeIds,
+    databaseScopes,
+    databaseScopeId,
     refreshDisplayedResults,
     metadataIndexStatuses,
     refreshMetadataIndexStatuses,

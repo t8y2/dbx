@@ -27,6 +27,8 @@ mod external_table_filter_tests;
 mod kingbase;
 mod postgres_view_comments;
 pub(crate) use postgres_view_comments::enrich_postgres_view_ddl_with_comments;
+mod postgres_view_rebuild;
+pub use postgres_view_rebuild::{plan_postgres_view_save, PlanPostgresViewSaveInput, PostgresViewSavePlan};
 mod mongodb_columns;
 mod oracle_ddl_indexes;
 pub mod oracle_routines;

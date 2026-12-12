@@ -106,7 +106,7 @@ const overviewRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="props.activeTab === 'columns'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-if="props.activeTab === 'columns'" class="table-info-columns table-info-scroller flex-1 min-h-0 overflow-auto">
     <div v-if="props.columnsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -146,7 +146,7 @@ const overviewRows = computed(() => {
           class="border-b cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-800/30"
           role="button"
           tabindex="0"
-          :title="column.name"
+          :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
           @click="emit('tableInfoColumnClick', column.name)"
           @keydown.enter.prevent="emit('scrollToTableInfoColumn', column.name)"
           @keydown.space.prevent="emit('scrollToTableInfoColumn', column.name)"
@@ -309,6 +309,22 @@ const overviewRows = computed(() => {
 </template>
 
 <style scoped>
+.table-info-columns {
+  container-type: inline-size;
+}
+
+/* Bound the name/comment cell so one long comment cannot push every type out of the drawer. */
+.table-info-columns td:nth-child(2) {
+  min-width: 6rem;
+  max-width: 9rem;
+  max-width: clamp(6rem, 40cqw, 20rem);
+  overflow-wrap: anywhere;
+}
+
+.table-info-columns td:nth-child(2) span {
+  max-width: 100%;
+}
+
 /* Unified scrollbar look for the Table Info panel tabs (matches structure editor). */
 .table-info-scroller::-webkit-scrollbar {
   width: 10px;

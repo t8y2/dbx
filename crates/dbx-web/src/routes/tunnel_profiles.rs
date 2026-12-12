@@ -19,20 +19,7 @@ pub async fn load_tunnel_profiles(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<Vec<TransportLayerConfig>>, AppError> {
     let profiles = state.app.storage.load_tunnel_profiles().await.map_err(AppError::from)?;
-    Ok(Json(
-        profiles
-            .into_iter()
-            .map(
-                |profile| {
-                    if state.password_viewer_enabled {
-                        profile
-                    } else {
-                        crate::credentials::redact_tunnel(profile)
-                    }
-                },
-            )
-            .collect(),
-    ))
+    Ok(Json(profiles.into_iter().map(crate::credentials::redact_tunnel).collect()))
 }
 
 pub async fn save_tunnel_profiles(

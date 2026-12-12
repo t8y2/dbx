@@ -141,6 +141,7 @@ import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisibl
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { revealSavedPassword } from "@/lib/backend/http";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -5113,7 +5114,7 @@ const generatedConnectionUrl = computed(() => {
   if (!text) return null;
 
   const secretFormat = standardUrl ? "urlWithPassword" : "jdbcUrlWithCredentials";
-  const canCopySecret = passwordViewerEnabled.value && !isSavedCredential(config.password) && connectionUrlCopyFormats(config).includes(secretFormat);
+  const canCopySecret = passwordViewerEnabled.value && !isSavedCredential(config.connection_string) && connectionUrlCopyFormats(config).includes(secretFormat);
   return {
     text,
     label: standardUrl ? "contextMenu.copyConnectionUrl" : "contextMenu.copyJdbcUrl",
@@ -6669,9 +6670,12 @@ function applyConnectionUrl() {
 async function copyGeneratedConnectionUrl(includePassword = false) {
   const preview = generatedConnectionUrl.value;
   if (!preview) return;
-  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(formWithCurrentEndpoints.value, preview.secretFormat) : null) : preview.text;
-  if (!text) return;
   try {
+    const config = { ...formWithCurrentEndpoints.value };
+    if (includePassword && (!passwordViewerEnabled.value || !preview.secretFormat)) return;
+    if (includePassword && isSavedCredential(config.password)) config.password = await revealSavedPassword(config.password);
+    const text = includePassword && preview.secretFormat ? buildConnectionUrlCopy(config, preview.secretFormat) : preview.text;
+    if (!text) return;
     await copyToClipboard(text);
     toast(t("connection.copied"), 2000);
   } catch (error: unknown) {

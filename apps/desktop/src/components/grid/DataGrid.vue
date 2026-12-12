@@ -5528,6 +5528,7 @@ const {
   conditionalUpdateExecution,
   coerceCellValue,
   canEditColumn,
+  clonedColumnClearPredicate,
   resetGridVerticalScroll,
   getResetScrollAfterResult,
   clearResetScrollAfterResult,
@@ -6208,6 +6209,11 @@ async function handleAddRowMenuSelect(value: string) {
     await pasteClipboardAsNewRows();
     return;
   }
+  if (value === "paste-from-column") {
+    pasteStartColumn.value = "";
+    pasteFromColumnOpen.value = true;
+    return;
+  }
   if (value === "insert-multiple") {
     insertRowsDialogOpen.value = true;
     return;
@@ -6234,6 +6240,7 @@ const addRowToolbarCapability = computed<DataGridToolbarAddRowCapability>(() => 
   items: [
     { value: "insert-multiple", label: t("grid.insertMultipleRows") },
     { value: "paste-new-rows", label: t("grid.pasteAsNewRows"), disabled: isSaving.value || isConditionalUpdateActive.value },
+    { value: "paste-from-column", label: t("grid.pasteNewRowsFromColumn"), disabled: isSaving.value || isConditionalUpdateActive.value },
     {
       value: "position-above",
       label: t("grid.insertPositionAbove"),
@@ -11609,18 +11616,38 @@ async function pasteClipboardTextIntoCell(rowId: number, columnIndex: number) {
   }
 }
 
+const pasteFromColumnOpen = ref(false);
+const pasteStartColumn = ref("");
+const pasteStartColumns = computed(() => {
+  const columns = new Map<string, number>();
+  const shouldClear = clonedColumnClearPredicate();
+  visibleColumnIndexes.value.forEach((column, position) => {
+    if (canEditColumn(column) && !shouldClear(column)) columns.set(`${position + 1} · ${props.result.columns[column]}`, position);
+  });
+  return columns;
+});
+
+function pasteFromSelectedColumn() {
+  const position = pasteStartColumns.value.get(pasteStartColumn.value);
+  if (position === undefined) return;
+  pasteFromColumnOpen.value = false;
+  void pasteClipboardAsNewRows(position);
+}
+
 interface PasteAsNewRowsContext {
   operation: ReturnType<typeof dataGridResultLifecycle.beginOperation>;
   lifecycle: number;
   columnIndexes: number[];
+  fromSelectedColumn: boolean;
 }
 
-function beginPasteAsNewRowsContext(): PasteAsNewRowsContext {
+function beginPasteAsNewRowsContext(startPosition?: number): PasteAsNewRowsContext {
   return {
     operation: dataGridResultLifecycle.beginOperation(),
     lifecycle: gridClipboardLifecycle,
     // Capture the column mapping with the result, before the asynchronous read.
-    columnIndexes: [...visibleColumnIndexes.value],
+    columnIndexes: visibleColumnIndexes.value.slice(startPosition),
+    fromSelectedColumn: startPosition !== undefined,
   };
 }
 
@@ -11635,16 +11662,19 @@ watch(
   () => props.result,
   () => {
     pendingPasteAsNewRows.value = null;
+    pasteFromColumnOpen.value = false;
   },
 );
 
-async function pasteClipboardAsNewRows() {
+async function pasteClipboardAsNewRows(startPosition?: number) {
   if (!canInsertRows.value || isSaving.value || isConditionalUpdateActive.value) return;
-  const context = beginPasteAsNewRowsContext();
+  const context = beginPasteAsNewRowsContext(startPosition);
   if (!canReadClipboardText()) {
     pendingPasteAsNewRows.value = context;
     toast(t("grid.pasteAsNewRowsAwaitingPaste"), 8000);
-    gridRef.value?.focus();
+    // Wait for the column picker's focus trap to unmount before arming Ctrl+V.
+    if (context.fromSelectedColumn) await nextTick();
+    if (pendingPasteAsNewRows.value) gridRef.value?.focus();
     return;
   }
   let text: string;
@@ -11670,6 +11700,21 @@ async function pasteTextAsNewRows(text: string, context: PasteAsNewRowsContext) 
       if (options.signal?.aborted || options.isCurrent?.() === false) return undefined;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows) return undefined;
+      if (context.fromSelectedColumn) {
+        if (insertPaste?.columnNames?.length) {
+          toast(t("grid.pasteNamedInsertHint", { action: t("grid.pasteAsNewRows") }), 5000);
+          return undefined;
+        }
+        const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+        if (width > columnIndexes.length) {
+          toast(t("grid.pasteColumnOverflow"), 5000);
+          return undefined;
+        }
+        if (columnIndexes.slice(0, width).some(clonedColumnClearPredicate())) {
+          toast(t("grid.batchAppendPasteReadonlyColumn"), 5000);
+          return undefined;
+        }
+      }
       return appendPastedRowsAsNewRowsInBatches(rows, columnIndexes, insertPaste?.columnNames, options);
     });
     if (!result || (!result.ok && result.reason === "cancelled")) return;
@@ -16082,6 +16127,7 @@ onDeactivated(() => {
   binaryTextPreviewDetail.value = null;
   pendingColumnOrder.value = null;
   pendingPasteAsNewRows.value = null;
+  pasteFromColumnOpen.value = false;
   gridClipboardLifecycle++;
   rowPreparationController?.abort();
   autoRefresh.stop();
@@ -19566,6 +19612,29 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       </template>
     </DataGridBulkEditDialog>
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
+    <Dialog v-if="pasteFromColumnOpen" v-model:open="pasteFromColumnOpen">
+      <DialogContent class="sm:max-w-[420px]" @close-auto-focus.prevent>
+        <DialogHeader>
+          <DialogTitle>{{ t("grid.pasteNewRowsFromColumn") }}</DialogTitle>
+          <DialogDescription>{{ t("grid.pasteStartColumnHint") }}</DialogDescription>
+        </DialogHeader>
+        <SearchableSelect
+          v-model="pasteStartColumn"
+          :options="[...pasteStartColumns.keys()]"
+          :placeholder="t(pasteStartColumns.size ? 'grid.searchColumns' : 'grid.noColumnsFound')"
+          :search-placeholder="t('grid.searchColumns')"
+          :empty-text="t('grid.noColumnsFound')"
+          :disabled="!pasteStartColumns.size"
+          trigger-class="min-w-0 w-full"
+          content-class="w-[var(--reka-popover-trigger-width)]"
+          list-class="w-full min-w-0"
+        />
+        <DialogFooter>
+          <Button variant="outline" @click="pasteFromColumnOpen = false">{{ t("common.cancel") }}</Button>
+          <Button :disabled="!pasteStartColumns.has(pasteStartColumn) || !canInsertRows || isSaving" @click="pasteFromSelectedColumn">{{ t("grid.pasteAsNewRows") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>
         <DialogHeader>

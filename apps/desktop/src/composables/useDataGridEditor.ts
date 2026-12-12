@@ -3269,6 +3269,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isSavingNewRow,
     coerceCellValue,
     canEditColumn,
+    clonedColumnClearPredicate,
     resetGridVerticalScroll,
     getResetScrollAfterResult,
     clearResetScrollAfterResult,

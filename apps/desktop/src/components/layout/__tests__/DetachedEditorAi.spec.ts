@@ -237,6 +237,29 @@ function mountShell(detached = true) {
   };
 }
 
+function setupDetachedClose() {
+  const prepareForWindowClose = vi.fn(async () => {});
+  const flushDesktopStorageForClose = vi.fn(async () => {});
+  const deleteDetachedTabHandoff = vi.fn();
+  const approveDetachedWindowClose = vi.fn(async () => {});
+  const close = vi.fn(async () => {});
+  const toast = vi.fn();
+  const names = ["detachedCloseInProgress", "requestDetachedReturn", "closeDetachedTabAndWindow", "finishDetachedWindowClose"];
+  const requestClose = execute<() => Promise<void>>(`${names.map(declaration).join("\n")} return () => requestDetachedReturn("close");`, {
+    isDetachedWindowContext: true,
+    detachedContextTabId: "tab-1",
+    activeTab: ref({ id: "tab-1" }),
+    queryStore: { isTabDirty: () => false },
+    showDetachedClosePrompt: ref(false),
+    aiAssistantRef: ref({ prepareForWindowClose }),
+    flushDesktopStorageForClose,
+    toast,
+    api: { deleteDetachedTabHandoff, approveDetachedWindowClose },
+    importModule: async () => ({ getCurrentWindow: () => ({ close }) }),
+  });
+  return { requestClose, prepareForWindowClose, flushDesktopStorageForClose, deleteDetachedTabHandoff, approveDetachedWindowClose, close, toast };
+}
+
 describe("AI in a detached editor", () => {
   it("loads settings and forwards the first selection after the lazy panel mounts", async () => {
     const shell = mountShell();
@@ -287,26 +310,40 @@ describe("AI in a detached editor", () => {
     expect(openSettings).not.toHaveBeenCalled();
   });
 
-  it("waits for AI cancellation and persistence before closing the native window", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const prepareForWindowClose = vi.fn(() => pending);
-    const approveDetachedWindowClose = vi.fn(async () => {});
-    const close = vi.fn(async () => {});
-    const finishClose = execute<() => Promise<void>>(`${declaration("finishDetachedWindowClose")} return finishDetachedWindowClose;`, {
-      isDetachedWindowContext: true,
-      detachedCloseInProgress: false,
-      aiAssistantRef: ref({ prepareForWindowClose }),
-      api: { approveDetachedWindowClose },
-      importModule: async () => ({ getCurrentWindow: () => ({ close }) }),
-    });
-    const closing = finishClose();
+  it("waits for AI cancellation and storage persistence before closing the native window", async () => {
+    const { requestClose, prepareForWindowClose, flushDesktopStorageForClose, deleteDetachedTabHandoff, approveDetachedWindowClose, close } = setupDetachedClose();
+    const ai = Promise.withResolvers<void>();
+    const storage = Promise.withResolvers<void>();
+    prepareForWindowClose.mockReturnValueOnce(ai.promise);
+    flushDesktopStorageForClose.mockReturnValueOnce(storage.promise);
+
+    const closing = requestClose();
     expect(prepareForWindowClose).toHaveBeenCalledOnce();
+    expect(flushDesktopStorageForClose).not.toHaveBeenCalled();
+    ai.resolve();
+    await ai.promise;
+    expect(flushDesktopStorageForClose).toHaveBeenCalledOnce();
+    expect(deleteDetachedTabHandoff).not.toHaveBeenCalled();
+    expect(approveDetachedWindowClose).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    finish();
+    storage.resolve();
     await closing;
+    expect(approveDetachedWindowClose).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the handoff and allows another close after cancelling a failed storage flush", async () => {
+    const { requestClose, flushDesktopStorageForClose, deleteDetachedTabHandoff, approveDetachedWindowClose, close, toast } = setupDetachedClose();
+    flushDesktopStorageForClose.mockRejectedValueOnce(new Error("Close cancelled"));
+    await requestClose();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("Close cancelled"), expect.any(Number));
+    expect(deleteDetachedTabHandoff).not.toHaveBeenCalled();
+    expect(approveDetachedWindowClose).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+
+    await requestClose();
+    expect(flushDesktopStorageForClose).toHaveBeenCalledTimes(2);
+    expect(deleteDetachedTabHandoff).toHaveBeenCalledWith("tab-1");
     expect(approveDetachedWindowClose).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
   });

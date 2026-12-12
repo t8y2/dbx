@@ -12,7 +12,7 @@ export const MENU_DOMAINS = {
 
 export const EDITOR_MENU_DOMAINS = {
   execution: ["execute", "explain", "debug", "preview"],
-  objects: ["view", "edit"],
+  objects: ["view", "edit", "importData"],
   clipboard: ["cut", "copyInfo", "pasteObject", "find"],
   text: ["format", "text", "select", "fold", "ai", "transfer"],
 } as const;

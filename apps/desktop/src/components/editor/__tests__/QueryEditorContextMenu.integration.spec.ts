@@ -418,7 +418,7 @@ describe("QueryEditor extracted context menu", () => {
   });
 
   it("shows Import Data for table and uncached targets when writable import capability is enabled, hiding known non-table types", async () => {
-    const { state, actions, open } = mountMenu("full");
+    const { state, actions, open } = mountMenu();
     const hasImportButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"));
 
     await open(() => {
@@ -426,8 +426,9 @@ describe("QueryEditor extracted context menu", () => {
       state.contextObjectTarget = { type: "table", name: "orders", schema: "public", database: "demo" };
     });
     expect(hasImportButton()).toBe(true);
-    expect(button("contextMenu.importData").disabled).toBe(false);
-    button("contextMenu.importData").click();
+    const importButton = await button("contextMenu.importData");
+    expect(importButton.disabled).toBe(false);
+    importButton.click();
     expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
 
     // Uncached candidates keep the menu entry so clicking Import Data can verify live metadata.
@@ -436,7 +437,7 @@ describe("QueryEditor extracted context menu", () => {
       state.contextObjectTarget = { name: "orders", database: "demo" };
     });
     expect(hasImportButton()).toBe(true);
-    expect(button("contextMenu.importData").disabled).toBe(false);
+    expect((await button("contextMenu.importData")).disabled).toBe(false);
 
     for (const target of [
       null,
@@ -476,27 +477,24 @@ describe("QueryEditor extracted context menu", () => {
     expect(hasImportButton()).toBe(false);
   });
 
-  it("integrates Import Data with grouped layout, pinning, hiding, and layout toggles", async () => {
-    const { state, actions, open, settings } = mountMenu("grouped");
+  it("allows reordering and hiding Import Data in the editor object menu", async () => {
+    const { state, actions, open, settings } = mountMenu();
     state.canImportTableData = true;
     state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    const objectActions = () => [...document.querySelectorAll<HTMLElement>('[data-menu-action="menu.editor.view"], [data-menu-action="editor.object.import-data"]')].map((item) => item.dataset.menuAction);
 
     await open();
-    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
-    button("common.more").click();
-    await nextTick();
-    button("contextMenu.importData").click();
+    expect(objectActions()).toEqual(["menu.editor.view", "editor.object.import-data"]);
+    (await button("contextMenu.importData")).click();
     expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
 
-    settings.editorSettings.sidebarMenuPinnedActions = { "sql-editor": ["editor.object.import-data"] };
+    const profile = settings.editorSettings.sqlEditorMenuCustomization;
+    profile.order.objects = ["importData", "view", "edit"];
     await open();
-    expect(button("contextMenu.importData").disabled).toBe(false);
+    expect(objectActions()).toEqual(["editor.object.import-data", "menu.editor.view"]);
 
-    settings.editorSettings.sidebarMenuPinnedActions = {};
-    settings.editorSettings.sidebarMenuHiddenPrimaryActions = { "sql-editor": ["editor.object.import-data"] };
+    profile.hidden = ["importData"];
     await open();
-    button("common.more").click();
-    await nextTick();
-    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
+    expect(objectActions()).toEqual(["menu.editor.view"]);
   });
 });

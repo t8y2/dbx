@@ -9,6 +9,7 @@ const ids: Record<string, readonly string[]> = {
   preview: ["editor.previewChanges"],
   view: ["editor.object.view-data", "editor.object.peek-table-structure", "editor.object.view-source", "editor.object.view-ddl"],
   edit: ["editor.object.edit-table-structure", "editor.object.edit-view"],
+  importData: ["editor.object.import-data"],
   cut: ["editor.contextMenu.cutSelection"],
   copyInfo: ["editor.contextMenu.copySelection", "editor.contextMenu.copyCurrentStatement", "editor.contextMenu.copySelectionAsRichText", "editor.contextMenu.screenshotSelection"],
   pasteObject: ["editor.contextMenu.pasteFromClipboard", "editor.contextMenu.pasteRestoringSourceSql", "editor.contextMenu.compareWithClipboard"],

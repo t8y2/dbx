@@ -1,0 +1,229 @@
+import { createPinia, setActivePinia } from "pinia";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
+import {
+  completionCachePrefixForDatabase,
+  completionColumnsCacheKey,
+  completionColumnsCacheKeyPrefix,
+  completionTablesCacheKey,
+  decodeCompletionColumnsCache,
+  encodeCompletionColumnsCache,
+  encodeMongoCompletionFieldsCache,
+  encodeMongoCompletionIndexesCache,
+  mongoCompletionFieldsCacheKey,
+  mongoCompletionIndexesCacheKey,
+} from "@/lib/metadata/completionCachePersistence";
+import type { ConnectionConfig } from "@/types/database";
+
+function mysqlConnection(): ConnectionConfig {
+  return {
+    id: "mysql-1",
+    name: "MySQL",
+    db_type: "mysql",
+    host: "127.0.0.1",
+    port: 3306,
+    username: "root",
+    password: "",
+    database: "app",
+    read_only: false,
+  } as ConnectionConfig;
+}
+
+function mongoConnection(): ConnectionConfig {
+  return {
+    id: "mongo-1",
+    name: "Mongo",
+    db_type: "mongodb",
+    host: "127.0.0.1",
+    port: 27017,
+    username: "",
+    password: "",
+    database: "app",
+    read_only: false,
+  } as ConnectionConfig;
+}
+
+describe("connectionStore completion persistence", () => {
+  let persisted: Map<string, unknown>;
+  let loadSchemaCache: ReturnType<typeof vi.fn>;
+  let saveSchemaCache: ReturnType<typeof vi.fn>;
+  let deleteSchemaCachePrefix: ReturnType<typeof vi.fn>;
+  let completionAssistantSearch: ReturnType<typeof vi.fn>;
+  let getColumns: ReturnType<typeof vi.fn>;
+  let mongoAggregateDocuments: ReturnType<typeof vi.fn>;
+  let mongoListIndexSpecs: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.unstubAllGlobals();
+    setActivePinia(createPinia());
+    persisted = new Map();
+    loadSchemaCache = vi.fn(async (key: string) => persisted.get(key) ?? null);
+    saveSchemaCache = vi.fn(async (key: string, payload: unknown) => {
+      persisted.set(key, payload);
+    });
+    deleteSchemaCachePrefix = vi.fn(async (prefix: string) => {
+      for (const key of persisted.keys()) {
+        if (key.startsWith(prefix)) persisted.delete(key);
+      }
+    });
+    completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    getColumns = vi.fn().mockResolvedValue([]);
+    mongoAggregateDocuments = vi.fn().mockResolvedValue({ documents: [], extended_documents: [] });
+    mongoListIndexSpecs = vi.fn().mockResolvedValue([]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      loadSchemaCache,
+      saveSchemaCache,
+      deleteSchemaCachePrefix,
+      completionAssistantSearch,
+      getColumns,
+      connectDb: vi.fn().mockResolvedValue("mysql-1"),
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      mongoAggregateDocuments,
+      mongoListIndexSpecs,
+    }));
+  });
+
+  async function storeWithConnection() {
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mysqlConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+    return { store, config, fingerprint: connectionConfigFingerprint(config) };
+  }
+
+  it("serves persisted columns immediately and revalidates that table once", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(
+      completionColumnsCacheKey(config.id, "app", "users"),
+      encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [
+        { name: "id", table: "users", dataType: "bigint", isNullable: false },
+        { name: "email", table: "users", dataType: "varchar" },
+      ]),
+    );
+    getColumns.mockResolvedValue([
+      { name: "id", data_type: "bigint", is_nullable: false },
+      { name: "email", data_type: "varchar", is_nullable: true },
+      { name: "created_at", data_type: "timestamp", is_nullable: true },
+    ]);
+
+    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toEqual([
+      { name: "id", table: "users", dataType: "bigint", isNullable: false },
+      { name: "email", table: "users", dataType: "varchar" },
+    ]);
+    await vi.waitFor(() => expect(getColumns).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(saveSchemaCache).toHaveBeenCalled());
+    const saved = saveSchemaCache.mock.calls.find(([key]) => key === completionColumnsCacheKey(config.id, "app", "users"))?.[1];
+    expect(decodeCompletionColumnsCache(saved)?.columns.map((column) => column.name)).toContain("created_at");
+
+    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ name: "created_at" })]));
+    expect(getColumns).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes canonical column metadata after a remote fetch", async () => {
+    const { store, config } = await storeWithConnection();
+    completionAssistantSearch.mockResolvedValue({
+      candidates: [{ name: "id", kind: "column", data_type: "bigint", comment: "primary key" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+
+    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toEqual([{ name: "id", table: "users", schema: undefined, dataType: "bigint", isNullable: true, comment: "primary key" }]);
+    await vi.waitFor(() => expect(saveSchemaCache).toHaveBeenCalled());
+    const saved = saveSchemaCache.mock.calls.find(([key]) => key === completionColumnsCacheKey(config.id, "app", "users"))?.[1];
+    expect(decodeCompletionColumnsCache(saved)).toMatchObject({ table: "users", columns: [{ name: "id", table: "users", dataType: "bigint", comment: "primary key" }] });
+  });
+
+  it("answers a persisted prefix immediately and revalidates once per session", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(
+      completionColumnsCacheKey(config.id, "app", "users"),
+      encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [
+        { name: "id", table: "users", dataType: "bigint" },
+        { name: "email", table: "users", dataType: "varchar" },
+      ]),
+    );
+    getColumns.mockResolvedValue([
+      { name: "id", data_type: "bigint", is_nullable: false },
+      { name: "email", data_type: "varchar", is_nullable: true },
+      { name: "email_verified", data_type: "boolean", is_nullable: true },
+    ]);
+
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toEqual([{ name: "email", table: "users", dataType: "varchar" }]);
+    await vi.waitFor(() => expect(getColumns).toHaveBeenCalledTimes(1));
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ name: "email" })]));
+    expect(getColumns).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrates table names into the local index after a restart", async () => {
+    const { store, config } = await storeWithConnection();
+    store.savePersistedCompletionTables(
+      config.id,
+      "app",
+      undefined,
+      undefined,
+      [
+        { name: "users", type: "table" },
+        { name: "orders", type: "table" },
+      ],
+      true,
+    );
+    await vi.waitFor(() => expect(saveSchemaCache).toHaveBeenCalled());
+    expect(persisted.has(completionTablesCacheKey(config.id, "app"))).toBe(true);
+
+    setActivePinia(createPinia());
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const restarted = useConnectionStore();
+    restarted.connections = [config];
+    const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
+    expect(loaded?.tables.map((table) => table.name)).toEqual(["users", "orders"]);
+    expect(restarted.lookupLocalCompletionTables(config.id, "app", "use").map((table) => table.name)).toEqual(["users"]);
+  });
+
+  it("deletes persisted metadata on a real invalidation but keeps it across disconnect", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(completionTablesCacheKey(config.id, "app"), { version: 1, capturedAt: Date.now(), connectionFingerprint: fingerprint, complete: true, tables: [{ name: "users" }] });
+
+    store.invalidateCompletionCache(config.id, "app", { preservePersisted: true });
+    await Promise.resolve();
+    expect(deleteSchemaCachePrefix).not.toHaveBeenCalled();
+    expect(persisted.size).toBe(1);
+
+    store.invalidateCompletionCache(config.id, "app");
+    await vi.waitFor(() => expect(deleteSchemaCachePrefix).toHaveBeenCalledWith(completionCachePrefixForDatabase(config.id, "app")));
+    expect(persisted.size).toBe(0);
+  });
+
+  it("serves persisted Mongo fields and indexes immediately, then revalidates once", async () => {
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mongoConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+    const fingerprint = connectionConfigFingerprint(config);
+    persisted.set(mongoCompletionFieldsCacheKey(config.id, "app", "users"), encodeMongoCompletionFieldsCache(fingerprint, "users", [{ name: "email", type: "string" }]));
+    persisted.set(mongoCompletionIndexesCacheKey(config.id, "app", "users"), encodeMongoCompletionIndexesCache(fingerprint, "users", [{ name: "_id_", keyPattern: "{ _id: 1 }" }]));
+
+    await expect(store.listMongoCompletionFields(config.id, "app", "users")).resolves.toEqual([{ name: "email", type: "string" }]);
+    await expect(store.listMongoCompletionIndexes(config.id, "app", "users")).resolves.toEqual([{ name: "_id_", keyPattern: "{ _id: 1 }" }]);
+    await vi.waitFor(() => expect(mongoAggregateDocuments).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(mongoListIndexSpecs).toHaveBeenCalledTimes(1));
+
+    await expect(store.listMongoCompletionFields(config.id, "app", "users")).resolves.toEqual([{ name: "email", type: "string" }]);
+    await expect(store.listMongoCompletionIndexes(config.id, "app", "users")).resolves.toEqual([{ name: "_id_", keyPattern: "{ _id: 1 }" }]);
+    expect(mongoAggregateDocuments).toHaveBeenCalledTimes(1);
+    expect(mongoListIndexSpecs).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the persisted column scope when a table is invalidated", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    const columnKey = completionColumnsCacheKey(config.id, "app", "users");
+    persisted.set(columnKey, encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [{ name: "id", table: "users" }]));
+
+    store.invalidateCompletionTableCache(config.id, "app", "users");
+    await vi.waitFor(() => expect(deleteSchemaCachePrefix).toHaveBeenCalledWith(completionColumnsCacheKeyPrefix(config.id, "app", "users")));
+    expect(persisted.has(columnKey)).toBe(false);
+  });
+});

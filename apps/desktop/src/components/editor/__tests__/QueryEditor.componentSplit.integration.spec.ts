@@ -14,6 +14,7 @@ import QueryEditor from "../QueryEditor.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { createTableReferenceDropEvent, createTableReferenceHoverEvent, setActiveTableReferencePayload, type QueryEditorTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
+import { COMPLETION_TABLE_PREFETCH_LIMIT } from "@/lib/metadata/completionCachePersistence";
 import type { QueryEditorProps } from "../queryEditorTypes";
 import { focusedQueryEditorView, queryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
 
@@ -821,6 +822,6 @@ describe("QueryEditor component split integration", () => {
       vi.spyOn(store, "listCompletionTables").mockImplementation(listCompletionTables);
     });
     await vi.waitFor(() => expect(listCompletionTables).toHaveBeenCalled());
-    expect(listCompletionTables).toHaveBeenCalledWith("c1", "shop", "", 500, undefined, false, undefined, undefined, { activateConnection: false });
+    expect(listCompletionTables).toHaveBeenCalledWith("c1", "shop", "", COMPLETION_TABLE_PREFETCH_LIMIT, undefined, false, undefined, undefined, { activateConnection: false });
   });
 });

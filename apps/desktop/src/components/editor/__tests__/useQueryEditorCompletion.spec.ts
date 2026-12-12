@@ -11,6 +11,7 @@ import type { QueryEditorProps } from "../queryEditorTypes";
 import type { RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
 import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { analyzeSqlCompletion, type SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
+import { COMPLETION_TABLE_PREFETCH_LIMIT, type PersistedCompletionTables } from "@/lib/metadata/completionCachePersistence";
 
 vi.mock("@/stores/connectionStore", () => ({ COMPLETION_METADATA_CONCURRENCY: 4 }));
 vi.mock("@/lib/backend/api", () => ({}));
@@ -48,6 +49,8 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     lookupLocalCompletionSchemas: vi.fn((): string[] => []),
     lookupLocalCompletionForeignKeys: vi.fn(() => []),
     listCompletionTables: vi.fn(async (): Promise<SqlCompletionTable[]> => []),
+    loadPersistedCompletionTables: vi.fn(async (): Promise<PersistedCompletionTables | null> => null),
+    savePersistedCompletionTables: vi.fn(),
     listCompletionObjects: vi.fn(async (): Promise<SqlCompletionObject[]> => []),
     listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
     listCompletionSchemas: vi.fn(async (): Promise<string[]> => []),
@@ -393,8 +396,34 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
 
     await metadata.prefetchCompletionTables();
 
-    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "shop", "", 500, undefined, false, undefined, undefined, { activateConnection: false });
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "shop", "", COMPLETION_TABLE_PREFETCH_LIMIT, undefined, false, undefined, undefined, { activateConnection: false });
     expect(metadata.cachedTables.map((table) => table.name)).toContain("TIS_ORDER");
+  });
+
+  it("merges the persisted table snapshot while the remote prefetch runs", async () => {
+    const { metadata, store } = createHarness({ database: "shop" });
+    store.loadPersistedCompletionTables.mockResolvedValue({
+      version: 1,
+      capturedAt: Date.now(),
+      connectionFingerprint: "fingerprint",
+      complete: true,
+      tables: [{ name: "CACHED_TABLE", database: "shop", type: "table" }],
+    });
+    store.listCompletionTables.mockResolvedValue([{ name: "REMOTE_TABLE", database: "shop", type: "table" }]);
+
+    await metadata.prefetchCompletionTables();
+
+    expect(metadata.cachedTables.map((table) => table.name)).toEqual(expect.arrayContaining(["CACHED_TABLE", "REMOTE_TABLE"]));
+    expect(store.savePersistedCompletionTables).toHaveBeenCalledWith("connection", "shop", undefined, undefined, [expect.objectContaining({ name: "REMOTE_TABLE" })], true);
+  });
+
+  it("marks a full prefetch page as an incomplete table snapshot", async () => {
+    const { metadata, store } = createHarness({ databaseType: "postgres", dialect: "postgres", database: "demo", schema: "public" });
+    store.listCompletionTables.mockResolvedValue(Array.from({ length: COMPLETION_TABLE_PREFETCH_LIMIT }, (_, index) => ({ name: `table_${index}`, schema: "public", type: "table" })));
+
+    await metadata.prefetchCompletionTables();
+
+    expect(store.savePersistedCompletionTables).toHaveBeenCalledWith("connection", "demo", "public", undefined, expect.any(Array), false);
   });
 
   it("prefetches the active schema tables for schema-scoped editors like Dameng (#15630)", async () => {
@@ -403,7 +432,7 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
 
     await metadata.prefetchCompletionTables();
 
-    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "", "", 500, undefined, false, "YJ1235", undefined, { activateConnection: false });
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "", "", COMPLETION_TABLE_PREFETCH_LIMIT, undefined, false, "YJ1235", undefined, { activateConnection: false });
     expect(metadata.cachedTables.map((table) => table.name)).toContain("SYS_USER");
   });
 

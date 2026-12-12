@@ -1752,6 +1752,7 @@ const targetConnectionInfo = computed(() => {
   const config = store.getConfig(targetConnectionId.value);
   if (!config) return null;
   return {
+    name: config.name || targetConnectionId.value,
     host: config.host || "-",
     port: config.port || "-",
     dbType: config.db_type || "-",
@@ -2103,7 +2104,7 @@ const targetConnectionInfo = computed(() => {
 
       <!-- Deploy Confirm Dialog -->
       <Dialog v-model:open="showConfirmDialog">
-        <DialogContent class="sm:max-w-[520px]">
+        <DialogContent class="flex flex-col sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 text-destructive">
               <AlertTriangle class="h-5 w-5" />
@@ -2111,14 +2112,20 @@ const targetConnectionInfo = computed(() => {
             </DialogTitle>
           </DialogHeader>
 
-          <div class="py-2 space-y-3 min-w-0">
+          <div class="min-h-0 min-w-0 space-y-3 overflow-y-auto py-2">
             <p class="text-sm text-muted-foreground">{{ t("diff.deployConfirmMessage") }}</p>
 
-            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1">
-              <div v-if="targetConnectionInfo">
-                {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
-                <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
-              </div>
+            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1 wrap-anywhere">
+              <template v-if="targetConnectionInfo">
+                <div>
+                  {{ t("transfer.targetConnection") }}:
+                  <span class="text-primary font-bold">{{ targetConnectionInfo.name }}</span>
+                </div>
+                <div>
+                  {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
+                  <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
+                </div>
+              </template>
               <div v-if="targetDbVersion">{{ t("diff.dbVersion") }}: {{ targetDbVersion }}</div>
               <div>
                 {{ t("diff.targetDatabase") }}:

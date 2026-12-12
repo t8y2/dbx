@@ -142,7 +142,7 @@ function diagnoseMongoCommand(source: string): string | null {
     return diagnoseMongoCommand(inner) ?? describeMongoCommandParseFailureBasic(inner);
   }
   if (/^show\s+(collections|tables)\b/i.test(source)) {
-    return "show collections is not supported here; collections are listed in the sidebar. Supported: show dbs, show users, show roles.";
+    return "show collections and show tables do not take arguments.";
   }
 
   const shape = COMMAND_SHAPE.exec(source);
@@ -320,6 +320,7 @@ export type MongoCommand =
   | ({ kind: "findOne" } & MongoFindOneCommand)
   | MongoVersionCommand
   | MongoShowDatabasesCommand
+  | { kind: "showCollections" }
   | ({ kind: "countDocuments" } & MongoCountDocumentsCommand)
   | ({ kind: "aggregate" } & MongoAggregateCommand)
   | ({ kind: "distinct" } & MongoDistinctCommand)
@@ -1046,6 +1047,7 @@ export function parseMongoCommand(input: string): ParsedMongoCommand | null {
   // returned kind matches the result renderer we want to use downstream.
   const parsers: Array<(source: string) => MongoCommand | null> = [
     parseMongoShowDatabasesCommand,
+    (source) => (/^show\s+(?:collections|tables)$/i.test(source) ? { kind: "showCollections" } : null),
     (source) => {
       const version = parseMongoVersionCommand(source);
       return version ?? null;
@@ -1658,7 +1660,7 @@ function mongoTopLevelCommandLineStarts(segment: string): number[] {
 
 function isMongoCommandLineStart(segment: string, index: number): boolean {
   const rest = segment.slice(index);
-  return /^use\b/i.test(rest) || /^show\s+(?:dbs|databases|users|roles)\b/i.test(rest) || /^db(?:\s*\.|\b)/i.test(rest);
+  return /^use\b/i.test(rest) || /^show\s+(?:dbs|databases|collections|tables|users|roles)\b/i.test(rest) || /^db(?:\s*\.|\b)/i.test(rest);
 }
 
 function pushMongoSegment(segments: MongoTextRange[], source: string, from: number, to: number) {

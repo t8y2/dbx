@@ -21,7 +21,7 @@ vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.nativ
 
 vi.mock("@/components/export/XlsxHeaderDialog.vue", () => ({
   default: {
-    props: ["open", "showExecutionMode", "initialExecutionMode", "showExportScope", "loadedRowCount", "showHeaderOptions", "defaultBatchSize"],
+    props: ["open", "showExecutionMode", "initialExecutionMode", "showExportScope", "loadedRowCount", "showHeaderOptions"],
     emits: ["confirm"],
     mounted(this: { $props: Record<string, unknown>; $emit: (event: string, value: { headerMode: string; autoFilter: boolean; exportScope?: "all" | "loaded" }) => void }) {
       mocks.dialogProps = { ...this.$props };
@@ -158,15 +158,6 @@ describe("useDataGridExport XLSX headers", () => {
       false,
       undefined,
     );
-  });
-
-  it.each([
-    { databaseType: "mysql", batchSize: 1000 },
-    { databaseType: "victoriametrics", batchSize: undefined },
-  ] as const)("only offers a read batch for supported table XLSX sources ($databaseType)", async ({ databaseType, batchSize }) => {
-    await useDataGridExport(createOptions({ databaseType: computed(() => databaseType), context: computed(() => "table-data") })).exportXlsx();
-    expect(mocks.dialogProps).toMatchObject({ defaultBatchSize: batchSize });
-    expect(mocks.startTableExport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ format: "xlsx", tableName: "users" }), expect.any(Function));
   });
 
   it("uses ordinal result comments when single-table metadata is unavailable", async () => {

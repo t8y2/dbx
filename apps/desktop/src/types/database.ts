@@ -1945,11 +1945,8 @@ export interface QueryResult {
     ordinaryReadSafe: boolean;
   };
   session_id?: string | null;
-  /** Frontend-only owner of a manual transaction's result, including retained runs. */
+  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
   manual_transaction_session_id?: string;
-  mysql_source_session_token?: string;
-  /** Frontend-only logical session paired with the server's physical-session token. */
-  mysqlSourceClientSessionId?: string;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;

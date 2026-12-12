@@ -16,10 +16,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use dbx_core::connection::AppState;
-use dbx_core::database_export::{
-    export_database_sql_core, plan_database_object_export_core, DatabaseExportObjectDestination,
-    DatabaseExportObjectOutput, DatabaseExportRequest, DatabaseExportSelectedObject, DatabaseExportSqlOptions,
-};
+use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
 use support::{
     postgres_test_config, psql, psql_allow_failure, start_docker_postgres, start_docker_postgres_with_server_args,
     DockerPostgres,
@@ -131,9 +128,6 @@ async fn run_database_export_of_partition_tree_has_no_duplicates_and_replays() {
         schema: "public".to_string(),
         file_path: file_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
-        exact_object_selection: false,
-        object_output: None,
-        sql_options: None,
         selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
@@ -215,90 +209,6 @@ async fn run_database_export_of_partition_tree_has_no_duplicates_and_replays() {
         replay_output.status.success(),
         "replaying the exported SQL should succeed (no duplicate/`already exists` errors): {}",
         String::from_utf8_lossy(&replay_output.stderr)
-    );
-
-    psql(
-        &container,
-        "CREATE SCHEMA selected_dependencies;
-         CREATE TABLE selected_dependencies.lookup (id integer PRIMARY KEY);
-         INSERT INTO selected_dependencies.lookup VALUES (1);
-         CREATE TABLE selected_root (id integer, note text DEFAULT 'portable') PARTITION BY RANGE (id);
-         CREATE TABLE selected_child PARTITION OF selected_root FOR VALUES FROM (0) TO (10);
-         ALTER TABLE selected_child ADD CONSTRAINT selected_child_fk FOREIGN KEY (id)
-           REFERENCES selected_dependencies.lookup (id);
-         ALTER TABLE ONLY selected_child ALTER COLUMN note DROP DEFAULT;
-         CREATE INDEX selected_child_idx ON selected_child (note);
-         COMMENT ON INDEX selected_child_idx IS 'public.selected_child';
-         INSERT INTO selected_root (id, note) VALUES (1, 'partition row');",
-    );
-    let destination = dir.join("selected");
-    std::fs::create_dir(&destination).expect("create selected export destination");
-    let selected = DatabaseExportRequest {
-        export_id: format!("export-selected-partition-tree-{}", uuid::Uuid::new_v4()),
-        file_path: destination.to_string_lossy().to_string(),
-        selected_objects: Some(vec![DatabaseExportSelectedObject {
-            object_type: "TABLE".to_string(),
-            name: "selected_root".to_string(),
-            signature: None,
-        }]),
-        exact_object_selection: true,
-        object_output: Some(DatabaseExportObjectOutput {
-            destination: DatabaseExportObjectDestination::Directory,
-            merge_package_body: false,
-        }),
-        sql_options: Some(DatabaseExportSqlOptions { omit_source_schema: true, ..Default::default() }),
-        include_data: true,
-        ..request
-    };
-    let plan = plan_database_object_export_core(&state, &selected).await.expect("preview selected table exports");
-    let paths: Vec<_> = plan.iter().map(|item| item.path.as_str()).collect();
-    assert_eq!(paths, ["public/TABLE/selected_root-schema.sql", "public/TABLE/selected_root.sql"]);
-    export_database_sql_core(&state, &selected, |_| {}).await.expect("export selected partition parent");
-    let ddl = std::fs::read_to_string(destination.join(paths[0])).expect("read selected parent structure");
-    let data = std::fs::read_to_string(destination.join(paths[1])).expect("read selected parent rows");
-    assert_eq!(ddl.matches(r#"CREATE TABLE "selected_child" PARTITION OF "selected_root""#).count(), 1);
-    assert!(ddl.contains(r#"COMMENT ON INDEX "selected_child_idx" IS 'public.selected_child';"#));
-    psql(
-        &container,
-        &format!(
-            "CREATE SCHEMA selected_replay;
-             SET search_path TO selected_replay;
-             {ddl}
-             {data}
-             DO $$ BEGIN
-               IF (SELECT count(*) FROM selected_child WHERE id = 1 AND note = 'partition row') <> 1 THEN
-                 RAISE EXCEPTION 'export did not restore the partition row';
-               END IF;
-             END $$;"
-        ),
-    );
-
-    let script_path = dir.join("selected.sql");
-    let single = DatabaseExportRequest {
-        export_id: format!("export-selected-partition-script-{}", uuid::Uuid::new_v4()),
-        file_path: script_path.to_string_lossy().to_string(),
-        object_output: None,
-        ..selected
-    };
-    export_database_sql_core(&state, &single, |_| {}).await.expect("export selected partition script");
-    let script = std::fs::read_to_string(&script_path).expect("read selected partition script");
-    assert!(script.contains(r#"CREATE TABLE "selected_child" PARTITION OF "selected_root" FOR VALUES"#));
-    assert!(script.contains(r#"ALTER TABLE "selected_child" ADD CONSTRAINT "selected_child_fk" FOREIGN KEY"#));
-    psql(
-        &container,
-        &format!(
-            "CREATE SCHEMA selected_script_replay;
-             SET search_path TO selected_script_replay;
-             {script}
-             DO $$ BEGIN
-               IF NOT EXISTS (
-                 SELECT FROM pg_constraint WHERE conrelid = 'selected_child'::regclass
-                   AND conname = 'selected_child_fk' AND confrelid = 'selected_dependencies.lookup'::regclass
-               ) THEN
-                 RAISE EXCEPTION 'export did not restore the partition foreign key';
-               END IF;
-             END $$;"
-        ),
     );
 }
 

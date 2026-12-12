@@ -19,7 +19,7 @@ import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
-import { fetchTableDataForExport, supportsExportReadBatches, TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
+import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
@@ -38,8 +38,7 @@ import {
 import type { CsvQuoteMode } from "@/lib/export/csvQuoteMode";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
-import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { normalizeTableExportConcurrency } from "@/lib/export/exportReadOptions";
+import type { SqlInsertDialect } from "@/lib/export/sqlInsertMode";
 import { uuid } from "@/lib/common/utils";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
@@ -86,10 +85,6 @@ function tableExportTargetCacheKey(target: Pick<SidebarTableExportTarget, "nodeI
   return target.nodeId;
 }
 
-function tableExportSelectionKey(target: SidebarTableExportTarget): string {
-  return JSON.stringify([target.nodeId, target.connectionId, target.database, target.schema, target.catalog, target.tableName]);
-}
-
 /**
  * Batch exports share one output directory, so same-name tables from different
  * schemas would silently overwrite each other. Qualify colliding names with
@@ -120,7 +115,6 @@ interface ExportTableDataOptions {
   outputDirectory?: string;
   suppressDoneToast?: boolean;
   insertDialect?: SqlInsertDialect;
-  insertMode?: SqlInsertMode;
   operation?: {
     outputPath: string;
     task?: ExportTask;
@@ -381,7 +375,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const config = connectionStore.getConfig(connectionId);
     if (!config && !operation) return false;
 
-    let task = operation?.task;
+    let task: ExportTask | undefined;
     try {
       operation?.check();
       await connectionStore.ensureConnected(connectionId);
@@ -402,8 +396,6 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         tableName: target.tableName,
         tableType: target.tableType,
         columns: queryColumns,
-        pageSize: target.batchSize,
-        rowLimit: target.rowLimit,
         useAgentCursor,
         executePage: async (sql, cursorOptions) => {
           const result = await read(() =>
@@ -463,7 +455,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     }
   }
 
-  function showSidebarTreeXlsxHeaderDialog(hasComments: boolean, defaultBatchSize: number | undefined, tableCount: number): Promise<XlsxExportOptions | null> {
+  function showSidebarTreeXlsxHeaderDialog(hasComments: boolean): Promise<XlsxExportOptions | null> {
     if (typeof document === "undefined") return Promise.resolve({ headerMode: "name", autoFilter: false });
 
     return new Promise((resolve) => {
@@ -473,8 +465,6 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         open: true,
         showHeaderOptions: hasComments,
         showExecutionMode: isTauriRuntime(),
-        defaultBatchSize,
-        tableCount,
         initialExecutionMode: getDefaultExportExecutionMode(),
         onConfirm: (exportOptions: XlsxExportOptions) => {
           resolve(exportOptions);
@@ -534,10 +524,10 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   }
 
   async function exportTableData(target: SidebarTableExportTarget, format: "csv" | "xlsx" | "sql", exportOptions: ExportTableDataOptions = {}) {
-    const { columnInfos, headerMode = "name", autoFilter = true, bigintAsText, outputDirectory, suppressDoneToast = false, insertDialect = "source", insertMode, operation } = exportOptions;
+    const { columnInfos, headerMode = "name", autoFilter = true, bigintAsText, outputDirectory, suppressDoneToast = false, insertDialect = "source", operation } = exportOptions;
     const { connectionId, database } = target;
 
-    let task: ExportTask | null = operation?.task ?? null;
+    let task: ExportTask | null = null;
     try {
       const outputPath = operation?.outputPath ?? (await resolveTableExportOutputPath(target, format, outputDirectory));
       if (!outputPath) return false;
@@ -558,8 +548,6 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
           schema: target.schema,
           tableName: target.tableName,
           tableType: target.tableType,
-          pageSize: target.batchSize,
-          rowLimit: target.rowLimit,
           executePage: (sql) => read(() => api.executeQuery(connectionId, database, sql)),
         });
         operation?.check();
@@ -607,7 +595,6 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         format,
         ...(format === "sql"
           ? {
-              insertMode,
               insertDialect,
               omitDatabaseQualifier: target.omitDatabaseQualifier,
             }
@@ -682,14 +669,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     return pickTableExportDirectory();
   }
 
-  function verifyTableExportSelection(targets: readonly SidebarTableExportTarget[]): boolean {
-    const currentTargets = currentTableExportTargets();
-    if (currentTargets.length === targets.length && targets.every((target, index) => tableExportSelectionKey(target) === tableExportSelectionKey(currentTargets[index]!))) return true;
-    toast(t("exportProgress.connectionChanged"), 5000);
-    return false;
-  }
-
-  async function submitTableExports(targets: SidebarTableExportTarget[], format: "csv" | "xlsx" | "sql" | "json", outputDirectory: string | undefined, mode: ManualExportMode, optionsForTarget: (target: SidebarTableExportTarget) => ExportTableDataOptions, concurrency = 1) {
+  async function submitTableExports(targets: SidebarTableExportTarget[], format: "csv" | "xlsx" | "sql" | "json", outputDirectory: string | undefined, mode: ManualExportMode, optionsForTarget: (target: SidebarTableExportTarget) => ExportTableDataOptions) {
     const capturedOptions = targets.map((target) => {
       const options = optionsForTarget(target);
       return { ...options, columnInfos: options.columnInfos?.map((column) => ({ ...column })) };
@@ -700,8 +680,13 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       if (!path) return;
       paths.push(path);
     }
-    if (!verifyTableExportSelection(targets)) return;
-
+    const selectedIds = currentTableExportTargets()
+      .map((target) => target.nodeId)
+      .join("\n");
+    if (selectedIds !== targets.map((target) => target.nodeId).join("\n")) {
+      toast(t("exportProgress.connectionChanged"), 5000);
+      return;
+    }
     const task = addExportTask(targets.map((target) => target.tableName).join(", "), format, targets.length === 1 ? paths[0]! : outputDirectory!);
     let complete!: () => void;
     const completion = new Promise<void>((resolve) => {
@@ -712,137 +697,89 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       mode,
       async () => {
         const controller = new AbortController();
-        const active = new Map<ExportTask, () => Promise<void>>();
-        const unresolved = new Set<ExportTask>();
-        let unknownMessage: string | undefined;
-        let nextIndex = 0;
-        let exported = 0;
-
-        function updateCancelAvailability() {
-          const canStopWaiting = unknownMessage === undefined && nextIndex < targets.length;
-          task.canCancel = !controller.signal.aborted && (canStopWaiting || [...active.keys()].some((child) => child.canCancel !== false && child.status === "Running"));
-        }
-
-        function markUnknown(child: ExportTask, message: string) {
-          unknownMessage ??= message;
-          unresolved.add(child);
-          child.canRemove = false;
-          // Acknowledging one unknown child cannot release its still-running siblings.
-          task.canRemove = false;
-        }
-
-        async function cancelBatch() {
-          if (controller.signal.aborted) return;
+        const active: { task?: ExportTask; cancel?: () => Promise<void> } = {};
+        const cancel = async () => {
           controller.abort();
           task.status = "Cancelling";
-          await Promise.allSettled([...active.values()].map((cancel) => cancel()));
-        }
-        tracker.registerTaskCancelHandler(task.exportId, cancelBatch);
-
-        async function exportTarget(index: number) {
-          const target = targets[index]!;
-          const child = targets.length === 1 ? task : addExportTask(target.tableName, format, paths[index]!);
-          let uncertainMessage: string | undefined;
-          let cancelRequest: (() => Promise<void>) | undefined;
-
-          const cancelChild = async () => {
-            if (child.canCancel === false || (child.status !== "Running" && child !== task)) return;
-            child.status = "Cancelling";
-            updateCancelAvailability();
-            await cancelRequest?.();
-          };
-          active.set(child, cancelChild);
-          if (child !== task) tracker.registerTaskCancelHandler(child.exportId, cancelBatch, task.exportId);
-          updateCancelAvailability();
-
-          function check() {
-            if (uncertainMessage !== undefined) throw new SnapshotCompletionError("unknown", uncertainMessage);
-            if (controller.signal.aborted) throw new SnapshotCompletionError("cancelled", "Export cancelled");
-            const config = connectionStore.getConfig(target.connectionId);
-            if (!config || connectionConfigFingerprint(config) !== target.connectionFingerprint) throw new SnapshotCompletionError("failed", t("exportProgress.connectionChanged"));
-          }
-
-          async function read<T>(request: () => Promise<T>, cleanup = false): Promise<T> {
-            if (!cleanup) check();
-            let result: T;
-            try {
-              result = await request();
-            } catch (error) {
-              if (error instanceof SnapshotCompletionError && error.status !== "unknown") throw error;
-              uncertainMessage ??= error instanceof Error ? error.message : String(error);
-              markUnknown(child, uncertainMessage);
-              throw new SnapshotCompletionError("unknown", uncertainMessage);
-            }
-            if (!cleanup && child.canCancel !== false) check();
-            return result;
-          }
-
-          try {
-            const operation: NonNullable<ExportTableDataOptions["operation"]> = {
-              outputPath: paths[index]!,
-              task: child,
-              check,
-              read,
-              setActive: (_current, cancel) => {
-                cancelRequest = cancel;
-                updateCancelAvailability();
-              },
+          if (active.task) active.task.status = "Cancelling";
+          await active.cancel?.();
+        };
+        tracker.registerTaskCancelHandler(task.exportId, cancel);
+        let unknown = false;
+        let unknownMessage: string | undefined;
+        let exported = 0;
+        let failed = false;
+        try {
+          for (let index = 0; index < targets.length; index++) {
+            if (controller.signal.aborted) break;
+            const target = targets[index]!;
+            const check = () => {
+              if (unknown) throw new SnapshotCompletionError("unknown", unknownMessage ?? "Export operation completion was not confirmed");
+              if (controller.signal.aborted) throw new SnapshotCompletionError("cancelled", "Export cancelled");
+              const config = connectionStore.getConfig(target.connectionId);
+              if (!config || connectionConfigFingerprint(config) !== target.connectionFingerprint) throw new SnapshotCompletionError("failed", t("exportProgress.connectionChanged"));
             };
-            const succeeded = format === "json" ? await exportDataLegacyForTarget(target, outputDirectory, targets.length > 1, operation) : await exportTableData(target, format, { ...capturedOptions[index], suppressDoneToast: targets.length > 1, operation });
-            if (succeeded && child.status === "Done") exported++;
-            if (child.status === "Error") {
-              task.errorMessage ??= child.errorMessage;
-            }
-            if (child.status === "Cancelled") void cancelBatch();
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            if (error instanceof SnapshotCompletionError && error.status === "unknown") {
-              markUnknown(child, message);
-            } else if (error instanceof SnapshotCompletionError && error.status === "cancelled") {
-              void cancelBatch();
-            } else {
-              task.errorMessage ??= message;
+            const read = async <T>(request: () => Promise<T>, cleanup = false): Promise<T> => {
+              if (!cleanup) check();
+              let result: T;
+              try {
+                result = await request();
+              } catch (error) {
+                unknown = true;
+                unknownMessage ??= error instanceof Error ? error.message : String(error);
+                throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
+              }
+              if (!cleanup && active.task?.canCancel !== false) check();
+              return result;
+            };
+            try {
+              const operation: NonNullable<ExportTableDataOptions["operation"]> = {
+                outputPath: paths[index]!,
+                task: targets.length === 1 ? task : undefined,
+                check,
+                read,
+                setActive: (child, cancelChild) => {
+                  if (active.task && active.task !== task) tracker.unregisterTaskCancelHandler(active.task.exportId);
+                  active.task = child;
+                  active.cancel = cancelChild;
+                  task.canCancel = child.canCancel !== false;
+                  if (child !== task) tracker.registerTaskCancelHandler(child.exportId, cancel, task.exportId);
+                },
+              };
+              const succeeded = format === "json" ? await exportDataLegacyForTarget(target, outputDirectory, targets.length > 1, operation) : await exportTableData(target, format, { ...capturedOptions[index], suppressDoneToast: targets.length > 1, operation });
+              if (succeeded && active.task?.status === "Done") exported++;
+              if (active.task?.status === "Error") {
+                failed = true;
+                task.errorMessage = active.task.errorMessage;
+              }
+              if (active.task?.status === "Cancelled") controller.abort();
+            } catch (error) {
+              unknown ||= error instanceof SnapshotCompletionError && error.status === "unknown";
+              task.errorMessage = error instanceof Error ? error.message : String(error);
+              if (unknown) {
+                task.status = "Unknown";
+                return "unknown";
+              }
+              if (error instanceof SnapshotCompletionError && error.status === "cancelled") break;
+              failed = true;
               if (!task.removed) toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
             }
-          } finally {
-            active.delete(child);
-            if (!unresolved.has(child)) {
-              if (child !== task) tracker.unregisterTaskCancelHandler(child.exportId);
-              child.canRemove = true;
-            }
-            updateCancelAvailability();
+            if (active.task && active.task !== task) tracker.unregisterTaskCancelHandler(active.task.exportId);
+            active.task = undefined;
+            active.cancel = undefined;
+            task.canCancel = true;
           }
-        }
-
-        async function worker() {
-          while (nextIndex < targets.length && unknownMessage === undefined && !controller.signal.aborted && !task.removed) {
-            await exportTarget(nextIndex++);
-          }
-        }
-
-        try {
-          const workers = normalizeTableExportConcurrency(concurrency, targets.length);
-          const results = await Promise.allSettled(Array.from({ length: workers }, worker));
-          const unexpectedFailure = results.find((result) => result.status === "rejected");
-          if (unexpectedFailure) markUnknown(task, String(unexpectedFailure.reason));
-          if (unknownMessage !== undefined) {
-            task.status = "Unknown";
-            task.errorMessage = unknownMessage;
-            task.finishedAt = undefined;
-            return "unknown";
-          }
-          task.status = exported === targets.length ? "Done" : controller.signal.aborted ? "Cancelled" : "Error";
+          task.status = exported === targets.length ? "Done" : controller.signal.aborted ? "Cancelled" : failed ? "Error" : "Done";
           task.finishedAt = Date.now();
           if (!task.removed && targets.length > 1 && exported > 0) toast(t("contextMenu.exportDataMultipleSuccess", { count: exported }));
           return "settled";
         } finally {
-          task.canCancel = false;
-          task.canRemove = true;
-          if (unknownMessage === undefined) tracker.unregisterTaskCancelHandler(task.exportId);
-          for (const child of unresolved) {
-            child.canCancel = false;
-            child.canRemove = true;
+          if (!unknown) {
+            tracker.unregisterTaskCancelHandler(task.exportId);
+            if (active.task && active.task !== task) tracker.unregisterTaskCancelHandler(active.task.exportId);
           }
+          task.canCancel = false;
+          if (unknown && active.task) active.task.canCancel = false;
         }
       },
       (current) => {
@@ -985,7 +922,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     }
   }
 
-  async function exportData(format: "csv" | "json" | "sql", insertDialect: SqlInsertDialect = "source", advanced = false) {
+  async function exportData(format: "csv" | "json" | "sql", insertDialect: SqlInsertDialect = "source") {
     const targets = currentTableExportTargets();
     if (!targets.length) return;
     if (format === "sql" && targets.some((target) => mysqlDataCharsetEnabled(connectionStore.getConfig(target.connectionId)))) {
@@ -993,26 +930,16 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       return;
     }
 
-    const isDesktop = isTauriRuntime();
-    const firstBatchableTarget = targets.find((target) => supportsExportReadBatches(target.databaseType));
-    const defaultBatchSize = firstBatchableTarget ? (format === "json" ? TABLE_DATA_EXPORT_PAGE_SIZE : firstBatchableTarget.batchSize) : undefined;
-    const showOptions = format === "sql" || ((targets.length > 1 || advanced) && (defaultBatchSize !== undefined || isDesktop));
-    const options = showOptions ? await showSqlInsertModeDialog({ format, defaultBatchSize, tableCount: isDesktop ? targets.length : undefined, showExecutionMode: isDesktop, ...(advanced ? { advancedOpen: true } : {}) }) : undefined;
-    if (options === null) return;
-    const configuredTargets = targets.map((target) => ({
-      ...target,
-      batchSize: supportsExportReadBatches(target.databaseType) ? (options?.batchSize ?? defaultBatchSize ?? target.batchSize) : TABLE_DATA_EXPORT_PAGE_SIZE,
-    }));
-    const mode = isDesktop ? (options?.executionMode ?? getDefaultExportExecutionMode()) : undefined;
+    const mode = isTauriRuntime() ? getDefaultExportExecutionMode() : undefined;
 
     const outputDirectory = await resolveMultiTableExportDirectory(targets.length);
     if (outputDirectory === null) return;
 
-    if (mode) return submitTableExports(configuredTargets, format, outputDirectory, mode, () => ({ insertDialect, insertMode: options?.insertMode }), options?.concurrency);
+    if (mode) return submitTableExports(targets, format, outputDirectory, mode, () => ({ insertDialect }));
 
     if (format === "json") {
       let exported = 0;
-      for (const target of configuredTargets) {
+      for (const target of targets) {
         if (await exportDataLegacyForTarget(target, outputDirectory, targets.length > 1)) exported += 1;
       }
       if (targets.length > 1 && exported > 0) toast(t("contextMenu.exportDataMultipleSuccess", { count: exported }));
@@ -1020,8 +947,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     }
 
     let exported = 0;
-    for (const target of configuredTargets) {
-      if (await exportTableData(target, format, { outputDirectory, suppressDoneToast: targets.length > 1, insertDialect, insertMode: options?.insertMode })) exported += 1;
+    for (const target of targets) {
+      if (await exportTableData(target, format, { outputDirectory, suppressDoneToast: targets.length > 1, insertDialect })) exported += 1;
     }
     if (targets.length > 1 && exported > 0) toast(t("contextMenu.exportDataMultipleSuccess", { count: exported }));
   }
@@ -1044,31 +971,17 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       columnInfosByTarget.set(tableExportTargetCacheKey(target), columnInfos);
     }
 
-    const isDesktop = isTauriRuntime();
-    const defaultBatchSize = targets.find((target) => supportsExportReadBatches(target.databaseType))?.batchSize;
-    const xlsxOptions = await showSidebarTreeXlsxHeaderDialog(hasComments, defaultBatchSize, isDesktop ? targets.length : 1);
+    const xlsxOptions = await showSidebarTreeXlsxHeaderDialog(hasComments);
     if (xlsxOptions === null) return;
-    const configuredTargets = targets.map((target) => ({
-      ...target,
-      batchSize: supportsExportReadBatches(target.databaseType) ? (xlsxOptions.batchSize ?? target.batchSize) : TABLE_DATA_EXPORT_PAGE_SIZE,
-    }));
-    const mode = isDesktop ? (xlsxOptions.executionMode ?? getDefaultExportExecutionMode()) : undefined;
+    const mode = isTauriRuntime() ? (xlsxOptions.executionMode ?? getDefaultExportExecutionMode()) : undefined;
 
     const outputDirectory = await resolveMultiTableExportDirectory(targets.length);
     if (outputDirectory === null) return;
 
-    if (mode)
-      return submitTableExports(
-        configuredTargets,
-        "xlsx",
-        outputDirectory,
-        mode,
-        (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter, bigintAsText: xlsxOptions.bigintAsText }),
-        xlsxOptions.concurrency,
-      );
+    if (mode) return submitTableExports(targets, "xlsx", outputDirectory, mode, (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter, bigintAsText: xlsxOptions.bigintAsText }));
 
     let exported = 0;
-    for (const target of configuredTargets) {
+    for (const target of targets) {
       if (
         await exportTableData(target, "xlsx", {
           columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)),

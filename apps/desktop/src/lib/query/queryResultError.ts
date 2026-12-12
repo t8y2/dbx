@@ -1,40 +1,4 @@
-import { shallowReactive } from "vue";
 import type { DatabaseType, QueryResult } from "@/types/database";
-import { BackendErrorException, isManualTransactionSessionExpired, manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
-import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
-
-interface ResultPaginationFailure {
-  kind: "session-lost" | "disconnected" | "failed";
-  errorResult: QueryResult;
-}
-
-// A failure belongs to the displayed result, including when switching tabs or
-// statement results. New results and persisted snapshots start without it.
-export const resultPaginationFailures = shallowReactive(new WeakMap<QueryResult, ResultPaginationFailure>());
-
-export function isQueryResultSessionLost(error: unknown, fetching: boolean): boolean {
-  const backendError = normalizeBackendError(error);
-  const detail = sanitizeBackendErrorMessage(backendError?.detail ?? (error instanceof Error ? error.message : typeof error === "string" ? error : ""));
-  if (fetching && (isManualTransactionSessionExpired(error) || isManualTransactionSessionExpired(detail))) return true;
-  const stage = backendError?.diagnostics?.stage ?? backendError?.messageParams.stage;
-  if (stage ? stage !== "fetch" : !fetching) return false;
-  if (manualTransactionRolledBackCause(detail)) return true;
-  return /^(?:Agent RPC error \(-?\d+\):\s*)?(?:(?:TDengine )?query session not found|table read session not found|DuckDB result session expired(?:; rerun the query)?)(?:\s*:\s*[^\r\n]+)?$/i.test(detail.trim());
-}
-
-export function queryResultFailure(result: QueryResult): Error {
-  return result.error ? new BackendErrorException(result.error) : new Error(String(result.rows[0]?.[0] ?? ""));
-}
-
-export function isQueryPaginationConnectionLost(error: unknown): boolean {
-  return shouldMarkDisconnected(error, { includeTimeoutSignals: false });
-}
-
-export function isLegacyOracleMissingCursorPage(result: QueryResult, databaseType?: DatabaseType): boolean {
-  // Older Oracle Agents returned a columnless success for a missing cursor.
-  // A normal last page still carries the result's columns.
-  return databaseType === "oracle" && result.columns.length === 0 && result.rows.length === 0 && result.has_more === false && !result.session_id;
-}
 
 // Lake/external tables (e.g. Paimon in StarRocks) return this error on a data
 // read when no snapshot exists yet, while metadata reads (DESC/SHOW CREATE)

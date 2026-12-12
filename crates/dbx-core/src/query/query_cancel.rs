@@ -148,15 +148,6 @@ impl RunningQueries {
         self.register_task_with_completion_tracking(execution_id, metadata, false)
     }
 
-    pub fn register_task_with_parent(
-        &self,
-        execution_id: String,
-        metadata: RunningTaskMetadata,
-        parent: &CancellationToken,
-    ) -> RegisteredQuery {
-        self.register_task_with_token(execution_id, metadata, false, parent.child_token())
-    }
-
     /// Register an operation whose terminal state may need to be confirmed
     /// after the caller has already observed a timeout.
     pub fn register_task_for_terminal_confirmation(

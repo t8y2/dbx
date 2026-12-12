@@ -10,7 +10,6 @@ import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
 import { editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
-import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
@@ -159,19 +158,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   // 去掉定位器重试一次；重试成功才记住该连接，之后由 buildTableSql 直接跳过
   // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
   async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
-    const previousResult = tabResultFor(tab);
-    const previousPageFailure = previousResult && resultPaginationFailures.get(previousResult);
-    const published = await queryStore.executeTabSql(tab.id, sql, executeOptions);
-    const result = tabResultFor(tab);
-    const pageFailure = published === false && result === previousResult && result ? resultPaginationFailures.get(result) : undefined;
-    const failureResult = pageFailure && pageFailure !== previousPageFailure ? pageFailure.errorResult : result;
-    if (!shouldRetryWithoutRowIdLocator(sql, failureResult)) return;
+    await queryStore.executeTabSql(tab.id, sql, executeOptions);
+    if (!shouldRetryWithoutRowIdLocator(sql, tabResultFor(tab))) return;
     try {
       const fallbackSql = await rebuildSql();
       queryStore.updateSql(tab.id, fallbackSql);
-      const fallbackPublished = await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
+      await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
       const fallbackMeta = tableMetaForDataTab(tab);
-      if (fallbackPublished !== false && shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
+      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
     }
@@ -616,20 +610,6 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
-    const visibleResult = tab.result;
-    if (visibleResult && resultPaginationFailures.get(visibleResult)?.kind === "session-lost") return;
-    const executionId = tab.executionId;
-    try {
-      await paginateTab(tab, offset, limit, whereInput, orderBy, appendRequested);
-    } catch (error) {
-      if (!visibleResult) throw error;
-      if (tabResultFor(tab) === visibleResult && tab.executionId === executionId) {
-        queryStore.recordResultPaginationFailure(visibleResult, error);
-      }
-    }
-  }
-
-  async function paginateTab(tab: QueryTab, offset: number, limit: number, whereInput: string | undefined, orderBy: string | undefined, appendRequested: boolean) {
     const appendResult = (appendRequested || settingsStore.editorSettings.infiniteScroll) && offset > 0 && offset === tab.result?.rows.length;
     const appendOptions = appendResult
       ? {
@@ -665,7 +645,6 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             : {}),
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
           ...appendOptions,
-          preservePageOnFailure: true,
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,
           replaceActiveResultInGroup: true,
@@ -700,16 +679,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         }
         const activeJumpProgress = tab.resultPageJumpProgress;
         const executeCursorPage = async (pageOffset: number, pageSessionId?: string, retainDisplayedResult = false) => {
-          if ((await executePage(pageOffset, pageSessionId, retainDisplayedResult)) === false) return false;
+          await executePage(pageOffset, pageSessionId, retainDisplayedResult);
           if (activeJumpProgress) {
             activeJumpProgress.completedRequests += 1;
           }
-          return true;
         };
 
         try {
           if (offset < nextOffset) {
-            if (!(await executeCursorPage(0, undefined, offset !== 0))) return;
+            await executeCursorPage(0, undefined, offset !== 0);
             if (offset === 0) {
               return;
             }
@@ -724,7 +702,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             if (!nextSessionId) {
               return;
             }
-            if (!(await executeCursorPage(nextOffset, nextSessionId, true))) return;
+            await executeCursorPage(nextOffset, nextSessionId, true);
             const advancedTab = activeTab.value;
             if (advancedTab?.id !== tab.id) {
               return;
@@ -769,7 +747,6 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const reloadOptions = {
       pagination: { offset, limit, sessionId, clientSessionId: sessionId ? tab.resultClientSessionId : undefined },
       ...appendOptions,
-      preservePageOnFailure: true,
       preserveResultDuringExecution: true,
       preserveTotalRowCountDuringExecution: true,
     };

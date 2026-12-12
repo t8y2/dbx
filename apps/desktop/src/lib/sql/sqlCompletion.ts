@@ -8,15 +8,16 @@ import { searchClickHouseFunctions } from "@/lib/sql/clickhouse/functionRegistry
 import type { ClickHouseFunctionDefinition, ClickHouseFunctionKind } from "@/lib/sql/clickhouse/functionTypes";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { resolveSqlDialectId, sqlSemanticDialectFor, type SqlSemanticDialectAdapter } from "@/lib/sql/semantic/dialect";
-import { sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
+import { skipOracleTableClauses, sqlSemanticQueryBlockSources, type SqlSemanticGroupedSourceScope } from "@/lib/sql/semantic/model";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
-import type { SqlSemanticBuildOptions, SqlSemanticSpan } from "@/lib/sql/semantic/types";
+import { hasExplicitMyBatisParameterSyntax, MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
+import type { SqlSemanticBuildOptions, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
 import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 import { normalizePreferredTableAlias, requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
-import { isFullwidthParenthesis, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
+import { isFullwidthParenthesis, isSqlIdentifierStart, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
 import { identifierMatchScore, matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import type { SqlCompletionMatchMode } from "./sqlCompletionMatchMode";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -1020,10 +1021,10 @@ function isTableTriggerKeyword(keyword: string, options: SqlSemanticBuildOptions
  *  may be a table name and must keep clause keywords available (issue #13829). The gap
  *  between CROSS/OUTER and APPLY may hold comments, so the remainder is comment-masked
  *  before the prefix check (PR #13889 review follow-up). */
-function isApplyOperatorTrigger(lastWord: string, beforeToken: string, databaseType?: DatabaseType): boolean {
+function isApplyOperatorTrigger(lastWord: string, beforeToken: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (lastWord !== "apply") return false;
   const withoutApply = beforeToken.slice(0, beforeToken.length - "apply".length);
-  const masked = maskSqlLiteralsAndComments(withoutApply, databaseType).trimEnd();
+  const masked = maskSqlLiteralsAndComments(withoutApply, databaseType, parameterOptions).trimEnd();
   return /(?:^|[\s(])(?:cross|outer)$/i.test(masked);
 }
 
@@ -1718,7 +1719,6 @@ export interface SqlCompletionTable {
   target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
-  oraclePopupDetail?: string;
   applyName?: string;
   boost?: number;
   comment?: string | null;
@@ -1764,8 +1764,6 @@ export interface SqlCompletionItem {
   filterText?: string;
   type: "keyword" | "table" | "column" | "snippet" | "function" | "schema" | "variable" | "sequence" | "text";
   detail?: string;
-  singleSourceColumnExpansion?: boolean;
-  popupSource?: { key: string; name: string; detail?: string; schema?: string; databaseScope?: string };
   info?: string | ((completion: Completion) => CompletionInfo | Promise<CompletionInfo>);
   apply?: string;
   replaceClosingQuote?: SqlCompletionClosingQuote;
@@ -1920,10 +1918,10 @@ export function quotedCompletionFilterPrefix(query: string, prefix: string): str
 const SELECT_WILDCARD_FOLLOWING_CLAUSES = new Set(["except", "fetch", "for", "from", "group", "having", "intersect", "into", "limit", "offset", "order", "qualify", "union", "where", "window"]);
 const SELECT_PROJECTION_MODIFIERS = new Set(["all", "distinct", "distinctrow"]);
 
-function isStandaloneSelectWildcard(sql: string, cursor: number, selectListColumnContext: boolean, statementKind: SqlStatementKind, dialectId?: string): boolean {
+function isStandaloneSelectWildcard(sql: string, cursor: number, selectListColumnContext: boolean, statementKind: SqlStatementKind, dialectId?: string, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (!selectListColumnContext || statementKind !== "select" || sql[cursor] !== "*") return false;
 
-  const tokens = tokenizeSqlSemantic(sql, dialectId).filter((token) => token.kind !== "comment");
+  const tokens = tokenizeSqlSemantic(sql, dialectId, { parameterOptions }).filter((token) => token.kind !== "comment");
   const starIndex = tokens.findIndex((token) => token.span.start === cursor && token.text === "*");
   if (starIndex < 0) return false;
 
@@ -2058,6 +2056,7 @@ export function buildSqlCompletionItems(
     functionCompletionIncludeParams?: boolean;
     sequenceCompletionEnabled?: boolean;
     completionMatchMode?: SqlCompletionMatchMode;
+    parameterOptions?: SqlBracedParameterOptions;
   },
 ): SqlCompletionItem[] {
   if (isSqlCompletionSuppressedContext(sql, cursor, input)) return [];
@@ -2333,7 +2332,7 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   const statementSpan = sqlCompletionStatementSpan(sql, cursor, options);
   const beforeCursor = sql.slice(statementSpan.start, cursor);
   if (/\bon\s+$/i.test(beforeCursor)) return true;
-  if (isAfterJoinModifierContext(beforeCursor, options.databaseType)) return true;
+  if (isAfterJoinModifierContext(beforeCursor, options.databaseType, options.parameterOptions)) return true;
   if (/\bcall\s+(?:[A-Za-z_][\w$]*\.)?$/i.test(beforeCursor)) return true;
   const context = precomputedContext ?? getSqlCompletionContext(sql, cursor, options);
   if (context.suppressSqlServerTableAliasCompletion) return false;
@@ -2342,20 +2341,121 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (context.exclusiveTableSuggestions || context.exclusiveRoutineSuggestions || context.suggestTables) {
     return true;
   }
-  if (context.exclusiveColumnSuggestions || shouldAutoOpenColumnCompletion(context, beforeCursor, beforeCursor.length, options.databaseType)) return true;
+  if (context.exclusiveColumnSuggestions || shouldAutoOpenColumnCompletion(context, beforeCursor, beforeCursor.length, options.databaseType, options.parameterOptions)) return true;
   if (context.dataTypeContext) return true;
   return /[A-Za-z_$@.\p{Script=Han}]/u.test(previousChar);
 }
 
-function shouldAutoOpenColumnCompletion(context: SqlCompletionContext, sql: string, cursor: number, databaseType: DatabaseType | undefined): boolean {
+const WHITESPACE_PROJECTION_BOUNDARIES = new Set(["from", "where", "group", "order", "having", "limit", "union", "intersect", "except", "join", "on", "set", "values", "returning", "into", "window"]);
+
+/**
+ * Whether a whitespace-only edit landed where the old editor auto-opened column
+ * completion: directly after `SELECT`/`DISTINCT`/`ALL` or a projection comma,
+ * and directly after `SET` or an assignment comma in an UPDATE statement.
+ *
+ * #15925 treats whitespace as layout, but a blanket rule also swallowed these
+ * positions (#16676). This is deliberately token-based and cheap: callers run it
+ * before the full semantic analysis so ordinary `WHERE `/indentation spaces stay
+ * free of schema work.
+ */
+export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | null {
+  const safeCursor = Math.max(0, Math.min(cursor, sql.length));
+  if (!/\s/.test(sql[safeCursor - 1] ?? "")) return null;
+  if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
+  if (isSqlCompletionSuppressedContext(sql, safeCursor, options)) return null;
+  const dialectId = resolveSqlDialectId(options);
+  const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
+  const windowSql = sql.slice(window.from, window.to);
+  const tokens = tokenizeSqlSemantic(windowSql, dialectId, {
+    mysqlDashCommentRequiresWhitespace: !!options.databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(options.databaseType),
+    // Backslash escaping is a database-type trait, not a dialect-id one (Doris/StarRocks/ClickHouse do not resolve to "mysql");
+    // the dialect fallback only preserves the no-databaseType default.
+    mysqlBackslashEscape: (!!options.databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(options.databaseType)) || dialectId === "mysql",
+    parameterOptions: options.parameterOptions,
+  }).filter((token) => token.kind !== "comment" && token.span.end <= safeCursor - window.from);
+  if (tokens.length === 0) return null;
+  if (tokens[tokens.length - 1]!.kind === "string") return null;
+
+  interface WhitespaceScope {
+    kind: "root" | "paren" | "case";
+    update: boolean;
+    select: boolean;
+    set: boolean;
+    boundary: boolean;
+    last: SqlSemanticToken | null;
+  }
+  const scopes: WhitespaceScope[] = [{ kind: "root", update: false, select: false, set: false, boundary: false, last: null }];
+  let active = scopes[0]!;
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    const normalized = token.normalized;
+    if (token.text === "(" || token.text === "\uFF08") {
+      scopes.push({ kind: "paren", update: false, select: false, set: false, boundary: false, last: null });
+      active = scopes[scopes.length - 1]!;
+      continue;
+    }
+    if (token.text === ")" || token.text === "\uFF09") {
+      if (scopes.length > 1) scopes.pop();
+      active = scopes[scopes.length - 1]!;
+      active.last = { ...token, text: ")", normalized: ")" };
+      continue;
+    }
+    if (normalized === "case") {
+      scopes.push({ kind: "case", update: false, select: false, set: false, boundary: false, last: token });
+      active = scopes[scopes.length - 1]!;
+      continue;
+    }
+    if (normalized === "end" && active.kind === "case") {
+      scopes.pop();
+      active = scopes[scopes.length - 1]!;
+      active.last = { ...token, text: "END", normalized: "END" };
+      continue;
+    }
+    if (active.kind === "case") {
+      active.last = token;
+      continue;
+    }
+    if (normalized === "update") {
+      active.update = true;
+      active.boundary = false;
+    } else if (normalized === "select") {
+      active.select = true;
+      active.boundary = false;
+    } else if (normalized === "set") {
+      active.set = true;
+      active.boundary = false;
+    } else if (WHITESPACE_PROJECTION_BOUNDARIES.has(normalized)) {
+      // ClickHouse's `SELECT * EXCEPT (col)` is a wildcard modifier, not a set operation.
+      const clickhouseWildcardExcept = normalized === "except" && dialectId === "clickhouse" && tokens[index + 1]?.text === "(";
+      if (!clickhouseWildcardExcept) active.boundary = true;
+    }
+    active.last = token;
+  }
+
+  if (active.boundary) return null;
+  const last = active.last;
+  if (!last) return null;
+
+  if (active.update && active.set) {
+    if (last.normalized === "set" || last.text === ",") return "update-set";
+  }
+  if (active.select) {
+    const lastWord = last.kind === "word" ? last.normalized : "";
+    if (lastWord === "select" || lastWord === "distinct" || lastWord === "all" || last.text === ",") return "select-list";
+  }
+  return null;
+}
+
+function shouldAutoOpenColumnCompletion(context: SqlCompletionContext, sql: string, cursor: number, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (!context.suggestColumns || context.referencedTables.length === 0) return false;
   if (context.prefix.length > 0) return true;
   if (context.selectListColumnContext) return true;
-  return isColumnCompletionExpressionStart(sql.slice(0, cursor), databaseType);
+  return isColumnCompletionExpressionStart(sql.slice(0, cursor), databaseType, parameterOptions);
 }
 
-function isColumnCompletionExpressionStart(beforeCursor: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType).trimEnd();
+function isColumnCompletionExpressionStart(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType, parameterOptions).trimEnd();
   if (!cleaned) return false;
   return /(?:\b(?:where|on|having|and|or|not|is|like|in|between|by)\b|[,(])$/i.test(cleaned);
 }
@@ -2594,11 +2694,12 @@ function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticB
     if (treeContext) return treeContext;
   }
   const dialectId = resolveSqlDialectId(options);
+  const allowMyBatisPlaceholders = hasExplicitMyBatisParameterSyntax(options.parameterOptions);
   // Bound the backward scan so huge documents do not pay O(document) on every keystroke (this
   // runs on every completion request). expandToSqlStatementWindow's `from` is verified rather
   // than assumed clean (it widens its own backward scan until the boundary is confirmed, or
   // grounds at the true document start), so scanning forward from it here is safe.
-  const start = expandToSqlStatementWindow(sql, end, end, dialectId).from;
+  const start = expandToSqlStatementWindow(sql, end, end, dialectId, allowMyBatisPlaceholders).from;
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let inBacktick = false;
@@ -2662,8 +2763,13 @@ function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticB
     if (ch === "-" && next === "-") {
       inLineComment = true;
       index += 1;
-    } else if (ch === "#" && dialectId === "mysql") {
-      inLineComment = true;
+    } else if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+      const parameter = allowMyBatisPlaceholders && next === "{" ? readSqlBracedParameterAt(sql, index, MYBATIS_BRACED_PARAMETER_OPTIONS) : null;
+      if (parameter) {
+        index = parameter.end - 1;
+      } else {
+        inLineComment = true;
+      }
     } else if (ch === "/" && next === "*") {
       inBlockComment = true;
       index += 1;
@@ -2712,10 +2818,10 @@ function activeSqlCompletionStatementSpan(sql: string, cursor: number, options: 
   // resolveSqlStatementWindow) and translate spans back. Pass dialectId through so the
   // window boundary agrees with tokenizeSqlSemantic below on dialect-sensitive lexing
   // (e.g. '#' as a MySQL comment vs a PostgreSQL operator) when falling back to the scanner.
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId);
+  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
-  const tokens = tokenizeSqlSemantic(windowSql, dialectId);
+  const tokens = tokenizeSqlSemantic(windowSql, dialectId, { parameterOptions: options.parameterOptions });
   const statementSpan = findActiveSqlStatementSpan(windowSql, tokens, windowCursor);
   const firstStatementToken = tokens.find((token) => token.kind !== "comment" && token.span.end > statementSpan.start && token.span.start < statementSpan.end);
   const result = firstStatementToken ? { start: firstStatementToken.span.start, end: statementSpan.end } : statementSpan;
@@ -2937,6 +3043,7 @@ export function getSqlProcedureCall(sql: string, options: SqlSemanticBuildOption
     mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
     mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
     squareBracketsAsDelimiters: dialect === "postgres",
+    parameterOptions: options.parameterOptions,
   }).filter((token) => token.kind !== "comment");
   let depth = 0;
   let activeParameter = 0;
@@ -3082,10 +3189,11 @@ function detectStatementKind(previousStatements: string): SqlStatementKind {
 
 const STATEMENT_VERB_KEYWORDS = new Set(["select", "insert", "update", "delete", "merge"]);
 
-function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType): boolean {
+function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): boolean {
   const tokens = tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId({ databaseType }), {
     mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
     mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
+    parameterOptions,
   }).filter((token) => token.kind !== "comment");
   const verbByDepth = new Map<number, string>();
   let currentDepth = 0;
@@ -3200,6 +3308,7 @@ function scopedQueryCompletionReferences(sql: string, cursor: number, references
   const tokens = tokenizeSqlSemantic(sql, dialect.id, {
     mysqlDashCommentRequiresWhitespace: dialect.id === "mysql",
     mysqlBackslashEscape: dialect.id === "mysql",
+    parameterOptions: options.parameterOptions,
   }).filter((token) => token.kind !== "comment");
   if (!tokens.length || tokens.length > 20_000 || !["select", "with"].includes(tokens[0].normalized)) return undefined;
   // WITH can precede DML too; mutation targets use the established completion path.
@@ -3418,6 +3527,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
           aliasAtCursor ||= alias.start < cursorInStatement && cursorInStatement <= alias.end;
         }
       : undefined,
+    options.parameterOptions,
   );
   const visibleCteDefs = enclosingCte ? cteDefs.slice(0, enclosingCteIndex).concat(referencedTables.some((rt) => rt.name.toLowerCase() === enclosingCte.name.toLowerCase()) ? [enclosingCte] : []) : cteDefs;
   for (const cte of visibleCteDefs) {
@@ -3446,14 +3556,14 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const insertInfo = detectInsertColumnListContext(beforeCursor);
   const updateInfo = detectUpdateCompletionContext(beforeCursor);
   const deleteInfo = detectDeleteCompletionContext(beforeCursor);
-  const oracleTableFunctionContext = detectOracleTableFunctionContext(beforeCursor, options.databaseType);
+  const oracleTableFunctionContext = detectOracleTableFunctionContext(beforeCursor, options.databaseType, options.parameterOptions);
 
   // Hoisted out of the three checks below: they previously called isInTableListContext with
   // identical arguments three times, which was cheap when it was regex-based but now runs a full
   // tokenizeSqlSemantic pass, so the duplicate work is worth avoiding.
-  const inTableListContext = isInTableListContext(beforeToken, options.databaseType);
-  const applyTableTrigger = isApplyOperatorTrigger(lastWord, beforeToken, options.databaseType);
-  const afterTableTrigger = isTableTriggerKeyword(lastWord, options) || isAfterDropTableIfExists(beforeToken, options.databaseType) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
+  const inTableListContext = isInTableListContext(beforeToken, options.databaseType, options.parameterOptions);
+  const applyTableTrigger = isApplyOperatorTrigger(lastWord, beforeToken, options.databaseType, options.parameterOptions);
+  const afterTableTrigger = isTableTriggerKeyword(lastWord, options) || isAfterDropTableIfExists(beforeToken, options.databaseType, options.parameterOptions) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
   const exclusiveTableSuggestions = EXCLUSIVE_TABLE_TRIGGER_KEYWORDS.has(lastWord) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
   const scopedReferences = exclusiveTableSuggestions ? undefined : scopedQueryCompletionReferences(fullStatement, cursorInStatement, referencedTables, cteDefs, options);
   if (scopedReferences) referencedTables = scopedReferences;
@@ -3473,19 +3583,19 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const prioritizeSelectAliases = isInOrderOrGroupByContext(beforeCursor, options.databaseType);
   const inCallRoutineContext = isCallRoutineContext(beforeCursor);
   const inPotentialPackageMemberContext = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !updateInfo?.inSetClause && !oracleTableFunctionContext;
-  const dataTypeContext = isColumnDataTypeContext(beforeToken, options.databaseType);
+  const dataTypeContext = isColumnDataTypeContext(beforeToken, options.databaseType, options.parameterOptions);
   const suggestColumns = !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const statementKind = detectStatementKind(beforeCursor || fullStatement);
-  const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType);
-  const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options));
+  const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType, options.parameterOptions);
+  const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options), options.parameterOptions);
   const preferredValueKeywords = sqlServerDatepartCompletionValues(beforeCursor, options.databaseType);
   const mysqlVariablesAllowed = (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) && !prefix.startsWith("@") && !qualifier && !dataTypeContext && !afterTableTrigger && !insertInfo && !inCallRoutineContext;
   const localVariables = prefix.startsWith("@") ? collectSqlServerLocalVariables(sql, cursor, options) : mysqlVariablesAllowed ? collectMysqlRoutineVariables(sql, cursor) : undefined;
   // Without AS, a partial clause keyword can look like an alias until it is complete.
   const suppressSqlServerTableAliasCompletion = aliasAtCursor && statementKind === "select" && !suggestColumns && !exclusiveTableSuggestions && (lastWord === "as" || !SQLSERVER_TABLE_REFERENCE_CONTINUATIONS.some((keyword) => keyword.toLowerCase().startsWith(prefix.toLowerCase())));
-  const preferredKeywords = qualifier ? [] : preferredKeywordsForCompletion(beforeCursor, beforeToken, selectListColumnContext, exclusiveTableSuggestions, updateInfo, deleteInfo, options.databaseType, options.driverProfile);
+  const preferredKeywords = qualifier ? [] : preferredKeywordsForCompletion(beforeCursor, beforeToken, selectListColumnContext, exclusiveTableSuggestions, updateInfo, deleteInfo, options.databaseType, options.driverProfile, options.parameterOptions);
   const contextKind = detectCompletionContextKind({
     qualifier,
     exclusiveTableSuggestions,
@@ -3537,7 +3647,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
       (options.databaseType === "mysql" || (!options.databaseType && options.dialect === "mysql")) &&
       prefix.length > 0 &&
       !trailingIdentifier?.prefixQuoted &&
-      startsMysqlWherePredicate(beforeToken) &&
+      startsMysqlWherePredicate(beforeToken, options.parameterOptions) &&
       /^(?:\s*(?:$|[);]|\b(?:AND|OR|ORDER|GROUP|LIMIT|HAVING|UNION)\b))/i.test(sql.slice(cursor, statementSpan.end)),
     onStar: detectOnStar(beforeCursor),
     selectListColumnContext,
@@ -3553,8 +3663,8 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     followingKeyword: getFollowingKeywordAfterCursor(sql, cursor, statementSpan.end),
     contextKind,
     dataTypeContext,
-    afterTableReference: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !suggestColumns && !insertInfo && isAfterSelectBodyExpression(beforeToken, options.databaseType),
-    afterJoinCondition: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !insertInfo && isAfterJoinOnCondition(beforeToken, options.databaseType),
+    afterTableReference: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !suggestColumns && !insertInfo && isAfterSelectBodyExpression(beforeToken, options.databaseType, options.parameterOptions),
+    afterJoinCondition: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !insertInfo && isAfterJoinOnCondition(beforeToken, options.databaseType, options.parameterOptions),
   };
 }
 
@@ -3717,8 +3827,8 @@ function findEnclosingAlterTableBodyStart(cleaned: string): number {
   return bodyStart;
 }
 
-function isCreateTableColumnTypeContext(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType);
+function isCreateTableColumnTypeContext(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions);
   const bodyStart = findEnclosingCreateTableBodyStart(cleaned);
   if (bodyStart < 0) return false;
 
@@ -3735,8 +3845,8 @@ function isCreateTableColumnTypeContext(beforeToken: string, databaseType: Datab
   return /^(?:[A-Za-z_#@][\w$#@]*|`[^`]+`|"[^"]+"|\[[^\]]+\])$/.test(segment);
 }
 
-function isAlterTableColumnTypeContext(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType);
+function isAlterTableColumnTypeContext(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions);
   const bodyStart = findEnclosingAlterTableBodyStart(cleaned);
   if (bodyStart >= 0) {
     let depth = 0;
@@ -3755,8 +3865,8 @@ function isAlterTableColumnTypeContext(beforeToken: string, databaseType: Databa
   return alterRegex.test(cleaned.trimEnd());
 }
 
-function isColumnDataTypeContext(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  return isCreateTableColumnTypeContext(beforeToken, databaseType) || isAlterTableColumnTypeContext(beforeToken, databaseType);
+function isColumnDataTypeContext(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  return isCreateTableColumnTypeContext(beforeToken, databaseType, parameterOptions) || isAlterTableColumnTypeContext(beforeToken, databaseType, parameterOptions);
 }
 
 export function removeActiveTableCompletionReference(referencedTables: SqlCompletionReferencedTable[], prefix: string, qualifier?: string): SqlCompletionReferencedTable[] {
@@ -4141,9 +4251,9 @@ function detectComparisonLeftColumn(beforeCursor: string): string | undefined {
   return match?.[1];
 }
 
-function startsMysqlWherePredicate(beforeIdentifier: string): boolean {
+function startsMysqlWherePredicate(beforeIdentifier: string, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (!/\b(?:where|and|or)$/i.test(beforeIdentifier)) return false;
-  const tokens = tokenizeSqlSemantic(beforeIdentifier, "mysql").filter((token) => token.kind !== "comment");
+  const tokens = tokenizeSqlSemantic(beforeIdentifier, "mysql", { parameterOptions }).filter((token) => token.kind !== "comment");
   const last = tokens[tokens.length - 1];
   if (last?.kind !== "word" || !["where", "and", "or"].includes(last.normalized)) return false;
   if (last.normalized === "where") return true;
@@ -4207,8 +4317,8 @@ function detectDeleteCompletionContext(beforeCursor: string): { target?: { table
   return { target, afterTarget: !afterTargetText || /^[A-Za-z_][\w$]*$/i.test(afterTargetText) };
 }
 
-function detectOracleTableFunctionContext(beforeCursor: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType);
+function detectOracleTableFunctionContext(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType, parameterOptions);
   return /\b(?:from|join)\s+table\s*\(\s*(?:(?:"[^"]+"|`[^`]+`|[A-Za-z_][\w$]*)\.){0,2}[A-Za-z_][\w$]*$/i.test(cleaned);
 }
 
@@ -4221,19 +4331,20 @@ function preferredKeywordsForCompletion(
   deleteInfo: ReturnType<typeof detectDeleteCompletionContext>,
   databaseType: DatabaseType | undefined,
   driverProfile?: string,
+  parameterOptions?: SqlBracedParameterOptions,
 ): string[] {
   const keywords: string[] = [];
-  if (databaseType !== "sqlserver" && databaseType !== "sqlite" && /^create\s+or$/i.test(maskSqlLiteralsAndComments(beforeToken, databaseType).trim())) {
+  if (databaseType !== "sqlserver" && databaseType !== "sqlite" && /^create\s+or$/i.test(maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trim())) {
     keywords.push("REPLACE");
   }
-  if (selectListColumnContext && hasSelectListExpression(beforeCursor, databaseType)) keywords.push("FROM");
-  if (isAfterJoinModifierContext(beforeCursor, databaseType)) keywords.push("JOIN");
-  if (!exclusiveTableSuggestions && isAfterSelectBodyExpression(beforeToken, databaseType)) {
+  if (selectListColumnContext && hasSelectListExpression(beforeCursor, databaseType, parameterOptions)) keywords.push("FROM");
+  if (isAfterJoinModifierContext(beforeCursor, databaseType, parameterOptions)) keywords.push("JOIN");
+  if (!exclusiveTableSuggestions && isAfterSelectBodyExpression(beforeToken, databaseType, parameterOptions)) {
     if (databaseType === "mysql" && /\s(?:force|ignore|use)$/i.test(beforeToken)) keywords.push("INDEX");
     keywords.push("LIMIT");
   }
-  if (isAfterConditionExpression(beforeToken, databaseType)) keywords.push("AND", "OR");
-  keywords.push(...dropTableIfExistsKeywords(beforeToken, databaseType));
+  if (isAfterConditionExpression(beforeToken, databaseType, parameterOptions)) keywords.push("AND", "OR");
+  keywords.push(...dropTableIfExistsKeywords(beforeToken, databaseType, parameterOptions));
   if (updateInfo?.afterTarget) keywords.push("SET");
   if (updateInfo?.afterSetAssignments) keywords.push("WHERE");
   if (deleteInfo?.afterTarget) keywords.push("WHERE");
@@ -4246,28 +4357,28 @@ const DROP_TABLE_IF_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table$/i;
 const DROP_TABLE_EXISTS_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table\s+if$/i;
 
 /** `DROP TABLE IF EXISTS |` expects a table name, but `exists` is not a table trigger keyword (#14113). */
-function isAfterDropTableIfExists(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  return DROP_TABLE_NAME_SLOT_PATTERN.test(maskSqlLiteralsAndComments(beforeToken, databaseType).trim());
+function isAfterDropTableIfExists(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  return DROP_TABLE_NAME_SLOT_PATTERN.test(maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trim());
 }
 
 /** Offer the optional `IF EXISTS` words while a DROP TABLE statement is still waiting for them. */
-function dropTableIfExistsKeywords(beforeToken: string, databaseType: DatabaseType | undefined): string[] {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType).trim();
+function dropTableIfExistsKeywords(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): string[] {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trim();
   if (DROP_TABLE_IF_SLOT_PATTERN.test(cleaned)) return ["IF"];
   if (DROP_TABLE_EXISTS_SLOT_PATTERN.test(cleaned)) return ["EXISTS"];
   return [];
 }
 
-function hasSelectListExpression(beforeCursor: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType).trimEnd();
+function hasSelectListExpression(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType, parameterOptions).trimEnd();
   const selectIndex = lastTopLevelKeywordIndex(cleaned, "select");
   if (selectIndex < 0) return false;
   const afterSelect = cleaned.slice(selectIndex + "select".length).trim();
   return !!afterSelect && !/^distinct\s*$/i.test(afterSelect);
 }
 
-function isAfterSelectBodyExpression(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType).trimEnd();
+function isAfterSelectBodyExpression(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();
   if (!/^\s*(?:with\b[\s\S]*\bselect\b|select\b)/i.test(cleaned)) return false;
   if (!/\bfrom\b/i.test(cleaned)) return false;
   if (/\b(?:limit|offset|union|intersect|except)\b/i.test(cleaned)) return false;
@@ -4283,8 +4394,8 @@ function isAfterSelectBodyExpression(beforeToken: string, databaseType: Database
  * goes here", which kept `suggestColumns` true and silenced the keyword ranking after
  * `LEFT JOIN … ON …` (#13283).
  */
-function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType).trimEnd();
+function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();
   // Only SELECT/WITH statements: in `UPDATE … JOIN … ON …` a top-level ON also
   // exists, but the boost is not wanted while SET assignments continue.
   if (!/^\s*(select|with)\b/i.test(cleaned)) return false;
@@ -4314,16 +4425,16 @@ function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType 
 const SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "group", "order", "by", "on", "is", "in", "like", "between", ...JOIN_MODIFIERS]);
 const CONDITION_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "on", "is", "in", "like", "between", "exists"]);
 
-function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType).trimEnd();
+function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();
   if (!hasActiveConditionClause(cleaned)) return false;
   const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(cleaned)?.[1]?.toLowerCase();
   if (lastKeyword && CONDITION_INCOMPLETE_TAIL_KEYWORDS.has(lastKeyword)) return false;
   return isExpressionTailComplete(cleaned);
 }
 
-function isAfterJoinModifierContext(beforeCursor: string, databaseType: DatabaseType | undefined): boolean {
-  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType).trimEnd();
+function isAfterJoinModifierContext(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType, parameterOptions).trimEnd();
   const modifier = /\b([A-Za-z_][\w$]*)\s*$/.exec(cleaned)?.[1]?.toLowerCase();
   if (!modifier || !JOIN_MODIFIERS.has(modifier)) return false;
 
@@ -4521,14 +4632,14 @@ const FUNCTION_FROM_CLAUSE_PREFIX_PATTERN = /\b(?:substring|trim|extract|overlay
  * single space -- getting trimmed away and exposing the real preceding tail is the correct
  * behavior there (already covered by existing tests).
  */
-function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType): string {
+function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): string {
   const dialectId = resolveSqlDialectId({ databaseType });
   const mysqlFamily = !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType);
   const mysqlBackslashEscape = !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
   // "..." always tokenizes as quoted_identifier here (never forced to "string") -- MySQL-family
   // string-vs-identifier ambiguity is resolved below by token position instead, so the underlying
   // scan doesn't need to guess a dialect-wide default. See this function's doc comment above.
-  const tokens = tokenizeSqlSemantic(sql, dialectId, { mysqlDashCommentRequiresWhitespace: mysqlFamily, mysqlBackslashEscape });
+  const tokens = tokenizeSqlSemantic(sql, dialectId, { mysqlDashCommentRequiresWhitespace: mysqlFamily, mysqlBackslashEscape, parameterOptions });
 
   let out = "";
   let cursor = 0;
@@ -4571,7 +4682,24 @@ function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType): s
   return out;
 }
 
-function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAlias?: (span: SqlSemanticSpan) => void): SqlCompletionReferencedTable[] {
+const ORACLE_TABLE_CLAUSE_START = /^(?:partition|subpartition|sample)$/i;
+const ORACLE_TABLE_ALIAS_AFTER_CLAUSE = new RegExp("\\s*(?:as\\s+)?(" + TABLE_REF_QUOTED_IDENTIFIER + "|" + TABLE_REF_ALIAS_UNICODE + ")", "iuy");
+
+function oracleTableClauseEnds(maskedSql: string): Map<number, number> {
+  // Oracle literals have already been masked. The generic tokenizer treats a
+  // placeholder such as q'q' as ordinary tokens instead of reopening a q-literal.
+  const tokens = tokenizeSqlSemantic(maskedSql);
+  const ends = new Map<number, number>();
+  for (let index = 0; index < tokens.length; index++) {
+    const end = skipOracleTableClauses(tokens, index);
+    if (end === index) continue;
+    ends.set(tokens[index].span.start, tokens[end - 1].span.end);
+    index = end - 1;
+  }
+  return ends;
+}
+
+function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAlias?: (span: SqlSemanticSpan) => void, parameterOptions?: SqlBracedParameterOptions): SqlCompletionReferencedTable[] {
   // Keywords that should NOT be treated as table aliases
   const ALIAS_BLACKLIST = new Set([
     "where",
@@ -4693,16 +4821,30 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
   // Scan a masked copy so string literals and comments can never be mistaken for a real
   // FROM/JOIN table reference; double-quoted table names survive masking (see
   // maskSqlLiteralsAndComments), so the returned table info built from `match` is unaffected.
-  const scanSql = maskSqlLiteralsAndComments(sql, databaseType);
+  const scanSql = maskSqlLiteralsAndComments(sql, databaseType, parameterOptions);
   const postgresIdentifiers = !!databaseType && POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType);
   const referenced: SqlCompletionReferencedTable[] = [];
 
+  let oracleClauseEnds: Map<number, number> | undefined;
   const pushMatchedTableReference = (matched: RegExpExecArray, activeRegex: RegExp): boolean => {
     const rawName = matched[1];
-    const rawAlias = matched[2];
+    let rawAlias: string | undefined = matched[2];
+    let aliasEnd = matched.index + matched[0].length;
+    if (databaseType === "oracle" && rawAlias && ORACLE_TABLE_CLAUSE_START.test(rawAlias)) {
+      // The regex sees the clause keyword in the alias slot. Resume after its arguments
+      // so FROM-list commas and the next JOIN are still processed by the existing scan.
+      oracleClauseEnds ??= oracleTableClauseEnds(scanSql);
+      const clauseEnd = oracleClauseEnds.get(aliasEnd - rawAlias.length);
+      if (clauseEnd !== undefined) {
+        ORACLE_TABLE_ALIAS_AFTER_CLAUSE.lastIndex = clauseEnd;
+        rawAlias = ORACLE_TABLE_ALIAS_AFTER_CLAUSE.exec(scanSql)?.[1];
+        aliasEnd = rawAlias ? ORACLE_TABLE_ALIAS_AFTER_CLAUSE.lastIndex : clauseEnd;
+        activeRegex.lastIndex = aliasEnd;
+      }
+    }
     const aliasQuoted = !!rawAlias && isQuotedIdentifier(rawAlias);
     if (rawAlias && !aliasQuoted && ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) {
-      activeRegex.lastIndex = matched.index + matched[0].length - rawAlias.length;
+      activeRegex.lastIndex = aliasEnd - rawAlias.length;
     }
     const quotedName = !!rawName && isQuotedIdentifier(rawName);
     // Alias/clause words can still be legal unquoted PostgreSQL table names (#13742).
@@ -4713,8 +4855,7 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
     const cleanAlias = rawAlias && (aliasQuoted || !ALIAS_BLACKLIST.has(rawAlias.toLowerCase())) ? (aliasQuoted ? unquoteIdentifier(rawAlias) : rawAlias) : undefined;
     const aliasSql = cleanAlias ? rawAlias : undefined;
     if (cleanAlias && rawAlias && onAlias) {
-      const end = matched.index + matched[0].length;
-      onAlias({ start: end - rawAlias.length, end });
+      onAlias({ start: aliasEnd - rawAlias.length, end: aliasEnd });
     }
     if (isElasticsearchStyleIndexName(rawName)) {
       referenced.push({ name: unquoteIdentifier(rawName), alias: cleanAlias, aliasSql });
@@ -6006,8 +6147,7 @@ function resolveTableSchemaQualification(
   // Collision mode keeps Oracle's current-schema behavior and qualifies the
   // generic/PostgreSQL/SQL Server paths only when metadata is ambiguous.
   const ambiguousTableName = !isOracleCompletionDatabase(databaseType) && (schemasByTableName.get(normalizeIdentifierPart(table.name))?.size ?? 0) > 1;
-  const publicOracleSynonym = isOracleCompletionDatabase(databaseType) && table.schema === "PUBLIC" && (table.type === "synonym" || table.tableType === "SYNONYM");
-  const schemaQualification = !!table.schema && !publicOracleSynonym && (schemaQualificationMode === "always" || (schemaQualificationMode === "collision" && (oracleSchemaQualification || ambiguousTableName)));
+  const schemaQualification = !!table.schema && (schemaQualificationMode === "always" || (schemaQualificationMode === "collision" && (oracleSchemaQualification || ambiguousTableName)));
   const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
   const quotedTable = quoteCasedIdentifier(table.name, tableName, dialect);
   const defaultApplyName = schemaQualification && table.schema ? `${quoteCasedIdentifier(table.schema, applySqlIdentifierCase(table.schema, identifierCase, identifierDialect ?? dialect), dialect)}.${quotedTable}` : quotedTable;
@@ -6135,27 +6275,13 @@ function buildTableItems(
       const comment = tableCompletionComment(table);
       const commentDetail = comment ? `→ ${comment}` : undefined;
       const tableDetail = table.detail ?? commentDetail;
-      const tableKind = table.type === "table" ? undefined : table.type;
-      const sourceParts = [table.catalog, table.database, table.schema];
-      const sourceName = sourceParts.filter(Boolean).join(".");
-      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? tableKind);
+      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? (table.type === "table" ? undefined : table.type));
       const nameMatches = matchesPrefix(table.name, prefix, matchMode);
       return {
         label: tableName,
         filterText: nameMatches ? undefined : comment || prefix,
         type: "table" as const,
         detail,
-        ...(sourceName
-          ? {
-              popupSource: {
-                key: JSON.stringify(sourceParts),
-                name: sourceName,
-                schema: table.schema,
-                databaseScope: JSON.stringify([table.catalog, table.database]),
-                detail: table.oraclePopupDetail ?? tableDetail ?? tableKind,
-              },
-            }
-          : {}),
         apply: formatTableAliasApply(applyName, alias),
         boost: computeTableBoost(table, prefix, matchMode) + 1000 + (table.boost ?? 0),
         comment,
@@ -6687,7 +6813,6 @@ function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable
       label,
       type: "snippet" as const,
       detail: `${countText}: ${expansion.length > 60 ? expansion.slice(0, 57) + "..." : expansion}`,
-      singleSourceColumnExpansion: targetRefs.length === 1 && ref.kind !== "cte",
       apply: expansion,
       boost: 2400 + selectAllColumnItemPrefixBoost(label, ref, columns, context.prefix, matchMode) - items.length,
     });
@@ -6719,7 +6844,6 @@ function buildInsertAllColumnItems(context: SqlCompletionContext, columnsByTable
       detail: `${countText}: ${preview.length > 60 ? preview.slice(0, 57) + "..." : preview}`,
       apply: expansion,
       boost: 2450 + selectAllColumnItemPrefixBoost(label, { name: context.insertTable, schema: context.insertSchema }, columns, context.prefix, matchMode),
-      singleSourceColumnExpansion: true,
     },
   ];
 }
@@ -6753,7 +6877,7 @@ function uniqueColumnsByName(columns: SqlCompletionColumn[]): SqlCompletionColum
   const seen = new Set<string>();
   const unique: SqlCompletionColumn[] = [];
   for (const column of columns) {
-    const key = column.name;
+    const key = normalizeIdentifierPart(column.name);
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(column);
@@ -7003,9 +7127,9 @@ function isFollowedByJoin(beforeToken: string): boolean {
   return second === "join" || JOIN_MODIFIERS.has(second ?? "");
 }
 
-function isInTableListContext(beforeToken: string, databaseType: DatabaseType | undefined): boolean {
+function isInTableListContext(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   if (isInOrderOrGroupByContext(beforeToken, databaseType)) return false;
-  const cleaned = activeQueryBlockSql(maskSqlLiteralsAndComments(beforeToken, databaseType).trimEnd());
+  const cleaned = activeQueryBlockSql(maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd());
   if (!/,\s*$/.test(cleaned)) return false;
 
   // Only commas in the active top-level table segment should continue table completion.
@@ -7107,25 +7231,25 @@ function completionColumnPrefixCandidates(columns: readonly SqlCompletionColumn[
   return candidates;
 }
 
-function collectCompletionColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, prefix?: string, matchMode: SqlCompletionMatchMode = "fuzzy"): Array<SqlCompletionColumn & { key: string }> {
+function collectCompletionColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, prefix = "", matchMode: SqlCompletionMatchMode = "fuzzy"): Array<SqlCompletionColumn & { key: string }> {
   const allColumns: Array<SqlCompletionColumn & { key: string }> = [];
   for (const [key, cols] of columnsByTable.entries()) {
-    for (const col of prefix === undefined ? cols : completionColumnPrefixCandidates(cols, prefix, 256, matchMode)) {
+    for (const col of completionColumnPrefixCandidates(cols, prefix, 256, matchMode)) {
       allColumns.push({ ...col, key });
     }
   }
   return allColumns;
 }
 
-function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, prefix?: string, matchMode?: SqlCompletionMatchMode): Array<SqlCompletionColumn & { key: string }> {
+function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>): Array<SqlCompletionColumn & { key: string }> {
   if (!context.insertTable) return [];
   const tableKey = normalizeIdentifierPart(context.insertTable);
   const schemaKey = context.insertSchema ? normalizeIdentifierPart(context.insertSchema) : undefined;
   const databaseKey = context.insertDatabase ? normalizeIdentifierPart(context.insertDatabase) : undefined;
   const qualifiedKey = schemaKey ? normalizeCompletionKey(`${context.insertDatabase ? `${context.insertDatabase}.` : ""}${context.insertSchema}.${context.insertTable}`) : undefined;
   const reference = { name: context.insertTable, schema: context.insertSchema, nameQuoted: context.insertTableQuoted, schemaQuoted: context.insertSchemaQuoted };
-  return collectCompletionColumns(columnsByTable, prefix, matchMode).filter((column) => {
-    const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, reference);
+  return collectCompletionColumns(columnsByTable).filter((column) => {
+    const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, reference);
     if (scopedMatch !== undefined) return scopedMatch;
     if (normalizeIdentifierPart(column.table) !== tableKey) return false;
     if (!schemaKey) return true;
@@ -7158,43 +7282,22 @@ function buildColumnItems(
 
   // Handle INSERT column list: filter to only the target table
   let relevantCols = allColumns;
-  let sourceDatabase: string | undefined;
-  let hasColumnSource = false;
   if (context.insertTable) {
-    hasColumnSource = true;
-    sourceDatabase = context.insertDatabase;
-    relevantCols = columnsForInsertTarget(context, columnsByTable, context.prefix, matchMode);
+    relevantCols = columnsForInsertTarget(context, columnsByTable);
   } else if (context.qualifier) {
     const q = context.qualifier;
     const qLower = q.toLowerCase();
     const qualifiedTarget = qualifiedTableTargetFromContext(context);
     const relatedTables = context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, q, qLower, qualifiedTarget));
     relevantCols = relatedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
-    if (relatedTables.length === 1 && relatedTables[0]?.kind !== "cte") {
-      hasColumnSource = true;
-      sourceDatabase = relatedTables[0]?.database;
-    } else if (relatedTables.length === 0 && qualifiedTarget) {
-      relevantCols = allColumns.filter((column) => columnMatchesQualifiedTable(column, qualifiedTarget));
-      hasColumnSource = true;
-      sourceDatabase = qualifiedTarget.database;
-    }
+    if (relatedTables.length === 0 && qualifiedTarget) relevantCols = allColumns.filter((column) => columnMatchesQualifiedTable(column, qualifiedTarget));
   } else if (context.referencedTables.length > 0) {
     relevantCols = context.referencedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
-    if (context.referencedTables.length === 1 && context.referencedTables[0]?.kind !== "cte") {
-      hasColumnSource = true;
-      sourceDatabase = context.referencedTables[0]?.database;
-    }
   }
 
-  // The same source can be indexed under both a qualified and a bare cache key.
-  // Collapse those rows before testing for ambiguity across different sources.
-  const sourceColumns = new Map<string, (typeof relevantCols)[number]>();
-  for (const column of relevantCols) {
-    const key = JSON.stringify([column.sourceQualifierSql ?? column.sourceAlias, column.schema, column.table, column.name]);
-    if (!sourceColumns.has(key)) sourceColumns.set(key, column);
-  }
+  // Count name frequencies to detect duplicates across tables
   const nameCount = new Map<string, number>();
-  for (const c of sourceColumns.values()) {
+  for (const c of relevantCols) {
     const nameKey = normalizeIdentifierPart(c.name);
     nameCount.set(nameKey, (nameCount.get(nameKey) || 0) + 1);
   }
@@ -7203,13 +7306,14 @@ function buildColumnItems(
   const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
   const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
-  for (const c of sourceColumns.values()) {
+  for (const c of relevantCols) {
     const count = nameCount.get(normalizeIdentifierPart(c.name)) || 0;
     if (count > 1 || qualifyAllColumns) {
       const qualifier = c.sourceQualifierSql ?? c.sourceAlias ?? c.table;
       const qualifiedKey = `${qualifier}.${c.name}`;
-      if (seen.has(qualifiedKey)) continue;
-      seen.add(qualifiedKey);
+      const normalizedQualifiedKey = normalizeCompletionKey(qualifiedKey);
+      if (seen.has(normalizedQualifiedKey)) continue;
+      seen.add(normalizedQualifiedKey);
       uniqueColumns.push({ ...c, key: c.key, displayLabel: `${qualifier}.${c.name}` });
     } else {
       const nameKey = normalizeIdentifierPart(c.name);
@@ -7244,17 +7348,11 @@ function buildColumnItems(
   return rankedColumns.flatMap(({ column, boost }): SqlCompletionItem[] => {
     const nameMatches = matchesIdentifierSearch(column.name, context.prefix, matchMode) || matchesIdentifierSearch(column.displayLabel, context.prefix, matchMode);
     const filterText = column.displayLabel !== column.name ? column.name : nameMatches ? undefined : column.comment?.trim() || context.prefix;
-    const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
-    const columnDetail = buildColumnDetail(column);
-    const qualifier = context.qualifier;
-    const qualifiedTable = [sourceDatabase, tableInfo].filter(Boolean).join(".");
-    const popupSource = hasColumnSource && tableInfo && column.key ? { key: column.key, name: qualifier && qualifier !== qualifiedTable ? `${qualifier} → ${qualifiedTable}` : qualifiedTable, detail: columnDetail || undefined } : undefined;
     const item: SqlCompletionItem = {
       label: column.displayLabel,
       filterText,
       type: "column" as const,
-      detail: [tableInfo, columnDetail].filter(Boolean).join("  "),
-      ...(popupSource ? { popupSource } : {}),
+      detail: buildColumnDetail(column),
       info: buildColumnInfo(column),
       apply: buildColumnApply(column, context, dialect),
       boost,
@@ -7292,16 +7390,14 @@ function hasMatchingReferencedColumnPrefix(context: SqlCompletionContext, column
   return context.referencedTables.some((table) => completionColumnPrefixCandidates(columnsForReferencedTable(table, columnsByTable), context.prefix, 1, matchMode).length > 0);
 }
 
-type QualifiedCompletionTable = { database?: string; schema: string; table: string; nameQuoted?: boolean; schemaQuoted?: boolean };
-
-function qualifiedTableTargetFromContext(context: SqlCompletionContext): QualifiedCompletionTable | null {
+function qualifiedTableTargetFromContext(context: SqlCompletionContext): { database?: string; schema: string; table: string } | null {
   const parts = context.qualifierParts ?? context.qualifier?.split(".").filter(Boolean) ?? [];
   if (parts.length < 2) return null;
   const table = parts[parts.length - 1];
   const schema = parts[parts.length - 2];
   if (!schema || !table) return null;
   const database = parts.length >= 3 ? parts[parts.length - 3] : undefined;
-  return { database, schema, table, nameQuoted: context.qualifierQuoted?.[parts.length - 1], schemaQuoted: context.qualifierQuoted?.[parts.length - 2] };
+  return { database, schema, table };
 }
 
 function referencedTableMatchesColumnQualifier(table: SqlCompletionReferencedTable, qualifier: string, qualifierLower: string, qualifiedTarget: { database?: string; schema: string; table: string } | null): boolean {
@@ -7314,16 +7410,14 @@ function referencedTableMatchesColumnQualifier(table: SqlCompletionReferencedTab
 }
 
 function columnMatchesReferencedTable(column: SqlCompletionColumn & { key: string }, table: SqlCompletionReferencedTable): boolean {
-  const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, table);
+  const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, table);
   if (scopedMatch !== undefined) return scopedMatch;
   if (normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(table.name)) return false;
   if (!table.schema) return true;
   return columnMatchesQualifiedTable(column, { database: table.database, schema: table.schema, table: table.name });
 }
 
-function columnMatchesQualifiedTable(column: SqlCompletionColumn & { key: string }, target: QualifiedCompletionTable): boolean {
-  const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, { name: target.table, schema: target.schema, nameQuoted: target.nameQuoted, schemaQuoted: target.schemaQuoted });
-  if (scopedMatch !== undefined) return scopedMatch;
+function columnMatchesQualifiedTable(column: SqlCompletionColumn & { key: string }, target: { database?: string; schema: string; table: string }): boolean {
   if (normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(target.table)) return false;
   if (!target.database && column.schema && normalizeIdentifierPart(column.schema) === normalizeIdentifierPart(target.schema)) return true;
   const key = `${target.database ? `${target.database}.` : ""}${target.schema}.${target.table}`;
@@ -7361,11 +7455,19 @@ function isKeyColumn(name: string): boolean {
 }
 
 function buildColumnDetail(column: SqlCompletionColumn): string {
+  const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
+  let detail = column.dataType ? `${tableInfo}  [${column.dataType}]` : tableInfo;
+  if (column.isNullable === false) {
+    detail += "  NOT NULL";
+  }
   // Surface the column comment inline in the completion row (e.g. Chinese
   // field notes) so it shows without opening the side info panel. This was
   // dropped when qualified completion queries were optimized; keep it here.
   const comment = column.comment?.trim();
-  return [column.dataType ? `[${column.dataType}]` : undefined, column.isNullable === false ? "NOT NULL" : undefined, comment ? `-- ${comment}` : undefined].filter(Boolean).join("  ");
+  if (comment) {
+    detail += `  -- ${comment}`;
+  }
+  return detail;
 }
 
 function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
@@ -7404,33 +7506,30 @@ function buildJoinConditionItems(
 type CompletionCacheTableReference = { name: string; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean };
 
 export function oracleCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
-  return oracleFamilyCompletionCacheKey("oracle", table, currentSchema);
+  // The selected schema is a catalog name. Only identifiers written in SQL fold to uppercase.
+  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : currentSchema;
+  const name = table.nameQuoted ? table.name : table.name.toUpperCase();
+  const keyPart = (identifier: string) => (/^[A-Z0-9_$#]+$/.test(identifier) ? identifier : JSON.stringify(identifier));
+  return schema ? `${keyPart(schema)}.${keyPart(name)}` : keyPart(name);
 }
 
-function oracleFamilyCompletionReferenceKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference): string {
+function oceanBaseCompletionReferenceKey(table: CompletionCacheTableReference): string {
   const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : null;
   const name = table.nameQuoted ? table.name : table.name.toUpperCase();
-  const reference = databaseType === "oceanbase-oracle" ? [schema, name, !!table.schemaQuoted, !!table.nameQuoted] : [schema, name];
-  return `${databaseType}:${JSON.stringify(reference)}:`;
+  return `oceanbase-oracle:${JSON.stringify([schema, name, !!table.schemaQuoted, !!table.nameQuoted])}:`;
 }
 
 export function oceanBaseCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
-  return oracleFamilyCompletionCacheKey("oceanbase-oracle", table, currentSchema);
+  return `${oceanBaseCompletionReferenceKey(table)}${JSON.stringify(currentSchema ?? null)}`;
 }
 
-function oracleFamilyCompletionCacheKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference, currentSchema?: string | null): string {
-  const owner = databaseType === "oracle" && table.schema ? null : (currentSchema ?? null);
-  return `${oracleFamilyCompletionReferenceKey(databaseType, table)}${JSON.stringify(owner)}`;
-}
-
-export function matchesOracleFamilyCompletionCacheKey(key: string, table: CompletionCacheTableReference, currentSchema?: string): boolean | undefined {
-  const engine = key.startsWith("oracle:[") ? "oracle" : key.startsWith("oceanbase-oracle:[") ? "oceanbase-oracle" : undefined;
-  if (!engine) return undefined;
-  return currentSchema === undefined ? key.startsWith(oracleFamilyCompletionReferenceKey(engine, table)) : key === oracleFamilyCompletionCacheKey(engine, table, currentSchema);
+export function matchesOceanBaseCompletionCacheKey(key: string, table: CompletionCacheTableReference, currentSchema?: string): boolean | undefined {
+  if (!key.startsWith("oceanbase-oracle:[")) return undefined;
+  return currentSchema === undefined ? key.startsWith(oceanBaseCompletionReferenceKey(table)) : key === oceanBaseCompletionCacheKey(table, currentSchema);
 }
 
 function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsByTable: Map<string, SqlCompletionColumn[]>, currentSchema?: string): SqlCompletionColumn[] {
-  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOracleFamilyCompletionCacheKey(key, table, currentSchema));
+  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? applyReferencedColumnAliases(table, scopedColumns[0]![1]) : [];
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
     const columns = columnsByTable.get(key);
@@ -7442,7 +7541,7 @@ function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsB
 
 function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>, currentSchema?: string): SqlCompletionForeignKey[] {
   if (!foreignKeysByTable) return [];
-  const scopedKeys = [...foreignKeysByTable].filter(([key]) => matchesOracleFamilyCompletionCacheKey(key, table, currentSchema));
+  const scopedKeys = [...foreignKeysByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table));
   if (scopedKeys.length > 0) return scopedKeys.length === 1 ? scopedKeys[0]![1] : [];
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
     const foreignKeys = foreignKeysByTable.get(key);

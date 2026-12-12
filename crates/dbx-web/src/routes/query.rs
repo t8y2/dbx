@@ -1223,14 +1223,30 @@ pub async fn get_plugin_plan_capabilities(
     Ok(Json(capabilities))
 }
 
-/// Plugin Host API: read-only estimated plan acquisition. The request carries
-/// the original SQL only; the host generates and owns the EXPLAIN.
+/// Plugin Host & MCP API: read-only estimated plan acquisition. The request
+/// carries the original SQL only; the host generates and owns the EXPLAIN.
 pub async fn get_plugin_estimated_plan(
     State(state): State<Arc<WebState>>,
-    Json(request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
+    headers: HeaderMap,
+    Json(mut request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
 ) -> Result<Json<dbx_core::query::plugin_plan::PluginPlanResult>, AppError> {
-    let result =
-        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?;
+    let result = if super::mcp_policy::is_mcp_request(&headers) {
+        let database = super::mcp_policy::ensure_sql(
+            &state,
+            &headers,
+            &request.connection_id,
+            request.database.as_deref().unwrap_or_default(),
+            &request.sql,
+            false,
+        )
+        .await?;
+        request.database = (!database.is_empty()).then_some(database);
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&state.app, request)
+            .await
+            .map_err(AppError::from)?
+    } else {
+        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?
+    };
     Ok(Json(result))
 }
 

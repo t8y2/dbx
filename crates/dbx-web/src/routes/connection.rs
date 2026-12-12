@@ -671,43 +671,6 @@ pub async fn save_connection_database_info(
         .map_err(AppError::from)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CapturePostgresSchemaRenameTargetRequest {
-    connection_id: String,
-    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
-    public_proof: Option<String>,
-}
-
-pub async fn capture_postgres_schema_rename_target(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(body): Json<CapturePostgresSchemaRenameTargetRequest>,
-) -> Result<Json<Option<String>>, AppError> {
-    let owner = connection_credential_owner(&state, &headers);
-    state
-        .app
-        .capture_postgres_schema_rename_target(
-            &body.connection_id,
-            &body.endpoint,
-            &owner,
-            body.public_proof.as_deref(),
-            !state.password_viewer_enabled,
-        )
-        .await
-        .map(Json)
-        .map_err(AppError::from)
-}
-
-pub async fn save_postgres_schema_rename_preferences(
-    State(state): State<Arc<WebState>>,
-    headers: HeaderMap,
-    Json(body): Json<dbx_core::storage::PostgresSchemaRenamePreferenceUpdate>,
-) -> Result<Json<Option<dbx_core::storage::PostgresSchemaRenamePreferences>>, AppError> {
-    let owner = connection_credential_owner(&state, &headers);
-    state.app.save_postgres_schema_rename_preferences(body, &owner).await.map(Json).map_err(AppError::from)
-}
-
 pub async fn unlock_connection_writes(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1173,6 +1136,75 @@ pub async fn mcp_add_connection(
         .await
 }
 
+pub async fn mcp_update_connection(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<dbx_core::storage::McpConnectionCredentialUpdate>,
+) -> Result<Json<dbx_core::storage::McpUpdateConnectionsResult>, AppError> {
+    async fn finish_update(
+        state: &WebState,
+        outcome: dbx_core::storage::McpCredentialUpdateOutcome,
+    ) -> Result<Json<dbx_core::storage::McpUpdateConnectionsResult>, AppError> {
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = state.app.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                state.app.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                state.app.remove_connection_pools_detached_checked(&config.id).await.map_err(AppError::from)?;
+                state.app.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                state.app.mq_registry.drop_connection(&config.id).await;
+            }
+        }
+        Ok(Json(outcome.result))
+    }
+
+    match &body.target {
+        dbx_core::storage::McpConnectionCredentialTarget::ConnectionId { connection_id } => {
+            let target_id = connection_id.trim().to_string();
+            let scope = if target_id.is_empty() { Vec::new() } else { vec![target_id] };
+            let permit = super::pl_debug::claim_mutation(
+                &state,
+                &headers,
+                dbx_core::query::pl_debug::PlDebugMutationScope::Connections(scope),
+            )
+            .await?;
+            let outcome =
+                state.app.storage.update_connection_credentials_for_mcp(body).await.map_err(AppError::from)?;
+            permit.after_debug_cleanup_with_error(finish_update(&state, outcome)).await
+        }
+        dbx_core::storage::McpConnectionCredentialTarget::Host { .. } => {
+            for _ in 0..3 {
+                let candidate_ids =
+                    state.app.storage.preview_mcp_credential_update_ids(&body).await.map_err(AppError::from)?;
+                let permit = super::pl_debug::claim_mutation(
+                    &state,
+                    &headers,
+                    dbx_core::query::pl_debug::PlDebugMutationScope::Connections(candidate_ids.clone()),
+                )
+                .await?;
+                let allowed_set: HashSet<String> = candidate_ids.into_iter().collect();
+                match state
+                    .app
+                    .storage
+                    .update_connection_credentials_for_mcp_guarded(body.clone(), Some(allowed_set))
+                    .await
+                    .map_err(AppError::from)?
+                {
+                    dbx_core::storage::McpCredentialUpdateAttempt::Applied(outcome) => {
+                        return permit.after_debug_cleanup_with_error(finish_update(&state, outcome)).await;
+                    }
+                    dbx_core::storage::McpCredentialUpdateAttempt::NeedsReplan => continue,
+                }
+            }
+            Err(AppError::conflict("Connection configuration changed while updating credentials; retry the request"))
+        }
+    }
+}
+
 pub async fn mcp_duplicate_connection(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1271,24 +1303,7 @@ pub async fn load_connections(
             })
             .await?;
         if let ConnectionConfigSyncAttempt::Applied((_, configs)) = attempt {
-            let owner = connection_credential_owner(&state, &headers);
-            return Ok(Json(
-                configs
-                    .into_iter()
-                    .map(|config| {
-                        let proof = if !state.password_viewer_enabled
-                            && config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
-                        {
-                            dbx_core::storage::postgres_schema_rename_client_proof(&config, &owner)
-                        } else {
-                            None
-                        };
-                        let mut response = state.connection_response(config);
-                        response.postgres_schema_rename_proof = proof;
-                        response
-                    })
-                    .collect(),
-            ));
+            return Ok(Json(configs.into_iter().map(|config| state.connection_response(config)).collect()));
         }
     }
     Err(AppError::conflict("Connection configuration changed while loading; reload before trying again"))
@@ -1529,10 +1544,10 @@ mod tests {
     use super::{
         apply_mongo_legacy_driver_profile, connect_db, connection_final_proxy_port, disconnect_db, load_connections,
         mark_mongo_legacy_driver, mcp_add_connection, mcp_duplicate_connection, mcp_remove_connection,
-        run_temporary_connection_test, save_connection_database_info, save_connections, sync_connection_configs,
-        test_connection, test_connection_with_info, ConnectRequest, DisconnectRequest, McpAddConnectionRequest,
-        McpDuplicateConnectionRequest, McpRemoveConnectionRequest, SaveConnectionDatabaseInfoRequest,
-        SaveConnectionsRequest,
+        mcp_update_connection, run_temporary_connection_test, save_connection_database_info, save_connections,
+        sync_connection_configs, test_connection, test_connection_with_info, ConnectRequest, DisconnectRequest,
+        McpAddConnectionRequest, McpDuplicateConnectionRequest, McpRemoveConnectionRequest,
+        SaveConnectionDatabaseInfoRequest, SaveConnectionsRequest,
     };
     use crate::state::WebState;
     use axum::extract::{Query, State};
@@ -1589,12 +1604,10 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
-            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
-            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -2570,6 +2583,254 @@ done
     }
 
     #[tokio::test]
+    async fn mcp_update_connection_updates_single_and_batch_invalidates_pool_and_redacts_secrets() {
+        let (state, dir) = test_web_state().await;
+        let mut pg_primary: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-primary",
+            "name": "PG Primary",
+            "db_type": "postgres",
+            "host": "10.0.0.12",
+            "port": 5432,
+            "username": "old_pg",
+            "password": "old-pg-password",
+            "database": "app",
+            "save_password": true
+        }))
+        .unwrap();
+        let jdbc_same_host: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "jdbc-same-host",
+            "name": "JDBC Same Host",
+            "db_type": "jdbc",
+            "host": "",
+            "port": 0,
+            "username": "old_jdbc",
+            "password": "old-jdbc-password",
+            "connection_string": "jdbc:postgresql://10.0.0.12:5432/app",
+            "jdbc_driver_class": "org.postgresql.Driver",
+            "jdbc_driver_paths": ["/drivers/postgresql.jar"],
+            "save_password": true
+        }))
+        .unwrap();
+        let out_of_scope: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-restricted",
+            "name": "PG Restricted",
+            "db_type": "postgres",
+            "host": "10.0.0.12",
+            "port": 5432,
+            "username": "keep_user",
+            "password": "keep-password",
+            "save_password": true
+        }))
+        .unwrap();
+        let mut concurrent = sqlite_config("concurrent", &dir.join("before.db").to_string_lossy());
+        state
+            .app
+            .storage
+            .save_connections(&[pg_primary.clone(), jdbc_same_host.clone(), out_of_scope.clone(), concurrent.clone()])
+            .await
+            .unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                read_only: false,
+                allowed_connection_ids: Some(vec![
+                    pg_primary.id.clone(),
+                    jdbc_same_host.id.clone(),
+                    concurrent.id.clone(),
+                ]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Populate runtime configs, a cached pool handle, and a session credential for pg-primary.
+        state.app.configs.write().await.insert(pg_primary.id.clone(), pg_primary.clone());
+        state
+            .app
+            .update_connection_pools(|connections| {
+                connections.insert(pg_primary.id.clone(), PoolKind::MessageQueue);
+            })
+            .await;
+        let _ = state.app.session_credentials.set("", &pg_primary.id, "ephemeral-secret");
+
+        // Simulate a concurrent edit to an unrelated connection before MCP updates credentials.
+        concurrent.host = dir.join("after.db").to_string_lossy().into_owned();
+        state.app.storage.save_connections(std::slice::from_ref(&concurrent)).await.unwrap();
+
+        // Batch update by host + port=5432.
+        let batch_secret = "rotated-web-secret-98765";
+        let Json(batch_result) = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(5432),
+                    db_type: None,
+                },
+                username: Some("rotated_user".to_string()),
+                password: Some(batch_secret.to_string()),
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+
+        let response_json = serde_json::to_string(&batch_result).unwrap();
+        assert!(!response_json.contains(batch_secret), "HTTP response must never echo raw password");
+        let updated_ids: Vec<&str> = batch_result.updated.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(updated_ids, vec!["pg-primary", "jdbc-same-host"]);
+
+        // Pool and session credentials were invalidated, runtime configs were refreshed.
+        assert!(state.app.pool_handle(&pg_primary.id).await.is_none());
+        assert!(state.app.session_credentials.get("", &pg_primary.id).is_none());
+        assert_eq!(state.app.configs.read().await[&pg_primary.id].username, "rotated_user");
+        assert_eq!(state.app.configs.read().await[&pg_primary.id].password, batch_secret);
+
+        // Concurrent unrelated edit, JDBC metadata, and out-of-scope connection were preserved.
+        let persisted = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(persisted.iter().find(|c| c.id == concurrent.id).unwrap().host, concurrent.host);
+        let saved_jdbc = persisted.iter().find(|c| c.id == jdbc_same_host.id).unwrap();
+        assert_eq!(saved_jdbc.username, "rotated_user");
+        assert_eq!(saved_jdbc.password, batch_secret);
+        assert_eq!(saved_jdbc.connection_string.as_deref(), Some("jdbc:postgresql://10.0.0.12:5432/app"));
+        assert_eq!(saved_jdbc.jdbc_driver_paths, vec!["/drivers/postgresql.jar"]);
+        let saved_restricted = persisted.iter().find(|c| c.id == out_of_scope.id).unwrap();
+        assert_eq!(saved_restricted.username, "keep_user");
+        assert_eq!(saved_restricted.password, "keep-password");
+
+        // Single-ID update on out-of-scope connection fails in transaction.
+        let scope_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: out_of_scope.id.clone(),
+                },
+                username: None,
+                password: Some("blocked".to_string()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(scope_err.message.starts_with("CONNECTION_OUT_OF_SCOPE:"), "{}", scope_err.message);
+
+        // Read-only policy rechecked inside transaction blocks updates.
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy { read_only: true, ..Default::default() })
+            .await
+            .unwrap();
+        pg_primary.username = "rotated_user".to_string();
+        let ro_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: pg_primary.id.clone(),
+                },
+                username: Some("should-fail".to_string()),
+                password: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(ro_err.message.starts_with("MCP_READ_ONLY:"), "{}", ro_err.message);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mcp_update_connection_rejects_empty_credentials_and_read_only_connection_access() {
+        let (state, dir) = test_web_state().await;
+        let conn: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "web-ro-check",
+            "name": "Web ReadOnly Check",
+            "db_type": "postgres",
+            "host": "10.0.0.55",
+            "port": 5432,
+            "username": "orig_user",
+            "password": "orig-secret-must-stay",
+            "save_password": true
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&conn)).await.unwrap();
+        state
+            .app
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() })
+            .await
+            .unwrap();
+
+        // Empty password (single and batch) and empty username must fail with INVALID_ARGUMENTS without wiping secrets.
+        for bad_update in [
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: None,
+                password: Some(String::new()),
+            },
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.55".to_string(),
+                    port: Some(5432),
+                    db_type: None,
+                },
+                username: None,
+                password: Some(String::new()),
+            },
+            dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: Some("  ".to_string()),
+                password: None,
+            },
+        ] {
+            let err =
+                mcp_update_connection(State(state.clone()), HeaderMap::new(), Json(bad_update)).await.unwrap_err();
+            assert!(err.message.starts_with("INVALID_ARGUMENTS:"), "{}", err.message);
+        }
+
+        // Per-connection access=Read must be rejected with MCP_READ_ONLY.
+        let mut v2 = dbx_core::mcp_access::McpAccessPolicy {
+            default_access: dbx_core::mcp_access::McpAccessLevel::Write,
+            visibility: dbx_core::mcp_access::McpVisibilityMode::All,
+            ..Default::default()
+        };
+        v2.rules.insert(
+            dbx_core::mcp_access::McpRuleTarget::Connection { id: conn.id.clone() },
+            dbx_core::mcp_access::McpAccessRule {
+                access: Some(dbx_core::mcp_access::McpAccessLevel::Read),
+                ..Default::default()
+            },
+        );
+        state.app.storage.save_mcp_access_policy(&v2).await.unwrap();
+        let ro_err = mcp_update_connection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                    connection_id: conn.id.clone(),
+                },
+                username: Some("blocked_user".to_string()),
+                password: Some("blocked-secret".to_string()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(ro_err.message.starts_with("MCP_READ_ONLY:"), "{}", ro_err.message);
+
+        let persisted = state.app.storage.load_connections().await.unwrap();
+        assert_eq!(persisted[0].username, "orig_user");
+        assert_eq!(persisted[0].password, "orig-secret-must-stay");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn save_connection_database_info_preserves_connected_pool() {
         let (state, dir) = test_web_state().await;
         let config = mq_config("mq-info", "http://127.0.0.1:8080");
@@ -2602,162 +2863,6 @@ done
         assert_eq!(state.app.storage.load_connections().await.unwrap()[0].database_info, Some(database_info));
 
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn postgres_schema_rename_preferences_routes_reject_old_endpoint_and_stamp_after_replacement() {
-        use super::{
-            capture_postgres_schema_rename_target, save_postgres_schema_rename_preferences,
-            CapturePostgresSchemaRenameTargetRequest,
-        };
-        use dbx_core::storage::{PostgresSchemaRenameEndpoint, PostgresSchemaRenamePreferenceUpdate};
-
-        let (state, _dir) = test_web_state().await;
-        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
-            "id": "pg-rename", "name": "PostgreSQL", "db_type": "postgres", "host": "original.example",
-            "port": 5432, "username": "owner", "password": "", "database": "app", "default_schema": "old",
-        }))
-        .unwrap();
-        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
-        state.app.configs.write().await.insert(config.id.clone(), config.clone());
-        let target = || CapturePostgresSchemaRenameTargetRequest {
-            connection_id: config.id.clone(),
-            endpoint: PostgresSchemaRenameEndpoint::from(&config),
-            public_proof: None,
-        };
-        let stamp = capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
-            .await
-            .unwrap()
-            .0
-            .unwrap();
-
-        let mut replacement = config.clone();
-        replacement.host = "replacement.example".into();
-        state.app.storage.save_connections(std::slice::from_ref(&replacement)).await.unwrap();
-        state.app.configs.write().await.insert(config.id.clone(), replacement);
-        assert!(capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
-            .await
-            .unwrap()
-            .0
-            .is_none());
-        let response = save_postgres_schema_rename_preferences(
-            State(state.clone()),
-            HeaderMap::new(),
-            Json(PostgresSchemaRenamePreferenceUpdate {
-                connection_id: config.id,
-                database: "app".into(),
-                old_name: "old".into(),
-                new_name: "wrong".into(),
-                expected: stamp,
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(response.0.is_none());
-        let saved = state.app.storage.load_connections().await.unwrap().remove(0);
-        assert_eq!(saved.host, "replacement.example");
-        assert_eq!(saved.default_schema.as_deref(), Some("old"));
-    }
-
-    #[tokio::test]
-    async fn hidden_postgres_jdbc_url_uses_the_owner_bound_loaded_target_proof() {
-        use super::{
-            capture_postgres_schema_rename_target, load_connections, save_postgres_schema_rename_preferences,
-            CapturePostgresSchemaRenameTargetRequest, LoadConnectionsQuery,
-        };
-        use dbx_core::storage::{PostgresSchemaRenameEndpoint, PostgresSchemaRenamePreferenceUpdate};
-
-        let (mut state, _dir) = test_web_state().await;
-        Arc::get_mut(&mut state).unwrap().password_viewer_enabled = false;
-        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
-            "id": "redacted-pg", "name": "PostgreSQL", "db_type": "postgres", "host": "configured.example",
-            "port": 5432, "username": "owner", "password": "not-sent-for-target-proof", "database": "app", "default_schema": "old",
-            "connection_string": "jdbc:postgresql://jdbc-original.example:5432/app",
-        })).unwrap();
-        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
-        let headers = |token: &'static str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(axum::http::header::COOKIE, token.parse().unwrap());
-            headers
-        };
-        let owner = headers("dbx_session=owner-a");
-        let Json(mut loaded) =
-            load_connections(State(state.clone()), owner.clone(), Query(LoadConnectionsQuery::default()))
-                .await
-                .unwrap();
-        let row = loaded.remove(0);
-        assert!(row.config.connection_string.as_deref().unwrap().starts_with("__DBX_SAVED_CREDENTIAL__:"));
-        let proof = row.postgres_schema_rename_proof.unwrap();
-        let target = |proof: Option<String>| CapturePostgresSchemaRenameTargetRequest {
-            connection_id: row.config.id.clone(),
-            endpoint: PostgresSchemaRenameEndpoint::from(&row.config),
-            public_proof: proof,
-        };
-        assert!(capture_postgres_schema_rename_target(State(state.clone()), owner.clone(), Json(target(None)))
-            .await
-            .unwrap()
-            .0
-            .is_none());
-        assert!(capture_postgres_schema_rename_target(
-            State(state.clone()),
-            headers("dbx_session=owner-b"),
-            Json(target(Some(proof.clone())))
-        )
-        .await
-        .unwrap()
-        .0
-        .is_none());
-        let stamp = capture_postgres_schema_rename_target(
-            State(state.clone()),
-            owner.clone(),
-            Json(target(Some(proof.clone()))),
-        )
-        .await
-        .unwrap()
-        .0
-        .unwrap();
-        let response = save_postgres_schema_rename_preferences(
-            State(state.clone()),
-            owner.clone(),
-            Json(PostgresSchemaRenamePreferenceUpdate {
-                connection_id: config.id.clone(),
-                database: "app".into(),
-                old_name: "old".into(),
-                new_name: "new".into(),
-                expected: stamp.clone(),
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.0.unwrap().default_schema.as_deref(), Some("new"));
-
-        let mut replacement = state.app.storage.load_connections().await.unwrap().remove(0);
-        replacement.connection_string = Some("jdbc:postgresql://jdbc-replacement.example:5432/app".into());
-        state.app.storage.save_connections(std::slice::from_ref(&replacement)).await.unwrap();
-        state.app.configs.write().await.insert(config.id.clone(), replacement);
-        assert!(capture_postgres_schema_rename_target(State(state.clone()), owner.clone(), Json(target(Some(proof))))
-            .await
-            .unwrap()
-            .0
-            .is_none());
-        let stale = save_postgres_schema_rename_preferences(
-            State(state.clone()),
-            owner,
-            Json(PostgresSchemaRenamePreferenceUpdate {
-                connection_id: config.id,
-                database: "app".into(),
-                old_name: "new".into(),
-                new_name: "wrong".into(),
-                expected: stamp,
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(stale.0.is_none());
-        assert_eq!(
-            state.app.storage.load_connections().await.unwrap().remove(0).default_schema.as_deref(),
-            Some("new")
-        );
     }
 
     #[cfg(feature = "mq-admin")]

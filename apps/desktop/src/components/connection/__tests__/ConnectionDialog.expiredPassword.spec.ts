@@ -218,7 +218,7 @@ beforeEach(() => {
   backend.changeExpiredPassword.mockResolvedValue(undefined);
   backend.connectionParameters.mockResolvedValue(null);
   backend.jdbcPluginStatus.mockResolvedValue(null);
-  store.updateConnection.mockResolvedValue(true);
+  store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);
 });
 
@@ -290,7 +290,6 @@ describe("ConnectionDialog expired MySQL password sync target guard", () => {
         password: "other-host-new-password",
         save_password: true,
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array), updatedVisibleSchemaKeys: undefined }),
     );
   });
 

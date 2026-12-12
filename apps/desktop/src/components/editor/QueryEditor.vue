@@ -42,7 +42,7 @@ import { search as cmSearch } from "@codemirror/search";
 import { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import { useQueryEditorDiagnostics } from "./useQueryEditorDiagnostics";
 import { useQueryEditorDocumentState } from "./useQueryEditorDocumentState";
-import type { CompletionMetadataScope, QueryEditorProps } from "./queryEditorTypes";
+import type { QueryEditorProps } from "./queryEditorTypes";
 import { useQueryEditorLayout } from "./useQueryEditorLayout";
 import { useQueryEditorExecution } from "./useQueryEditorExecution";
 import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
@@ -58,7 +58,7 @@ import type { TableStructurePeekInsertKind } from "./TableStructurePeekDialog.vu
 import type { ColumnInfo } from "@/types/database";
 import { createColumnReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { cutQueryEditorLine } from "@/lib/editor/queryEditorCutLine";
-import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
+import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, rememberedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor/structurePeekPanel";
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
@@ -97,7 +97,6 @@ import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStor
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
 import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sql/sqlCompletion";
-import { isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 
 import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
@@ -163,6 +162,7 @@ import { handleQueryEditorCompletionNavigation } from "@/lib/editor/queryEditorC
 import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
 import { createQueryEditorSelectionCaseShortcutBindings } from "@/lib/editor/queryEditorSelectionCaseShortcut";
 import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionShortcutHandler, createQueryEditorPostCompositionKeyGuard } from "@/lib/editor/queryEditorExecutionShortcut";
+import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
 import { supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste } from "@/lib/database/databaseFeatureSupport";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
@@ -202,9 +202,10 @@ function statementDatabaseType() {
 }
 
 const COMPLETION_REMOTE_LATENCY_BUDGET_MS = 120;
+const COMPLETION_DEBOUNCE_DELAY_MS = 150;
 const COMPLETION_TRIGGER_DEFER_DELAY_MS = 50;
 const COMPLETION_TAB_RETRY_DELAY_MS = 16;
-const COMPLETION_TAB_MAX_WAIT_MS = 370;
+const COMPLETION_TAB_MAX_WAIT_MS = COMPLETION_DEBOUNCE_DELAY_MS + COMPLETION_REMOTE_LATENCY_BUDGET_MS + 100;
 // Enter waits for an in-flight completion re-query on the same budget as Tab. A
 // shorter window accepted only some of the pending queries: the rest expired and
 // turned the user's Enter into a newline while the popup was still showing the
@@ -533,9 +534,11 @@ function openSnippetQuickAddDialog() {
 
 function insertStructurePeekValue(panel: StructurePeekPanelState, value: string, kind: TableStructurePeekInsertKind) {
   if (!value) return;
-  // Insert into the focused query editor, or the last one if focus is inside peek chrome.
-  // Focus elsewhere (sidebar, etc.) → no-op.
-  const targetView = focusedQueryEditorView();
+  // Insert into the focused query editor, or — when the click landed on peek
+  // chrome — the editor that held the caret last. Selecting peek cell text moves
+  // focus to the document body, so the remembered view is the caret to insert at.
+  // With no editor ever focused the insert stays a no-op.
+  const targetView = focusedQueryEditorView() ?? rememberedQueryEditorView();
   if (!targetView || targetView.state.readOnly) return;
 
   const targetCtx = queryEditorInsertContext(targetView);
@@ -645,6 +648,7 @@ const completionMetadata = useQueryEditorCompletionMetadata({
   connectionStore,
   sqlBehaviorDialect,
   syntaxDialect: sqlSyntaxDialect,
+  parameterOptions: sqlStatementParameterOptions,
   remoteLatencyBudgetMs: COMPLETION_REMOTE_LATENCY_BUDGET_MS,
   maxCompletionTables: MAX_COMPLETION_TABLES,
   onDemandMinPrefix: PRESTO_ON_DEMAND_TABLE_COMPLETION_MIN_PREFIX,
@@ -1574,7 +1578,7 @@ let lastEditLocations: QueryEditorLastEditLocations | null = null;
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   const Prec = codeMirrorRuntime.codeMirrorPrec;
-  const binding = (shortcut: string, run: (view: EditorViewType) => boolean) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run }] : []);
+  const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => (shortcut ? [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }] : []);
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
   // but bypass the picker so the keyboard shortcut always executes directly instead of popping a dialog.
   const executeBindings = props.hideExecutionControls
@@ -1700,8 +1704,10 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
-        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false),
-        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false),
+        // The indent commands handle the key in writable documents. When they
+        // decline in a read-only view, let Tab/Shift-Tab move focus normally.
+        ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
+        ...binding(shortcuts.indentLess, (view) => codeMirrorRuntime.codeMirrorIndentLess?.(view) ?? false, false),
         ...binding(shortcuts.insertLineBelow, insertLineBelow),
         ...binding(shortcuts.joinLines, joinQueryEditorLines),
         ...binding(shortcuts.duplicateLine, (view) => codeMirrorRuntime.codeMirrorCopyLineDown?.(view) ?? false),
@@ -1798,6 +1804,16 @@ function selectAllSelectionOccurrencesFromContextMenu() {
   if (!view.value) return;
   selectAllQueryEditorSelectionOccurrences(view.value);
   focusEditor();
+}
+
+function readOnlyExtensions(EditorView: typeof EditorViewType) {
+  const readOnly = !!props.readOnly;
+  return [
+    CodeMirrorEditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    // A non-editable content DOM needs a tab stop for Select All and Copy.
+    readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
 }
 
 function wordWrapExtension() {
@@ -1987,39 +2003,27 @@ function resultColumnsForSelectStar(target: SelectStarExpansionTarget, sql: stri
 async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const currentView = view.value;
   if (!currentView || props.readOnly) return;
-  const database = props.database;
-  if (!target || database == null) return;
+  if (!target) return;
 
-  const originalDocument = currentView.state.doc;
-  const contextKey = () => JSON.stringify([props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.databaseType, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion]);
-  const originalContext = contextKey();
-  const isCurrent = () => view.value === currentView && !props.readOnly && currentView.state.doc === originalDocument && contextKey() === originalContext;
-  let scope: CompletionMetadataScope | undefined;
+  const originalDocument = currentView.state.doc.toString();
   try {
-    if (isOracleCompletionDatabase(props.databaseType) && target.references.some((reference) => !reference.schema)) {
-      const schema = await completionMetadata.resolveOracleCompletionSchema();
-      if (!isCurrent()) return;
-      scope = { database, schema };
-    }
-    await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference, scope)));
+    await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
   } catch (error) {
-    if (!isCurrent()) return;
     console.warn("expandSelectStar: failed to load columns", error);
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;
   }
 
-  if (!isCurrent() || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
+  if (view.value !== currentView || currentView.state.doc.toString() !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
   const columnsByReference = new Map<string, SqlCompletionColumn[]>();
   for (const reference of target.references) {
-    const key = completionCacheKey(reference, scope);
-    const columns = cachedColumnsByTable.get(key);
-    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument.toString()) : [];
+    const columns = cachedColumnsByTable.get(completionCacheKey(reference));
+    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument) : [];
     if (expansionColumns.length === 0) {
       toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
       return;
     }
-    columnsByReference.set(key, expansionColumns);
+    columnsByReference.set(completionCacheKey(reference), expansionColumns);
   }
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
@@ -2278,6 +2282,7 @@ const completion = useQueryEditorCompletion({
   metadata: completionMetadata,
   batchSelection,
   isEditorComposing,
+  debounceDelayMs: COMPLETION_DEBOUNCE_DELAY_MS,
   triggerDeferDelayMs: COMPLETION_TRIGGER_DEFER_DELAY_MS,
   maxCompletionTables: MAX_COMPLETION_TABLES,
   onDemandTableLimit: PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT,
@@ -2476,6 +2481,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // callback reads it, otherwise the gutter would trigger a full parse.
         statementBoundariesTrackingPlugin,
         createQueryEditorNativeSelectionGuard(ViewPlugin, { enabled: isTauriRuntime() && isMacOS(), inputHandler: EditorView.inputHandler, finalizeClipboardText: (text) => clipboardLineEndings(text) }),
+        createQueryEditorImeSyllableSpaceGuard(ViewPlugin),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
         bookmarks.extension,
         lastEditLocationRuntime.extension,
@@ -2589,7 +2595,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               run: createQueryEditorEscapeHandler({
                 clearBatchSelection: clearBatchColumnSelectionSession,
                 cancelPendingAcceptance: () => {
-                  completion.invalidateRequests();
+                  clearDeferredCompletionTrigger();
                   clearPendingCompletionEnter();
                   clearPendingCompletionTab();
                 },
@@ -2619,7 +2625,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         ),
         initializedRuntime.wordWrapComp.of(props.forceWordWrap || initialSettings.wordWrap ? EditorView.lineWrapping : []),
         initializedRuntime.showWhitespaceComp.of(showWhitespaceExtension(initialSettings.showWhitespace)),
-        initializedRuntime.readOnlyComp.of([EditorState.readOnly.of(!!props.readOnly), EditorView.editable.of(!props.readOnly)]),
+        initializedRuntime.readOnlyComp.of(readOnlyExtensions(EditorView)),
         initializedRuntime.indentComp.of(indentExtension()),
         // Alt+drag belongs exclusively to rectangular selection. Registering the
         // same gesture as an added cursor preserves the previous cursor.
@@ -2675,7 +2681,6 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           // Clear activeCompletionOrigin when the completion session ends.
           if (initializedRuntime.codeMirrorCompletionStatus) {
             const status = initializedRuntime.codeMirrorCompletionStatus(update.state) ?? null;
-            completion.syncMetadataCompletion(status);
             if (status === null) {
               completion.activeOrigin = null;
               clearBatchColumnSelectionSession();
@@ -2712,7 +2717,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             return insertDroppedTableReference(currentView, event);
           },
           blur(_event, currentView) {
-            completion.invalidateRequests();
+            clearDeferredCompletionTrigger();
             imeCompositionActive = false;
             imeCompositionRecovered = false;
             // Focus moving to the sidebar or toolbar is when the tab's selection is read (locate at cursor).
@@ -2770,6 +2775,12 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     return {
       state,
       parent: editorElement,
+      dispatchTransactions(transactions, currentView) {
+        // History commands can skip state filters. Check before applying any
+        // part of the batch so a rejected edit cannot also advance history.
+        if (!documentState.isSyncingDocument() && transactions.some((tr) => tr.docChanged && tr.startState.readOnly)) return;
+        currentView.update(transactions);
+      },
       onReady() {
         if (!view.value) return;
         documentState.initializeDocument();
@@ -3049,7 +3060,7 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
-watch([() => props.clientSessionId, () => props.txnSessionId, () => props.autoCommit, () => props.completionContextVersion], () => {
+watch([() => props.clientSessionId, () => props.completionContextVersion], () => {
   completion.invalidateRequests();
   refreshCompletionCache();
   setSemanticDiagnostics([]);
@@ -3117,7 +3128,7 @@ watch(
   () => {
     if (!view.value || !codeMirrorRuntime.readOnlyComp || !codeMirrorRuntime.editorViewModule) return;
     view.value.dispatch({
-      effects: codeMirrorRuntime.readOnlyComp.reconfigure([CodeMirrorEditorState.readOnly.of(!!props.readOnly), codeMirrorRuntime.editorViewModule.EditorView.editable.of(!props.readOnly)]),
+      effects: codeMirrorRuntime.readOnlyComp.reconfigure(readOnlyExtensions(codeMirrorRuntime.editorViewModule.EditorView)),
     });
   },
   // Reapply after per-tab cached EditorState restoration, even when the prop stays unchanged.
@@ -3253,7 +3264,7 @@ function applyEditorCompletionExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.compactSqlCompletionSources, settingsStore.editorSettings.completionAutoActivationDelayMs],
+  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs],
   () => {
     applyEditorCompletionExtension();
   },

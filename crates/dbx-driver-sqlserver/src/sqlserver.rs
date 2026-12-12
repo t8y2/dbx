@@ -454,7 +454,7 @@ async fn connect_with_port_explicit_raw(
 ) -> Result<SqlServerClient, String> {
     let auth_mode = sqlserver_authentication_mode(url_params)?;
     let tls_policy = sqlserver_tls_policy(auth_mode, url_params)?;
-    let authentication = auth_mode.auth_method(user, pass)?;
+    let authentication = auth_mode.auth_method(user, pass, timeout).await?;
     let host = sqlserver_host_with_url_instance(host, port, port_explicit, url_params)?;
     let host = host.as_ref();
     match tls_policy {
@@ -650,14 +650,24 @@ async fn try_connect_legacy_sqlserver_encryption(
 enum SqlServerAuthenticationMode {
     SqlServer,
     Windows,
+    /// Microsoft Entra ID, chosen by the JDBC-style `authentication` parameter.
+    Entra(crate::entra::EntraAuth),
 }
 
 const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
     "SQL Server Windows authentication requires DBX to run on Windows and uses the current Windows account.";
 
 impl SqlServerAuthenticationMode {
-    fn auth_method(self, user: &str, pass: &str) -> Result<AuthMethod, String> {
+    /// Resolved after the TLS policy, so an invalid configuration never opens a browser sign-in.
+    async fn auth_method(self, user: &str, pass: &str, timeout: Duration) -> Result<AuthMethod, String> {
         match self {
+            Self::Entra(crate::entra::EntraAuth::Default) => {
+                Ok(AuthMethod::aad_token(crate::entra::entra_default_token(timeout).await?))
+            }
+            Self::Entra(crate::entra::EntraAuth::Interactive) => {
+                // `user` is only the login hint for the browser sign-in.
+                Ok(AuthMethod::aad_token(crate::entra_interactive::entra_interactive_token(user, timeout).await?))
+            }
             Self::SqlServer => Ok(AuthMethod::sql_server(user, pass)),
             Self::Windows => {
                 #[cfg(windows)]
@@ -727,13 +737,29 @@ fn sqlserver_authentication_mode(url_params: Option<&str>) -> Result<SqlServerAu
         }
         mode = Some(next);
     }
-    Ok(mode.unwrap_or(SqlServerAuthenticationMode::SqlServer))
+    match (mode, crate::entra::entra_auth(url_params)?) {
+        (Some(_), Some(_)) => Err(
+            "Conflicting SQL Server authentication: sqlserverAuth cannot be combined with authentication=ActiveDirectoryInteractive or ActiveDirectoryDefault."
+                .to_string(),
+        ),
+        (None, Some(entra)) => Ok(SqlServerAuthenticationMode::Entra(entra)),
+        (mode, None) => Ok(mode.unwrap_or(SqlServerAuthenticationMode::SqlServer)),
+    }
 }
 
 /// Validate DBX's authentication option before selecting a native or legacy driver.
 /// JDBC's existing `integratedSecurity` option is intentionally left to that driver.
 pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profile: Option<&str>) -> Result<(), String> {
     let mode = sqlserver_authentication_mode(url_params)?;
+    if matches!(mode, SqlServerAuthenticationMode::Entra(_)) {
+        if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
+            return Err(
+                "Microsoft Entra authentication requires the native SQL Server driver; disable legacy compatibility mode."
+                    .to_string(),
+            );
+        }
+        sqlserver_tls_policy(mode, url_params)?;
+    }
     if mode == SqlServerAuthenticationMode::Windows {
         if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
             return Err(
@@ -845,12 +871,17 @@ fn sqlserver_tls_policy(
             Some(verification) => Ok(SqlServerTlsPolicy::RequiredVerified(verification)),
             None => Ok(SqlServerTlsPolicy::LegacyCompatible),
         },
-        SqlServerAuthenticationMode::Windows => {
+        // Windows and Entra sign-ins send credentials or a bearer token, so they verify the server by default.
+        SqlServerAuthenticationMode::Windows | SqlServerAuthenticationMode::Entra(_) => {
             if sqlserver_native_encryption_disabled(url_params) {
-                return Err(
-                    "SQL Server Windows authentication requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
-                        .to_string(),
-                );
+                let method = if auth_mode == SqlServerAuthenticationMode::Windows {
+                    "SQL Server Windows authentication"
+                } else {
+                    "Microsoft Entra authentication"
+                };
+                return Err(format!(
+                    "{method} requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
+                ));
             }
             let trust = sqlserver_url_param(url_params, "trustServerCertificate")?;
             match trust.as_deref().map(|value| value.trim().to_ascii_lowercase()).as_deref() {
@@ -898,7 +929,8 @@ async fn try_connect(
             config.database(db);
         }
         // The TCP address is taken before `hostNameInCertificate` replaces the host used for the TLS check.
-        let addr = config.get_addr();
+        let tcp_host = if endpoint.host.is_empty() { "localhost".to_string() } else { endpoint.host.to_string() };
+        let tcp_port = current_port;
         match verification {
             Some(verification) => {
                 if let Some(ca_file) = &verification.ca_file {
@@ -935,16 +967,22 @@ async fn try_connect(
                     }
                 })?
         } else {
-            tokio::time::timeout(remaining_connect, TcpStream::connect(addr))
-                .await
-                .map_err(|_| format!("SQL Server connection timed out ({}s)", timeout.as_secs()))?
-                .map_err(|e| {
-                    if redirects > 0 {
-                        format!("SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}")
-                    } else {
-                        format!("SQL Server connection failed: {e}")
+            dbx_driver_support::dns_cache::connect_tcp_cached(&tcp_host, tcp_port, remaining_connect).await.map_err(
+                |err| match err {
+                    dbx_driver_support::dns_cache::TcpConnectError::Timeout => {
+                        format!("SQL Server connection timed out ({}s)", timeout.as_secs())
                     }
-                })?
+                    dbx_driver_support::dns_cache::TcpConnectError::Io(e) => {
+                        if redirects > 0 {
+                            format!(
+                                "SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}"
+                            )
+                        } else {
+                            format!("SQL Server connection failed: {e}")
+                        }
+                    }
+                },
+            )?
         };
         let _ = tcp.set_nodelay(true);
 
@@ -2930,31 +2968,19 @@ fn linked_i32(row: &tiberius::Row, index: usize) -> Option<i32> {
 }
 
 pub async fn list_schemas(client: &mut SqlServerClient) -> Result<Vec<String>, String> {
-    list_schemas_with_system(client, false).await
-}
-
-pub async fn list_schemas_with_system(
-    client: &mut SqlServerClient,
-    show_system_schemas: bool,
-) -> Result<Vec<String>, String> {
-    let sql = sqlserver_list_schemas_sql(show_system_schemas);
+    let sql = sqlserver_list_schemas_sql();
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(|row| row.get::<&str, _>(0).unwrap_or("").to_string()).collect())
 }
 
-fn sqlserver_list_schemas_sql(show_system_schemas: bool) -> String {
-    let predicate = if show_system_schemas {
-        String::new()
-    } else {
-        let excluded_schemas =
-            sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
-        format!("WHERE s.name NOT IN ({excluded_schemas}) ")
-    };
+fn sqlserver_list_schemas_sql() -> String {
+    let excluded_schemas =
+        sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
     format!(
         "SELECT s.name \
          FROM sys.schemas s \
-         {predicate}\
+         WHERE s.name NOT IN ({excluded_schemas}) \
          ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"
     )
 }
@@ -3447,34 +3473,7 @@ fn sqlserver_hidden_schema_names() -> &'static [&'static str] {
 
 pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<Vec<crate::types::ObjectInfo>, String> {
     let sql = sqlserver_list_objects_sql(schema);
-    sqlserver_query_objects(client, schema, &sql).await
-}
-
-pub async fn list_objects_page(
-    client: &mut SqlServerClient,
-    schema: &str,
-    object_types: &[String],
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<crate::types::ObjectInfo>, String> {
-    if object_types.iter().any(|kind| {
-        !["TABLE", "VIEW", "PROCEDURE", "FUNCTION"].iter().any(|supported| kind.eq_ignore_ascii_case(supported))
-    }) {
-        return Err("Unsupported SQL Server object directory type".to_string());
-    }
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let sql = sqlserver_list_objects_page_sql(schema, object_types, limit, offset);
-    sqlserver_query_objects(client, schema, &sql).await
-}
-
-async fn sqlserver_query_objects(
-    client: &mut SqlServerClient,
-    schema: &str,
-    sql: &str,
-) -> Result<Vec<crate::types::ObjectInfo>, String> {
-    let stream = client.query(sql, &[]).await.map_err(|e| e.to_string())?;
+    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
@@ -3495,26 +3494,6 @@ async fn sqlserver_query_objects(
             xugu_type_members_expandable: None,
         })
         .collect())
-}
-
-fn sqlserver_list_objects_page_sql(schema: &str, object_types: &[String], limit: usize, offset: usize) -> String {
-    let sql = sqlserver_list_objects_sql(schema).replacen("SELECT o.name,", "SELECT o.object_id, o.name,", 1);
-    let source = sql.rsplit_once(" ORDER BY ").map_or(sql.as_str(), |(query, _)| query);
-    let types = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]
-        .into_iter()
-        .filter(|kind| {
-            object_types.is_empty() || object_types.iter().any(|requested| requested.eq_ignore_ascii_case(kind))
-        })
-        .map(|kind| format!("'{kind}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let end = offset.saturating_add(limit);
-    format!(
-        "SELECT name, object_type, create_date, modify_date, object_comment \
-         FROM (SELECT directory.*, ROW_NUMBER() OVER (ORDER BY object_type, name, object_id) AS directory_row \
-               FROM ({source}) directory WHERE object_type IN ({types})) numbered \
-         WHERE directory_row > {offset} AND directory_row <= {end} ORDER BY directory_row"
-    )
 }
 
 fn sqlserver_list_objects_sql(schema: &str) -> String {
@@ -3551,13 +3530,11 @@ fn sqlserver_list_objects_sql(schema: &str) -> String {
     )
 }
 
-pub async fn list_object_statistics(
-    client: &mut SqlServerClient,
-    schema: &str,
-) -> Result<Vec<ObjectStatistics>, String> {
+/// Exact sizes, but `sys.dm_db_partition_stats` requires VIEW DATABASE STATE.
+fn sqlserver_object_statistics_dmv_sql(schema: &str) -> String {
     let s = schema.replace('\'', "''");
     let object_visibility = sqlserver_visible_object_predicate();
-    let sql = format!(
+    format!(
         "SELECT o.name, \
                 SUM(CASE WHEN ps.index_id IN (0, 1) THEN ps.row_count ELSE 0 END) AS estimated_rows, \
                 SUM(ps.reserved_page_count) * 8192 AS total_bytes \
@@ -3567,8 +3544,58 @@ pub async fn list_object_statistics(
          WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
          GROUP BY o.object_id, o.name \
          ORDER BY o.name"
-    );
-    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+    )
+}
+
+/// Same figures from catalog views, which only need the object to be visible to
+/// the login. Rows and bytes are aggregated separately: joining partitions to
+/// allocation units multiplies a partition row per allocation unit, which would
+/// count `rows` several times. LOB units key on partition_id, not hobt_id.
+fn sqlserver_object_statistics_catalog_sql(schema: &str) -> String {
+    let s = schema.replace('\'', "''");
+    let object_visibility = sqlserver_visible_object_predicate();
+    format!(
+        "SELECT o.name, \
+                ISNULL(pr.estimated_rows, 0) AS estimated_rows, \
+                ISNULL(sz.total_bytes, 0) AS total_bytes \
+         FROM sys.objects o \
+         JOIN sys.schemas s ON s.schema_id = o.schema_id \
+         LEFT JOIN (SELECT p.object_id, SUM(p.rows) AS estimated_rows \
+                    FROM sys.partitions p WHERE p.index_id IN (0, 1) \
+                    GROUP BY p.object_id) pr ON pr.object_id = o.object_id \
+         LEFT JOIN (SELECT p.object_id, SUM(au.total_pages) * 8192 AS total_bytes \
+                    FROM sys.partitions p \
+                    JOIN sys.allocation_units au \
+                      ON (au.type IN (1, 3) AND au.container_id = p.hobt_id) \
+                      OR (au.type = 2 AND au.container_id = p.partition_id) \
+                    GROUP BY p.object_id) sz ON sz.object_id = o.object_id \
+         WHERE s.name = '{s}' AND o.type = 'U' AND {object_visibility} \
+         ORDER BY o.name"
+    )
+}
+
+pub async fn list_object_statistics(
+    client: &mut SqlServerClient,
+    schema: &str,
+) -> Result<Vec<ObjectStatistics>, String> {
+    // Without VIEW DATABASE STATE the DMV raises error 262 rather than returning
+    // no rows, so a login that reads the data still saw empty size columns.
+    let dmv_error =
+        match sqlserver_object_statistics_rows(client, schema, &sqlserver_object_statistics_dmv_sql(schema)).await {
+            Ok(statistics) => return Ok(statistics),
+            Err(error) => error,
+        };
+    sqlserver_object_statistics_rows(client, schema, &sqlserver_object_statistics_catalog_sql(schema))
+        .await
+        .map_err(|catalog_error| format!("{dmv_error}; catalog fallback: {catalog_error}"))
+}
+
+async fn sqlserver_object_statistics_rows(
+    client: &mut SqlServerClient,
+    schema: &str,
+    sql: &str,
+) -> Result<Vec<ObjectStatistics>, String> {
+    let stream = client.query(sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
@@ -5853,9 +5880,9 @@ mod tests {
 
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
         let try_connect = try_connect.split("fn row_to_json").next().unwrap();
-        let addr = try_connect.find("let addr = config.get_addr();").unwrap();
-        assert!(addr < try_connect.find("config.host(host_name)").unwrap());
-        assert!(try_connect.contains("TcpStream::connect(addr)"));
+        let tcp_host = try_connect.find("let tcp_host =").unwrap();
+        assert!(tcp_host < try_connect.find("config.host(host_name)").unwrap());
+        assert!(try_connect.contains("connect_tcp_cached(&tcp_host, tcp_port, remaining_connect)"));
     }
 
     #[test]
@@ -5921,7 +5948,44 @@ mod tests {
         for params in [None, Some(""), Some("applicationName=dbx"), Some("integratedSecurity=true")] {
             assert_eq!(super::sqlserver_authentication_mode(params).unwrap(), Mode::SqlServer);
         }
-        assert_eq!(Mode::SqlServer.auth_method("alice", "secret").unwrap(), AuthMethod::sql_server("alice", "secret"));
+        assert_eq!(
+            futures::executor::block_on(Mode::SqlServer.auth_method("alice", "secret", Duration::ZERO)).unwrap(),
+            AuthMethod::sql_server("alice", "secret")
+        );
+    }
+
+    #[test]
+    fn sqlserver_authentication_selects_entra_with_strict_tls() {
+        use super::SqlServerAuthenticationMode as Mode;
+        use crate::entra::EntraAuth;
+        assert_eq!(
+            super::sqlserver_authentication_mode(Some("authentication=ActiveDirectoryInteractive")).unwrap(),
+            Mode::Entra(EntraAuth::Interactive)
+        );
+        for mixed in [
+            "sqlserverAuth=windows&authentication=ActiveDirectoryDefault",
+            "sqlserverAuth=sql;authentication=ActiveDirectoryInteractive",
+        ] {
+            assert!(super::sqlserver_authentication_mode(Some(mixed)).unwrap_err().contains("Conflicting"), "{mixed}");
+        }
+        let entra = Some("authentication=ActiveDirectoryDefault");
+        assert!(super::validate_sqlserver_authentication(entra, None).is_ok());
+        assert!(super::validate_sqlserver_authentication(entra, Some(super::SQLSERVER_LEGACY_DRIVER_PROFILE)).is_err());
+        assert!(super::validate_sqlserver_authentication(
+            Some("authentication=ActiveDirectoryDefault&encrypt=false"),
+            None
+        )
+        .unwrap_err()
+        .contains("Microsoft Entra authentication requires TLS"));
+        // The token is a bearer credential, so the server certificate is verified unless trust is opted into.
+        assert!(matches!(
+            super::sqlserver_tls_policy(Mode::Entra(EntraAuth::Default), None),
+            Ok(super::SqlServerTlsPolicy::RequiredVerified(_))
+        ));
+        assert_eq!(
+            super::sqlserver_tls_policy(Mode::Entra(EntraAuth::Interactive), Some("trustServerCertificate=true")),
+            Ok(super::SqlServerTlsPolicy::RequiredTrustServerCertificate)
+        );
     }
 
     #[test]
@@ -5991,7 +6055,15 @@ mod tests {
                 None
             )
             .is_ok());
-            assert_eq!(Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap(), AuthMethod::Integrated);
+            assert_eq!(
+                futures::executor::block_on(Mode::Windows.auth_method(
+                    "ignored-user",
+                    "ignored-password",
+                    Duration::ZERO
+                ))
+                .unwrap(),
+                AuthMethod::Integrated
+            );
         }
         #[cfg(not(windows))]
         {
@@ -6000,7 +6072,12 @@ mod tests {
                 super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
             );
             assert_eq!(
-                Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap_err(),
+                futures::executor::block_on(Mode::Windows.auth_method(
+                    "ignored-user",
+                    "ignored-password",
+                    Duration::ZERO
+                ))
+                .unwrap_err(),
                 super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
             );
         }
@@ -7160,33 +7237,6 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_directory_page_filters_types_before_numbering_and_preserves_bounds() {
-        let types = vec!["VIEW".to_string(), "FUNCTION".to_string()];
-        let sql = super::sqlserver_list_objects_page_sql("Sales'Ops", &types, 1000, 2000);
-
-        assert!(super::Parser::parse_sql(&super::MsSqlDialect {}, &sql).is_ok());
-        assert!(sql.contains("s.name = 'Sales''Ops'"));
-        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY object_type, name, object_id)"));
-        assert!(sql.contains("directory WHERE object_type IN ('VIEW', 'FUNCTION')"));
-        assert!(sql.ends_with("directory_row > 2000 AND directory_row <= 3000 ORDER BY directory_row"));
-        assert!(sql.contains(sqlserver_visible_object_predicate()));
-        assert!(sql.contains("OUTER APPLY"));
-        assert!(!sql.contains("OFFSET"));
-        assert!(!sql.contains("FETCH"));
-    }
-
-    #[test]
-    fn sqlserver_directory_page_empty_type_selection_keeps_all_supported_types() {
-        let sql = super::sqlserver_list_objects_page_sql("dbo", &[], 1000, 0);
-
-        assert!(sql.contains("object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION')"));
-        assert!(sql.ends_with("directory_row > 0 AND directory_row <= 1000 ORDER BY directory_row"));
-        let original = sqlserver_list_objects_sql("dbo");
-        assert!(!original.contains("ROW_NUMBER"));
-        assert!(!original.contains("directory_row"));
-    }
-
-    #[test]
     fn sqlserver_metadata_allows_cdc_system_shipped_objects() {
         let predicate = sqlserver_visible_object_predicate();
 
@@ -7197,23 +7247,13 @@ mod tests {
 
     #[test]
     fn sqlserver_list_schemas_includes_empty_user_schemas() {
-        let sql = sqlserver_list_schemas_sql(false);
+        let sql = sqlserver_list_schemas_sql();
 
         assert!(!sql.contains("sys.objects"));
         assert!(sql.contains("s.name NOT IN"));
         assert!(sql.contains("'db_owner'"));
         assert!(sql.contains("'db_datareader'"));
         assert!(sqlserver_hidden_schema_names().contains(&"sys"));
-    }
-
-    #[test]
-    fn sqlserver_complete_schema_candidates_do_not_exclude_system_or_empty_schemas() {
-        let sql = sqlserver_list_schemas_sql(true);
-
-        assert!(sql.contains("FROM sys.schemas s"));
-        assert!(!sql.contains("WHERE"));
-        assert!(!sql.contains("sys.objects"));
-        assert!(sql.contains("ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"));
     }
 
     #[test]
@@ -9095,5 +9135,34 @@ mod tests {
         );
 
         client.simple_query("DROP TABLE #dbx_mixed_srid").await.unwrap().into_results().await.unwrap();
+    }
+
+    #[test]
+    fn sqlserver_object_statistics_catalog_sql_avoids_privileged_views() {
+        let sql = super::sqlserver_object_statistics_catalog_sql("dbo");
+
+        // The whole point of the fallback: no DMV, so no VIEW DATABASE STATE.
+        assert!(!sql.contains("dm_db_partition_stats"));
+        assert!(sql.contains("sys.partitions"));
+        assert!(sql.contains("sys.allocation_units"));
+        assert!(sql.contains("s.name = 'dbo'"));
+        assert!(sql.contains("o.type = 'U'"));
+        // LOB allocation units key on partition_id; the others on hobt_id.
+        assert!(sql.contains("au.type IN (1, 3) AND au.container_id = p.hobt_id"));
+        assert!(sql.contains("au.type = 2 AND au.container_id = p.partition_id"));
+        // Rows are aggregated apart from bytes so allocation units cannot
+        // multiply a partition's row count.
+        assert!(sql.contains("SUM(p.rows) AS estimated_rows"));
+        assert!(!sql.contains("SUM(CASE WHEN p.index_id"));
+    }
+
+    #[test]
+    fn sqlserver_object_statistics_sql_variants_quote_the_schema() {
+        for sql in
+            [super::sqlserver_object_statistics_dmv_sql("it's"), super::sqlserver_object_statistics_catalog_sql("it's")]
+        {
+            assert!(sql.contains("s.name = 'it''s'"));
+        }
+        assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains("dm_db_partition_stats"));
     }
 }

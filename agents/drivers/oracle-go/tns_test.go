@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sijms/go-ora/v2/configurations"
 )
 
 func TestBuildDSNForConnectResolvesTNSAlias(t *testing.T) {
@@ -54,6 +57,27 @@ func TestBuildDSNForConnectPreservesTNSPrefetchRows(t *testing.T) {
 	}
 	if parsed.Query().Get("PREFETCH_ROWS") != "" {
 		t.Fatalf("default prefetch rows should not be added beside a configured TNS value, got: %s", dsn)
+	}
+}
+
+func TestBuildDSNForConnectCarriesConfiguredConnectTimeout(t *testing.T) {
+	tnsAdmin := t.TempDir()
+	writeTNSNames(t, tnsAdmin, "DBX = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=XE)))")
+	dsn, err := buildDSNForConnect(connectParams{
+		ConnectionString:   oracleTNSJDBCURL("DBX", tnsAdmin),
+		Username:           "scott",
+		Password:           "tiger",
+		ConnectTimeoutSecs: 120,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := configurations.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("go-ora rejected the generated TNS DSN: %v (dsn: %s)", err, dsn)
+	}
+	if config.SessionInfo.ConnectTimeout != 120*time.Second {
+		t.Fatalf("TNS driver connect timeout = %v, want 120s; dsn: %s", config.SessionInfo.ConnectTimeout, dsn)
 	}
 }
 

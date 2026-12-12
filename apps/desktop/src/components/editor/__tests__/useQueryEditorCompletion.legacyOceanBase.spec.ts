@@ -61,6 +61,7 @@ function createEditor(sql = "CALL APP.R") {
       cacheBatchColumnSelectionOption: (_marker: unknown, option: unknown) => option,
     } as unknown as Options["batchSelection"],
     isEditorComposing: () => false,
+    debounceDelayMs: 1,
     triggerDeferDelayMs: 1,
     maxCompletionTables: 100,
     onDemandTableLimit: 100,

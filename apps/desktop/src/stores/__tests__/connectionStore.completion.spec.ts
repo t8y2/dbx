@@ -1,7 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getSqlCompletionContext } from "@/lib/sql/sqlCompletion";
-import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 function installLocalStorage() {
@@ -193,57 +192,6 @@ describe("connectionStore completion assistant", () => {
     vi.unstubAllGlobals();
     installLocalStorage();
     setActivePinia(createPinia());
-  });
-
-  it.each(["oracle", "oceanbase-oracle"] as const)("%s scopes warm completion candidates before limiting and permits explicitly qualified hidden owners", async (dbType) => {
-    const candidates = [
-      { name: "A_OTHER", schema: "B", kind: "table", data_type: "TABLE" },
-      { name: "A_SYSTEM", schema: "SYS", kind: "table", data_type: "TABLE" },
-      { name: "Z_LOCAL", schema: "A", kind: "table", data_type: "TABLE" },
-      { name: "PRIVATE_ALIAS", schema: "A", kind: "table", data_type: "SYNONYM" },
-      { name: "PUBLIC_ALIAS", schema: "PUBLIC", kind: "table", data_type: "SYNONYM" },
-      { name: "Z_LOCAL", schema: "PUBLIC", kind: "table", data_type: "SYNONYM" },
-    ];
-    const completionAssistantSearch = vi.fn().mockResolvedValue({ candidates, incomplete: false, fallback_used: false });
-    const listTables = vi.fn().mockRejectedValue(new Error("metadata unavailable"));
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), completionAssistantSearch, listTables }));
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
-    store.connections = [{ ...oracleConnection(), db_type: dbType, visible_schemas: { ORCL: ["A"] } }];
-    store.connectedIds.add("oracle-1");
-    await store.listCompletionTables("oracle-1", "ORCL", "", 100, undefined, true, "A");
-    const unknown = await store.listCompletionTables("oracle-1", "ORCL", "", 100, undefined, false);
-    expect(unknown.map((table) => table.schema)).toEqual(["PUBLIC", "PUBLIC"]);
-    expect(completionAssistantSearch).toHaveBeenCalledTimes(1);
-    const implicit = await store.listCompletionTables("oracle-1", "ORCL", "", 3, undefined, false, "A");
-    expect(implicit.map((table) => [table.schema, table.name]).sort()).toEqual([
-      ["A", "PRIVATE_ALIAS"],
-      ["A", "Z_LOCAL"],
-      ["PUBLIC", "PUBLIC_ALIAS"],
-    ]);
-    const explicit = await store.listCompletionTables("oracle-1", "ORCL", "", 100, "B", false, "A");
-    expect(explicit.map((table) => [table.schema, table.name])).toEqual([["B", "A_OTHER"]]);
-    const calls = completionAssistantSearch.mock.calls.length;
-    expect(await store.listCompletionTables("oracle-1", "ORCL", "", 100, "B", false, "A")).toMatchObject(explicit);
-    expect(completionAssistantSearch).toHaveBeenCalledTimes(calls);
-    expect(await store.listCompletionTables("oracle-1", "ORCL", "", 3, undefined, false, "A")).toMatchObject(implicit);
-    completionAssistantSearch.mockRejectedValue(new Error("metadata timeout"));
-    const fallback = await store.listCompletionTables("oracle-1", "ORCL", "AL", 100, undefined, false, "A");
-    expect(fallback.map((table) => table.schema)).not.toContain("B");
-    expect(fallback.map((table) => table.schema)).not.toContain("SYS");
-    expect(fallback.map((table) => table.name).sort()).toEqual(["PRIVATE_ALIAS", "PUBLIC_ALIAS", "Z_LOCAL"]);
-    listTables.mockResolvedValue([{ name: "UNVERIFIED_OWNER", table_type: "TABLE" }]);
-    const quoted = await store.listCompletionTables("oracle-1", "ORCL", "", 100, "MixedOwner", false, "A", undefined, { oracleScope: { schema: "MixedOwner", includePublicSynonyms: false } });
-    expect(quoted).toEqual([]);
-
-    store.connectedIds.delete("oracle-1");
-    const offline = await store.listCompletionTables("oracle-1", "ORCL", "", 101, undefined, false, "A", undefined, { allowConnection: false });
-    expect(offline.map((table) => [table.schema, table.name]).sort()).toEqual([
-      ["A", "PRIVATE_ALIAS"],
-      ["A", "Z_LOCAL"],
-      ["PUBLIC", "PUBLIC_ALIAS"],
-    ]);
   });
 
   it("does not replace the active connection during a cold metadata search", async () => {
@@ -681,67 +629,8 @@ describe("connectionStore completion assistant", () => {
     const tables = await store.listCompletionTables("oracle-1", "ORCL", "", 20, "scott", false, "APP");
 
     expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ schema: "scott", parent_schema: "scott", global_search: false, mask: "" }));
-    expect(tables).toEqual([expect.objectContaining({ name: "EMP", schema: "SCOTT", applyName: undefined, boost: 2400 })]);
-    expect(store.lookupLocalCompletionTables("oracle-1", "ORCL", "", 20, "scott")).toEqual([expect.objectContaining({ name: "EMP", schema: "SCOTT", applyName: "EMP", boost: 2400 })]);
-    expect(store.lookupLocalCompletionTables("oracle-1", "ORCL", "", 20, "scott", undefined, { schema: "SCOTT", includePublicSynonyms: false })).toEqual(tables);
-  });
-
-  it("lets an earlier table lookup finish while the schema choices are refreshed", async () => {
-    let finishTables!: (value: { name: string; table_type: string; comment: null }[]) => void;
-    const listTables = vi.fn(
-      () =>
-        new Promise<{ name: string; table_type: string; comment: null }[]>((resolve) => {
-          finishTables = resolve;
-        }),
-    );
-    const listSchemaInfos = vi.fn().mockResolvedValue([{ name: "public" }]);
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, listSchemaInfos }));
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
-    const connection = { ...mysqlConnection(), one_time: true };
-    store.connections = [connection];
-    store.connectedIds.add(connection.id);
-    const tableRevision = store.completionCacheRevision(connection.id, "app");
-    const choiceRevision = store.schemaChoiceRevision(connection.id, "app");
-    const pending = store.listCompletionTables(connection.id, "app");
-    await vi.waitFor(() => expect(listTables).toHaveBeenCalledOnce());
-
-    await expect(store.listNavigationSchemaChoices(connection.id, "app", true, true)).resolves.toEqual(["public"]);
-    expect(store.schemaChoiceRevision(connection.id, "app")).toBeGreaterThan(choiceRevision);
-    expect(store.completionCacheRevision(connection.id, "app")).toBe(tableRevision);
-    finishTables([{ name: "orders", table_type: "TABLE", comment: null }]);
-
-    await expect(pending).resolves.toEqual([expect.objectContaining({ name: "orders" })]);
-    expect(store.lookupLocalCompletionTables(connection.id, "app").map((table) => table.name)).toEqual(["orders"]);
-    expect(listTables).toHaveBeenCalledOnce();
-  });
-
-  it("reuses Oracle columns already read by the sidebar for a bare name in the same owner", async () => {
-    const getColumns = vi.fn().mockResolvedValue([{ name: "EMPLOYEE_ID", data_type: "NUMBER", is_nullable: false }]);
-    const completionAssistantSearch = vi.fn();
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({
-      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
-      getColumns,
-      listIndexes: vi.fn().mockResolvedValue([]),
-      completionAssistantSearch,
-    }));
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
-    const connection = oracleConnection();
-    const columnGroupId = `${connection.id}:APP:APP:EMPLOYEES:__columns`;
-    store.connections = [connection];
-    store.connectedIds.add(connection.id);
-    store.treeNodes = [{ id: columnGroupId, label: "Columns", type: "group-columns", connectionId: connection.id, database: "APP", schema: "APP", tableName: "EMPLOYEES", children: [] }];
-
-    await store.loadColumns(connection.id, "APP", "EMPLOYEES", "APP", columnGroupId);
-
-    expect(store.lookupLocalCompletionColumns(connection.id, "ORCL", "employees", "APP", undefined, { tableQuoted: false })).toEqual([expect.objectContaining({ name: "EMPLOYEE_ID", table: "EMPLOYEES", schema: "APP" })]);
-    expect(store.lookupLocalCompletionColumns(connection.id, "ORCL", "employees", "OTHER", undefined, { tableQuoted: false })).toEqual([]);
-    expect(store.lookupLocalCompletionColumns(connection.id, "ORCL", "employees", "APP", undefined, { tableQuoted: true })).toEqual([]);
-    expect(getColumns).toHaveBeenCalledExactlyOnceWith(connection.id, "APP", "APP", "EMPLOYEES", undefined);
-    expect(completionAssistantSearch).not.toHaveBeenCalled();
+    expect(tables).toEqual([expect.objectContaining({ name: "EMP", schema: "SCOTT", applyName: "EMP", boost: 2400 })]);
+    expect(store.lookupLocalCompletionTables("oracle-1", "ORCL", "", 20, "scott")).toEqual(tables);
   });
 
   it("reconciles a non-empty filtered cache with a table added to the sidebar tree", async () => {
@@ -908,30 +797,7 @@ describe("connectionStore completion assistant", () => {
     const tables = await store.listCompletionTables("oceanbase-oracle-1", "OBORCL", "", 20, "staging", false, "DWD");
 
     expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ schema: "staging", parent_schema: "staging", global_search: false, mask: "" }));
-    expect(tables).toEqual([expect.objectContaining({ name: "ORDERS", schema: "STAGING", applyName: undefined, boost: 2400 })]);
-  });
-
-  it("keeps quoted Oracle siblings distinct in the remote result and local index", async () => {
-    const completionAssistantSearch = vi.fn().mockResolvedValue({
-      candidates: ["FOO", "Foo"].map((name) => ({ name, kind: "table", schema: "HR", data_type: "TABLE" })),
-      incomplete: false,
-      fallback_used: false,
-    });
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({
-      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
-      completionAssistantSearch,
-      listTables: vi.fn().mockResolvedValue([]),
-    }));
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const store = useConnectionStore();
-    store.connections = [oracleConnection()];
-    store.connectedIds.add("oracle-1");
-    const scope = { schema: "HR", includePublicSynonyms: false };
-    const tables = await store.listCompletionTables("oracle-1", "ORCL", "FO", 20, "HR", false, "HR", undefined, { oracleScope: scope });
-    expect(tables.map((table) => table.name).sort()).toEqual(["FOO", "Foo"]);
-    const local = store.lookupLocalCompletionTables("oracle-1", "ORCL", "FO", 20, "HR", undefined, scope);
-    expect(local.map((table) => table.name).sort()).toEqual(["FOO", "Foo"]);
+    expect(tables).toEqual([expect.objectContaining({ name: "ORDERS", schema: "STAGING", applyName: "ORDERS", boost: 2400 })]);
   });
 
   it("lets Oracle resolve CURRENT_SCHEMA for unqualified column completion", async () => {
@@ -1791,7 +1657,7 @@ describe("connectionStore completion assistant", () => {
     expect(completionAssistantSearch).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("keeps explicit completion for a hidden Oracle schema on the shared assistant path (migrated=%s)", async (migrated) => {
+  it("keeps explicit Oracle schema completion on the shared assistant path", async () => {
     const completionAssistantSearch = vi.fn().mockResolvedValue({
       candidates: [{ name: "EXPLICIT_ID", kind: "column", schema: "REPORTING", parent_schema: "REPORTING", parent_name: "SHARED_TABLE", data_type: "NUMBER" }],
       incomplete: false,
@@ -1808,10 +1674,8 @@ describe("connectionStore completion assistant", () => {
 
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    store.connections = [{ ...oracleConnection(), visible_schemas: { ORCL: [] }, schema_visibility: migrated ? { migrate_legacy: false, databases: { ORCL: { REPORTING: false } } } : undefined }];
+    store.connections = [oracleConnection()];
     store.connectedIds.add("oracle-1");
-
-    expect(filterSchemaNamesForConnection(["REPORTING"], store.connections[0], "ORCL")).toEqual([]);
 
     const columns = await store.listCompletionColumns("oracle-1", "ORCL", "SHARED_TABLE", "REPORTING", { clientSessionId: "tab-a", version: 2 });
 
@@ -2098,7 +1962,7 @@ describe("connectionStore completion assistant", () => {
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       completionAssistantSearch,
       listCompletionObjects,
-      listSchemaInfos: vi.fn().mockResolvedValue([{ name: "public", comment: null }]),
+      listSchemas: vi.fn().mockResolvedValue(["public"]),
     }));
 
     const { useConnectionStore } = await import("@/stores/connectionStore");
@@ -2471,13 +2335,13 @@ describe("connectionStore completion assistant", () => {
     expect(listDatabases).toHaveBeenCalledTimes(2);
   });
 
-  it("evicts completion schema index entries while retaining shared metadata", async () => {
-    const listSchemaInfos = vi.fn(async (_connectionId: string, database: string) => [{ name: `schema_${database}`, comment: null }]);
+  it("evicts old completion schema entries", async () => {
+    const listSchemas = vi.fn(async (_connectionId: string, database: string) => [`schema_${database}`]);
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
-      listSchemaInfos,
+      listSchemas,
     }));
 
     const { useConnectionStore } = await import("@/stores/connectionStore");
@@ -2488,10 +2352,9 @@ describe("connectionStore completion assistant", () => {
       await store.listCompletionSchemas("pg-1", `db_${index}`);
     }
 
-    expect(store.lookupLocalCompletionSchemas("pg-1", "db_0")).toEqual([]);
-    expect(await store.listCompletionSchemas("pg-1", "db_0")).toEqual(["schema_db_0"]);
-    expect(store.lookupLocalCompletionSchemas("pg-1", "db_0")).toEqual(["schema_db_0"]);
-    expect(listSchemaInfos).toHaveBeenCalledTimes(51);
+    await store.listCompletionSchemas("pg-1", "db_0");
+
+    expect(listSchemas).toHaveBeenCalledTimes(52);
   });
 
   it("searches local completion tables and column prefixes by comment (#12033)", async () => {

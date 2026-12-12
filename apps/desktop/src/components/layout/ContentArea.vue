@@ -200,6 +200,7 @@ import {
   resultRunItems,
   resultSourceRange,
   resultSqlForGrid,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabularResultItems,
   type ExecutionSummaryItem,
@@ -401,7 +402,7 @@ const columnInfoError = ref<string | undefined>(undefined);
 const dataGridRef = ref<DataGridHandle>();
 const queryEditorRef = ref<InstanceType<typeof QueryEditor>>();
 const elasticsearchJsonResponsePanelRef = ref<ElasticsearchJsonResponsePanelHandle>();
-const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean; saving: boolean }>();
+const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean }>();
 const standaloneResultToolbarRef = ref<HTMLElement | null>(null);
 const resultToolbarRef = ref<HTMLElement | null>(null);
 const standaloneResultToolbarWidth = ref(0);
@@ -1042,6 +1043,19 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+/**
+ * Duration cell for one execution-summary row. A running statement counts live
+ * from its own start; settled statements keep the backend-reported time. The
+ * stale previous-run duration used to leak into the running row (#16762).
+ */
+function summaryItemDurationLabel(item: ExecutionSummaryItem): string {
+  if (item.status === "running") {
+    const batch = batchExecutionProgress.value;
+    if (!batch) return "—";
+    return formatQueryDuration(runningStatementElapsedMs(batch, item.statementIndex, summaryClock.value || Date.now()));
+  }
+  return item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—";
+}
 const batchRecovery = computed(() => batchSqlRecoveryState(props.activeTab));
 const batchExecutionPercent = computed(() => {
   const progress = batchExecutionProgress.value;
@@ -1269,6 +1283,9 @@ const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size"))
 // re-normalize a single pane, and shrinking it would leave a blank dead zone.
 const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.value ? 100 : 100 - resultsPaneSize.value));
 const queryRunningElapsed = ref(0);
+// Wall clock shared by the execution-summary rows so the statement that is still
+// running shows a live duration instead of the previous run's (#16762).
+const summaryClock = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
 const objectSourceSaveElapsed = ref(0);
@@ -1414,6 +1431,7 @@ function pendingDdlLoadStartedAt(): number | undefined {
 function updateRunningElapsed() {
   const startedAt = props.activeTab.queryExecutionStartedAt;
   queryRunningElapsed.value = props.activeTab.isExecuting && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  summaryClock.value = Date.now();
   const sourceStartedAt = pendingSourceLoadStartedAt();
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
@@ -2458,18 +2476,6 @@ defineExpose({
     </div>
     <!-- Query mode: editor + results -->
     <template v-if="activeTab.mode === 'query'">
-      <div v-if="activeTab.queryCreation" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-        <select
-          class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
-          :aria-label="t('common.database') + ' / Schema'"
-          :value="activeTab.queryCreation.selected ?? ''"
-          :disabled="activeTab.queryCreation.selected !== undefined || activeTab.isExecuting || activeTab.isExplaining || !!activeTab.txnSessionId || activeTab.autoCommitOpenTransaction"
-          @change="queryStore.selectObjectTemplateTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option value="" disabled>—</option>
-          <option v-for="(target, index) in activeTab.queryCreation.targets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
-        </select>
-      </div>
       <Splitpanes horizontal class="query-output-splitpanes flex-1 min-h-0 overflow-hidden" @resize="onResultsSplitResize" @resized="onResultsResized">
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
@@ -2548,9 +2554,6 @@ defineExpose({
                   @execute="openPackageProcedureSql($event, true)"
                 />
                 <QueryEditor
-                  :txn-session-id="activeTab.txnSessionId"
-                  :auto-commit="activeTab.autoCommit"
-                  :is-cancelling="activeTab.isCancelling"
                   ref="queryEditorRef"
                   class="relative z-0 flex-1"
                   :class="{ 'min-w-0': showPackageMembers }"
@@ -2763,6 +2766,7 @@ defineExpose({
                   :connection-color="activeResultColor"
                   :display-mode="resultRunDisplayMode"
                   :has-sibling-run-tabs="resultRuns.length > 0"
+                  :tooltip-side="resultFullscreen ? 'bottom' : 'top'"
                   class="min-w-40"
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
@@ -3314,7 +3318,7 @@ defineExpose({
                         </span>
                       </div>
                       <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.status === "pending" || item.status === "running" || item.status === "skipped" ? "—" : item.rowCount.toLocaleString() }}</div>
-                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—" }}</div>
+                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ summaryItemDurationLabel(item) }}</div>
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
@@ -4259,21 +4263,8 @@ defineExpose({
 
     <!-- Structure mode: table structure editor -->
     <template v-else-if="activeTab.mode === 'structure'">
-      <div class="flex flex-1 min-h-0 flex-col">
-        <div v-if="activeTab.structureCreationTargets && !activeTab.structureTableName" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-          <select
-            class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
-            :aria-label="t('common.database') + ' / Schema'"
-            :value="activeTab.structureCreationTargetIndex ?? ''"
-            :disabled="tableStructureEditorRef?.saving"
-            @change="!tableStructureEditorRef?.saving && queryStore.selectTableCreationTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option value="" disabled>—</option>
-            <option v-for="(target, index) in activeTab.structureCreationTargets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
-          </select>
-        </div>
+      <div class="flex-1 min-h-0">
         <TableStructureEditor
-          v-if="!activeTab.structureCreationTargets || activeTab.structureCreationTargetIndex !== undefined"
           ref="tableStructureEditorRef"
           :key="`${activeTab.id}-${activeTab.structureTableName || 'new'}`"
           :connection-id="activeTab.connectionId"
@@ -4357,18 +4348,7 @@ defineExpose({
       <DamengJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
     <template v-else-if="activeTab.mode === 'database-jobs' && activeConnection">
-      <DatabaseJobAdmin
-        :key="activeTab.id"
-        :connection="activeConnection"
-        :creation-targets="activeTab.nativeJobCreationTargets"
-        :initial-selection="activeTab.nativeJobAdmin"
-        :page-scope="activeTab.nativeJobPage"
-        :database="activeTab.database"
-        :workspace="queryStore.nativeJobWorkspaceForTab(activeTab.id)"
-        :create-request="activeTab.nativeJobCreateRequest"
-        @update:selection="activeTab.nativeJobAdmin = $event"
-        @create-request-consumed="activeTab.nativeJobCreateRequest = undefined"
-      />
+      <DatabaseJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
 
     <template v-else-if="activeTab.mode === 'dameng-users' && activeConnection">

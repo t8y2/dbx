@@ -62,18 +62,6 @@ describe("Procedure and function sidebar context menu", () => {
     document.body.innerHTML = "";
   });
 
-  it.each([
-    ["procedure", "Debug procedure"],
-    ["function", "Debug function"],
-  ] as const)("labels the Oracle %s debugger with its own menu text", async (type, label) => {
-    const host = await mountHost("oracle");
-    const menu: ContextMenuItem[] = host.buildContextMenu(node(type, "debug_target"));
-    const debug = menu.find((item) => item.sidebarActionId === "plDebug.start.title");
-
-    expect(debug?.label).toBe(label);
-    expect(debug?.action).toBeTypeOf("function");
-  });
-
   it("exposes editObject and viewSource for standalone procedures", async () => {
     const host = await mountHost("postgres");
     const procNode = node("procedure", "calculate_total");

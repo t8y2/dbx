@@ -621,8 +621,6 @@ pub struct AppState {
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
     pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
-    pub(crate) directory_metadata_sessions:
-        Arc<std::sync::Mutex<HashMap<String, Vec<crate::schema::IdleDirectoryMetadataSession>>>>,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
     /// frontend, so DBX core never needs a UI handle of its own.
@@ -1143,10 +1141,6 @@ impl Drop for PoolActivityTouch {
 }
 
 impl ClientSessionPoolCleanupGuard {
-    pub(crate) async fn pool_exists(&self) -> bool {
-        self.routing.connections.read().await.contains_key(&self.pool_key)
-    }
-
     pub(crate) fn disarm(&mut self) {
         self.armed = false;
     }
@@ -1588,10 +1582,7 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
-pub(crate) fn metadata_pool_database<'a>(
-    config: Option<&ConnectionConfig>,
-    database: Option<&'a str>,
-) -> Option<&'a str> {
+fn metadata_pool_database<'a>(config: Option<&ConnectionConfig>, database: Option<&'a str>) -> Option<&'a str> {
     if config.is_some_and(sqlserver_uses_legacy_driver) {
         // The legacy SQL Server Agent switches catalogs on the borrowed JDBC connection for
         // each metadata request. Reuse the connection-level pool so expanding a database does
@@ -2339,7 +2330,6 @@ impl AppState {
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
             redis_value_scan_jobs: Default::default(),
-            directory_metadata_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
             // dropping events here is safe.
@@ -2395,40 +2385,6 @@ impl AppState {
 
     pub fn salesforce_browser_opener(&self) -> Option<SfBrowserOpener> {
         self.salesforce_browser_opener.read().expect("Salesforce browser opener lock poisoned").clone()
-    }
-
-    pub(crate) fn schedule_directory_metadata_idle_cleanup(
-        &self,
-        key: String,
-        idle_token: uuid::Uuid,
-        lifecycle: CancellationToken,
-        timeout: Duration,
-    ) {
-        let sessions = self.directory_metadata_sessions.clone();
-        self.task_supervisor.spawn_once(
-            format!("oracle-directory-idle:{key}:{idle_token}"),
-            move |shutdown| async move {
-                tokio::select! {
-                    _ = tokio::time::sleep(timeout) => {},
-                    _ = lifecycle.cancelled() => {},
-                    _ = shutdown.cancelled() => {},
-                }
-                let removed = {
-                    let mut idle = sessions.lock().unwrap_or_else(|error| error.into_inner());
-                    let removed = idle.get_mut(&key).and_then(|entries| {
-                        entries
-                            .iter()
-                            .position(|entry| entry.idle_token == idle_token)
-                            .map(|index| entries.remove(index))
-                    });
-                    if idle.get(&key).is_some_and(Vec::is_empty) {
-                        idle.remove(&key);
-                    }
-                    removed
-                };
-                drop(removed);
-            },
-        );
     }
 
     pub(crate) async fn acquire_metadata_permit(
@@ -5219,14 +5175,18 @@ impl AppState {
             }
         }
 
-        let (remote_host, remote_port) = connection_remote_endpoint(config);
+        let (remote_host, remote_port) = if config.db_type == DatabaseType::Plugin {
+            self.plugin_host.resolve_remote_endpoint(config)?.unwrap_or_else(|| (String::new(), 0))
+        } else {
+            connection_remote_endpoint(config)
+        };
         // Plugin providers commonly declare no host/port binding (Kafka keeps
         // its endpoints in provider fields instead), so a static tunnel would
         // silently forward to an empty target and every downstream dial would
         // time out with no actionable hint. Fail here instead.
-        if config.db_type == DatabaseType::Plugin && remote_host.is_empty() {
+        if config.db_type == DatabaseType::Plugin && (remote_host.is_empty() || remote_port == 0) {
             return Err(
-                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
+                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields, an endpoint URL/host field, or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
                     .to_string(),
             );
         }
@@ -7551,59 +7511,6 @@ impl AppState {
         Ok(())
     }
 
-    pub async fn capture_postgres_schema_rename_target(
-        &self,
-        connection_id: &str,
-        endpoint: &crate::storage::PostgresSchemaRenameEndpoint,
-        owner: &str,
-        client_proof: Option<&str>,
-        url_may_be_masked: bool,
-    ) -> Result<Option<String>, String> {
-        let Some(runtime) = self.configs.read().await.get(connection_id).cloned() else {
-            return Ok(None);
-        };
-        let current = crate::storage::PostgresSchemaRenameEndpoint::from(&runtime);
-        if let Some(proof) = client_proof {
-            let same_direct_target = current.host == endpoint.host
-                && current.port == endpoint.port
-                && current.username == endpoint.username
-                && current.database == endpoint.database;
-            if !same_direct_target
-                || crate::storage::postgres_schema_rename_client_proof(&runtime, owner).as_deref() != Some(proof)
-            {
-                return Ok(None);
-            }
-        } else if &current != endpoint
-            || (url_may_be_masked
-                && endpoint.url_authority.is_none()
-                && runtime.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty()))
-        {
-            return Ok(None);
-        }
-        let unlocked = self.write_unlock_windows.is_active(connection_id).await;
-        self.storage.capture_postgres_schema_rename_target(&runtime, owner, unlocked).await
-    }
-
-    pub async fn save_postgres_schema_rename_preferences(
-        &self,
-        update: crate::storage::PostgresSchemaRenamePreferenceUpdate,
-        owner: &str,
-    ) -> Result<Option<crate::storage::PostgresSchemaRenamePreferences>, String> {
-        let connection_id = update.connection_id.as_str();
-        let database = update.database.as_str();
-        let expected = update.expected.as_str();
-        let unlocked = self.write_unlock_windows.is_active(connection_id).await;
-        let preferences = self.storage.save_postgres_schema_rename_preferences(update.clone(), owner, unlocked).await?;
-        if let (Some(preferences), Some(runtime)) =
-            (preferences.as_ref(), self.configs.write().await.get_mut(connection_id))
-        {
-            if crate::storage::postgres_schema_rename_stamp(runtime, owner).as_deref() == Some(expected) {
-                preferences.apply_to_config(runtime, database);
-            }
-        }
-        Ok(preferences)
-    }
-
     /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
     /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
     /// never loses saved subscriptions or resurrects deleted ones.
@@ -8958,6 +8865,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8985,6 +8896,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -9269,22 +9189,6 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
-/// Canonical profile for identity comparisons only, never for driver dispatch.
-pub fn connection_config_identity_driver_profile(config: &ConnectionConfig) -> Option<&str> {
-    match (config.db_type, config.driver_profile.as_deref()) {
-        (DatabaseType::Oracle, Some("oracle")) | (DatabaseType::OceanbaseOracle, Some("oceanbase-oracle")) => None,
-        (_, profile) => profile,
-    }
-}
-
-/// Canonical Oracle mode for identity comparisons only, never for driver dispatch.
-pub fn connection_config_identity_oracle_mode(config: &ConnectionConfig) -> Option<&str> {
-    match (config.db_type, config.oracle_connection_type.as_deref()) {
-        (DatabaseType::Oracle, Some("service_name")) => None,
-        (_, mode) => mode,
-    }
-}
-
 fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
     if config.db_type != DatabaseType::Mqtt {
         return;
@@ -9307,21 +9211,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
-    for config in [&mut a, &mut b] {
-        strip_mqtt_saved_topics(config);
-        config.color = None;
-        config.production_badge_scope = None;
-        config.show_system_schemas = false;
-        config.visible_schemas = None;
-        config.schema_visibility = None;
-        config.visible_databases = None;
-        config.visible_database_patterns = None;
-        config.driver_profile = connection_config_identity_driver_profile(config).map(str::to_owned);
-        config.oracle_connection_type = connection_config_identity_oracle_mode(config).map(str::to_owned);
-        if matches!(config.db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
-            config.driver_label = None;
-        }
-    }
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9332,8 +9223,6 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     b.show_native_jobs = None;
     a.show_user_admin = None;
     b.show_user_admin = None;
-    a.show_extensions = None;
-    b.show_extensions = None;
     // A default browser filter does not change the established Redis session.
     a.redis_key_filter = None;
     b.redis_key_filter = None;
@@ -9362,20 +9251,14 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.driver_label = None;
         config.default_schema = None;
         config.visible_databases = None;
-        config.visible_database_patterns = None;
         config.visible_schemas = None;
-        config.schema_visibility = None;
         config.show_system_schemas = false;
         config.sidebar_auto_load_all_tables = false;
         config.show_database_links = None;
         config.show_native_jobs = None;
         config.show_user_admin = None;
-        config.show_extensions = None;
         config.color = None;
         config.watermark = None;
-        config.production_badge_scope = None;
-        config.driver_profile = connection_config_identity_driver_profile(&config).map(str::to_owned);
-        config.oracle_connection_type = connection_config_identity_oracle_mode(&config).map(str::to_owned);
         config.docs_notes_path = None;
         config.connect_timeout_secs = 0;
         config.query_timeout_secs = 0;
@@ -9414,12 +9297,6 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
     normalize(a.clone()) == normalize(b.clone())
 }
 
-pub(crate) fn uses_agent_metadata_sessions(config: &ConnectionConfig) -> bool {
-    database_capabilities::is_agent_type(&config.db_type)
-        || sqlserver_uses_legacy_driver(config)
-        || is_postgres_jdbc(config)
-}
-
 fn pool_key_for_session_role(
     config: Option<&ConnectionConfig>,
     base_pool_key: String,
@@ -9439,7 +9316,9 @@ fn pool_key_for_session_role(
     let pool_key = session_scoped_pool_key_for(config, base_pool_key, client_session_id);
     if session_role == AgentSessionRole::Metadata
         && config.is_some_and(|config| {
-            uses_agent_metadata_sessions(config)
+            database_capabilities::is_agent_type(&config.db_type)
+                || sqlserver_uses_legacy_driver(config)
+                || is_postgres_jdbc(config)
                 || (config.db_type == DatabaseType::Mysql
                     && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
                     && normalize_client_session_id(client_session_id).is_some())
@@ -10224,12 +10103,10 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
-            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
-            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -10340,25 +10217,6 @@ mod tests {
 
         assert!(connection_configs_pool_equivalent(&a, &b));
         assert!(connection_configs_pool_equivalent(&b, &a));
-    }
-
-    #[test]
-    fn connection_configs_pool_equivalent_ignores_navigation_visibility() {
-        let a = mysql_config(None);
-        let mut b = a.clone();
-        b.show_system_schemas = true;
-        b.visible_databases = Some(vec!["app".to_string()]);
-        b.visible_schemas = Some(std::collections::HashMap::from([("app".to_string(), vec!["public".to_string()])]));
-        b.visible_database_patterns = Some(vec!["app*".to_string()]);
-        b.schema_visibility = Some(dbx_types::models::connection::SchemaVisibility {
-            migrate_legacy: true,
-            databases: std::collections::HashMap::from([("app".to_string(), std::collections::HashMap::new())]),
-        });
-        assert!(connection_configs_pool_equivalent(&a, &b));
-        assert!(connection_configs_session_credentials_compatible(&a, &b));
-        b.host = "different-host".to_string();
-        assert!(!connection_configs_pool_equivalent(&a, &b));
-        assert!(!connection_configs_session_credentials_compatible(&a, &b));
     }
 
     #[test]
@@ -14454,7 +14312,6 @@ sleep 30
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
-            schema_visibility: None,
             attached_databases: Vec::new(),
             init_script: None,
             color: None,
@@ -14509,7 +14366,6 @@ sleep 30
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
-            show_extensions: None,
             show_user_admin: None,
             database_info: None,
         }
@@ -17657,6 +17513,108 @@ for line in sys.stdin:
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
     }
 
+    #[tokio::test]
+    async fn s3_plugin_transport_plan_targets_endpoint_and_rejects_missing_or_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.bin"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "plugin.bin"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "label": "S3 connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+
+        let mut config = config_of_type(DatabaseType::Plugin);
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.transport_layers = vec![TransportLayerConfig::Ssh(ssh_layer("ssh", ""))];
+
+        // Explicit host:port with HTTP protocol targets the exact S3 endpoint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        let plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 9000, .. } if host == "minio.internal"
+        ));
+
+        // Schemeless HTTPS endpoint defaults to port 443.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "https",
+            "endpoint": "s3.internal"
+        }));
+        let https_plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            https_plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 443, .. } if host == "s3.internal"
+        ));
+
+        // Invalid scheme fails with a clear endpoint error rather than dialing garbage.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": "ftp://s3.internal:21"
+        }));
+        let invalid_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(invalid_err.contains("unsupported URL scheme"), "err={invalid_err}");
+
+        // Explicitly blank endpoint still fails with the actionable transport-layer hint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": ""
+        }));
+        let missing_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(
+            missing_err.contains("Transport layers for this plugin connection need a remote host and port"),
+            "err={missing_err}"
+        );
+    }
+
     #[test]
     fn sqlserver_connection_remote_endpoint_parses_comma_and_colon_port() {
         let mut config = mysql_config(None);
@@ -17959,6 +17917,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

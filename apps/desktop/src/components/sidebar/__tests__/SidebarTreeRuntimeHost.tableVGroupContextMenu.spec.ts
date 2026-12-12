@@ -106,7 +106,7 @@ describe("table virtual group context menus and dialog", () => {
     const items = host.buildContextMenu(type === "connection" ? root : database);
     const groupIndex = items.findIndex((item) => item.sidebarActionId?.startsWith("databaseVGroup."));
     const queryIndex = items.findIndex((item) => item.label === tr("contextMenu.newQuery"));
-    const refreshIndex = items.findIndex((item) => item.sidebarActionId === "contextMenu.refreshChildren");
+    const refreshIndex = items.findIndex((item) => item.label === tr("contextMenu.refreshChildren"));
     expect(queryIndex).toBeGreaterThanOrEqual(0);
     expect(groupIndex).toBeGreaterThan(queryIndex);
     if (type === "connection" || type === "database") {

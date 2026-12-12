@@ -217,26 +217,6 @@ it("uses the saved default when restoring encrypted secrets", async () => {
   expect(confirmed[0]).toMatchObject({ includeSecrets: false, connectionSecrets: [] });
 });
 
-it("emits the exact editor setting keys selected for a legacy menu restore", async () => {
-  const confirmed: SyncSelection[] = [];
-  const backup: SyncSnapshotCatalog = {
-    ...catalog,
-    editorSettings: [
-      { id: "sidebarMenuPinnedActions", label: "Pinned menu actions" },
-      { id: "sidebarMenuHiddenPrimaryActions", label: "Hidden menu actions" },
-      { id: "cellMenuPreferences", label: "Grid menu" },
-    ],
-    selection: { editorSettings: ["sidebarMenuPinnedActions"], includeSecrets: false, syncCredentials: false },
-  };
-  root = document.createElement("div");
-  document.body.append(root);
-  app = createApp(CloudSyncSelectionDialog, { open: true, mode: "restore", catalog: backup, onConfirm: (selection: SyncSelection) => confirmed.push(selection) });
-  app.mount(root);
-  await nextTick();
-  [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === "settings.syncSelectionRestoreAction")?.click();
-  expect(confirmed[0]?.editorSettings).toEqual(["sidebarMenuPinnedActions"]);
-});
-
 describe.each(["restore", "upload"] as const)("CloudSyncSelectionDialog %s category checkboxes", (mode) => {
   it.each(["connections", "tunnelProfiles"] as const)("disables the %s parent checkbox when the category is empty", async (category) => {
     root = document.createElement("div");

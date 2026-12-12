@@ -100,14 +100,6 @@ Redis, MongoDB, search, vector, HBase, configuration-center, and message-queue w
 - [Database Backup](/en/docs/database-backup) currently schedules consistent MySQL, PostgreSQL, and openGauss backups in Desktop only
 - Cloud Sync and configuration export migrate DBX settings, not business database contents
 
-### Object Navigation
-
-With a tree row focused, press the Menu key or `Shift+F10` to open its context menu, then `Esc` to close it.
-
-Relational databases provide a single scope or **All** at their database, catalog, and schema levels. Advanced view groups objects by type below the selector, while simple view keeps ordinary objects flat. Both views share directory sources and caches. The browser initially uses a known default or **All**. It then restores a valid saved selection. **All** marks each object's scope. Open pages and SQL sessions keep their execution targets while you browse. The tree shows actual object counts once each directory finishes loading and displays permission and other load errors as they occur.
-
-Open administration tools from the connection menu and saved queries from the SQL Library. Enable **Show tools and saved queries in the object tree** under editor settings to show the user and job shortcuts and saved queries in the tree. Saved connection preferences still control which shortcuts appear.
-
 ### Native Job and Scheduler Management
 
 Oracle and OceanBase Oracle connections expose **Native jobs**; Dameng retains **Agent Jobs**. They share the same management page. Use **Job type** to select Scheduler or traditional Job, with SYSJOB agent jobs available for Dameng. Owner filtering and search run against the database rather than only the loaded page. Scheduler jobs with the same name are selected separately by owner.
@@ -181,6 +173,23 @@ In the connection form, choose **Auth → API Key** and paste the encoded Elasti
 API keys use the existing encrypted password storage and follow **Save password** (uncheck it for session-only credentials). Existing connections continue to use Basic username/password authentication. Switching authentication methods clears the credential field so you can enter the new credential.
 
 For CLI/MCP configurations, set `external_config.authType` to `"apiKey"` and put the encoded key in `password`; do not put the key in URL parameters or `external_config`.
+
+### SQL Server Microsoft Entra Sign-in
+
+To sign in to Azure SQL Database, Azure SQL Managed Instance or Synapse with your Microsoft Entra ID (Azure AD) account instead of a SQL login, set `authentication` in the URL parameters (or under **Parameters → authentication**):
+
+| Value | Sign-in |
+| --- | --- |
+| `ActiveDirectoryInteractive` | DBX opens your browser to sign in to Microsoft Entra, like DBeaver and other JDBC clients. No Azure CLI or app registration is needed. |
+| `ActiveDirectoryDefault` | DBX uses the account signed in to the Azure CLI or Azure Developer CLI. |
+
+The password is ignored for both. With `ActiveDirectoryInteractive`, a user name such as `name@example.com` pre-fills the browser, and the connection is refused unless you sign in as that account. Leave the user name empty to choose the account in the browser on every connection. Either way the account needs a database user (`CREATE USER [name@example.com] FROM EXTERNAL PROVIDER`).
+
+With `ActiveDirectoryInteractive`, DBX signs in as the public client app of the Microsoft JDBC driver and receives the browser redirect on a local `http://localhost` port. DBX keeps each account's tokens in memory and renews them without the browser until it exits; sign-ins without a user name are not kept. Guest users of another tenant cannot sign in this way yet.
+
+With `ActiveDirectoryDefault`, DBX asks the Azure CLI for an access token (`az account get-access-token`) and falls back to the Azure Developer CLI (`azd auth token`). Sign in once with `az login` (or `azd auth login`). DBX asks the CLI again for every new connection, so it always uses the account the CLI is signed in to at that moment. If the CLI is not on DBX's `PATH`, DBX also looks in the default install locations.
+
+Entra sign-in follows the same TLS rules as Windows authentication: the connection is always encrypted, never falls back to the legacy encryption modes and cannot be combined with `encrypt=false`. The server certificate is verified by default (`sslrootcert` and `hostNameInCertificate` apply as described below); add `trustServerCertificate=true` to accept any certificate while keeping TLS. `authentication` cannot be combined with `sqlserverAuth`, and Entra sign-in needs the default driver rather than Legacy mode. Environment service principals and managed identity are not supported yet.
 
 ### SQL Server Certificate Verification
 

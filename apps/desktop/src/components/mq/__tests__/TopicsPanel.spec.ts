@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, defineComponent, h, nextTick, type App } from "vue";
+import { createApp, defineComponent, h, nextTick, watch, type App } from "vue";
 
 const backend = vi.hoisted(() => ({
   mqListTopics: vi.fn(),
@@ -10,7 +10,10 @@ const backend = vi.hoisted(() => ({
   mqDeleteTopic: vi.fn(),
   mqUpdatePartitions: vi.fn(),
   mqGetClusterInfo: vi.fn(),
+  mqGetTopicMessageCounts: vi.fn(),
 }));
+
+let visibleTopicLimit = Infinity;
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -20,8 +23,16 @@ vi.mock("@/lib/backend/api", () => backend);
 
 vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: defineComponent({
-    props: { items: { type: Array, default: () => [] } },
-    setup(props, { slots }) {
+    props: { items: { type: Array, default: () => [] }, emitUpdate: Boolean },
+    emits: ["update"],
+    setup(props, { slots, emit }) {
+      watch(
+        () => props.items,
+        (items) => {
+          if (props.emitUpdate) emit("update", 0, Math.min(items.length, visibleTopicLimit), 0, 0);
+        },
+        { immediate: true },
+      );
       return () =>
         h(
           "div",
@@ -123,6 +134,8 @@ beforeEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   Object.values(backend).forEach((mock) => mock.mockReset());
+  visibleTopicLimit = Infinity;
+  backend.mqGetTopicMessageCounts.mockResolvedValue({});
   backend.mqListTopicsPage.mockResolvedValue({
     items: [
       {
@@ -341,11 +354,136 @@ describe("TopicsPanel column resizing", () => {
     expect(JSON.parse(localStorage.getItem("dbx-mq-topic-column-widths:rabbitmq")!)).toEqual({ messages: 150 });
   });
 
-  it("offers resize handles for Kafka and restores its saved name width", async () => {
-    backend.mqListTopics.mockResolvedValue([{ name: "long-topic", shortName: "long-topic", persistent: true, partitioned: true }]);
+  it("shows Kafka estimates and restores its saved name width", async () => {
+    backend.mqListTopics.mockResolvedValue([
+      { name: "inventory", shortName: "inventory", persistent: true, partitioned: true },
+      { name: "empty", shortName: "empty", persistent: true, partitioned: true },
+      { name: "unknown", shortName: "unknown", persistent: true, partitioned: true },
+    ]);
+    backend.mqGetTopicMessageCounts.mockResolvedValue({ inventory: 120, empty: 0 });
     localStorage.setItem("dbx-mq-topic-column-widths:kafka", '{"name":600}');
     const panel = await mountKafkaPanel();
-    expect(panel.querySelectorAll("[data-column-resize-handle]")).toHaveLength(4);
+    const countsByTopic = Object.fromEntries([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')?.textContent?.trim()]));
+    expect(countsByTopic).toEqual({ inventory: "120", empty: "0", unknown: "-" });
+    expect(panel.querySelector('[data-column="estimatedMessages"]')?.textContent?.trim()).toBe("mqTopics.messageCount (\u2248)");
+    expect(panel.querySelectorAll("[data-column-resize-handle]")).toHaveLength(5);
     expect(panel.querySelector<HTMLElement>(".topics-table-header")!.style.gridTemplateColumns.startsWith("600px ")).toBe(true);
+  });
+
+  it("rounds Kafka estimates at the display thresholds", async () => {
+    const examples = [
+      { count: 4976, label: "4976" },
+      { count: 9999, label: "9999" },
+      { count: 10_000, label: "10k" },
+      { count: 10_499, label: "10k" },
+      { count: 10_500, label: "11k" },
+      { count: 213_000, label: "213k" },
+      { count: 999_499, label: "999k" },
+      { count: 999_500, label: "1M" },
+      { count: 1_000_000, label: "1M" },
+      { count: 1_150_000, label: "1.2M" },
+      { count: 9_949_999, label: "9.9M" },
+      { count: 9_950_000, label: "10M" },
+      { count: 10_499_999, label: "10M" },
+      { count: 10_500_000, label: "11M" },
+      { count: 26_400_000, label: "26M" },
+      { count: 1_000_000_010, label: "1B" },
+      { count: 1_000_000_000_000, label: "1T" },
+      { count: 1_000_000_000_000_000, label: "1P" },
+      { count: 9_223_372_036_854_775_808, label: "9.2E" },
+    ];
+    backend.mqListTopics.mockResolvedValue(examples.map(({ count }) => ({ name: String(count), shortName: String(count), persistent: true, partitioned: true })));
+    backend.mqGetTopicMessageCounts.mockResolvedValue(Object.fromEntries(examples.map(({ count }) => [String(count), count])));
+    const panel = await mountKafkaPanel();
+    const cells = new Map([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')]));
+    for (const { count, label } of examples) {
+      const cell = cells.get(String(count));
+      expect(cell?.textContent?.trim()).toBe(label);
+      expect(cell?.getAttribute("title")).toBe(Number.isSafeInteger(count) ? count.toLocaleString() : null);
+    }
+  });
+
+  it("keeps rows clickable while fetching only visible Kafka counts", async () => {
+    visibleTopicLimit = 3;
+    backend.mqListTopics.mockResolvedValue(
+      ["slow", "orders", "empty", "offscreen"].map((name) => ({
+        name,
+        shortName: name,
+        persistent: true,
+        partitioned: true,
+      })),
+    );
+    let finishCounts!: (counts: Record<string, number>) => void;
+    backend.mqGetTopicMessageCounts.mockReturnValue(
+      new Promise<Record<string, number>>((resolve) => {
+        finishCounts = resolve;
+      }),
+    );
+    const panel = await mountKafkaPanel();
+    const counts = () => [...panel.querySelectorAll('[data-testid="kafka-message-count"]')].map((cell) => cell.textContent?.trim());
+
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledExactlyOnceWith("kafka-1", ["slow", "orders", "empty"]);
+    expect(counts()).toEqual(["-", "-", "-", "-"]);
+    expect(panel.querySelector(".kafka-count-retry")).toBeNull();
+    const orders = panel.querySelectorAll<HTMLElement>(".topics-row")[1];
+    orders.click();
+    await flushUi();
+    expect(orders.classList.contains("selected")).toBe(true);
+
+    finishCounts({ orders: 10_500, empty: 0 });
+    await flushUi();
+    expect(counts()).toEqual(["-", "11k", "0", "-"]);
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries only the unavailable Kafka count and keeps the other rows intact", async () => {
+    backend.mqListTopics.mockResolvedValue(
+      ["slow", "orders"].map((name) => ({
+        name,
+        shortName: name,
+        persistent: true,
+        partitioned: true,
+      })),
+    );
+    let failRetry!: (error: Error) => void;
+    backend.mqGetTopicMessageCounts
+      .mockResolvedValueOnce({ orders: 120 })
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failRetry = reject;
+        }),
+      )
+      .mockResolvedValueOnce({ slow: 0 });
+    const panel = await mountKafkaPanel();
+    const [slow, orders] = panel.querySelectorAll(".topics-row");
+    const slowCount = slow.querySelector('[data-testid="kafka-message-count"]')!;
+    const ordersCount = orders.querySelector('[data-testid="kafka-message-count"]')!;
+    const retry = slowCount.querySelector<HTMLButtonElement>("button")!;
+
+    expect(ordersCount.querySelector("button")).toBeNull();
+    retry.click();
+    await flushUi();
+    expect(retry.disabled).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(slow.classList.contains("selected")).toBe(false);
+    retry.click();
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledTimes(2);
+
+    failRetry(new Error("Kafka offset request timed out"));
+    await flushUi();
+    expect(slowCount.textContent?.trim()).toBe("-");
+    expect(retry.disabled).toBe(false);
+
+    retry.click();
+    await flushUi();
+    expect(backend.mqGetTopicMessageCounts.mock.calls).toEqual([
+      ["kafka-1", ["slow", "orders"]],
+      ["kafka-1", ["slow"]],
+      ["kafka-1", ["slow"]],
+    ]);
+    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+    expect(slowCount.textContent?.trim()).toBe("0");
+    expect(slowCount.querySelector("button")).toBeNull();
+    expect(ordersCount.textContent?.trim()).toBe("120");
   });
 });

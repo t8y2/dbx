@@ -7,7 +7,6 @@ import i18n from "@/i18n";
 import type { ConnectionConfig } from "@/types/database";
 import { CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
 import { parseConnectionDeepLink, parseConnectionDeepLinkUpdate, type ConnectionDeepLinkDraft, type ConnectionDeepLinkPluginProvider } from "@/lib/connection/connectionDeepLink";
-import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import type { ConnectionEditPrefill } from "@/lib/connection/connectionEditPrefill";
 import { CONNECTION_PICKER_VIEW_STORAGE_KEY } from "@/lib/connection/connectionPickerViewPreference";
 
@@ -71,7 +70,6 @@ const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
     listenAgentInstallProgress: vi.fn(),
     loadConnections: vi.fn().mockResolvedValue([]),
     saveConnections: vi.fn().mockResolvedValue(undefined),
-    saveConnectionDatabaseInfo: vi.fn().mockResolvedValue(undefined),
     loadEditorSettings: vi.fn().mockResolvedValue(null),
     loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
     loadTableVGroups: vi.fn().mockResolvedValue({}),
@@ -259,7 +257,7 @@ beforeEach(() => {
   settings.editorSettings.deepLinkConnectionConfirmMode = "always";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
-  store.updateConnection.mockImplementation(async (config) => config);
+  store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);
 });
 
@@ -309,7 +307,6 @@ describe.each([
         name: rename ? "Renamed connection" : originalName,
         password: config.password,
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
     expect(config).toEqual(expect.objectContaining({ ...expected, name: originalName }));
     expect(store.addConnection).not.toHaveBeenCalled();
@@ -642,10 +639,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save");
     save!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(
-      expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port, username: "SYS", url_params: "", host: "old.example.test", password: "old-password" }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
-    );
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port, username: "SYS", url_params: "", host: "old.example.test", password: "old-password" }));
   });
 
   it("preserves a protected generic JDBC target when only its name changes", async () => {
@@ -696,7 +690,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save");
     save!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ url_params: "charset=utf8mb4&dataCharset=GBK", read_only: undefined }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ url_params: "charset=utf8mb4&dataCharset=GBK", read_only: undefined }));
     const persisted = store.updateConnection.mock.calls[0]![0] as ConnectionConfig;
     for (const app of mountedApps.splice(0)) app.unmount();
     document.body.innerHTML = "";
@@ -751,7 +745,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save");
     save!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ production_badge_scope: "table", is_production: true, production_databases: ["orders"] }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ production_badge_scope: "table", is_production: true, production_databases: ["orders"] }));
   });
 
   it("shows the default badge picker for an old saved connection", async () => {
@@ -814,7 +808,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         sidebar_auto_load_all_tables: true,
         url_params: "connectTimeout=25",
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
@@ -948,8 +941,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
 
     expect(backend.saveConnections).toHaveBeenCalledOnce();
     const persisted = vi.mocked(backend.saveConnections).mock.calls[0][0][0];
-    expect(vi.mocked(backend.saveConnections).mock.calls[0][0].map((config) => config.id)).toEqual([saved.id]);
-    const persistedUntouched = actualStore.getConfig(untouched.id)!;
+    const persistedUntouched = vi.mocked(backend.saveConnections).mock.calls[0][0].find((config) => config.id === untouched.id)!;
     expect(persisted.name).toBe("Renamed JDBC");
     expect(persisted.production_badge_scope).toBeUndefined();
     expect(persisted.host).toBe("db.example.test");
@@ -970,46 +962,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
       jdbc_driver_paths: untouched.jdbc_driver_paths,
     });
     expect(persistedUntouched.show_database_links).toBeUndefined();
-  });
-
-  it.each([
-    ["oracle", false],
-    ["oracle", true],
-    ["oceanbase-oracle", false],
-    ["oceanbase-oracle", true],
-  ] as const)("keeps %s runtime identity through real Dialog/Store (Rust defaults: %s)", async (engine, rustDefaults) => {
-    setActivePinia(createPinia());
-    visibleTab.value = "advanced";
-    backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: engine, installed: true }]);
-    const saved = savedConnection({ id: `sparse-${engine}`, db_type: engine, driver_profile: undefined, driver_label: undefined, color: undefined, production_badge_scope: undefined, production_databases: undefined, visible_databases: undefined, show_extensions: false });
-    if (rustDefaults) Object.assign(saved, { sysdba: false, jdbc_driver_paths: [], read_only: undefined, is_production: undefined, connection_string: null, jdbc_driver_class: null, external_config: null });
-    vi.mocked(backend.loadConnections).mockResolvedValue([saved]);
-    vi.mocked(backend.loadSidebarLayout).mockResolvedValue({ groups: [], order: [] });
-    const { useConnectionStore } = await vi.importActual<typeof import("@/stores/connectionStore")>("@/stores/connectionStore");
-    const actualStore = useConnectionStore();
-    actualStoreHolder.value = actualStore;
-    await actualStore.initFromDisk();
-    await actualStore.updateConnectionDatabaseInfo(saved.id, { productName: engine === "oracle" ? "Oracle" : "OceanBase", productVersion: engine === "oracle" ? "19.3.0.0.0" : "4.4.2.2", compatibilityMode: "oracle" });
-    const loaded = actualStore.getConfig(saved.id)!;
-    const fingerprint = connectionConfigFingerprint(loaded);
-    actualStore.connectedIds.add(saved.id);
-    const connectionNode = actualStore.findConnectionNode(saved.id)!;
-    expect(connectionNode).toBeDefined();
-    connectionNode.isExpanded = true;
-    backend.connectDb.mockRejectedValue(new Error("Unexpected reconnect during display save"));
-    await mountDialog(loaded, "");
-    expect(document.querySelector("#sidebar-extensions")).toBeNull();
-    [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Save")!.click();
-    await settle();
-    expect(backend.saveConnections).toHaveBeenCalledOnce();
-    const submitted = vi.mocked(backend.saveConnections).mock.calls[0][0][0];
-    expect(submitted.show_extensions).toBe(false);
-    expect(submitted.database_info).toEqual(loaded.database_info);
-    expect(backend.connectDb).not.toHaveBeenCalled();
-    expect(connectionConfigFingerprint(submitted)).toBe(fingerprint);
-    expect(actualStore.connectedIds.has(saved.id)).toBe(true);
-    expect(connectionConfigFingerprint(actualStore.getConfig(saved.id)!)).toBe(fingerprint);
-    expect(backend.disconnectDb).not.toHaveBeenCalled();
   });
 
   it("keeps an explicitly selected badge scope on an unchanged generic JDBC target", async () => {
@@ -1038,7 +990,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     save!.click();
     await settle();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ production_badge_scope: "table", host: "db.example.test", port: 2881 }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ production_badge_scope: "table", host: "db.example.test", port: 2881 }));
   });
 
   it("keeps the existing generic JDBC normalization when its URL is replaced", async () => {
@@ -1068,7 +1020,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         host: "",
         port: 0,
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
   });
 
@@ -1124,7 +1075,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         read_only: true,
         is_production: true,
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
@@ -1171,7 +1121,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         visible_schemas: ["approved_schema"],
         default_schema: "archive",
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
@@ -1204,7 +1153,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     save!.click();
     await settle();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", port: expectedPort, external_config: expectedExternal }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", port: expectedPort, external_config: expectedExternal }));
     expect(store.addConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
     expect(backend.connectDb).not.toHaveBeenCalled();
@@ -1223,7 +1172,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     save!.click();
     await settle();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", port: 1445, external_config: { portExplicit: true } }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", port: 1445, external_config: { portExplicit: true } }));
     expect(store.addConnection).not.toHaveBeenCalled();
   });
 
@@ -1241,7 +1190,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         port: 9005,
         external_config: { portExplicit: true },
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
     expect(store.addConnection).not.toHaveBeenCalled();
   });
@@ -1267,7 +1215,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         port: 1444,
         external_config: { portExplicit: true },
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
   });
 
@@ -1279,7 +1226,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     await settle();
 
     expect(store.updateConnection).toHaveBeenCalledTimes(1);
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", host: "new.example.test" }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", host: "new.example.test" }));
   });
 
   it.each(["dismiss", "save"])("keeps a plugin edit draft pending user action even with auto-save enabled (%s)", async (action) => {
@@ -1300,7 +1247,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     await settle();
 
     if (action === "save") {
-      expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, read_only: saved.read_only, is_production: saved.is_production, ssl: saved.ssl, ...patch }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
+      expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, read_only: saved.read_only, is_production: saved.is_production, ssl: saved.ssl, ...patch }));
     } else {
       expect(store.updateConnection).not.toHaveBeenCalled();
     }
@@ -1321,7 +1268,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     save!.click();
     await settle();
 
-    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, host: saved.host, db_type: "sqlite", ...patch }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, host: saved.host, db_type: "sqlite", ...patch }));
     expect(store.connect).not.toHaveBeenCalled();
   });
 
@@ -1388,7 +1335,6 @@ describe("JDBC connection parameter entry and driver metadata", () => {
         url_params: "unknown=%2f&ApplicationName=DBX%20metadata",
         jdbc_driver_paths: ["/new/postgresql.jar", "/new/helper.jar"],
       }),
-      expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
     );
   });
 });

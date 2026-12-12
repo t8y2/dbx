@@ -13,7 +13,6 @@ import zhCN from "@/i18n/locales/zh-CN";
 import zhTW from "@/i18n/locales/zh-TW";
 import { alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNodeComment } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
 import { showSidebarRowProductionBadge, isSidebarProductionContainer } from "@/lib/sidebar/sidebarProductionBadge";
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import type { ColumnInfo, TreeNode } from "@/types/database";
@@ -58,7 +57,6 @@ function fixture(nodes: TreeNode[], initialLocale: Locale = "en", mode = "commen
     sidebarTreeIconSize,
     store: { getConfig: () => undefined, isDefaultDatabase: () => false, isDefaultSchema: () => false },
     sidebarTreeSecondaryValue,
-    sidebarNavigationSettings,
     showSidebarRowProductionBadge,
     isSidebarProductionContainer,
     locale,

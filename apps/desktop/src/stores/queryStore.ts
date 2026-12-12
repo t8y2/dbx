@@ -7,7 +7,6 @@ import { mergeQueryMessages, queryResultMessages } from "@/lib/query/queryResult
 import { appendNeo4jNodeCells, extractNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
 import { UPDATE_RESTORE_KEY, assertUpdateAllowsInteraction } from "@/lib/app/updatePreparation";
 import { defineStore } from "pinia";
-import { sidebarObjectTemplateForGroup, sidebarViewTemplateSql } from "@/lib/sidebar/databaseObjectTemplates";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { isRedisMonitorCommand, startRedisMonitor } from "@/lib/redis/redisMonitor";
 import { uuid } from "@/lib/common/utils";
@@ -17,8 +16,8 @@ import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
-import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, nativeJobSelectionMatchesPage, nativeJobPageLabelKey, type NativeJobAdminSelection, type NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
 import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
+import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
   BatchSqlExecution,
@@ -62,7 +61,7 @@ import {
   type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
-import { isDetachedTabWindow, tabsUseSchema, type TabSchemaScope } from "@/lib/tabs/tabWindowTransfer";
+import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
@@ -703,6 +702,7 @@ function createBatchSqlExecution(
       from: offset + statement.from,
       to: offset + statement.to,
       status: statementIndex === 0 ? "running" : "pending",
+      ...(statementIndex === 0 ? { startedAt: Date.now() } : {}),
     })),
   };
 }
@@ -752,7 +752,10 @@ function applyBatchSqlProgress(
   batch.completed = completed;
   if ((progress.success || continueOnError) && progress.completed < progress.total) {
     const next = batch.items[statementOffset + progress.completed];
-    if (next?.status === "pending") next.status = "running";
+    if (next?.status === "pending") {
+      next.status = "running";
+      next.startedAt = Date.now();
+    }
   }
 }
 
@@ -841,6 +844,11 @@ function postgresTransactionBoundary(statement: string): { action: "begin" | "co
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
   return /^ALTER\s+SESSION\s+SET\s+CURRENT_SCHEMA\s*=/i.test(sqlStatementWithoutLeadingComments(statement));
+}
+
+function damengSetSchemaTarget(statement: string | undefined): string | undefined {
+  const match = /^SET\s+SCHEMA\s+(?:"((?:[^"]|"")+)"|([\p{ID_Start}_][\p{ID_Continue}$#]*))\s*;?\s*$/iu.exec(sqlStatementWithoutLeadingComments(statement));
+  return match?.[1]?.replace(/""/g, '"') ?? match?.[2]?.toUpperCase();
 }
 
 function isSapHanaSetSchemaStatement(statement: string | undefined): boolean {
@@ -1975,12 +1983,20 @@ export const useQueryStore = defineStore("query", () => {
     return sqlServerQualifiesSqlWithTabSchema(connection) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
   }
 
+  const damengSessionSchemas = new WeakMap<QueryTab, { sessionId: string; connectionId: string; database: string; schema: string }>();
+  const damengResultSchemas = new WeakMap<QueryResult, { schema: string | undefined }>();
+
+  function queryResultSchema(tab: QueryTab, result = tab.result): string | undefined {
+    const captured = result && damengResultSchemas.get(toRaw(result));
+    return captured ? captured.schema : queryExecutionSchemaForTab(tab);
+  }
+
   function queryResultExecutionLocation(tab: QueryTab) {
     const target = activeResultExecutionTarget(tab.id);
     return {
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
-      schema: target?.schema ?? queryExecutionSchemaForTab(tab),
+      schema: target?.schema ?? queryResultSchema(tab),
       catalog: target?.catalog ?? tab.catalog,
     };
   }
@@ -2062,10 +2078,6 @@ export const useQueryStore = defineStore("query", () => {
     await Promise.all(workers.map((workerId) => cancelTabExecution(workerId)));
   }
 
-  function schemaIsInUse(scope: TabSchemaScope): boolean {
-    return tabsUseSchema(tabs.value, scope) || tabsUseSchema([...multiDbExecutionWorkers.values()], scope);
-  }
-
   async function refreshLoadedMongoIndexesAfterMutation(connectionId: string, database: string, collection: string, traceId: string) {
     const connStore = useConnectionStore();
     try {
@@ -2129,6 +2141,7 @@ export const useQueryStore = defineStore("query", () => {
 
   async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
     if (!tab?.connectionId) return;
+    damengSessionSchemas.delete(toRaw(tab));
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
@@ -4685,24 +4698,10 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab(tab);
   }
 
-  function nativeJobWorkspaceForTab(tabId: string): NativeJobWorkspaceState | undefined {
-    const tab = tabs.value.find((tab) => tab.id === tabId);
-    if (tab?.mode !== "database-jobs") return;
-    return (tab.nativeJobWorkspace ??= markRaw({} as NativeJobWorkspaceState));
-  }
-
-  function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection, page?: { database: string; schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }) {
+  function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection) {
     const config = useConnectionStore().getConfig(connectionId);
     if (!nativeJobAdminSupported(config)) return;
-    const engine = nativeJobAdminEngine(config);
-    if (page && engine !== "oracle" && engine !== "oceanbase-oracle") return;
-    if (!nativeJobSelectionMatchesPage(selection, page)) return;
-    const existing = tabs.value.find(
-      (tab) =>
-        (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") &&
-        tab.connectionId === connectionId &&
-        (page ? tab.database === page.database && tab.nativeJobPage?.schema === page.schema && tab.nativeJobPage.kind === page.kind && tab.nativeJobPage.schedulerCategory === page.schedulerCategory : !tab.nativeJobPage),
-    );
+    const existing = tabs.value.find((tab) => (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.connectionId === connectionId);
     if (existing) {
       if (selection) existing.nativeJobAdmin = nativeJobAdminSelection(selection);
       switchTab(existing.id);
@@ -4713,36 +4712,7 @@ export const useQueryStore = defineStore("query", () => {
       if (selection) tabs.value.find((tab) => tab.id === id)!.nativeJobAdmin = nativeJobAdminSelection(selection);
       return id;
     }
-    return registerOpenTab({
-      id: uuid(),
-      title: page ? `${page.schema} · ${t(nativeJobPageLabelKey(page))}` : t("nativeJobs.title"),
-      connectionId,
-      database: page?.database ?? "",
-      sql: "",
-      isExecuting: false,
-      isCancelling: false,
-      isExplaining: false,
-      mode: "database-jobs",
-      ...(page ? { nativeJobPage: { schema: page.schema, kind: page.kind, ...(page.schedulerCategory ? { schedulerCategory: page.schedulerCategory } : {}) } } : {}),
-      ...(selection ? { nativeJobAdmin: nativeJobAdminSelection(selection) } : {}),
-    });
-  }
-
-  function openDatabaseJobCreation(connectionId: string, targets: NonNullable<QueryTab["nativeJobCreationTargets"]>) {
-    const config = useConnectionStore().getConfig(connectionId);
-    if (!nativeJobAdminSupported(config) || nativeJobAdminEngine(config) === "dameng" || !targets.length) return;
-    return registerOpenTab({
-      id: uuid(),
-      title: t("damengJobAdmin.newJob"),
-      connectionId,
-      database: "",
-      sql: "",
-      isExecuting: false,
-      isCancelling: false,
-      isExplaining: false,
-      mode: "database-jobs",
-      nativeJobCreationTargets: targets.map((target) => ({ ...target })),
-    });
+    return registerOpenTab({ id: uuid(), title: t("nativeJobs.title"), connectionId, database: "", sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "database-jobs", ...(selection ? { nativeJobAdmin: nativeJobAdminSelection(selection) } : {}) });
   }
 
   function openDamengUsers(connectionId: string) {
@@ -5235,58 +5205,6 @@ export const useQueryStore = defineStore("query", () => {
       structureInitialTarget: initialTarget?.name || initialTarget?.action === "create" ? initialTarget : undefined,
     };
     return registerOpenTab(tab);
-  }
-
-  function openTableCreation(connectionId: string, targets: NonNullable<QueryTab["structureCreationTargets"]>) {
-    if (!targets.length) return;
-    const id = openTableStructure(connectionId, "", undefined, "");
-    const tab = tabs.value.find((tab) => tab.id === id)!;
-    tab.structureCreationTargets = targets.map((target) => ({ ...target }));
-    tab.structureExactIdentity = true;
-    return id;
-  }
-
-  function selectTableCreationTarget(tabId: string, index: number) {
-    const tab = tabs.value.find((tab) => tab.id === tabId);
-    const target = tab?.structureCreationTargets?.[index];
-    if (!tab || tab.mode !== "structure" || tab.structureTableName || !target || !Number.isInteger(index)) return;
-    tab.structureCreationTargetIndex = index;
-    tab.database = target.database;
-    tab.schema = target.schema;
-    tab.catalog = target.catalog;
-  }
-
-  function openObjectTemplateCreation(connectionId: string, targets: NonNullable<QueryTab["queryCreation"]>["targets"]) {
-    if (!targets.length) return;
-    const config = useConnectionStore().getConfig(connectionId);
-    const first = targets[0];
-    const template = first.nodeType === "group-views" ? { titleKey: "contextMenu.createView" } : sidebarObjectTemplateForGroup(config, { type: first.nodeType, database: first.database, schema: first.schema });
-    if (!template) return;
-    const id = createTab(connectionId, "", t(template.titleKey), "query", undefined, "", undefined, { forceNew: true });
-    tabs.value.find((tab) => tab.id === id)!.queryCreation = { targets: targets.map((target) => ({ ...target })) };
-    return id;
-  }
-
-  function selectObjectTemplateTarget(tabId: string, index: number) {
-    const tab = tabs.value.find((item) => item.id === tabId);
-    if (!tab?.queryCreation || tab.queryCreation.selected !== undefined || tab.mode !== "query" || !Number.isInteger(index)) return;
-    const target = tab.queryCreation.targets[index];
-    if (!target || tab.isExecuting || tab.isExplaining || tab.txnSessionId || tab.autoCommitOpenTransaction || pendingResultRunPreparations.has(tab)) return;
-    clearExplain(tab);
-    tab.database = target.database;
-    tab.schema = target.schema;
-    tab.schemaQualifiesSql = target.schema ? true : undefined;
-    tab.catalog = target.catalog;
-    tab.queryCreation.selected = index;
-    if (tab.sql.trim()) return;
-    const connections = useConnectionStore();
-    const config = connections.getConfig(tab.connectionId);
-    const sql =
-      target.nodeType === "group-views"
-        ? sidebarViewTemplateSql(config, target, { identifierQuote: connections.connectionIdentifierQuote(tab.connectionId), includeDatabaseName: useSettingsStore().editorSettings.generateSqlIncludeDatabaseName, quoteIdentifiers: useSettingsStore().editorSettings.generateSqlQuoteIdentifiers })
-        : sidebarObjectTemplateForGroup(config, { type: target.nodeType, database: target.database, schema: target.schema })?.sql;
-    if (sql) updateSql(tabId, sql);
-    if (target.nodeType === "group-views") setObjectSource(tabId, { schema: target.schema, name: "new_view", objectType: "VIEW" });
   }
 
   const defaultQuerySaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -7496,7 +7414,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateDatabase(id: string, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.queryCreation || tab.database === database) return;
+    if (!tab || tab.database === database) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     const connection = useConnectionStore().getConfig(tab.connectionId);
     const preserveMysqlSession = tab.mode === "query" && tab.autoCommit !== false && connection?.db_type === "mysql" && effectiveDatabaseTypeForConnection(connection) === "mysql";
@@ -7533,7 +7451,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateCatalog(id: string, catalog: string | undefined, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab || tab.queryCreation || (tab.catalog === catalog && tab.database === database)) return;
+    if (!tab || (tab.catalog === catalog && tab.database === database)) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab);
     void closeResultSession(tab);
@@ -7554,7 +7472,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateSchema(id: string, schema: string | undefined, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.queryCreation) return;
+    if (!tab) return;
     if (tab.schema === schema) {
       // 同一个 Schema 再次被显式选择时，也要把它提升为执行作用域。
       if (schema !== undefined && options.schemaQualifiesSql) tab.schemaQualifiesSql = true;
@@ -7584,7 +7502,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateConnection(id: string, connectionId: string, database = "", options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.queryCreation || tab.connectionId === connectionId) return;
+    if (!tab || tab.connectionId === connectionId) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab, { resetAutoCommit: true, resetAutoCommitDbType: useConnectionStore().getConfig(connectionId)?.db_type });
     void closeResultSession(tab);
@@ -8081,10 +7999,9 @@ export const useQueryStore = defineStore("query", () => {
     // schema was selected instead of assuming public (or the database name).
     const useCurrentPostgresSchema = (dbType === "postgres" || dbType === "kwdb") && !source.schema && !tab.schema;
     const resolvedSchema = (dbType === "sqlserver" && !source.schema) || (ORACLE_LIKE_METADATA_TYPES.has(metadataDbType) && !schema) || resolveAgentSearchPathSchema || useCurrentPostgresSchema ? "" : metadataSchemaForConnection(conn, metadataDatabase, schema || undefined);
-    // DB2 switches the selected execution schema using a quoted identifier.
-    // That context already names a physical schema; only an explicit SQL
-    // schema token may need folding according to its quoting flag.
-    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2";
+    // DB2 and Dameng execution contexts already name a physical schema.
+    // Only an explicit SQL schema token can require identifier folding.
+    const preserveSchemaCase = source.schema ? source.schemaQuoted : metadataDbType === "db2" || metadataDbType === "dameng";
     const metadataSchema = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, resolvedSchema || undefined, preserveSchemaCase) || "";
     const metadataTableName = normalizeUppercaseFoldedMetadataIdentifier(metadataDbType, foldUnquotedPostgresMetadataIdentifier(metadataDbType, source.tableName, source.tableNameQuoted)!, source.tableNameQuoted)!;
     // An unqualified source resolves in the tab's current external catalog on
@@ -8835,22 +8752,35 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   const pendingQueryMetadata = new WeakMap<QueryResult, Promise<QueryMetadataPatch | undefined>>();
+  const pendingQueryDisplayMetadata = new WeakMap<QueryResult, Promise<void>>();
+
+  async function waitForQueryDisplayMetadata(result: QueryResult): Promise<void> {
+    await pendingQueryDisplayMetadata.get(result);
+  }
 
   function analyzeQueryMetadataInBackground(tabId: string, sql: string, result: QueryResult, executionDatabase: string, traceId: string, elapsed: () => string, databaseType: DatabaseType | undefined, hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [], connection?: ConnectionConfig) {
     void (async () => {
       const tab = tabs.value.find((t) => t.id === tabId);
       if (!tab || tab.result !== result) return;
       queryExecutionLog("info", "metadata:start", { traceId, elapsed: elapsed() });
+      let finishDisplay!: () => void;
+      const pendingDisplay = new Promise<void>((resolve) => {
+        finishDisplay = resolve;
+      });
+      pendingQueryDisplayMetadata.set(result, pendingDisplay);
       const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
         const current = tabs.value.find((t) => t.id === tabId);
-        if (!current || current.result !== result) return;
-        applyQueryDisplayMetadata(current, display);
-        if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-        queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        if (current?.result === result) {
+          applyQueryDisplayMetadata(current, display);
+          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
+          queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+        }
+        finishDisplay();
       };
       // Metadata requests outlive the displayed result when another query starts
       // or a retained run is selected. Analyze this result, not the live tab.
-      const pending = buildQueryMetadataPatch({ ...tab, result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
+      const schema = queryResultSchema(tab, result);
+      const pending = buildQueryMetadataPatch({ ...tab, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
       pendingQueryMetadata.set(result, pending);
       try {
         const patch = await pending;
@@ -8869,6 +8799,8 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("warn", "metadata:failed", { traceId, elapsed: elapsed(), error });
       } finally {
         if (pendingQueryMetadata.get(result) === pending) pendingQueryMetadata.delete(result);
+        finishDisplay();
+        if (pendingQueryDisplayMetadata.get(result) === pendingDisplay) pendingQueryDisplayMetadata.delete(result);
       }
     })();
   }
@@ -9103,7 +9035,6 @@ export const useQueryStore = defineStore("query", () => {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
-    if (tab.queryCreation && tab.queryCreation.selected === undefined) return false;
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
       if (options?.executionTarget || options?.targetContext) throw new Error(t("oracleTrigger.runFullDefinition"));
       await runOracleTriggerSourceAction(id, "replace", sql);
@@ -9203,6 +9134,18 @@ export const useQueryStore = defineStore("query", () => {
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
+    // Result-grid actions can replay the statement without its SQL preamble.
+    // Capture names before execution or a result-run switch can replace the payload.
+    const previousResultComments = new Map<number, { label: string; statement: string }>();
+    if (tab.mode === "query" && options?.refreshActiveResultRun === true) {
+      const previousGroup = options.replaceActiveResultInGroup ? undefined : tab.results;
+      const previousResults = previousGroup ?? (tab.result ? [tab.result] : []);
+      previousResults.forEach((result, index) => {
+        if (result.sourceLabelKind === "comment" && result.sourceLabel && result.sourceStatement) {
+          previousResultComments.set(previousGroup ? (result.statement_index ?? index) : 0, { label: result.sourceLabel, statement: result.sourceStatement });
+        }
+      });
+    }
     tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
@@ -10548,6 +10491,15 @@ export const useQueryStore = defineStore("query", () => {
       }
       const resultProcessingStartedAt = performance.now();
       const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      if (previousResultComments.size > 0) {
+        annotatedResults.results.forEach((result, index) => {
+          const previous = previousResultComments.get(result.statement_index ?? index);
+          if (previous && result.sourceStatement === previous.statement && result.sourceLabelKind !== "comment") {
+            result.sourceLabel = previous.label;
+            result.sourceLabelKind = "comment";
+          }
+        });
+      }
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.
@@ -10674,6 +10626,23 @@ export const useQueryStore = defineStore("query", () => {
           current.schema = resolvedSapHanaSchema;
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulSapHanaSchemaChanges;
         }
+        if (current.mode === "query" && effectiveDbType === "dameng" && !options?.pagination?.sessionId) {
+          const tabKey = toRaw(current);
+          const sessionId = current.autoCommit === false ? current.txnSessionId : executionClientSessionId;
+          const previousSchema = damengSessionSchemas.get(tabKey);
+          let sessionSchema = previousSchema && !usesExternalExecutionTarget && previousSchema.sessionId === sessionId && previousSchema.connectionId === executionConnectionId && previousSchema.database === executionDatabase ? previousSchema.schema : undefined;
+          for (const result of results) {
+            // An explicit execution schema applies to each statement. Otherwise a
+            // successful SET SCHEMA remains in effect for this query session.
+            const schema = executionSchema ?? sessionSchema;
+            damengResultSchemas.set(toRaw(result), { schema });
+            if (isQueryExecutionErrorResult(result)) continue;
+            sessionSchema = damengSetSchemaTarget(result.executedStatement ?? result.sourceStatement) ?? schema;
+          }
+          if (sessionId && sessionSchema && !usesExternalExecutionTarget) {
+            damengSessionSchemas.set(tabKey, { sessionId, connectionId: executionConnectionId, database: executionDatabase, schema: sessionSchema });
+          }
+        }
         if (sqlServerUseDatabase && !usesExternalExecutionTarget && current.database !== sqlServerUseDatabase) {
           rollbackTabTransaction(current);
           void closeClientConnectionSession(current);
@@ -10709,6 +10678,10 @@ export const useQueryStore = defineStore("query", () => {
           return producedResult;
         }
         for (const result of results) result.sourceExecutionId = executionId;
+        if (options?.pagination?.sessionId && current.result && results[0]) {
+          const damengSchema = damengResultSchemas.get(toRaw(current.result));
+          if (damengSchema) damengResultSchemas.set(toRaw(results[0]), damengSchema);
+        }
         if (batchResume) {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
@@ -10722,6 +10695,8 @@ export const useQueryStore = defineStore("query", () => {
             throw new Error("Ignoring a stale result segment whose offset no longer matches the loaded rows");
           }
           const appendedResult = appendQueryResultSegment(current.result!, results[0]!, options.appendResult!.maxRows);
+          const damengSchema = damengResultSchemas.get(toRaw(current.result!));
+          if (damengSchema) damengResultSchemas.set(toRaw(appendedResult), damengSchema);
           if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
             current.results = activeGroupResults.slice();
             current.results[activeGroupIndex] = appendedResult;
@@ -11126,7 +11101,7 @@ export const useQueryStore = defineStore("query", () => {
   async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
     assertUpdateAllowsInteraction();
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || (tab.queryCreation && tab.queryCreation.selected === undefined)) return { ok: false as const, reason: "empty" as const };
+    if (!tab) return { ok: false as const, reason: "empty" as const };
     const conn = useConnectionStore().getConfig(tab.connectionId);
     const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
     const executionId = uuid();
@@ -11699,6 +11674,8 @@ export const useQueryStore = defineStore("query", () => {
     const location = queryResultExecutionLocation(tab);
     const connection = useConnectionStore().getConfig(location.connectionId);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
+    const damengSchema = damengResultSchemas.get(toRaw(result));
+    if (damengSchema) location.schema = damengSchema.schema;
     if (result === tab.result) {
       let tableMeta = tab.tableMeta;
       if (tab.mode === "data") {
@@ -12959,10 +12936,6 @@ export const useQueryStore = defineStore("query", () => {
     openPluginConnection,
     clearNacosNavigationTarget,
     openTableStructure,
-    openTableCreation,
-    selectTableCreationTarget,
-    openObjectTemplateCreation,
-    selectObjectTemplateTarget,
     linkSavedSql,
     linkExternalSqlPath,
     openExternalSqlFile,
@@ -13004,10 +12977,9 @@ export const useQueryStore = defineStore("query", () => {
     removeResultRun,
     closeQueryResult,
     clearQueryResults,
-    openDatabaseJobCreation,
-    nativeJobWorkspaceForTab,
     setActiveResultIndex,
     resolveResultMetadataForBatch,
+    waitForQueryDisplayMetadata,
     captureResultLegacyValuesForExport,
     executeCurrentTab,
     executeCurrentSql,
@@ -13020,7 +12992,6 @@ export const useQueryStore = defineStore("query", () => {
     captureMultiDbExecutionWorkerResult,
     removeMultiDbExecutionWorker,
     cancelMultiDbExecutionScope,
-    schemaIsInUse,
     sortTabResultLocally,
     explainTabSql,
     cancelTabExecution,

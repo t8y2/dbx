@@ -63,7 +63,6 @@ function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQuerySt
       locale: "en",
       messages: {
         en: {
-          menuCustomization: { newTab: "New tab" },
           contextMenu: {
             splitTab: "Split",
             batchCloseTabs: "Close multiple tabs",
@@ -1047,9 +1046,11 @@ describe("EditorGroupTabBar group behavior", () => {
       const target = menuTarget === "tab" ? host.querySelector<HTMLElement>(`[data-tab-id="${closing}"]`)! : Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((header) => header.title === "pg-1")!;
       target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
       await settle();
+      // Current main nests tab batch actions in a submenu; the original base
+      // exposes them directly. Exercise the actual menu in either layout.
       const batchClose = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close multiple tabs"));
       if (batchClose) {
-        batchClose.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+        batchClose.click();
         await settle();
       }
       const closeGroup = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
@@ -1066,39 +1067,6 @@ describe("EditorGroupTabBar group behavior", () => {
       store.activateTab(survivor);
       await settle();
       expect(survivorHeader.getAttribute("aria-expanded")).toBe("true");
-    } finally {
-      app.unmount();
-      host.remove();
-    }
-  });
-
-  it("closes other tabs in the invoking pane and section when clicking the bulk close row", async () => {
-    const store = useQueryStore();
-    const target = store.createTab("pg-1", "app", "Keep", "query");
-    const other = store.createTab("pg-1", "app", "Close", "query");
-    const pinned = store.createTab("pg-1", "app", "Pinned", "query");
-    const elsewhere = store.createTab("pg-1", "app", "Other pane", "query");
-    store.togglePinnedTab(pinned);
-    const mainGroup = store.groups[0];
-    store.groups = [mainGroup, { id: "second-group", tabIds: [], activeTabId: null }];
-    store.moveTabToGroup(elsewhere, "second-group");
-    const { app, host } = mountBar(
-      mainGroup.id,
-      store.tabs.filter((tab) => tab.id !== elsewhere),
-      other,
-      pinia,
-    );
-
-    try {
-      await settle();
-      host.querySelector(`[data-tab-id="${target}"]`)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-      await settle();
-      const batchClose = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent === "Close multiple tabs")!;
-      batchClose.click();
-      await settle();
-      expect(new Set(store.tabs.map((tab) => tab.id))).toEqual(new Set([target, pinned, elsewhere]));
-      expect(store.activeTabId).toBe(target);
-      expect(document.querySelector("[data-dbx-context-menu]")).toBeNull();
     } finally {
       app.unmount();
       host.remove();
@@ -1131,7 +1099,7 @@ describe("EditorGroupTabBar group behavior", () => {
     expect(menu).not.toBeNull();
     Array.from(menu.querySelectorAll<HTMLButtonElement>("button"))
       .find((button) => button.textContent?.includes("Close multiple tabs"))!
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      .click();
     await settle();
     const closeGroupItem = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
     expect(closeGroupItem).toBeDefined();
@@ -1167,7 +1135,7 @@ describe("EditorGroupTabBar group behavior", () => {
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]")!;
     Array.from(menu.querySelectorAll<HTMLButtonElement>("button"))
       .find((button) => button.textContent?.includes("Close multiple tabs"))!
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      .click();
     await settle();
     const closeGroupItem = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
     expect(closeGroupItem).toBeDefined();
@@ -1934,7 +1902,7 @@ describe("EditorGroupTabBar group close actions (#16437)", () => {
     const menu = await openContextMenuOn(tabEl);
     const batchClose = Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Close multiple tabs"));
     expect(batchClose).toBeDefined();
-    batchClose!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    batchClose!.click();
     await settle();
     return Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button"));
   }

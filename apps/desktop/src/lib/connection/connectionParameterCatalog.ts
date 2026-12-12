@@ -106,7 +106,16 @@ export function connectionParameterCatalog(context: ConnectionParameterContext):
     case "sqlserver":
       return context.driver_profile?.includes("legacy")
         ? []
-        : [param("sqlserverEncryption", "enum", "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。", { choices: ["disabled"], aliases: ["encrypt"], managedBy: "tls" })];
+        : [
+            param("sqlserverEncryption", "enum", "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。", { choices: ["disabled"], aliases: ["encrypt"], managedBy: "tls" }),
+            param(
+              "authentication",
+              "enum",
+              "Sign-in method. ActiveDirectoryInteractive signs in to Microsoft Entra in the browser: with a user name you must sign in as that account; without one, the browser asks which account to use on every connection. ActiveDirectoryDefault uses the account currently signed in to the Azure CLI (az login) or Azure Developer CLI (azd auth login). The password is ignored for both.",
+              "登录方式。ActiveDirectoryInteractive 在浏览器中登录 Microsoft Entra（填写的用户名会预填为账号）；ActiveDirectoryDefault 使用 Azure CLI（az login）或 Azure Developer CLI（azd auth login）中已登录的账号。两者都会忽略密码。",
+              { choices: ["SqlPassword", "ActiveDirectoryInteractive", "ActiveDirectoryDefault"], defaultValue: "SqlPassword" },
+            ),
+          ];
     case "redis":
       return [param("insecure", "boolean", "Disable verification of the TLS certificate.", "禁用 TLS 证书验证。", { aliases: ["tls_insecure", "accept_invalid_certs"], managedBy: "tls" })];
     case "sqlite":

@@ -32,6 +32,7 @@ import {
   matchesShortcut,
   saveShortcutSurface,
   tabSwitcherDirectionFromShortcut,
+  tabSwitcherReverseShortcut,
 } from "@/lib/editor/keyboardShortcuts";
 import { formatShortcutDisplay, isMacShortcutPlatform } from "@/lib/editor/shortcutDisplay";
 import { shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
@@ -406,6 +407,72 @@ describe("tabSwitcherDirectionFromShortcut", () => {
   it("honors a remapped shortcut and does not reverse when it already uses Shift", () => {
     expect(tabSwitcherDirectionFromShortcut({ key: "Tab", ctrlKey: true, shiftKey: true }, { tabSwitcher: "Shift+Ctrl+Tab" })).toBe(1);
     expect(tabSwitcherDirectionFromShortcut({ key: "Tab", ctrlKey: true }, { tabSwitcher: "Shift+Ctrl+Tab" })).toBeNull();
+  });
+
+  it("matches native prototype-getter KeyboardEvents for Ctrl+Shift+Tab across platforms", () => {
+    // Real browser/WebView KeyboardEvents expose key/code/ctrlKey/shiftKey on
+    // KeyboardEvent.prototype rather than as own enumerable properties, so
+    // `{ ...event, shiftKey: false }` would drop every key field.
+    const protoEvent = (props: { key: string; code?: string; ctrlKey?: boolean; shiftKey?: boolean; metaKey?: boolean; altKey?: boolean; isComposing?: boolean }) => {
+      const proto = {
+        get key() {
+          return props.key;
+        },
+        get code() {
+          return props.code ?? "";
+        },
+        get ctrlKey() {
+          return !!props.ctrlKey;
+        },
+        get shiftKey() {
+          return !!props.shiftKey;
+        },
+        get metaKey() {
+          return !!props.metaKey;
+        },
+        get altKey() {
+          return !!props.altKey;
+        },
+        get isComposing() {
+          return !!props.isComposing;
+        },
+      };
+      return Object.assign(Object.create(proto), { isTrusted: true });
+    };
+
+    const ctrlShiftTab = protoEvent({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true });
+    expect(Object.keys(ctrlShiftTab)).toEqual(["isTrusted"]);
+    for (const platform of ["Win32", "Linux x86_64", "MacIntel"]) {
+      expect(tabSwitcherDirectionFromShortcut(protoEvent({ key: "Tab", code: "Tab", ctrlKey: true }), { tabSwitcher: "Ctrl+Tab" }, platform)).toBe(1);
+      expect(tabSwitcherDirectionFromShortcut(ctrlShiftTab, { tabSwitcher: "Ctrl+Tab" }, platform)).toBe(-1);
+    }
+  });
+
+  it("handles Linux ISO_Left_Tab and non-composing IME Tab events while ignoring active composition", () => {
+    expect(tabSwitcherDirectionFromShortcut({ key: "ISO_Left_Tab", code: "Tab", ctrlKey: true, shiftKey: true }, { tabSwitcher: "Ctrl+Tab" }, "Linux x86_64")).toBe(-1);
+    expect(tabSwitcherDirectionFromShortcut({ key: "Process", code: "Tab", ctrlKey: true, shiftKey: true, isComposing: false }, { tabSwitcher: "Ctrl+Tab" }, "Win32")).toBe(-1);
+    expect(tabSwitcherDirectionFromShortcut({ key: "Unidentified", code: "Tab", ctrlKey: true, isComposing: false }, { tabSwitcher: "Ctrl+Tab" }, "Win32")).toBe(1);
+    expect(tabSwitcherDirectionFromShortcut({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true, isComposing: true }, { tabSwitcher: "Ctrl+Tab" }, "Win32")).toBeNull();
+    expect(tabSwitcherDirectionFromShortcut({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }, { tabSwitcher: "" }, "Win32")).toBeNull();
+    expect(eventToShortcut({ key: "ISO_Left_Tab", code: "Tab", ctrlKey: true, shiftKey: true }, "Linux x86_64")).toBe("Shift+Mod+Tab");
+    expect(eventToShortcut({ key: "Process", code: "Tab", ctrlKey: true, shiftKey: true }, "MacIntel")).toBe("Shift+Ctrl+Tab");
+  });
+});
+
+describe("tabSwitcherReverseShortcut", () => {
+  it("adds Shift before the key for single-stroke shortcuts without Shift", () => {
+    expect(tabSwitcherReverseShortcut("Ctrl+Tab")).toBe("Ctrl+Shift+Tab");
+    expect(tabSwitcherReverseShortcut("Mod+Tab")).toBe("Mod+Shift+Tab");
+    expect(tabSwitcherReverseShortcut("Alt+Q")).toBe("Alt+Shift+Q");
+    expect(tabSwitcherReverseShortcut("F6")).toBe("Shift+F6");
+  });
+
+  it("returns empty when Shift is already present, shortcut is unbound, or multi-stroke", () => {
+    expect(tabSwitcherReverseShortcut("Shift+Ctrl+Tab")).toBe("");
+    expect(tabSwitcherReverseShortcut("Ctrl+Shift+Tab")).toBe("");
+    expect(tabSwitcherReverseShortcut("")).toBe("");
+    expect(tabSwitcherReverseShortcut("   ")).toBe("");
+    expect(tabSwitcherReverseShortcut("Ctrl+K Ctrl+T")).toBe("");
   });
 });
 

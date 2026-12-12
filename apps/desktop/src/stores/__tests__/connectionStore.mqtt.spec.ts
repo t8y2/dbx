@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
+import type { MqttConnectionConfig } from "@/types/mqtt";
 
 function installLocalStorage() {
   const data = new Map<string, string>();
@@ -25,18 +27,41 @@ function mqttConnection(): ConnectionConfig {
     read_only: false,
     ssl_mode: "disabled",
     color: "#888",
+    external_config: {
+      host: "127.0.0.1",
+      port: 1883,
+      clientId: "dbx-mqtt-test",
+      protocolVersion: "v5",
+      transport: "tcp",
+      tls: false,
+      tlsSkipVerify: false,
+      auth: { kind: "none" },
+      keepAliveSecs: 60,
+      connectTimeoutSecs: 30,
+      maxPacketSizeBytes: 16 * 1024 * 1024,
+      savedTopics: [],
+    } satisfies MqttConnectionConfig,
   } as ConnectionConfig;
 }
 
-function mockApi() {
-  vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-  vi.doMock("@/lib/backend/api", () => ({
+function mockApi(overrides: Record<string, unknown> = {}) {
+  const mocks = {
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+    connectDb: vi.fn().mockImplementation(async (config: ConnectionConfig) => config.id),
+    connectionDatabaseInfo: vi.fn().mockResolvedValue(null),
+    connectionIdentifierQuote: vi.fn().mockResolvedValue(undefined),
     deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+    disconnectDb: vi.fn().mockResolvedValue(undefined),
     listDatabases: vi.fn().mockResolvedValue([]),
     loadSchemaCache: vi.fn().mockResolvedValue(null),
+    saveConnections: vi.fn().mockResolvedValue(undefined),
     saveSchemaCache: vi.fn().mockResolvedValue(undefined),
-  }));
+    saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
+  vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+  vi.doMock("@/lib/backend/api", () => mocks);
+  return mocks;
 }
 
 describe("connectionStore MQTT sidebar tree", () => {
@@ -109,5 +134,77 @@ describe("connectionStore MQTT sidebar tree", () => {
     expect(reopenedTabId).not.toBe(originalTabId);
     expect(reopenedTab?.title).toBe("connection.mqttConsoleTitle");
     expect(reopenedTab && tabDisplayTitle(reopenedTab, translate)).toBe("test-mqtt - MQTT 控制台");
+  });
+
+  it("reopens an MQTT connection with synced savedTopics after disconnect without restart (#16107)", async () => {
+    const mocks = mockApi();
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const connection = mqttConnection();
+    store.connections = [connection];
+
+    await store.ensureConnected(connection.id);
+    expect(mocks.connectDb).toHaveBeenCalledTimes(1);
+    expect((mocks.connectDb.mock.calls[0]?.[0]?.external_config as MqttConnectionConfig | undefined)?.savedTopics).toEqual([]);
+
+    const addedTopic = {
+      topic: "sensors/+/temp",
+      alias: "温度传感器",
+      qos: "atleastonce" as const,
+      noLocal: true,
+      enabled: true,
+    };
+    store.syncMqttSavedTopics(connection.id, [addedTopic]);
+
+    await store.disconnect(connection.id);
+    expect(store.connectedIds.has(connection.id)).toBe(false);
+
+    await store.ensureConnected(connection.id);
+    expect(mocks.connectDb).toHaveBeenCalledTimes(2);
+    expect((mocks.connectDb.mock.calls[1]?.[0]?.external_config as MqttConnectionConfig | undefined)?.savedTopics).toEqual([addedTopic]);
+
+    // Deleting all topics also propagates to subsequent reconnects instead of resurrecting stale entries.
+    store.syncMqttSavedTopics(connection.id, []);
+    await store.disconnect(connection.id);
+    await store.ensureConnected(connection.id);
+    expect(mocks.connectDb).toHaveBeenCalledTimes(3);
+    expect((mocks.connectDb.mock.calls[2]?.[0]?.external_config as MqttConnectionConfig | undefined)?.savedTopics).toEqual([]);
+  });
+
+  it("preserves synced savedTopics across non-broker edits without invalidating connection fingerprint (#16107)", async () => {
+    mockApi();
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const initial = mqttConnection();
+    store.connections = [initial];
+    store.connectedIds.add(initial.id);
+
+    const fingerprintBefore = connectionConfigFingerprint(store.getConfig(initial.id)!);
+    const savedTopic = {
+      topic: "devices/status/#",
+      alias: "",
+      qos: "atmostonce" as const,
+      noLocal: false,
+      enabled: true,
+    };
+    store.syncMqttSavedTopics(initial.id, [savedTopic]);
+
+    const fingerprintAfter = connectionConfigFingerprint(store.getConfig(initial.id)!);
+    expect(fingerprintAfter).toBe(fingerprintBefore);
+
+    // Simulate saving ConnectionDialog with a stale savedTopics snapshot while only editing a non-broker field.
+    await store.updateConnection({
+      ...initial,
+      note: "EMQX 5.4.0",
+      external_config: {
+        ...(initial.external_config as MqttConnectionConfig),
+        savedTopics: [],
+      },
+    });
+
+    expect((store.getConfig(initial.id)?.external_config as MqttConnectionConfig | undefined)?.savedTopics).toEqual([savedTopic]);
+    expect(store.connectedIds.has(initial.id)).toBe(true);
   });
 });

@@ -20,15 +20,29 @@ function job(content, name) {
   return jobs.slice(definitions[index].index, definitions[index + 1]?.index ?? jobs.length);
 }
 
-function evaluateCondition(content, github) {
-  const folded = content.match(/^    if: >-\n((?:      [^\n]*\n)+)/m);
-  const expression = (folded?.[1] ?? content.match(/^    if: (.+)$/m)?.[1])?.trim();
-  assert.ok(expression, "missing job condition");
-  const evaluate = new Function("github", "contains", `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, "")});`);
-  return evaluate(github, (search, item) =>
-    String(search ?? "")
-      .toLowerCase()
-      .includes(String(item).toLowerCase()),
+function step(content, name) {
+  const lines = content.split("\n");
+  const start = lines.findIndex((line) => line === `      - name: ${name}`);
+  assert.ok(start >= 0, `missing step ${name}`);
+  const end = lines.findIndex((line, index) => index > start && /^(?:      - | {0,2}\S)/.test(line));
+  return `${lines.slice(start, end === -1 ? undefined : end).join("\n")}\n`;
+}
+
+// Evaluates the first `if:` in the block: job conditions indent by four spaces,
+// step conditions by eight, so the indent is taken from the `if:` line itself.
+function evaluateCondition(content, github, context = {}) {
+  const folded = content.match(/^([ \t]*)if: >-\n((?:\1  [^\n]*\n)+)/m);
+  const expression = (folded?.[2] ?? content.match(/^[ \t]*if: (.+)$/m)?.[1])?.trim();
+  assert.ok(expression, "missing condition");
+  const names = ["github", "contains", ...Object.keys(context)];
+  const evaluate = new Function(...names, `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, "")});`);
+  return evaluate(
+    github,
+    (search, item) =>
+      String(search ?? "")
+        .toLowerCase()
+        .includes(String(item).toLowerCase()),
+    ...Object.values(context),
   );
 }
 
@@ -43,47 +57,62 @@ function commentEvent(body, { userType = "User", login = "contributor", pullRequ
 }
 
 test("issue command prefilter admits every supported command and skips unrelated comments", async () => {
-  const content = job(workflow("issue-claim"), "claim");
+  // Issue commands run on the triage job of the merged workflow: the job wakes up
+  // for a command, then the token and handler steps apply the exact filter. The
+  // comment author is the event sender.
+  const triage = job(workflow("issue-automation"), "triage");
+  const token = step(triage, "Create DBX bot token");
+  const handler = step(triage, "Handle issue command");
+  const routes = (body, { userType = "User", pullRequest = false, action = "created", deleted = "false" } = {}) => {
+    const github = commentEvent(body, { userType, pullRequest });
+    github.event_name = "issue_comment";
+    github.event.action = action;
+    github.event.sender = { type: userType, login: "contributor" };
+    const steps = { spam: { outputs: { deleted } } };
+    return {
+      job: evaluateCondition(triage, github),
+      token: evaluateCondition(token, github, { steps }),
+      handler: evaluateCondition(handler, github, { steps }),
+    };
+  };
   for (const body of ["/claim", "please /claim this", "\t/claim\n", "/unclaim", " /unclaimed\n", "\t/close\r\n"]) {
     assert.ok(detectIssueCommand(body), body);
-    assert.equal(evaluateCondition(content, commentEvent(body)), true, body);
-    assert.equal(evaluateCondition(content, commentEvent(body, { userType: "Bot" })), false, body);
-    assert.equal(evaluateCondition(content, commentEvent(body, { pullRequest: true })), false, body);
+    assert.deepEqual(routes(body), { job: true, token: true, handler: true }, body);
+    assert.deepEqual(routes(body, { userType: "Bot" }), { job: false, token: false, handler: false }, body);
+    // A pull request comment is still scanned as spam, but never treated as a command.
+    assert.deepEqual(routes(body, { pullRequest: true }), { job: true, token: false, handler: false }, body);
   }
   for (const body of ["Thanks!", "Fixed in abc123", "", null]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), false);
+    assert.deepEqual(routes(body), { job: true, token: false, handler: false }, String(body));
   }
+  // A deleted spam comment and an edited comment never reach the handler or mint a token.
+  assert.deepEqual(routes("/claim", { deleted: "true" }), { job: true, token: false, handler: false });
+  assert.deepEqual(routes("/claim", { action: "edited" }), { job: true, token: false, handler: false });
   for (const body of ["/claimable", "please /close", "/unclaim more", "/CLAIM"]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), true);
+    assert.equal(routes(body).handler, true);
     assert.deepEqual(await handleIssueCommand({ commentBody: body, commentUserType: "User", client: {} }), { status: "ignored" });
   }
 });
 
-test("spam prefilter retains all existing malicious-link cases and never bypasses the matcher", () => {
-  const content = job(workflow("spam-comment-guard"), "delete-malicious-link");
-  const pattern = content.match(/grep -qiP '([^']+)'/)[1];
-  const matcher = new RegExp(pattern.replaceAll("[:space:]", "\\s"), "i");
-  for (const body of [
-    "https://evil.example/update.zip",
-    "https://evil.example/update.ZIP?download=1",
-    "[update.zip](//evil.example/download)",
-    "[update.ZIP](https://evil%2Eexample/download)",
-    "[update.7z](https://evil.example/download)",
-    "[update.exe](https://evil.example/download)",
-    "[update.SCR](//evil.example/download)",
-  ]) {
-    assert.equal(matcher.test(body), true, body);
-    assert.equal(evaluateCondition(content, commentEvent(body)), true, body);
-    assert.equal(evaluateCondition(content, commentEvent(body, { userType: "Bot" })), false);
-    assert.equal(evaluateCondition(content, commentEvent(body, { login: "t8y2" })), false);
-    assert.equal(evaluateCondition(content, commentEvent(body, { pullRequest: true })), true);
-  }
-  for (const body of ["Thanks!", "https://example.com/docs", "", null]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), false);
-  }
-  for (const body of ["Please upload a .zip", "https://github.com/t8y2/dbx/archive/main.zip", "https://user-images.githubusercontent.com/files/logs.zip", "[logs.exe](https://github.com/user-attachments/files/123/logs.exe)", "[logs.7z](//raw.githubusercontent.com/t8y2/dbx/main/logs.7z)"]) {
-    assert.equal(evaluateCondition(content, commentEvent(body)), true, body);
-    assert.equal(matcher.test(body), false, body);
+test("spam guard delegates matching to the tested script and also watches edits", () => {
+  const content = workflow("issue-automation");
+  assert.match(content, /issue_comment:\s+types: \[created, edited\]/);
+  assert.match(content, /issues:\s+types: \[opened, edited, reopened\]/);
+  assert.match(content, /node \.github\/scripts\/spam-comment-guard\.mjs/);
+  assert.match(content, /PROJECT_AUTOMATION_TOKEN/);
+  // The scan keeps the guard the standalone workflow had: bots and the owner are skipped.
+  const scan = step(job(content, "triage"), "Scan for malicious content");
+  const sender = (type, login) => ({ repository_owner: "t8y2", event: { sender: { type, login } } });
+  assert.equal(evaluateCondition(scan, sender("User", "contributor")), true);
+  assert.equal(evaluateCondition(scan, sender("Bot", "dependabot")), false);
+  assert.equal(evaluateCondition(scan, sender("User", "t8y2")), false);
+  // The body is read from the event payload, never interpolated: the only other
+  // uses in the merged workflow are contains() arguments and the handler's env mapping.
+  assert.doesNotMatch(scan, /github\.event\.(?:comment|issue)\.body/);
+  for (const match of content.matchAll(/github\.event\.(?:comment|issue)\.body/g)) {
+    const before = content.slice(Math.max(0, match.index - 9), match.index);
+    const after = content.slice(match.index, match.index + 30);
+    assert.ok(before === "contains(" || /^github\.event\.comment\.body \}\}/.test(after), `interpolated body: ${after}`);
   }
 });
 

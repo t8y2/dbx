@@ -30,6 +30,7 @@ interface QueryEditorObjectNavigationOptions {
   maxCompletionTables: number;
   dismissHoverTooltip: () => void;
   startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent) => boolean;
+  endNativeSelectionDrag: () => void;
   emit: {
     (event: "closeColumnPanel"): void;
     (event: "clickTable", target: SqlObjectNavigationTarget): void;
@@ -39,7 +40,7 @@ interface QueryEditorObjectNavigationOptions {
 }
 
 export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigationOptions) {
-  const { props, view, editorRef, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, emit } = options;
+  const { props, view, editorRef, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag, emit } = options;
   const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionCacheKey, cachedColumnsByTable, completionMetadataTarget, listCompletionColumnsForEditor } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
@@ -135,13 +136,15 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     }
     const identifier = extracted.identifier;
 
-    // Prevent default, resolve async
+    // Object navigation owns this press and may set the selection before mouseup.
+    endNativeSelectionDrag();
     event.preventDefault();
     setTimeout(async () => {
       try {
         // A click on the qualifier jumps to its declaration. A click on the
         // field continues through the existing CTE/column navigation.
-        const statement = resolveSqlStatementWindow(doc, pos, currentView.state, dialectId);
+        const completionOptions = completionMetadata.sqlCompletionDialectOptions?.();
+        const statement = resolveSqlStatementWindow(doc, pos, currentView.state, dialectId, completionOptions?.parameterOptions);
         if (statement.to - statement.from <= MAX_ALIAS_HIGHLIGHT_SQL_LENGTH) {
           const groups = sqlAliasHighlightGroups(doc.slice(statement.from, statement.to), { databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
           const offset = pos - statement.from;
@@ -397,7 +400,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         }
 
         // 2. Parse SQL at click position to get referenced tables
-        const context = getSqlCompletionContext(doc, pos);
+        const context = getSqlCompletionContext(doc, pos, completionMetadata.sqlCompletionDialectOptions?.());
         let referencedTables: Array<SqlCompletionReferencedTable & Pick<SqlCompletionTable, "type">> = context.referencedTables;
         // Enrich referenced tables with schema from cachedTables
         referencedTables = referencedTables.map((rt) => {

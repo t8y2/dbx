@@ -536,6 +536,19 @@ describe("RedisKeyBrowser expansion persistence across refresh (issue #7173)", (
 });
 
 describe("RedisKeyBrowser directory context menu (issue #8068)", () => {
+  it("puts the literal directory wildcard in Key search and submits it", async () => {
+    mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("folder[1]:child")], total_keys: 1 });
+    const host = mountBrowser();
+    await settle();
+    host.querySelector<HTMLButtonElement>('button[title="redis.fuzzyMatchTitle"]')!.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('button[data-context-menu-item="redis.searchKeyPrefix"]')!.click();
+    await settle();
+    const pattern = "folder\\[1\\]:*";
+    expect(host.querySelector<HTMLInputElement>("[data-redis-search-input]")?.value).toBe(pattern);
+    expect(mocks.redisScanKeysBatch.mock.lastCall?.[3]).toBe(pattern);
+  });
+
   it("prefills a new key and copies the directory path", async () => {
     mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("folder:child")], total_keys: 1 });
 

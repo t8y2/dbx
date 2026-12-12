@@ -118,7 +118,7 @@ function mockEditorDropTarget() {
 }
 
 function dragToEditor(row: HTMLElement) {
-  row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+  row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
   document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
   document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 30, clientY: 30 }));
 }
@@ -153,7 +153,7 @@ describe("TreeItem table reference dragging", () => {
     styles.textContent = compiler.build(["absolute", "relative"]) + treeItemStyles;
     document.body.append(styles);
 
-    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: position === "before" ? 101 : 129 }));
     await nextTick();
     expect(tableVGroupDropTargetPosition.value).toBe(position);
@@ -198,7 +198,7 @@ describe("TreeItem table reference dragging", () => {
     Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [target] });
     const onDrop = listenForTableReferenceDrop();
     const row = await mountTreeItem({ node: source, reorderDisabled: true });
-    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
     // The same row uses a line at its edges and a box only in its middle.
     expect(tableVGroupDropTargetNodeId.value).toBe("table-vgroup:b");
@@ -215,7 +215,7 @@ describe("TreeItem table reference dragging", () => {
     expect(root.children?.find((node) => node.vgroupId === "b")?.children?.[0]).toBe(source);
     expect(tableVGroupDropTargetNodeId.value).toBeNull();
     // Release between folders, not over the connection: this must leave B.
-    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 5 }));
     expect(tableVGroupDropTargetPosition.value).toBe("before");
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 30, clientY: 5 }));
@@ -225,7 +225,7 @@ describe("TreeItem table reference dragging", () => {
     const restoredLayout = normalizeTableVGroupLayout(JSON.parse(JSON.stringify(connectionStore.tableVGroupLayouts[key])));
     expect(applyTableVGroupsToChildren([source], restoredLayout, scope).map((node) => node.label)).toEqual(["A", "Displayed database", "B"]);
     target.dataset.nodeId = root.id;
-    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
     expect(tableVGroupDropTargetNodeId.value).toBe(root.id);
     expect(tableVGroupDropTargetPosition.value).toBe("after");
@@ -242,7 +242,7 @@ describe("TreeItem table reference dragging", () => {
     const onDrop = listenForTableReferenceDrop();
     const source: TreeNode = { id: "db", type: "database", label: "main", connectionId: "connection-1", database: "main" };
     const row = await mountTreeItem({ node: source });
-    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
     document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 30, clientY: 30 }));
@@ -342,5 +342,35 @@ describe("TreeItem table reference dragging", () => {
     expect(detail.payload.referenceType).toBe("column");
     expect(detail.payload.columnNames).toEqual(["id", "name"]);
     expect(detail.payload.columnNameSeparator).toBe("comma");
+  });
+
+  it("ignores trackpad taps (buttons=0) and sub-threshold click jitter on table rows", async () => {
+    mockEditorDropTarget();
+    const onDrop = listenForTableReferenceDrop();
+    const row = await mountTreeItem({});
+
+    // Tap-to-click with buttons=0 followed by pointer drift must not start a reference drag.
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 40, clientY: 40 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 40, clientY: 40 }));
+    expect(onDrop).not.toHaveBeenCalled();
+
+    // Small jitter below 10px during a pressed click must not start a drag either.
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 16, clientY: 16 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 16, clientY: 16 }));
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("cancels an active table reference drag when the primary button is released outside", async () => {
+    mockEditorDropTarget();
+    const onDrop = listenForTableReferenceDrop();
+    const row = await mountTreeItem({});
+
+    row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 30, clientY: 30 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 35, clientY: 35 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 35, clientY: 35 }));
+    expect(onDrop).not.toHaveBeenCalled();
   });
 });

@@ -383,6 +383,35 @@ describe("QueryEditor component split integration", () => {
     expect(editor.captureExecutionSnapshot()).toBeUndefined();
   });
 
+  it.each(["first range", "last range", "empty caret"] as const)("executes disjoint SQL selections in document order with the %s as main", async (main) => {
+    const setup = "SET @dealer_id = 42;";
+    const query = "# selected query\nSELECT @dealer_id\nWHERE @dealer_id = 42;";
+    const modelValue = `${setup}\n\nSELECT 'skipped';\n\n${query}`;
+    const queryFrom = modelValue.indexOf(query);
+    const { editor, view, props, host, settingsStore, onExecute, onExecuteInNewResultTab } = await mountEditor({ modelValue });
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    const selection = EditorSelection.create([EditorSelection.range(0, setup.length), EditorSelection.cursor(setup.length + 2), EditorSelection.range(modelValue.length, queryFrom)], main === "first range" ? 0 : main === "empty caret" ? 1 : 2);
+    view.dispatch({ selection });
+
+    const snapshot = editor.captureExecutionSnapshot();
+    expect(snapshot).toMatchObject({ fullSql: modelValue, selectedSql: `${setup}\n${query}`, selectionFrom: 0, selectionTo: modelValue.length, disjointSelection: true });
+    expect(editor.requestExecute()).toBe(true);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    view.dispatch({ selection });
+    const mac = /Mac/.test(navigator.platform);
+    const executeShortcut = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(executeShortcut);
+    expect(executeShortcut.defaultPrevented).toBe(true);
+    expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
+    view.dispatch({ selection });
+    expect(editor.requestExecuteInNewResultTab()).toBe(true);
+    expect(onExecuteInNewResultTab).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(editor.requestExecuteAll()).toBe(true);
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
+  });
+
   it.each(["current", "all"] as const)("keeps %s execution ranges without a manual selection", async (executeMode) => {
     const { editor, props, view, settingsStore, onExecute } = await mountEditor();
     settingsStore.editorSettings.executeMode = executeMode;

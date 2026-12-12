@@ -132,10 +132,27 @@ describe("global sidebar index session", () => {
     else state.scope.stop();
     await nextTick();
     expect(shouldCancel()).toBe(true);
+    expect(state.isLoading.value).toBe(false);
     resolve(indexed);
     await nextTick();
     expect(state.scopes.value).toEqual([]);
     state.scope.stop();
+  });
+
+  it("clears loading and reports the error when load throws synchronously", async () => {
+    const error = new Error("sync index error");
+    const state = fixture(() => {
+      throw error;
+    });
+    try {
+      state.query.value = "orders";
+      await nextTick();
+      await nextTick();
+      expect(state.onError).toHaveBeenCalledExactlyOnceWith(error);
+      await vi.waitFor(() => expect(state.isLoading.value).toBe(false));
+    } finally {
+      state.scope.stop();
+    }
   });
 
   it("reports a load failure once and allows retry on refresh", async () => {

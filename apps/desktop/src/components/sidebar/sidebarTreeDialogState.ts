@@ -120,6 +120,8 @@ export const createDatabaseCollationsByCharset = ref<Record<string, string[]>>(f
 export const createDatabaseCharsetLoading = ref(false);
 export const showDropDatabaseConfirm = ref(false);
 export const dropDatabaseLoading = ref(false);
+/** SQL Server only: evict other sessions (`SET SINGLE_USER WITH ROLLBACK IMMEDIATE`) before dropping. */
+export const dropDatabaseCloseExistingConnections = ref(false);
 export const showDropMongoCollectionConfirm = ref(false);
 export const dropMongoCollectionLoading = ref(false);
 export const showClearMongoCollectionConfirm = ref(false);

@@ -35,3 +35,23 @@ export function queryResultLimitReached(offset: number | undefined, rowCount: nu
 export function capQueryResultTotal(total: number, maxRows: number | undefined): number {
   return maxRows === undefined ? total : Math.min(total, maxRows);
 }
+
+export interface DiscreteQueryPaginationCapOptions {
+  isResultsContext: boolean;
+  maxRows: number | undefined;
+  hasServerSqlPagination: boolean;
+  hasExplicitPaginationTotal?: boolean;
+}
+
+/**
+ * Discrete server-side SQL pages (e.g. `LIMIT`/`OFFSET`, `OFFSET FETCH`,
+ * `ROWNUM`) fetch at most one page of rows per request, so `queryResultMaxRows`
+ * must not cap discrete page offsets or total pages — matching table-data tabs.
+ * Unpaginated responses, infinite-scroll appends, and cumulative Agent cursor
+ * sessions stay bounded by the configured row cap.
+ */
+export function resolveDiscreteQueryPaginationMaxRows(options: DiscreteQueryPaginationCapOptions): number | undefined {
+  if (!options.isResultsContext || options.maxRows === undefined) return undefined;
+  if (options.hasServerSqlPagination || options.hasExplicitPaginationTotal) return undefined;
+  return options.maxRows;
+}

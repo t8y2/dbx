@@ -7,7 +7,7 @@ export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 const SQL_FORMATTER_CONFIG_VERSIONS = new Set([1, 2]);
 
 const CASE_VALUES = ["preserve", "upper", "lower"] as const;
-const INDENT_STYLE_VALUES = ["standard", "tabularLeft", "tabularRight"] as const;
+const INDENT_STYLE_VALUES = ["standard", "tabularLeft", "tabularRight", "tabularRightFirstKeyword"] as const;
 const LAYOUT_STYLE_VALUES = ["dbx", "classic"] as const;
 const LOGICAL_OPERATOR_NEWLINE_VALUES = ["before", "after", "none"] as const;
 const COMMA_POSITION_VALUES = ["after", "before"] as const;
@@ -402,7 +402,10 @@ export function sqlFormatterOptions(settings: unknown) {
     dataTypeCase: normalized.dataTypeCase,
     functionCase: normalized.functionCase,
     identifierCase: normalized.identifierCase,
-    indentStyle: normalized.indentStyle,
+    // sql-formatter itself only supports standard/tabularLeft/tabularRight.
+    // The custom "tabularRightFirstKeyword" mode is formatted by DBX's
+    // first-keyword tabular formatter (falling back to tabularRight if needed).
+    indentStyle: normalized.indentStyle === "tabularRightFirstKeyword" ? "tabularRight" : normalized.indentStyle,
     useTabs: normalized.useTabs,
     tabWidth: normalized.tabWidth,
     // sql-formatter itself only supports before/after. The custom "none"

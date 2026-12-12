@@ -271,4 +271,38 @@ describe("QueryEditor document and viewport ownership", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(emit).not.toHaveBeenCalled();
   });
+
+  // CodeMirror keeps "\r\n" out of the document: the composable must compare and
+  // dispatch the model with the "\r" stripped, or a CRLF tab would fight itself
+  // (the emitted CRLF model would never equal the LF document text). QueryEditor
+  // restores the separator style on the way out; see the lineEndings integration
+  // spec.
+  it("treats a CRLF model as LF when swapping documents and never re-swaps on its own echo (#16230)", async () => {
+    const { currentView, activate, props } = createHarness({ modelValue: "SELECT 1;" });
+    await activate("tab-b", "SELECT 2;\r\nGO");
+    expect(currentView.state.doc.toString()).toBe("SELECT 2;\nGO");
+
+    // The parent stores the emitted CRLF text back into the model; that echo must
+    // not be dispatched into the document again.
+    props.modelValue = "SELECT 2;\r\nGO";
+    await nextTick();
+    expect(currentView.state.doc.toString()).toBe("SELECT 2;\nGO");
+
+    // A real CRLF-model content change still reaches the document, as LF.
+    props.modelValue = "SELECT 3;\r\nGO";
+    await nextTick();
+    expect(currentView.state.doc.toString()).toBe("SELECT 3;\nGO");
+    expect(props.modelValue).toContain("\r\n");
+  });
+
+  it("keeps a switched-away CRLF tab's cached state and re-activates it as LF (#16230)", async () => {
+    const { currentView, activate } = createHarness({ modelValue: "SELECT 1;" });
+    await activate("tab-b", "SELECT 2;\r\nGO");
+    expect(currentView.state.doc.toString()).toBe("SELECT 2;\nGO");
+    await activate("tab-a", "SELECT 1;");
+    expect(currentView.state.doc.toString()).toBe("SELECT 1;");
+    await activate("tab-b", "SELECT 2;\r\nGO");
+    expect(currentView.state.doc.toString()).toBe("SELECT 2;\nGO");
+    expect(currentView.state.doc.toString().includes("\r")).toBe(false);
+  });
 });

@@ -190,6 +190,37 @@ describe("data generation background sessions", () => {
     expect(task.rowsExported).toBe(100);
   });
 
+  it("truncates a Db2 target with the required IMMEDIATE keyword before inserting", async () => {
+    mocks.executeMultiWithProgress.mockResolvedValue(successfulResult());
+    const session = startDataGenerateSession(
+      {
+        connectionId: "db2-connection",
+        database: "SAMPLE",
+        prefillSchema: "DB2INST1",
+        databaseType: "db2",
+        label: "DB2INST1.WORKFLOW_MATCH_LIST",
+        targets: [
+          {
+            tableName: "WORKFLOW_MATCH_LIST",
+            schema: "DB2INST1",
+            database: "SAMPLE",
+            targetRowCount: 1,
+            isSample: false,
+            columns: ["ID"],
+            rows: [[1]],
+            sql: "",
+            statements: [],
+            resolvedColumns: [{ columnName: "ID", dataType: "INTEGER", rowCount: 1, generatorKey: "sequence", generatorParams: { startValue: 1, increment: 1 } }],
+          },
+        ],
+        options: { continueOnError: false, truncate: true, useTransaction: true, extendedInsert: true, timeoutSecs: 0, batchRows: 1 },
+      },
+      { invalidateMetadataCache: vi.fn() },
+    );
+    await vi.waitFor(() => expect(session.status).toBe("completed"));
+    expect(mocks.executeMultiWithProgress.mock.calls[0]![2]).toBe('TRUNCATE TABLE "DB2INST1"."WORKFLOW_MATCH_LIST" IMMEDIATE;');
+  });
+
   it("retains per-table failures in the resumable result", async () => {
     mocks.executeMultiWithProgress.mockResolvedValueOnce([
       {

@@ -24,6 +24,10 @@ if (args[0] === "release" && args[1] === "view") {
   if (args[2] === "--repo") { console.log("v0.6.59"); process.exit(0); }
   process.exit(1);
 }
+if (args[0] === "release" && args[1] === "list") {
+  // No previous releases are listed in these fixtures.
+  process.exit(0);
+}
 if (args[0] === "api" && args[1]?.includes("/git/ref/tags/")) {
   process.exit(1);
 }

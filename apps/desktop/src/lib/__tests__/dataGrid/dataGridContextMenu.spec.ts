@@ -517,4 +517,61 @@ describe("dataGridContextMenu", () => {
     clearItem?.action?.();
     expect(clearAction).toHaveBeenCalledTimes(1);
   });
+
+  it("includes cell and row revert actions only when provided on editable grids", () => {
+    const action = vi.fn();
+    const revertCell = vi.fn();
+    const revertRow = vi.fn();
+
+    const editableCellItems = createDataGridCellContextMenuItems({
+      hasCell: true,
+      hasColumn: true,
+      headerColumn: false,
+      editable: true,
+      hasCellSelection: true,
+      hasEditableSelection: true,
+      hasSelection: true,
+      labels: { cellDetails: "cell", columnDetails: "column", rowDetails: "row", setNull: "null", bulkEdit: "bulk", transpose: "transpose" },
+      icons: { cellDetails: icon, columnDetails: icon, rowDetails: icon, setNull: icon, bulkEdit: icon, transpose: icon },
+      actions: { cellDetails: action, columnDetails: action, rowDetails: action, setNull: action, bulkEdit: action, transpose: action },
+      copySubmenu: { label: "copy" },
+      revertCellItem: { label: "Revert Cell", action: revertCell },
+    });
+    const revertCellEntry = editableCellItems.find((item) => item.cellMenuActionId === "revertCell");
+    expect(revertCellEntry?.label).toBe("Revert Cell");
+    revertCellEntry?.action?.();
+    expect(revertCell).toHaveBeenCalledOnce();
+
+    const readonlyCellItems = createDataGridCellContextMenuItems({
+      hasCell: true,
+      hasColumn: true,
+      headerColumn: false,
+      editable: false,
+      hasCellSelection: true,
+      hasEditableSelection: false,
+      hasSelection: true,
+      labels: { cellDetails: "cell", columnDetails: "column", rowDetails: "row", setNull: "null", bulkEdit: "bulk", transpose: "transpose" },
+      icons: { cellDetails: icon, columnDetails: icon, rowDetails: icon, setNull: icon, bulkEdit: icon, transpose: icon },
+      actions: { cellDetails: action, columnDetails: action, rowDetails: action, setNull: action, bulkEdit: action, transpose: action },
+      copySubmenu: { label: "copy" },
+      revertCellItem: { label: "Revert Cell", action: revertCell },
+    });
+    expect(readonlyCellItems.find((item) => item.cellMenuActionId === "revertCell")).toBeUndefined();
+
+    const rowItems = createDataGridRowContextMenuItems({
+      editable: true,
+      hasRow: true,
+      canClone: true,
+      deleted: false,
+      canDelete: true,
+      revertRowItem: { label: "Revert Row Changes", action: revertRow },
+      labels: { clone: "clone", restore: "restore", delete: "delete" },
+      icons: { clone: icon, restore: icon, delete: icon },
+      actions: { clone: action, restore: action, delete: action },
+    });
+    const revertRowEntry = rowItems.find((item) => item.cellMenuActionId === "revertRowChanges");
+    expect(revertRowEntry?.label).toBe("Revert Row Changes");
+    revertRowEntry?.action?.();
+    expect(revertRow).toHaveBeenCalledOnce();
+  });
 });

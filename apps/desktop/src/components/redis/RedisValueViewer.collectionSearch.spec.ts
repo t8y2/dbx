@@ -804,6 +804,21 @@ describe("Redis collection member search", () => {
     expect(csvText).toBe('field,value\r\n"f1","v1"\r\n"f2","v2"');
   });
 
+  it("ignores a second click while the first export is still saving", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(4000));
+    mountViewer();
+    await settle();
+
+    const { createUrl, fileNames } = captureDownloads();
+    await openExportDialog();
+    exportApplyButton().click();
+    exportApplyButton().click();
+    await settle();
+
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    expect(fileNames).toEqual(["connection-db0-key-loaded-1-of-4000.json"]);
+  });
+
   it("labels a partial hash export and keeps the loaded items by default", async () => {
     mocks.redisGetValue.mockResolvedValue(pagedHashValue(4000));
     mountViewer();

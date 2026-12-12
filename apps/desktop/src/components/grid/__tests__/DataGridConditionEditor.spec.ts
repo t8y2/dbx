@@ -446,6 +446,44 @@ describe("DataGridConditionEditor quote completion", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the caret before the closing quote when a deletion collapses the WHERE input", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = (this.textContent?.length ?? 0) * 8;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 24, width, height: 24, toJSON: () => ({}) } as DOMRect;
+    });
+    const { value, input } = mountEditor("where", "body = 'abcabcabc'");
+    mockTextareaMetrics(input, { clientWidth: 136 });
+    input.focus();
+    const overlay = await vi.waitFor(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(".data-grid-topbar-condition-input--expanded");
+      expect(textarea).toBe(document.activeElement);
+      return textarea!;
+    });
+    overlay.setSelectionRange(17, 17);
+
+    // Emulate the native deletion, which moves the caret without a select event.
+    overlay.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    overlay.value = "body = 'abcabcab'";
+    overlay.setSelectionRange(16, 16);
+
+    // Chromium can flush Vue's model update before the separate bubbling input handler.
+    overlay.addEventListener(
+      "input",
+      (event) => {
+        event.stopImmediatePropagation();
+        value.value = overlay.value;
+      },
+      { capture: true, once: true },
+    );
+    overlay.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect(overlay.isConnected).toBe(false);
+    expect(input.value).toBe("body = 'abcabcab'");
+    expect(input.selectionStart).toBe(16);
+    expect(input.selectionEnd).toBe(16);
+  });
+
   it("expands when a multiline value is pasted even if each line fits", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const width = 320;

@@ -52,7 +52,7 @@ async function createHarness(overrides: Partial<QueryEditorProps> = {}, semantic
   const emit = vi.fn();
   const dismissHoverTooltip = vi.fn();
   const startEditorSelectionDrag = vi.fn(() => false);
-  const navigation = useQueryEditorObjectNavigation({ props, view, editorRef: shallowRef(host), settingsStore: settings, connectionStore, metadata, runtime, dismissHoverTooltip, startEditorSelectionDrag, emit, semanticCompletionEnabled, maxCompletionTables: 200 });
+  const navigation = useQueryEditorObjectNavigation({ props, view, editorRef: shallowRef(host), settingsStore: settings, connectionStore, metadata, runtime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag: vi.fn(), emit, semanticCompletionEnabled, maxCompletionTables: 200 });
   navigation.attach();
   cleanups.push(() => {
     navigation.dispose();

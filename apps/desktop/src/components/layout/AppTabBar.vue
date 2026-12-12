@@ -198,6 +198,32 @@ function handleSaveAndClose() {
   }
 }
 
+// Enter activates whatever holds focus, and Reka focuses the first tabbable node
+// on mount - here the dirty-list trigger or Cancel - so Enter used to dismiss the
+// confirm. Focus the action that resolves the close instead.
+const closeConfirmSaveRef = ref<HTMLElement | { $el?: HTMLElement } | null>(null);
+const closeConfirmSaveAllRef = ref<HTMLElement | { $el?: HTMLElement } | null>(null);
+
+function closeConfirmButtonElement(button: HTMLElement | { $el?: HTMLElement } | null): HTMLElement | null {
+  if (button instanceof HTMLElement) return button;
+  return button?.$el instanceof HTMLElement ? button.$el : null;
+}
+
+function closeConfirmPrimaryAction(): HTMLElement | null {
+  if (showCloseConfirmBulkActions.value && !closeHasTypeRecovery.value) return closeConfirmButtonElement(closeConfirmSaveAllRef.value);
+  if (!closeCurrentHasTypeRecovery.value) return closeConfirmButtonElement(closeConfirmSaveRef.value);
+  // Saving is unavailable while a tab still needs type recovery; fall back to
+  // Reka's own focus order.
+  return null;
+}
+
+function handleCloseConfirmOpenAutoFocus(event: Event) {
+  const target = closeConfirmPrimaryAction();
+  if (!target) return;
+  event.preventDefault();
+  target.focus({ preventScroll: true });
+}
+
 function handleDiscardAndClose() {
   queryStore.forceClosePendingTab();
   emit("discard-tab-close");
@@ -246,7 +272,7 @@ function handleCancelClose() {
       }
     "
   >
-    <DialogContent class="min-w-0 sm:max-w-md">
+    <DialogContent class="min-w-0 sm:max-w-md" @open-auto-focus="handleCloseConfirmOpenAutoFocus">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <AlertTriangle class="h-5 w-5 text-amber-500" />
@@ -284,12 +310,17 @@ function handleCancelClose() {
           </PopoverContent>
         </Popover>
       </div>
-      <DialogFooter class="min-w-0 sm:flex-wrap">
-        <Button variant="outline" @click="handleCancelClose">{{ t("common.cancel") }}</Button>
-        <Button v-if="showCloseConfirmBulkActions" variant="secondary" class="border-border" @click="handleDiscardAllAndClose">{{ t("editor.discardAllChanges") }}</Button>
-        <Button v-if="showCloseConfirmBulkActions && !closeHasTypeRecovery" @click="handleSaveAllAndClose">{{ t("editor.saveAllChanges") }}</Button>
-        <Button variant="secondary" class="border-border" @click="handleDiscardAndClose">{{ t(closeCurrentHasTypeRecovery ? "objects.typeManagementDiscardClose" : "editor.discardChanges") }}</Button>
-        <Button v-if="!closeCurrentHasTypeRecovery" @click="handleSaveAndClose">{{ t("savedSql.save") }}</Button>
+      <!-- Escape sits apart on the left, then the current-tab actions, a hairline
+           divider, and the batch actions. Only the action that resolves the whole
+           pending close keeps primary emphasis, so the two save buttons never
+           look alike and Enter always matches the emphasised action. -->
+      <DialogFooter class="min-w-0 gap-2 sm:flex-wrap sm:items-center">
+        <Button variant="ghost" class="min-w-0 text-muted-foreground sm:mr-auto" data-close-confirm-action="cancel" @click="handleCancelClose">{{ t("common.cancel") }}</Button>
+        <Button variant="destructive" class="min-w-0" data-close-confirm-action="discard" @click="handleDiscardAndClose">{{ t(closeCurrentHasTypeRecovery ? "objects.typeManagementDiscardClose" : "editor.discardChanges") }}</Button>
+        <Button v-if="!closeCurrentHasTypeRecovery" :variant="showCloseConfirmBulkActions ? 'outline' : 'default'" class="min-w-0" data-close-confirm-action="save" @click="handleSaveAndClose" ref="closeConfirmSaveRef">{{ t("savedSql.save") }}</Button>
+        <span v-if="showCloseConfirmBulkActions" aria-hidden="true" data-close-confirm-group-divider class="hidden h-6 w-px shrink-0 bg-foreground/20 sm:block" />
+        <Button v-if="showCloseConfirmBulkActions" variant="destructive" class="min-w-0" data-close-confirm-action="discard-all" @click="handleDiscardAllAndClose">{{ t("editor.discardAllChanges") }}</Button>
+        <Button v-if="showCloseConfirmBulkActions && !closeHasTypeRecovery" class="min-w-0" data-close-confirm-action="save-all" @click="handleSaveAllAndClose" ref="closeConfirmSaveAllRef">{{ t("editor.saveAllChanges") }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

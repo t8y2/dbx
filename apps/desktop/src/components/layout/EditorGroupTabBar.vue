@@ -116,6 +116,7 @@ import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import {
   connectionColor,
   findTabWithSameTitleSuffix,
+  formatConnectionDisplayName,
   joinTabTitleParts,
   TAB_TITLE_SUFFIX_MAX_LENGTH,
   tabConnectionColor,
@@ -949,7 +950,7 @@ function tabTitleText(tab: QueryTab) {
 
 function tabConnectionLabel(tab: QueryTab) {
   // 连接已删除但页签被保留时，回退到原连接名，避免显示成裸 uuid。
-  return connectionStore.getConfig(tab.connectionId)?.name || tab.detachedConnectionName || tab.connectionId;
+  return formatConnectionDisplayName(connectionStore.getConfig(tab.connectionId), tab.detachedConnectionName || tab.connectionId);
 }
 
 function tabConnectionTargetLabel(tab: QueryTab) {
@@ -1033,7 +1034,7 @@ function tabGroupDefaultLabel(tab: QueryTab) {
   if (!tab.connectionId) return t(isConnectionlessPluginTab(tab) ? "tabs.pluginTabs" : "tabs.ungroupedTabs");
   const connection = connectionStore.getConfig(tab.connectionId);
   if (settingsStore.editorSettings.tabGroupMode === "sidebar") return tabConnectionLabel(tab);
-  if (settingsStore.editorSettings.tabGroupMode === "connection") return connection?.name || tab.connectionId;
+  if (settingsStore.editorSettings.tabGroupMode === "connection") return formatConnectionDisplayName(connection, tab.connectionId);
   if (settingsStore.editorSettings.tabGroupMode === "database") {
     const baseLabel = databaseTabGroupBaseLabel(tab);
     const identityDisplays = databaseTabGroupIdentityDisplaysByLabel.value.get(baseLabel);
@@ -2700,6 +2701,7 @@ watch(
     tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.connectionTabTitleFormat,
     settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),
   ],

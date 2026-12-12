@@ -134,8 +134,7 @@ export function redisKeyMatchesPattern(value: string, pattern: string): boolean 
  * and the trailing `*` only widens to the group's descendants.
  */
 export function redisGroupSubtreePattern(pathSegments: readonly string[], separator = ":"): string {
-  const prefix = pathSegments.map((segment) => escapeRedisGlobText(segment)).join(separator);
-  return `${prefix}${separator}*`;
+  return `${escapeRedisGlobText(`${pathSegments.join(separator)}${separator}`)}*`;
 }
 
 // Fuzzy key search has to walk the Redis keyspace because MATCH has no index.

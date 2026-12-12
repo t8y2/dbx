@@ -11,6 +11,7 @@ import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGenera
 import { uniqueConstraintColumns } from "@/lib/table/uniqueConstraintColumns";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { truncateTableStatement } from "@/lib/database/dbAdminSql";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import GeneratorParamsPanel from "./params/GeneratorParamsPanel.vue";
 import type { ColumnInfo, TableInfo } from "@/types/database";
@@ -600,7 +601,7 @@ function sqlStatementsForTable(r: GeneratedTableResult): string[] {
   const stmts: string[] = [];
   const targetTable = qualifiedTableName({ databaseType: dbType.value, schema: r.schema, tableName: r.tableName, database: props.prefillDatabase });
   if (generateOptions.truncate) {
-    stmts.push(`TRUNCATE TABLE ${targetTable};`);
+    stmts.push(truncateTableStatement(dbType.value, targetTable));
   }
   if (generateOptions.extendedInsert || !supportsGeneratedMultiRowValues(dbType.value)) {
     stmts.push(...r.statements);

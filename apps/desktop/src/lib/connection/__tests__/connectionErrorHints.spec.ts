@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -37,6 +37,7 @@ const t = (key: string) => {
   if (key === "connection.mysqlDisabledTlsAccessDeniedHint") return "1045 may indicate REQUIRE SSL, invalid credentials, or grants. Check SHOW GRANTS from a working admin session.";
   if (key === "connection.mysqlUnsupportedCertVersionHint") return "Replace the certificate or use Required mode.";
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
+  if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
   return key;
 };
@@ -115,6 +116,21 @@ describe("appendConnectionErrorHints", () => {
     expect(isSqliteMissingEncryptionPasswordFailure(config, "Selected file is not a valid SQLite database file.")).toBe(true);
     expect(isSqliteMissingEncryptionPasswordFailure({ ...config, password: "wrong" }, "Selected file is not a valid SQLite database file.")).toBe(false);
     expect(isSqliteMissingEncryptionPasswordFailure(config, "SQLite connection failed: unable to open database file")).toBe(false);
+  });
+
+  it("recognizes MySQL expired password errors (1862 / 1820) and appends a helpful hint", () => {
+    const config = { ...mysqlConfig("ssl-mode=disabled"), password: "old" };
+    const err1862 = "MySQL connection failed: Server error: `ERROR 1862 (HY000): Your password has expired. To log in you must change it using a client that supports expired passwords.'";
+    const err1820 = "MySQL connection failed: Server error: `ERROR 1820 (HY000): You must reset your password using ALTER USER statement before executing this statement.'";
+
+    expect(isMysqlPasswordExpiredFailure(config, err1862)).toBe(true);
+    expect(isMysqlPasswordExpiredFailure(config, err1820)).toBe(true);
+    expect(isMysqlPasswordExpiredFailure(config, accessDenied)).toBe(false);
+    expect(isMysqlPasswordExpiredFailure(jdbcConfig(), err1862)).toBe(false);
+
+    const hinted = appendConnectionErrorHints(config, err1862, t);
+    expect(hinted).toContain(err1862);
+    expect(hinted).toContain("This MySQL account's password has expired.");
   });
 
   it("adds a MySQL TLS hint for non-disabled TLS failures", () => {

@@ -76,6 +76,22 @@ export function isMysqlMissingPasswordFailure(config: ConnectionConfig, message:
   return /access denied for user[\s\S]*using password:\s*no/i.test(message);
 }
 
+export function isMysqlPasswordExpiredFailure(config: ConnectionConfig | undefined, message: string): boolean {
+  if (!config || config.db_type !== "mysql") return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("error 1862") ||
+    lower.includes("(1862)") ||
+    lower.includes("er_must_change_password_login") ||
+    lower.includes("your password has expired") ||
+    lower.includes("error 1820") ||
+    lower.includes("(1820)") ||
+    lower.includes("er_must_change_password") ||
+    lower.includes("you must reset your password using alter user") ||
+    lower.includes("you must set password before executing this statement")
+  );
+}
+
 export function isSqliteMissingEncryptionPasswordFailure(config: ConnectionConfig, message: string): boolean {
   if (config.db_type !== "sqlite" || config.password) return false;
   return /Selected file is not a valid SQLite database file/i.test(message);
@@ -115,6 +131,9 @@ function appendDriverErrorHints(config: ConnectionConfig, message: string, t: Tr
     result = appendHint(result, t("connection.jdbcMissingRuntimeDependencyHint"));
   }
   if (config.db_type !== "mysql") return result;
+  if (isMysqlPasswordExpiredFailure(config, result)) {
+    return appendHint(result, t("connection.mysqlPasswordExpiredHint"));
+  }
   // MySQL includes the client's source IP in this error, which is easy to
   // mistake for a host rewritten by sync. When no password was sent, lead
   // with the actionable fix and reserve the native grant error for attempts

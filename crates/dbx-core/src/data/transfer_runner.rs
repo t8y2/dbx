@@ -72,10 +72,11 @@ fn cancelled_table_counts(
     moved_rows: Option<u64>,
     source_rows: Option<u64>,
 ) -> (u64, Option<u64>) {
-    // Cancellation does not roll back batches already committed to Xugu. Keep
-    // the current table's acknowledged writes, never a previous table's count.
-    // Preserve the existing terminal-event contract for every other DB pair.
-    if super::transfer::mysql_xugu::is_pair(source, target) || super::transfer::oracle_xugu::is_pair(source, target) {
+    // Paged writers can already have committed part of the current table.
+    if matches!((source, target), (DatabaseType::Mysql, DatabaseType::Mysql))
+        || super::transfer::mysql_xugu::is_pair(source, target)
+        || super::transfer::oracle_xugu::is_pair(source, target)
+    {
         (moved_rows.unwrap_or(0), source_rows)
     } else {
         (0, None)
@@ -958,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn mysql_xugu_cancellation_preserves_only_current_table_acknowledged_rows() {
+    fn transfer_cancellation_preserves_only_current_table_acknowledged_rows() {
         assert_eq!(
             cancelled_table_counts(&DatabaseType::Oracle, &DatabaseType::Xugu, Some(413), Some(10_000)),
             (413, Some(10_000))
@@ -972,11 +973,12 @@ mod tests {
             (0, Some(10_000))
         );
         assert_eq!(cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Xugu, None, None), (0, None));
-        for (source, target) in [
-            (DatabaseType::Mysql, DatabaseType::Mysql),
-            (DatabaseType::Xugu, DatabaseType::Xugu),
-            (DatabaseType::Postgres, DatabaseType::Xugu),
-        ] {
+        assert_eq!(
+            cancelled_table_counts(&DatabaseType::Mysql, &DatabaseType::Mysql, Some(1_000), Some(160_000)),
+            (1_000, Some(160_000))
+        );
+        for (source, target) in [(DatabaseType::Xugu, DatabaseType::Xugu), (DatabaseType::Postgres, DatabaseType::Xugu)]
+        {
             assert_eq!(cancelled_table_counts(&source, &target, Some(413), Some(10_000)), (0, None));
         }
     }

@@ -1218,27 +1218,60 @@ async fn execute_execute_query_with_result(
 
     // Execute query using existing infrastructure. Timeout resolves as
     // per-call `timeout_secs` > connection effective timeout (see
-    // `agent_query_timeout_secs`); MCP injects the policy value as
+    // `agent_query_timeout_secs`); MCP injects the per-call or policy value as
     // `timeout_secs` in the arguments.
+    let resolved_timeout_secs = agent_query_timeout_secs(
+        tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
+        connection_config.as_ref(),
+    );
+    let execution_id = format!("agent-query-{}", uuid::Uuid::new_v4());
+    let registered = state.running_queries.register_task(
+        execution_id.clone(),
+        crate::query_cancel::RunningTaskMetadata::query(connection_id, database, client_session_id.map(str::to_string)),
+    );
+    let cancel_token = registered.token();
+    struct CancelOnDrop {
+        running_queries: crate::query_cancel::RunningQueries,
+        execution_id: Option<String>,
+    }
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            if let Some(execution_id) = self.execution_id.take() {
+                let _ = self.running_queries.cancel(&execution_id);
+            }
+        }
+    }
+    let mut cancel_guard = CancelOnDrop {
+        running_queries: state.running_queries.clone(),
+        execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
+    };
     let options = QueryExecutionOptions {
         max_rows: Some(limit),
-        timeout_secs: Some(agent_query_timeout_secs(
-            tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
-            connection_config.as_ref(),
-        )),
+        timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
+        execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let result = crate::query::execute_sql_statement_with_options(
+    let executed = crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
         sql,
         default_schema,
-        None,
+        Some(cancel_token),
         options,
     )
-    .await?;
+    .await;
+    if risk == SqlRisk::ReadOnly {
+        if let Err(ref error) = executed {
+            if crate::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                let _ = state.running_queries.cancel(&execution_id);
+            }
+        }
+    }
+    cancel_guard.execution_id = None;
+    drop(registered);
+    let result = executed?;
 
     let text = format_query_result_as_text(&result, limit, cell_window)?;
     Ok((text, Some(result)))

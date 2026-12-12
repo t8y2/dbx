@@ -1,6 +1,7 @@
 import type { AstNode, ClauseNode, LimitClauseNode, ParenthesisNode, SetOperationNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
 import { createTableLayout, isCreateTable } from "./ddl";
 import { hasRuleLineBreak, ruleCommaPosition, ruleListLayout, ruleLogicalNewline, supportsSqlRules } from "./rules";
+import { firstKeywordAnchorWidth, firstKeywordWordLength, padTabularRightFirstKeyword } from "./tabularFirstKeyword";
 import {
   clauseChildContext,
   collapsedContext,
@@ -139,6 +140,10 @@ function printClause(writer: Writer, clause: ClauseNode, baseColumn: number, ctx
 
 function writeRuleKeyword(writer: Writer, keyword: string, ctx: SqlLayoutContext): void {
   const style = ctx.options.rules!.indentStyle;
+  if (style === "tabularRightFirstKeyword") {
+    writer.write(padTabularRightFirstKeyword(keyword, ctx.keywordWidth ?? firstKeywordWordLength(keyword)));
+    return;
+  }
   const padding = Math.max(0, (ctx.keywordWidth ?? keyword.length) - keyword.length);
   if (style === "tabularRight") writer.write(" ".repeat(padding));
   writer.write(keyword);
@@ -148,9 +153,11 @@ function writeRuleKeyword(writer: Writer, keyword: string, ctx: SqlLayoutContext
 function printRuleClause(writer: Writer, clause: ClauseNode, baseColumn: number, ctx: SqlLayoutContext): void {
   writeRuleKeyword(writer, keywordText(clause.nameKw, ctx), ctx);
   if (clause.children.length === 0) return;
-  if (clause.nameKw.text.toUpperCase() === "FROM" && !ctx.options.fromClauseSourceOnSameLine) writer.newline(baseColumn + ctx.options.indentWidth);
+  const upperName = clause.nameKw.text.toUpperCase();
+  if (upperName === "FROM" && !ctx.options.fromClauseSourceOnSameLine) writer.newline(baseColumn + ctx.options.indentWidth);
   else writer.write(" ");
-  const childCtx = clauseChildContext(ctx, clause);
+  const baseChildCtx = clauseChildContext(ctx, clause);
+  const childCtx: SqlLayoutContext = ctx.options.rules!.indentStyle === "tabularRightFirstKeyword" ? { ...baseChildCtx, logicalKeywordBaseColumn: upperName === "WHERE" || upperName === "HAVING" ? baseColumn : undefined } : baseChildCtx;
   printRuleList(writer, splitByComma(clause.children), baseColumn, childCtx);
 }
 
@@ -229,22 +236,42 @@ function printRuleJoins(writer: Writer, nodes: AstNode[], baseColumn: number, ct
   const first = nodes.findIndex(isJoinKeyword);
   if (first < 0) return false;
   if (first > 0) printRuleElement(writer, nodes.slice(0, first), baseColumn, ctx);
+  const firstKeywordRight = ctx.options.rules!.indentStyle === "tabularRightFirstKeyword" && ctx.blockBaseColumn !== undefined;
   let index = first;
   while (index < nodes.length) {
     const end = joinElementEnd(nodes, index + 1);
     const segment = nodes.slice(index + 1, end);
     const on = segment.findIndex((node) => node.type === "keyword" && node.text.toUpperCase() === "ON");
-    const joinColumn = baseColumn + ctx.options.joinIndentWidth;
-    writer.newline(joinColumn);
-    writer.write(keywordText(nodes[index], ctx));
-    writer.space();
-    printRuleElement(writer, on < 0 ? segment : segment.slice(0, on), joinColumn, { ...ctx, listKind: "general", logicalContext: "expression" });
-    if (on >= 0) {
-      if (ctx.options.rules!.newlineBeforeJoinOn) writer.newline(joinColumn + ctx.options.indentWidth);
-      else writer.space();
-      writer.write(keywordText(segment[on], ctx));
+    if (firstKeywordRight) {
+      writer.newline(ctx.blockBaseColumn!);
+      writeRuleKeyword(writer, keywordText(nodes[index], ctx), ctx);
       writer.space();
-      printRuleElement(writer, segment.slice(on + 1), joinColumn, { ...ctx, listKind: "general", logicalContext: "on" });
+      const targetColumn = writer.column;
+      printRuleElement(writer, on < 0 ? segment : segment.slice(0, on), targetColumn, { ...ctx, listKind: "general", logicalContext: "expression", logicalKeywordBaseColumn: undefined });
+      if (on >= 0) {
+        if (ctx.options.rules!.newlineBeforeJoinOn) {
+          writer.newline(ctx.blockBaseColumn!);
+          writeRuleKeyword(writer, keywordText(segment[on], ctx), ctx);
+        } else {
+          writer.space();
+          writer.write(keywordText(segment[on], ctx));
+        }
+        writer.space();
+        printRuleElement(writer, segment.slice(on + 1), writer.column, { ...ctx, listKind: "general", logicalContext: "on", logicalKeywordBaseColumn: ctx.blockBaseColumn });
+      }
+    } else {
+      const joinColumn = baseColumn + ctx.options.joinIndentWidth;
+      writer.newline(joinColumn);
+      writer.write(keywordText(nodes[index], ctx));
+      writer.space();
+      printRuleElement(writer, on < 0 ? segment : segment.slice(0, on), joinColumn, { ...ctx, listKind: "general", logicalContext: "expression" });
+      if (on >= 0) {
+        if (ctx.options.rules!.newlineBeforeJoinOn) writer.newline(joinColumn + ctx.options.indentWidth);
+        else writer.space();
+        writer.write(keywordText(segment[on], ctx));
+        writer.space();
+        printRuleElement(writer, segment.slice(on + 1), joinColumn, { ...ctx, listKind: "general", logicalContext: "on" });
+      }
     }
     index = end;
   }
@@ -284,17 +311,17 @@ function printRuleElement(writer: Writer, nodes: AstNode[], baseColumn: number, 
         const casing = ctx.options.rules!.functionCase;
         writer.write(casing === "preserve" ? node.nameKw.raw : casing === "upper" ? node.nameKw.text.toUpperCase() : node.nameKw.text.toLowerCase());
       } else writer.write(ctx.renderers.block([name]).trim());
-      writeParenthesis(writer, [node.parenthesis], 0, { ...ctx, listKind: "general" });
+      writeParenthesis(writer, [node.parenthesis], 0, { ...ctx, listKind: "general", logicalKeywordBaseColumn: undefined });
       printRuleComments(writer, node.trailingComments, writer.column, ctx);
       index += 1;
     } else if (node.type === "property_access") {
       writer.space();
       printRuleComments(writer, node.leadingComments, writer.column, ctx);
-      printRuleElement(writer, [node.object], baseColumn, ctx);
+      printRuleElement(writer, [node.object], baseColumn, { ...ctx, logicalKeywordBaseColumn: undefined });
       writer.write(node.operator);
       if (node.property.type === "array_subscript") {
         writer.write(ctx.renderers.block([node.property.array]).trim());
-        writeParenthesis(writer, [node.property.parenthesis], 0, { ...ctx, listKind: "general" });
+        writeParenthesis(writer, [node.property.parenthesis], 0, { ...ctx, listKind: "general", logicalKeywordBaseColumn: undefined });
       } else writer.write(ctx.renderers.block([node.property]).trim());
       printRuleComments(writer, node.trailingComments, writer.column, ctx);
       index += 1;
@@ -303,17 +330,17 @@ function printRuleElement(writer: Writer, nodes: AstNode[], baseColumn: number, 
       printRuleComments(writer, node.leadingComments, writer.column, ctx);
       writer.write(keywordText(node.betweenKw, ctx));
       writer.space();
-      printRuleElement(writer, node.expr1, baseColumn, ctx);
+      printRuleElement(writer, node.expr1, baseColumn, { ...ctx, logicalKeywordBaseColumn: undefined });
       writer.space();
       writer.write(keywordText(node.andKw, ctx));
       writer.space();
-      printRuleElement(writer, node.expr2, baseColumn, ctx);
+      printRuleElement(writer, node.expr2, baseColumn, { ...ctx, logicalKeywordBaseColumn: undefined });
       printRuleComments(writer, node.trailingComments, writer.column, ctx);
       index += 1;
     } else if (node.type === "case_expression") {
       writer.space();
       printRuleComments(writer, node.leadingComments, writer.column, ctx);
-      const caseCtx: SqlLayoutContext = { ...ctx, listKind: "general", logicalContext: "expression" };
+      const caseCtx: SqlLayoutContext = { ...ctx, listKind: "general", logicalContext: "expression", logicalKeywordBaseColumn: undefined };
       const inlineCase = ruleListLayout(ctx) === "singleLine" && !hasRuleLineBreak(ctx, [node]);
       writer.write(keywordText(node.caseKw, ctx));
       if (node.expr.length) {
@@ -460,7 +487,7 @@ function writeParenthesis(writer: Writer, nodes: AstNode[], index: number, ctx: 
       writer.write(node.openParen);
       const column = writer.column;
       if (node.children.some(isBodyNode)) printBlock(writer, node.children, column, ctx);
-      else printRuleList(writer, splitByComma(node.children), column - node.openParen.length, ctx);
+      else printRuleList(writer, splitByComma(node.children), column - node.openParen.length, { ...ctx, logicalKeywordBaseColumn: undefined });
       writer.write(node.closeParen);
     }
     printRuleComments(writer, node.trailingComments, writer.column, ctx);
@@ -521,9 +548,15 @@ function printCondition(writer: Writer, operands: AstNode[][], baseColumn: numbe
 
     const operator = keywordText(head, ctx);
     if (ruleLogicalNewline(ctx) === "before") {
-      writer.newline(column);
-      writer.write(operator);
-      writer.space();
+      if (ctx.options.rules?.indentStyle === "tabularRightFirstKeyword" && ctx.logicalKeywordBaseColumn !== undefined) {
+        writer.newline(ctx.logicalKeywordBaseColumn);
+        writeRuleKeyword(writer, operator, ctx);
+        writer.space();
+      } else {
+        writer.newline(column);
+        writer.write(operator);
+        writer.space();
+      }
     } else {
       writer.space();
       writer.write(operator);
@@ -605,7 +638,7 @@ function printElement(writer: Writer, nodes: AstNode[], baseColumn: number, ctx:
  * the very expansion the caller asked for.
  */
 function printBlock(writer: Writer, nodes: AstNode[], baseColumn: number, ctx: SqlLayoutContext): void {
-  if (ctx.options.rules) ctx = ruleBlockContext(nodes, ctx);
+  if (ctx.options.rules) ctx = ruleBlockContext(nodes, ctx, baseColumn);
   if (!nodes.some(isBodyNode)) {
     // A plain expression group (not a subquery) that did not fit: let
     // sql-formatter break it, then re-base the block on this column.
@@ -621,9 +654,17 @@ function printBlock(writer: Writer, nodes: AstNode[], baseColumn: number, ctx: S
   }
 }
 
-function ruleBlockContext(nodes: AstNode[], ctx: SqlLayoutContext): SqlLayoutContext {
+function ruleBlockContext(nodes: AstNode[], ctx: SqlLayoutContext, baseColumn: number): SqlLayoutContext {
+  if (ctx.options.rules!.indentStyle === "tabularRightFirstKeyword") {
+    return {
+      ...ctx,
+      keywordWidth: firstKeywordAnchorWidth(nodes, (kw) => keywordText(kw, ctx)),
+      blockBaseColumn: baseColumn,
+      logicalKeywordBaseColumn: undefined,
+    };
+  }
   const lengths = nodes.flatMap((node) => (node.type === "clause" || node.type === "set_operation" ? [keywordText(node.nameKw, ctx).length] : node.type === "limit_clause" ? [keywordText(node.limitKw, ctx).length] : []));
-  return { ...ctx, keywordWidth: Math.max(0, ...lengths) };
+  return { ...ctx, keywordWidth: Math.max(0, ...lengths), blockBaseColumn: baseColumn, logicalKeywordBaseColumn: undefined };
 }
 
 /** Emits one clause / set operation / limit clause of a statement body. */
@@ -642,7 +683,7 @@ function writeBodyNode(writer: Writer, node: AstNode, baseColumn: number, ctx: S
 function printStatement(statement: StatementNode, ctx: SqlLayoutContext): string | null {
   if (ctx.options.rules) {
     if (!supportsSqlRules(statement.children)) return null;
-    ctx = ruleBlockContext(statement.children, ctx);
+    ctx = ruleBlockContext(statement.children, ctx, 0);
     if (statement.children.every((node) => ["line_comment", "block_comment", "disable_comment"].includes(node.type))) {
       const writer = new Writer(ctx.options);
       printRuleElement(writer, statement.children, 0, ctx);

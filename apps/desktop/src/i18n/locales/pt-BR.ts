@@ -10646,6 +10646,13 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Quando ativado, o editor relata problemas semânticos como tabelas e colunas desconhecidas. Desative para reduzir a análise e verificações de metadados em SQL grande.",
     confirmDangerousSqlExecution: "Confirmar antes de operações perigosas",
     confirmDangerousSqlExecutionDescription: "Quando desativado, SQL perigoso e exclusões de linhas ou documentos são executados sem a caixa de diálogo de aviso.",
+    blockDdlExecution: "Bloquear execução interativa de DDL (proteção contra erros)",
+    blockDdlExecutionDescription:
+      "Quando ativado, bloqueia instruções DDL como CREATE, ALTER, DROP, TRUNCATE e RENAME antes da execução no editor SQL, na execução em múltiplos bancos, na execução automática de IA e ao salvar no Editor de Estrutura de Tabela para evitar alterações acidentais de esquema.",
+    blockDdlExecutionScopeHint: "Escopo: Apenas proteção contra erros no cliente. Não cobre execução/importação de arquivos SQL, transferência de dados, APIs de conexão do backend ou MCP, nem substitui políticas de aprovação ou permissões da conta do banco de dados.",
+    ddlExecutionBlockedTitle: "Execução interativa de DDL bloqueada",
+    ddlExecutionBlocked: "“Bloquear execução interativa de DDL (proteção contra erros)” está ativado e bloqueou a instrução {operation}. Para continuar, desative essa proteção em Configurações → Editor.",
+    openEditorSettings: "Abrir configurações do editor",
     continueOnErrorOnBatch: "Continuar em erro",
     continueOnErrorOnBatchDescription: "Quando ativado, a execução de múltiplas instruções continua após um erro em vez de parar na primeira falha.",
     confirmUnsavedSqlClose: "Confirmar antes de fechar SQL não salvo",

@@ -9980,6 +9980,13 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Gdy włączone, edytor zgłasza problemy semantyczne, takie jak nieznane tabele i kolumny. Wyłącz, aby ograniczyć parsowanie i sprawdzanie metadanych dla dużych plików SQL.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
+    blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",
+    blockDdlExecutionDescription:
+      "Gdy włączone, blokuje instrukcje DDL, takie jak CREATE, ALTER, DROP, TRUNCATE i RENAME, przed wykonaniem w edytorze SQL, wykonywaniu na wielu bazach, automatycznym wykonywaniu AI oraz przy zapisie w edytorze struktury tabeli, aby zapobiec przypadkowym zmianom schematu.",
+    blockDdlExecutionScopeHint: "Zakres: Wyłącznie ochrona przed pomyłką po stronie klienta. Nie obejmuje wykonywania/importu plików SQL, transferu danych, API połączeń backendu ani MCP i nie zastępuje polityk akceptacji ani uprawnień konta bazy danych.",
+    ddlExecutionBlockedTitle: "Zablokowano interaktywne wykonanie DDL",
+    ddlExecutionBlocked: "Opcja „Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)” jest włączona i zablokowała instrukcję {operation}. Aby kontynuować, wyłącz ją w Ustawienia → Edytor.",
+    openEditorSettings: "Otwórz ustawienia edytora",
     continueOnErrorOnBatch: "Kontynuuj w przypadku błędu",
     continueOnErrorOnBatchDescription: "Gdy włączone, wykonywanie wielu instrukcji jest kontynuowane po wystąpieniu błędu, zamiast przerywać przy pierwszej awarii.",
     confirmUnsavedSqlClose: "Potwierdzaj przed zamknięciem niezapisanego SQL",

@@ -30,6 +30,7 @@ function makeSettings(overrides: Partial<EditorSettings> = {}): EditorSettings {
     maxRowsPerPage: 50000,
     showHiddenFiles: false,
     confirmDangerousSqlExecution: true,
+    blockDdlExecution: false,
     continueOnErrorOnBatch: false,
     confirmUnsavedSqlClose: true,
     savedSqlOpenTargetMode: "saved",
@@ -106,6 +107,14 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
 
   it("includes continueOnErrorOnBatch", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("continueOnErrorOnBatch");
+  });
+
+  it("tracks blockDdlExecution in the editor settings draft", () => {
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("blockDdlExecution");
+    const base = editorSettingsDraftFromSettings(makeSettings({ blockDdlExecution: false }));
+    const draft = editorSettingsDraftFromSettings(makeSettings({ blockDdlExecution: true }));
+    expect(editorSettingsDraftChanged(draft, base)).toBe(true);
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ blockDdlExecution: true });
   });
 
   it("includes the table-open page size", () => {

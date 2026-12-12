@@ -20,17 +20,20 @@ interface SqlRiskOptions {
   dialect?: DatabaseType | string;
 }
 
-interface SqlRiskToken {
+export interface SqlRiskToken {
   text: string;
   normalized: string;
 }
 
 const READ_KEYWORDS = new Set(["select", "show", "describe", "desc", "values", "table"]);
 const WRITE_KEYWORDS = new Set(["insert", "update", "delete", "merge", "replace", "upsert", "load", "call", "exec", "execute", "flush"]);
-const DDL_KEYWORDS = new Set(["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "deny", "comment", "reindex", "vacuum", "optimize"]);
+export const SQL_DDL_KEYWORDS = new Set(["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "deny", "comment", "reindex", "vacuum", "optimize"]);
 const TRANSACTION_KEYWORDS = new Set(["begin", "start", "commit", "rollback", "abort", "savepoint", "release"]);
-const EXPLAIN_OPTION_KEYWORDS = new Set(["explain", "analyze", "analyse", "verbose", "query", "plan", "format", "type", "costs", "buffers", "timing", "summary", "settings", "wal", "generic_plan"]);
-const PRIMARY_STATEMENT_KEYWORDS = new Set([...READ_KEYWORDS, ...WRITE_KEYWORDS, ...DDL_KEYWORDS, ...TRANSACTION_KEYWORDS, "with", "copy", "pragma", "use", "set"]);
+export const SQL_EXPLAIN_OPTION_KEYWORDS = new Set(["explain", "analyze", "analyse", "verbose", "query", "plan", "format", "type", "costs", "buffers", "timing", "summary", "settings", "wal", "generic_plan"]);
+export const SQL_PRIMARY_STATEMENT_KEYWORDS = new Set([...READ_KEYWORDS, ...WRITE_KEYWORDS, ...SQL_DDL_KEYWORDS, ...TRANSACTION_KEYWORDS, "with", "copy", "pragma", "use", "set"]);
+const DDL_KEYWORDS = SQL_DDL_KEYWORDS;
+const EXPLAIN_OPTION_KEYWORDS = SQL_EXPLAIN_OPTION_KEYWORDS;
+const PRIMARY_STATEMENT_KEYWORDS = SQL_PRIMARY_STATEMENT_KEYWORDS;
 const SAFE_READ_PRAGMA_NAMES = new Set(["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "database_list", "compile_options", "data_version"]);
 
 /**
@@ -327,7 +330,7 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
   return output;
 }
 
-function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
+export function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
   const tokens: SqlRiskToken[] = [];
   const re = /[A-Za-z_@$#][A-Za-z0-9_@$#-]*|[0-9]+|[(),.;*]|\S/g;
   for (const match of sql.matchAll(re)) {

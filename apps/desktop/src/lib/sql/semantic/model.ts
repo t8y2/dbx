@@ -65,6 +65,7 @@ const SET_OPERATORS = new Set(["union", "intersect", "except"]);
 const CASE_INSENSITIVE_ALIAS_DIALECTS = new Set(["mysql", "sqlserver", "sqlite"]);
 const STATEMENT_BLOCK_BOUNDARIES = new Set(["select", "update", "delete", "merge", "insert", "with"]);
 const MAX_HIGHLIGHT_BLOCKS_PER_STATEMENT = 256;
+const BARE_SQL_VALUES = new Set(["null", "true", "false", "unknown", "current_date", "current_time", "current_timestamp", "localtime", "localtimestamp", "sysdate", "systimestamp", "current_user", "session_user", "system_user", "user"]);
 const TABLE_TARGET_MODIFIERS = new Set(["lateral", "only"]);
 const TABLE_FUNCTION_INTRODUCERS = new Set(["from", "join", "straight_join", "apply"]);
 const TOP_LEVEL_STATEMENT_WORDS = new Set(["select", "insert", "delete", "merge", "create", "alter", "drop", "truncate", "call", "exec", "execute", "grant", "revoke"]);
@@ -289,10 +290,60 @@ function findSemanticHighlightBlockEnd(tokens: readonly SqlSemanticToken[], star
   return end;
 }
 
-function collectStatementAliasSpans(stmtTokens: readonly SqlSemanticToken[], dialect: SqlSemanticDialectAdapter, options: SqlSemanticBuildOptions, sourceTokenStarts: Set<number>): SqlSemanticHighlightSpan[] {
+// Only infer unused names for an unambiguous outer SELECT. All outer clauses
+// count as references, including filters, grouping, window expressions and sort keys.
+function unusedOutputSpans(tokens: readonly SqlSemanticToken[], outer: number, source: SqlSemanticRowSource, dialect: SqlSemanticDialectAdapter): SqlSemanticHighlightSpan[] {
+  if (tokens.length > CTE_ENRICHMENT_STATEMENT_TOKEN_LIMIT || source.columnAliases?.length || tokens[outer + 1]?.normalized === "from") return [];
+  let open: number;
+  if (outer === 0 && source.kind === "subquery") {
+    open = tokens.findIndex((token) => token.span.start === source.sourceSpan.start);
+  } else if (source.kind === "table" && tokens[0]?.normalized === "with" && tokens[2]?.normalized === "as" && source.qualifiedName?.parts.length === 1) {
+    const name = tokens[1];
+    if (!tokenIsIdentifier(name) || identifierPart(name, dialect).name !== source.name) return [];
+    open = 3;
+  } else {
+    return [];
+  }
+  const close = findMatchingParenToken(tokens, open);
+  if (close < 0 || close - open > CTE_ENRICHMENT_BODY_TOKEN_LIMIT || tokens[open + 1]?.normalized !== "select") return [];
+  // Skip chained CTEs and derived-table column lists, which can rename outputs.
+  if (outer !== 0 && close + 1 !== outer) return [];
+  if (outer === 0 && source.aliasSpan?.end !== source.sourceSpan.end) return [];
+  const body = tokens.slice(open + 1, close);
+  if (body.some((token) => token.depth === 1 && SET_OPERATORS.has(token.normalized))) return [];
+
+  const used = new Set<string>();
+  const qualifier = (source.alias ?? source.name).toLowerCase();
+  for (let i = outer; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.span.start >= source.sourceSpan.start && token.span.end <= source.sourceSpan.end) continue;
+    if (token.text === "*" || token.kind === "parameter" || token.closed === false || (token.normalized === "select" && i !== outer)) return [];
+    if (!tokenIsIdentifier(token)) continue;
+    const name = identifierPart(token, dialect).name.toLowerCase();
+    // A whole-row reference such as to_json(r) consumes every output.
+    if (name === qualifier && tokens[i + 1]?.text !== ".") return [];
+    used.add(name);
+  }
+
+  const from = body.findIndex((token) => token.depth === 1 && token.normalized === "from");
+  const columns = body.slice(1, from < 0 ? body.length : from);
+  const spans: SqlSemanticHighlightSpan[] = [];
+  for (const group of splitTopLevelByComma(columns)) {
+    const output = cteBodyProjectionShape(dialect, group)?.output;
+    const last = group[group.length - 1];
+    // An expression without an explicit alias has a dialect-dependent output name.
+    if (!output || !last || last.depth !== 1 || last.span.start !== output.jumpSpan.start || (!output.origin && group[group.length - 2]?.normalized !== "as")) continue;
+    if (group.length === 1 && last.kind === "word" && BARE_SQL_VALUES.has(last.normalized)) continue;
+    if (!used.has(output.name.toLowerCase())) spans.push({ ...output.jumpSpan, kind: "unusedOutput" });
+  }
+  return spans;
+}
+
+function collectStatementHighlightSpans(stmtTokens: readonly SqlSemanticToken[], dialect: SqlSemanticDialectAdapter, options: SqlSemanticBuildOptions, sourceTokenStarts: Set<number>): SqlSemanticHighlightSpan[] {
   if (dialect.id === "soql" || stmtTokens.length === 0) return [];
   const tokensByStart = new Map(stmtTokens.map((item) => [item.span.start, item]));
   const blocks: SemanticHighlightAliasBlock[] = [];
+  const spans: SqlSemanticHighlightSpan[] = [];
 
   for (let index = 0; index < stmtTokens.length; index += 1) {
     const token = stmtTokens[index]!;
@@ -315,6 +366,9 @@ function collectStatementAliasSpans(stmtTokens: readonly SqlSemanticToken[], dia
     const end = findSemanticHighlightBlockEnd(stmtTokens, index, word);
     const groupedScopes: SqlSemanticGroupedSourceScope[] = [];
     const sources = sqlSemanticQueryBlockSources(stmtTokens.slice(index, end), options, groupedScopes);
+    if (word === "select" && token.depth === 0 && end === stmtTokens.length && sources.length === 1 && groupedScopes.length === 0) {
+      spans.push(...unusedOutputSpans(stmtTokens, index, sources[0]!, dialect));
+    }
     const scopes = [
       { start: index, end, depth: token.depth, sources },
       ...groupedScopes.map((scope) => {
@@ -372,7 +426,6 @@ function collectStatementAliasSpans(stmtTokens: readonly SqlSemanticToken[], dia
     parentStack.push(block);
   }
 
-  const spans: SqlSemanticHighlightSpan[] = [];
   for (const block of blocks) {
     for (const declaration of block.aliases.values()) {
       if (declaration) spans.push({ start: declaration.start, end: declaration.end, kind: "alias" });
@@ -446,7 +499,7 @@ export function sqlSemanticTableNameSpans(sql: string, options: SqlSemanticBuild
 
 /**
  * Finds semantic highlight spans for table names, schema/catalog qualifiers,
- * and table aliases (declarations and alias qualifiers on column references)
+ * table aliases and unused output names of simple CTEs and derived tables
  * without consulting database metadata. Each statement is scoped independently
  * so aliases never leak across `;` boundaries.
  */
@@ -464,11 +517,11 @@ export function sqlSemanticHighlightSpans(sql: string, options: SqlSemanticBuild
 
   for (const statementRange of splitTopLevelStatementTokenRanges(tokens)) {
     const stmtTokens = tokens.slice(statementRange.start, statementRange.end);
-    for (const aliasSpan of collectStatementAliasSpans(stmtTokens, dialect, options, sourceTokenStarts)) {
-      const key = `${aliasSpan.start}:${aliasSpan.end}`;
+    for (const span of collectStatementHighlightSpans(stmtTokens, dialect, options, sourceTokenStarts)) {
+      const key = `${span.start}:${span.end}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      spans.push(aliasSpan);
+      spans.push(span);
     }
   }
 
@@ -558,10 +611,9 @@ function parseSelectProjections(tokens: readonly SqlSemanticToken[], dialect: Sq
  * Analyzes one comma-separated CTE body SELECT projection for navigation metadata:
  * a bare/qualified star or a named output with an optional plain-column origin.
  */
-function cteBodyProjectionShape(state: ParseState, group: readonly SqlSemanticToken[]): { output?: SqlSemanticCteOutputColumn; star?: SqlSemanticCteStar } | null {
+function cteBodyProjectionShape(dialect: SqlSemanticDialectAdapter, group: readonly SqlSemanticToken[]): { output?: SqlSemanticCteOutputColumn; star?: SqlSemanticCteStar } | null {
   const useful = group.filter((item) => item.kind !== "comment");
   if (useful.length === 0) return null;
-  const dialect = state.dialect;
 
   // Bare `*`
   if (useful.length === 1 && useful[0]?.text === "*") {
@@ -653,7 +705,7 @@ function parseCteBodyProjectionShapes(state: ParseState, bodyTokens: readonly Sq
   if (fromIndex < 0) fromIndex = bodyTokens.length;
   const projectionTokens = bodyTokens.slice(selectIndex + 1, fromIndex);
   for (const group of splitTopLevelByComma(projectionTokens)) {
-    const shape = cteBodyProjectionShape(state, group);
+    const shape = cteBodyProjectionShape(state.dialect, group);
     if (shape?.output) outputs.push(shape.output);
     if (shape?.star) stars.push(shape.star);
   }

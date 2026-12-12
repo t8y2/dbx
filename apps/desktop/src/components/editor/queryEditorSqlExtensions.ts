@@ -553,6 +553,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         "data-sql-token": "schema",
       },
     }),
+    unusedOutput: Decoration.mark({ class: "cm-sql-unused-output" }),
     alias: Decoration.mark({
       class: "cm-sql-table-alias",
       attributes: {
@@ -729,7 +730,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
               }
             }
 
-            const allRanges = windows.flatMap((window) => window.spans);
+            // A bounded window may omit a later reference in the same statement.
+            const allRanges = windows.flatMap((window) => (window.from === 0 && window.to === sql.length ? window.spans : window.spans.filter((span) => span.kind !== "unusedOutput")));
             const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
             return Decoration.set(
               ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),

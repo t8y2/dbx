@@ -16,6 +16,8 @@ type ResultCategory = "objects" | "files" | "commands";
 const props = defineProps<{
   contentMode: boolean;
   contentSearching: boolean;
+  /** Remote metadata is still loading, so an empty list means "not yet", not "nothing". */
+  remoteSearching: boolean;
   contentSearchError: string | null;
   contentGroups: ContentGroup[];
   selectedIndex: number;
@@ -191,6 +193,8 @@ const nextLoadCount = computed(() => Math.min(props.pageSize ?? 200, Math.max(0,
 
     <div v-else-if="props.items.length === 0" class="px-4 py-8 text-center text-muted-foreground">
       <p v-if="!props.searchQuery.trim()">{{ t("quickOpen.emptyPlaceholder") }}</p>
+      <!-- Remote results arrive after a debounce, so an empty list mid-search is not "no match" (#16498). -->
+      <p v-else-if="props.remoteSearching">{{ t("quickOpen.searchingRemote") }}</p>
       <p v-else>{{ t("quickOpen.noResults") }}</p>
     </div>
     <DynamicScroller v-else-if="virtualizeResults" ref="resultScroller" data-quick-open-virtual-list :items="resultRows" :min-item-size="52" :buffer="400" :skip-hover="true" key-field="id" class="h-[min(58vh,560px)] max-h-[calc(var(--dbx-viewport-height)-210px)] overflow-y-auto">

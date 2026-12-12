@@ -86,6 +86,7 @@ const {
   contentGroups,
   contentSelectedItem,
   contentSearching,
+  remoteSearching,
   contentSearchError,
   retryContentSearch,
   setContentMode: setSearchContentMode,
@@ -146,6 +147,8 @@ const visibleItems = displayedFilteredItems;
 const isHomeView = computed(() => !contentMode.value && !displayedSearchQuery.value.trim() && activeCategory.value === "all");
 const homeSelectedId = ref<string | null>(null);
 const displayItems = computed(() => (isHomeView.value ? homeItems.value : visibleItems.value));
+// Remote hits only land in objects/fields; other panes must not announce a search that cannot fill them (#16498).
+const remoteSearchAffectsVisibleCategory = computed(() => activeCategory.value === "all" || activeCategory.value === "objects" || activeCategory.value === "fields");
 const selectedDisplayItem = computed(() => {
   if (isHomeView.value) return displayItems.value.find((item) => item.id === homeSelectedId.value) || displayItems.value[0] || null;
   if (activeCategory.value === "all") return displayedSelectedItem.value;
@@ -931,6 +934,7 @@ watch(selectedIndex, async () => {
                 v-else
                 :content-mode="contentMode"
                 :content-searching="contentSearching"
+                :remote-searching="remoteSearching && remoteSearchAffectsVisibleCategory"
                 :content-search-error="contentSearchError"
                 :content-groups="contentGroups"
                 :selected-index="selectedIndex"

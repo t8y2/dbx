@@ -62,6 +62,7 @@ describe("GlobalSearchResultList virtual scrolling", () => {
     const state = reactive({
       contentMode: true,
       contentSearching: false,
+      remoteSearching: false,
       contentSearchError: null as string | null,
       contentGroups: [{ header: "/sql/large.sql", filePath: "/sql/large.sql", matches }],
       selectedIndex: 0,
@@ -116,6 +117,7 @@ describe("GlobalSearchResultList virtual scrolling", () => {
     const state = reactive({
       contentMode: false,
       contentSearching: false,
+      remoteSearching: false,
       contentSearchError: null as string | null,
       contentGroups: [],
       selectedIndex: 0,

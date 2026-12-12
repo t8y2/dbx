@@ -473,6 +473,121 @@ describe("DataGrid custom page size persistence", () => {
     expect(settingsStore.editorSettings.pageSize).toBe(250);
     expect(settingsStore.editorSettings.tableOpenPageSize).toBe(100);
   });
+
+  it("shows effective page size conflict and keeps queryResultMaxRows unchanged unless opted in for For-now and Set-default (#16273)", async () => {
+    const { host, paginate, settingsStore } = mountGrid({ pageSizePreference: "results" });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 500, pageSize: 100 });
+    await settle();
+    const updateEditorSettings = vi.spyOn(settingsStore, "updateEditorSettings");
+
+    await enterCustomPageSize(host, "1000");
+    const conflict = document.querySelector<HTMLElement>("[data-page-size-max-rows-conflict]");
+    const checkbox = document.querySelector<HTMLInputElement>("[data-raise-query-result-max-rows-checkbox]");
+    expect(conflict?.textContent).toContain("500");
+    expect(checkbox?.checked).toBe(false);
+
+    // Clicking "For now" without checking keeps queryResultMaxRows intact and passes no override.
+    menuActionButton(i18n.global.t("grid.applyForThisQuery")).click();
+    await settle();
+    expect(updateEditorSettings).not.toHaveBeenCalled();
+    expect(settingsStore.editorSettings.queryResultMaxRows).toBe(500);
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 1_000]);
+    expect(paginate.mock.calls[0]?.[5]).toBeUndefined();
+    const cappedTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).find((button) => button.textContent?.includes("500 / 1000"));
+    expect(cappedTrigger).toBeDefined();
+
+    // Clicking "Set default" without checking saves pageSize only without mutating queryResultMaxRows.
+    cappedTrigger!.click();
+    await settle();
+    const input = document.querySelector<HTMLInputElement>('[role="menu"] input[type="number"]')!;
+    input.value = "1000";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>("[data-raise-query-result-max-rows-checkbox]")?.checked).toBe(false);
+
+    menuActionButton(i18n.global.t("grid.applyAndSetDefault")).click();
+    await settle();
+    expect(updateEditorSettings).toHaveBeenCalledWith({ pageSize: 1_000 });
+    expect(settingsStore.editorSettings.pageSize).toBe(1_000);
+    expect(settingsStore.editorSettings.queryResultMaxRows).toBe(500);
+    expect(paginate).toHaveBeenCalledTimes(2);
+    expect(paginate.mock.calls[1]?.slice(0, 2)).toEqual([0, 1_000]);
+    expect(paginate.mock.calls[1]?.[5]).toBeUndefined();
+  });
+
+  it("applies a per-query max-rows override only when confirmed for For-now without changing persisted settings (#16273)", async () => {
+    const { host, paginate, settingsStore } = mountGrid({ pageSizePreference: "results" });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 100 });
+    await settle();
+    const updateEditorSettings = vi.spyOn(settingsStore, "updateEditorSettings");
+
+    await enterCustomPageSize(host, "200000");
+    const checkbox = document.querySelector<HTMLInputElement>("[data-raise-query-result-max-rows-checkbox]")!;
+    expect(checkbox.checked).toBe(false);
+    checkbox.click();
+    await settle();
+    expect(checkbox.checked).toBe(true);
+    expect(document.querySelector("[data-page-size-max-rows-conflict]")?.textContent).toContain("200000");
+
+    menuActionButton(i18n.global.t("grid.applyForThisQuery")).click();
+    await settle();
+
+    expect(updateEditorSettings).not.toHaveBeenCalled();
+    expect(settingsStore.editorSettings.queryResultMaxRows).toBe(100_000);
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 200_000]);
+    expect(paginate.mock.calls[0]?.[5]).toBe(200_000);
+    // Reopening the popover resets the opt-in checkbox to unchecked.
+    const trigger = Array.from(host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).find((button) => button.textContent?.includes("200000"));
+    expect(trigger?.textContent).not.toContain("100000 / 200000");
+    trigger!.click();
+    await settle();
+    expect(document.querySelector<HTMLInputElement>("[data-raise-query-result-max-rows-checkbox]")?.checked).toBe(false);
+  });
+
+  it("raises queryResultMaxRows before paginating when Set-default is explicitly confirmed (#16273)", async () => {
+    const { host, paginate, settingsStore } = mountGrid({ pageSizePreference: "results" });
+    await settle();
+    const callOrder: string[] = [];
+    const updateEditorSettings = vi.spyOn(settingsStore, "updateEditorSettings").mockImplementation((patch) => {
+      callOrder.push("settings");
+      Object.assign(settingsStore.editorSettings, patch);
+    });
+    paginate.mockImplementation(() => {
+      callOrder.push(`paginate:${settingsStore.editorSettings.queryResultMaxRows}`);
+    });
+
+    await enterCustomPageSize(host, "200000");
+    document.querySelector<HTMLInputElement>("[data-raise-query-result-max-rows-checkbox]")!.click();
+    await settle();
+    menuActionButton(i18n.global.t("grid.applyAndSetDefault")).click();
+    await settle();
+
+    expect(updateEditorSettings).toHaveBeenCalledWith({ pageSize: 200_000, queryResultMaxRows: 200_000 });
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 200_000]);
+    expect(paginate.mock.calls[0]?.[5]).toBeUndefined();
+    expect(callOrder).toEqual(["settings", "paginate:200000"]);
+  });
+
+  it("applies 200,000 rows without conflict prompt when queryResultMaxRows is disabled (unlimited, #16273)", async () => {
+    const { host, paginate, settingsStore } = mountGrid({ pageSizePreference: "results" });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: false, queryResultMaxRows: 100_000, pageSize: 100 });
+    await settle();
+    const updateEditorSettings = vi.spyOn(settingsStore, "updateEditorSettings");
+
+    await enterCustomPageSize(host, "200000");
+    expect(document.querySelector("[data-page-size-max-rows-conflict]")).toBeNull();
+    expect(document.querySelector("[data-raise-query-result-max-rows-checkbox]")).toBeNull();
+
+    menuActionButton(i18n.global.t("grid.applyAndSetDefault")).click();
+    await settle();
+
+    expect(updateEditorSettings).toHaveBeenCalledWith({ pageSize: 200_000 });
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 200_000]);
+  });
 });
 
 describe("DataGrid SQL load-all exhaustion", () => {
@@ -1032,5 +1147,34 @@ describe("SQL query result pagination past page 100 (#16521)", () => {
     await settle();
     expect(input.value).toBe("100");
     expect(paginate).not.toHaveBeenCalled();
+  });
+
+  it("clamps Agent cursor pagination totals to enabled queryResultMaxRows unless explicitly overridden (#16273)", async () => {
+    const { host, settingsStore, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 250_000 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 200_000 });
+    gridState.value = {
+      context: "results",
+      databaseType: "kingbase",
+      pageSql: undefined,
+      pageLimit: 200_000,
+      pageOffset: 0,
+      totalRowCount: 250_000,
+      result: markRaw({ columns: ["id"], rows: [[1], [2]], has_more: false, affected_rows: 0, execution_time_ms: 1 }),
+    };
+    await settle();
+
+    // Without override: effective page size is capped to 100,000 and total is bounded to 100,000.
+    expect(host.querySelector("[data-pagination-total-pages]")?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 1 }));
+    expect(Array.from(host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).some((button) => button.textContent?.includes("100000 / 200000"))).toBe(true);
+
+    // With explicit per-query override: 200,000-row Agent cursor page is not clamped back to 100,000.
+    gridState.value = {
+      ...gridState.value,
+      queryResultMaxRowsOverride: 200_000,
+    };
+    await settle();
+
+    expect(host.querySelector("[data-pagination-total-pages]")?.textContent).toBe(i18n.global.t("grid.totalPages", { count: 1 }));
+    expect(Array.from(host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")).some((button) => button.textContent?.includes("100000 / 200000"))).toBe(false);
   });
 });

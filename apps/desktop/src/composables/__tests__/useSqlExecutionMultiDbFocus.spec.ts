@@ -19,6 +19,7 @@ import { MULTI_SOURCE_MAX_ROWS_PER_SOURCE } from "@/lib/query/multiSourceResult"
 import { useSqlExecution } from "../useSqlExecution";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 
 vi.mock("vue-i18n", () => ({
@@ -336,6 +337,30 @@ describe("preservedResultIndex staleness theory", () => {
 
     expect(MULTI_SOURCE_MAX_ROWS_PER_SOURCE).toBe(10_000);
     expect(executeTabSql.mock.calls[0]?.[2]).toMatchObject({ pagination: { limit: MULTI_SOURCE_MAX_ROWS_PER_SOURCE, offset: 0 } });
+  });
+
+  it("still respects a lower user queryResultMaxRows on multi-database targets (#16273)", async () => {
+    const sql = "SELECT 1 AS value";
+    const tab = { ...queryTab(), sql };
+    const connection = sqlServerConnection();
+    const activeOutputView = ref<"result" | "summary" | "explain" | "chart">("result");
+    const settingsStore = useSettingsStore();
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 500 });
+    const queryStore = useQueryStore();
+    const executeTabSql = vi.spyOn(queryStore, "executeTabSql").mockImplementation(async () => true);
+    vi.spyOn(queryStore, "getExecutionTab").mockReturnValue(tab);
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+
+    const execution = useSqlExecution({
+      activeTab: computed(() => tab as QueryTab | undefined),
+      activeConnection: computed(() => connection),
+      executableSql: computed(() => sql),
+      activeOutputView,
+    });
+
+    await execution.executeTargetSql({ tab, connection, sql });
+
+    expect(executeTabSql.mock.calls[0]?.[2]).toMatchObject({ pagination: { limit: 500, offset: 0 } });
   });
 
   it("does not count the time an operator spends on the danger confirmation", async () => {

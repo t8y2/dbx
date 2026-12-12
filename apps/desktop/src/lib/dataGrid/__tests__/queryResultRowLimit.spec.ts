@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { MAX_QUERY_RESULT_MAX_ROWS, agentProtocolQueryResultMaxRows, capQueryResultTotal, continuousQueryResultMaxRows, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows } from "../queryResultRowLimit";
+import {
+  MAX_QUERY_RESULT_MAX_ROWS,
+  agentProtocolQueryResultMaxRows,
+  capQueryResultTotal,
+  capSinglePagePaginationLimit,
+  continuousQueryResultMaxRows,
+  effectiveDataGridPageSize,
+  effectiveQueryResultMaxRows,
+  limitQueryPagination,
+  normalizeQueryResultMaxRows,
+  queryResultLimitReached,
+  resolveDiscreteQueryPaginationMaxRows,
+  resolveQueryResultMaxRows,
+} from "../queryResultRowLimit";
 
 describe("query result row limits", () => {
   it("preserves the legacy 100,000-row default", () => {
@@ -38,5 +51,24 @@ describe("query result row limits", () => {
     expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: undefined, hasServerSqlPagination: false })).toBeUndefined();
     // Cumulative Agent cursor sessions without server-side SQL paging stay capped.
     expect(resolveDiscreteQueryPaginationMaxRows({ isResultsContext: true, maxRows: 100_000, hasServerSqlPagination: false })).toBe(100_000);
+  });
+
+  it("honors explicit per-query row-cap overrides without raising an enabled cap implicitly (#16273)", () => {
+    expect(resolveQueryResultMaxRows(true, 500)).toBe(500);
+    expect(resolveQueryResultMaxRows(true, 500, undefined)).toBe(500);
+    expect(resolveQueryResultMaxRows(true, 500, 100)).toBe(500);
+    expect(resolveQueryResultMaxRows(true, 500, 0)).toBe(500);
+    expect(resolveQueryResultMaxRows(true, 100_000, 200_000)).toBe(200_000);
+    expect(resolveQueryResultMaxRows(true, 100_000, MAX_QUERY_RESULT_MAX_ROWS + 10)).toBe(MAX_QUERY_RESULT_MAX_ROWS);
+    expect(resolveQueryResultMaxRows(false, 500, 200_000)).toBeUndefined();
+  });
+
+  it("caps single-page size and pagination limit against an enabled row cap while preserving discrete SQL offsets", () => {
+    expect(effectiveDataGridPageSize(1_000, 500)).toBe(500);
+    expect(effectiveDataGridPageSize(500, 1_000)).toBe(500);
+    expect(effectiveDataGridPageSize(200_000, undefined)).toBe(200_000);
+    expect(capSinglePagePaginationLimit({ limit: 1_000, offset: 0 }, 500)).toEqual({ limit: 500, offset: 0 });
+    expect(capSinglePagePaginationLimit({ limit: 1_000, offset: 100_000 }, 100_000)).toEqual({ limit: 1_000, offset: 100_000 });
+    expect(capSinglePagePaginationLimit({ limit: 200_000, offset: 0 }, undefined)).toEqual({ limit: 200_000, offset: 0 });
   });
 });

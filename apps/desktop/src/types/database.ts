@@ -2318,6 +2318,7 @@ export interface ConnectionGroup {
   name: string;
   collapsed: boolean;
   color?: string;
+  icon?: string;
 }
 
 export type SidebarOrderEntry = { type: "group"; id: string; children?: SidebarOrderEntry[]; connectionIds?: string[] } | { type: "connection"; id: string };
@@ -2343,6 +2344,8 @@ export interface TreeNode {
   type: TreeNodeType;
   /** Color of a sidebar connection group or the color inherited by a connection row. */
   sidebarColor?: string;
+  /** Optional built-in icon preset key for a sidebar connection group. */
+  sidebarIcon?: string;
   /** Additional values matched by sidebar search without rendering them. */
   searchAliases?: string[];
   children?: TreeNode[];

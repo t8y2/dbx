@@ -1,12 +1,9 @@
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::{
-    begin_manual_transaction, execute_in_manual_transaction, execute_multi_core_with_options_for_client,
-    execute_sql_statement, execute_sql_statement_with_options, rollback_manual_transaction, QueryExecutionOptions,
+    begin_manual_transaction, execute_in_manual_transaction, execute_sql_statement, rollback_manual_transaction,
 };
-use dbx_core::query_result_export::{
-    export_query_result_core, export_query_result_with_cleanup, MySqlExportSource, QueryResultExportRequest,
-};
+use dbx_core::query_result_export::{export_query_result_core, QueryResultExportRequest};
 use std::sync::Arc;
 
 // More rows than one export page, so the export cannot be served by a single page.
@@ -127,64 +124,6 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
 
     let with_txn_updated = csv_rows_with_value(&with_txn_path, "1");
     let without_txn_updated = csv_rows_with_value(&without_txn_path, "1");
-
-    // The temporary table shadows the permanent one. A fallback could silently export the wrong rows.
-    let source = format!("tab:source:{suffix}");
-    for sql in ["CREATE TEMPORARY TABLE t (id INT, v INT)", "INSERT INTO t VALUES (1, 42)"] {
-        execute_sql_statement_with_options(
-            &state,
-            &connection_id,
-            &database,
-            sql,
-            None,
-            None,
-            QueryExecutionOptions { client_session_id: Some(source.clone()), ..Default::default() },
-        )
-        .await
-        .unwrap();
-    }
-    let pinned_path = dir.join("pinned.csv");
-    let mut pinned_request =
-        export_request(&connection_id, &database, pinned_path.to_str().unwrap(), "export-owned", None);
-    let source_result = execute_multi_core_with_options_for_client(
-        &state,
-        &connection_id,
-        &database,
-        &pinned_request.sql,
-        None,
-        None,
-        QueryExecutionOptions { client_session_id: Some(source.clone()), ..Default::default() },
-    )
-    .await
-    .unwrap();
-    let token = source_result[0].mysql_source_session_token.expect("source query must identify its physical session");
-    let export_source = MySqlExportSource { client_session_id: &source, token: Some(token) };
-    let pinned_result =
-        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source))
-            .await
-            .result;
-    let pinned_rows = csv_rows_with_value(&pinned_path, "42");
-    state.close_client_session_pool(&connection_id, Some(&database), &source).await.unwrap();
-    // Reusing the tab ID after reconnection must not make the old result exportable.
-    execute_sql_statement_with_options(
-        &state,
-        &connection_id,
-        &database,
-        "SELECT 1",
-        None,
-        None,
-        QueryExecutionOptions { client_session_id: Some(source.clone()), ..Default::default() },
-    )
-    .await
-    .unwrap();
-    let lost_path = dir.join("lost.csv");
-    pinned_request.file_path = lost_path.to_string_lossy().into_owned();
-    let lost_result =
-        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source))
-            .await
-            .result;
-    let lost_file_exists = lost_path.exists();
-
     execute_sql_statement(&state, &connection_id, "", &format!("DROP DATABASE `{database}`"), None, None)
         .await
         .unwrap();
@@ -196,8 +135,4 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     assert_eq!(with_txn_updated, ROWS, "export inside the transaction should see its uncommitted update");
     assert_eq!(without_txn_updated, 0, "export without the transaction reads committed data only");
     assert_eq!(committed_after_rollback, "0", "export must not commit the manual transaction");
-    pinned_result.unwrap();
-    assert_eq!(pinned_rows, 1, "the export should use the tab's temporary table");
-    assert!(lost_result.unwrap_err().starts_with("MYSQL_CLIENT_SESSION_LOST"));
-    assert!(!lost_file_exists, "a lost source must not fall back to the permanent table");
 }

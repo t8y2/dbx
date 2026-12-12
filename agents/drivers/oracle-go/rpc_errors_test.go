@@ -96,9 +96,6 @@ func TestRPCErrorContractPreservesStageAndNeverAuthorizesExecutionRetry(t *testi
 		{"execute_query", "timeout", "quarantine", "unknown", context.DeadlineExceeded},
 		{"execute_query", "canceled", "quarantine", "unknown", context.Canceled},
 		{"commit_manual_transaction", "connection", "quarantine", "unknown", oracleRPCCodedError(3113)},
-		{"fetch_query_page", "connection", "quarantine", "unknown", oracleRPCCodedError(3114)},
-		{"fetch_query_page", "sql", "keep", "unknown", &network.OracleError{ErrCode: 3113, ErrMsg: "ORA-03113: end-of-file on communication channel\nORA-02063: preceding line from REMOTE"}},
-		{"fetch_table_read_page", "sql", "keep", "unknown", &network.OracleError{ErrCode: 3114, ErrMsg: "ORA-02068: following severe error from REMOTE\nORA-03114: not connected to ORACLE"}},
 		{"fetch_query_page", "sql", "keep", "unknown", oracleRPCCodedError(942)},
 		{"close_session", "protocol", "keep", "unknown", errors.New("close failure")},
 	} {

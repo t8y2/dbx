@@ -422,7 +422,7 @@ class PlDebugControlTest {
         SQLException controlFailure;
         boolean missingResult;
         Runnable afterControl = () -> {};
-        final PlDebugBreakpointRegistryTest.Server nativeBreakpoints = new PlDebugBreakpointRegistryTest.Server();
+        final PlDebugBreakpointTestJdbc.Server nativeBreakpoints = new PlDebugBreakpointTestJdbc.Server();
 
         PlDebugSession session(List<PlDebugBreakpoint> breakpoints) {
             breakpoints.forEach(item -> nativeBreakpoints.numbers.add(item.getBreakpointNumber()));

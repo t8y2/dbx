@@ -398,8 +398,20 @@ public interface DatabaseAgent {
         throw new UnsupportedOperationException("PL/SQL debugging is not supported");
     }
 
+    default Map<String, Object> plRoutineInspect(PlDebugStartRequest target) {
+        throw new UnsupportedOperationException("Typed routine calls are not supported");
+    }
+
+    default Map<String, Object> plRoutineExecute(PlDebugStartRequest target) {
+        throw new UnsupportedOperationException("Typed routine calls are not supported");
+    }
+
     default Map<String, Object> plDebugInspect(PlDebugStartRequest target) {
         throw new UnsupportedOperationException("PL/SQL debug inspection is not supported");
+    }
+
+    default Map<String, Object> plDebugInspect(PlDebugStartRequest target, long parameterDefaultsDeadlineUnixMs) {
+        return plDebugInspect(target);
     }
 
     /** Read-only metadata for selecting an exact named-target signature. */

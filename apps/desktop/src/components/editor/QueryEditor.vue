@@ -168,7 +168,7 @@ import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditor
 import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
+import { launchPlDebugFromEditor } from "@/components/debug/plDebugLaunch";
 import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
@@ -1520,19 +1520,15 @@ const contextMenuActions: QueryEditorContextMenuActions = {
     const currentView = view.value;
     if (!currentView || !props.connectionId || !props.database) return;
     const selection = currentView.state.selection.main;
-    const selectedText = currentView.state.doc.sliceString(selection.from, selection.to);
-    const connectionTarget = {
+    void launchPlDebugFromEditor({
       connectionId: props.connectionId,
       database: props.database,
       databaseType: effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId)) ?? props.databaseType,
       schema: props.schema,
-    };
-    if (!selectedText.trim() && props.debugRoutine) {
-      const { schema, name, objectType } = props.debugRoutine;
-      void launchPlDebug({ ...connectionTarget, schema: schema ?? props.schema, objectName: name, objectType });
-      return;
-    }
-    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: currentView.state.doc.toString() });
+      tabId: props.tabId,
+      selection,
+      documentText: currentView.state.doc.toString(),
+    });
   },
   executeFromContextMenu,
   executeAllFromContextMenu,

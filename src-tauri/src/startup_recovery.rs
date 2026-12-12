@@ -1027,7 +1027,7 @@ pub(crate) fn start_watchdog<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         ));
         let outcome = wait_for_ready_or_failure(timeout, fast_fail_grace);
         if outcome == StartupWaitOutcome::Ready {
-            record("startup watchdog: main window became visible before the deadline");
+            record("startup watchdog: frontend became ready before the deadline");
             return;
         }
         let run_event_count = RUN_EVENT_COUNT.load(Ordering::Acquire);
@@ -1207,8 +1207,8 @@ fn deactivate_probe() {
     STARTUP_PROBE_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).lines.clear();
 }
 
-pub(crate) fn mark_frontend_ready(main_window_visible: bool) {
-    if !main_window_visible {
+pub(crate) fn mark_frontend_ready(main_window_visible: bool, started_in_tray: bool) {
+    if !main_window_visible && !started_in_tray {
         // Frontend readiness alone is not enough to declare startup healthy:
         // the WebView can load while the native window remains hidden.
         record("frontend ready but main window is not visible; keeping startup watchdog active");
@@ -1219,8 +1219,9 @@ pub(crate) fn mark_frontend_ready(main_window_visible: bool) {
     let profile = current_profile();
     let profile_index = current_profile_index();
     let keep_requested = env_flag(KEEP_STARTUP_LOG_ENV);
+    let presentation = if main_window_visible { "visible main window" } else { "main window in the tray" };
     record(format!(
-        "frontend ready with visible main window profile={profile_index} marker_mode={} recovery_attempt={} history={}",
+        "frontend ready with {presentation} profile={profile_index} marker_mode={} recovery_attempt={} history={}",
         MARKER_MODE.load(Ordering::Acquire),
         profile_index > 0,
         format_history(&std::env::var(COMPAT_HISTORY_ENV).unwrap_or_default())

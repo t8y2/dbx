@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLocateCandidate, queryContextObjectActions, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { TreeNode } from "@/types/database";
@@ -62,6 +62,40 @@ describe("resolveQueryContextObjectTarget", () => {
   it("exposes view actions for a view target", () => {
     expect(queryContextObjectActions("view")).toEqual(expect.arrayContaining(["edit-view", "view-source", "view-ddl"]));
     expect(queryContextObjectActions("table")).not.toContain("edit-view");
+  });
+
+  it("includes import-data for table and uncached candidates when import capability is enabled, excluding known non-table types", () => {
+    expect(queryContextObjectActions("table", { canImportData: true })).toEqual(["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+    expect(queryContextObjectActions(undefined, { canImportData: true })).toEqual(["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+    expect(queryContextObjectActions("table", { canImportData: false })).not.toContain("import-data");
+    expect(queryContextObjectActions("table")).not.toContain("import-data");
+    expect(queryContextObjectActions(undefined)).not.toContain("import-data");
+    for (const nonTableType of ["view", "materialized_view", "function", "procedure", "package", "sequence", "synonym", "trigger", "index"] as const) {
+      expect(queryContextObjectActions(nonTableType, { canImportData: true }), String(nonTableType)).not.toContain("import-data");
+    }
+    const tableTarget = { name: "orders", database: "APP", schema: "PUBLIC", type: "table" as const };
+    expect(queryContextObjectRoute("import-data", tableTarget)).toEqual({ event: "importTableData", payload: [tableTarget] });
+  });
+
+  it("allows import-data on an Oracle synonym that resolves to a table but not a view", () => {
+    const tableSynonym: SqlCompletionTable = {
+      name: "ORDERS_SYN",
+      schema: "APP",
+      type: "table",
+      target: { name: "ORDERS", schema: "CORE", type: "table" },
+    };
+    const resolvedTable = resolveQueryContextObjectTarget({ connectionId: "conn-1", database: "APP", tableName: "ORDERS_SYN" }, [tableSynonym], "APP");
+    expect(resolvedTable).toMatchObject({ name: "ORDERS", schema: "CORE", type: "table" });
+    expect(queryContextObjectActions(resolvedTable.type, { canImportData: true })).toContain("import-data");
+
+    const viewSynonym: SqlCompletionTable = {
+      name: "ORDERS_VIEW_SYN",
+      schema: "APP",
+      type: "table",
+      target: { name: "ORDERS_VIEW", schema: "CORE", type: "view" },
+    };
+    const resolvedView = resolveQueryContextObjectTarget({ connectionId: "conn-1", database: "APP", tableName: "ORDERS_VIEW_SYN" }, [viewSynonym], "APP");
+    expect(queryContextObjectActions(resolvedView.type, { canImportData: true })).not.toContain("import-data");
   });
 });
 

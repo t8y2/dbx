@@ -151,6 +151,7 @@ import type { DuplicateTableStructurePlan } from "@/lib/database/dbAdminSql";
 import { executeOceanbaseTableClone, executeOceanbaseTableCloneData, oceanbaseCloneDataPreparationError, OceanbaseTableCloneError, type OceanbaseTableClone } from "@/lib/database/oceanbaseTableClone";
 import { useOceanbaseCloneDialog } from "@/composables/useOceanbaseCloneDialog";
 import { useToast } from "@/composables/useToast";
+import { editorTableImportFailureMessage, verifyEditorTableImportTarget, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { buildExecutableObjectSourceStatements, buildRoutineRenameObjectSourceStatements, prepareObjectSourceSave, objectSourceSaveSuccessMessage, formatObjectSourceSaveError, supportsSourceBackedRoutineRename } from "@/lib/table/objectSourceEditor";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
@@ -3852,6 +3853,32 @@ function openTableImport(row: ObjectBrowserRow) {
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
   };
+}
+
+let objectBrowserTableImportRequestSeq = 0;
+
+async function openTableImportTarget(target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) {
+  const requestId = ++objectBrowserTableImportRequestSeq;
+  const capturedOrigin: SqlImportTableOriginContext = origin ?? {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: selectedSchema.value,
+    catalog: props.catalog,
+  };
+  const result = await verifyEditorTableImportTarget({
+    target,
+    origin: capturedOrigin,
+    validateOrigin: () => props.connection.id === capturedOrigin.connectionId && props.database === capturedOrigin.database && (selectedSchema.value || "") === (capturedOrigin.schema || "") && (props.catalog || "") === (capturedOrigin.catalog || ""),
+    getConnection: (connectionId) => (connectionId === props.connection.id ? props.connection : connectionStore.getConfig(connectionId)),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+    listTables: (connectionId, database, schema, filter, catalog) => (catalog ? api.listTables(connectionId, database, schema, filter, undefined, undefined, undefined, catalog) : api.listTables(connectionId, database, schema, filter)),
+  });
+  if (requestId !== objectBrowserTableImportRequestSeq) return;
+  if (!result.ok) {
+    toast(editorTableImportFailureMessage(result, t, target.name), 4000);
+    return;
+  }
+  connectionStore.tableImportSource = result.target;
 }
 
 function openDataCompare(row: ObjectBrowserRow) {
@@ -8468,6 +8495,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 v-model="sourceDraft"
                 class="min-h-0 flex-1"
                 :connection-id="props.connection.id"
+                :catalog="props.catalog"
                 :database="props.database"
                 :schema="selectedSchema"
                 :database-type="props.connection.db_type"
@@ -8476,6 +8504,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 :package-source="sourcePackageIdentity"
                 force-word-wrap
                 @save="sourceSection === 'source' && saveSource()"
+                @import-table-data="openTableImportTarget"
                 @open-object-source="openPackageMemberSource"
               />
             </div>

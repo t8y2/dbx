@@ -6979,6 +6979,12 @@ export default withEnglishFallback({
     status_done: "İçe aktarma tamamlandı",
     status_error: "İçe aktarma başarısız",
     status_cancelled: "İçe aktarma iptal edildi",
+    editorTargetContextChanged: "Kaynak sorgu sekmesi kapatıldı veya bağlantısı ya da veritabanı değişti. Veri içe aktarmak için tablodan bağlam menüsünü yeniden açın.",
+    editorTargetNotWritableTable: '"{name}" yazılabilir bir tablo olmadığı için veri içe aktarılamaz.',
+    editorTargetNotFound: 'Hedef veritabanında yazılabilir "{name}" tablosu doğrulanamadı.',
+    editorTargetReadOnly: "Bu bağlantı salt okunurdur. Veri içe aktarmadan önce yazma erişiminin kilidini açın.",
+    editorTargetUnsupported: "Bu bağlantı için veri içe aktarma desteklenmiyor.",
+    editorTargetVerifyFailed: "Hedef tablo doğrulanamadı: {message}",
   },
   dataGenerate: {
     title: "Veri Üretimi",

@@ -3,6 +3,7 @@ import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import type { SqlExecutionOverride, SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import type { SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import type { AiConversationBinding } from "@/lib/ai/aiConversationBinding";
@@ -115,6 +116,7 @@ export interface ContentAreaSurfaceEmits {
   viewTableData: [tabId: string, target: SqlObjectNavigationTarget];
   viewTableDdl: [tabId: string, target: SqlObjectNavigationTarget];
   editTableStructure: [tabId: string, target: SqlObjectNavigationTarget];
+  importTableData: [tabId: string, target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext];
   openObjectSource: [tabId: string, target: SqlObjectNavigationTarget, initialEditing: boolean];
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
   openObjectTable: [tabId: string, target: { tableName: string; schema?: string; tableType?: string; catalog?: string; comment?: string | null }];

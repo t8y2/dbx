@@ -9845,6 +9845,12 @@ export default {
     status_done: "Import complete",
     status_error: "Import failed",
     status_cancelled: "Import cancelled",
+    editorTargetContextChanged: "The source query tab was closed or its connection or database changed. Reopen the context menu from the table to import data.",
+    editorTargetNotWritableTable: '"{name}" is not a writable table and cannot be imported into.',
+    editorTargetNotFound: 'Could not verify writable table "{name}" in the target database.',
+    editorTargetReadOnly: "This connection is read-only. Unlock write access before importing data.",
+    editorTargetUnsupported: "Data import is not supported for this connection.",
+    editorTargetVerifyFailed: "Failed to verify target table: {message}",
   },
   dataGenerate: {
     title: "Data Generation",

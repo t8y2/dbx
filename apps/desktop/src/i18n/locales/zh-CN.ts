@@ -9802,6 +9802,12 @@ export default withEnglishFallback({
     status_done: "导入完成",
     status_error: "导入失败",
     status_cancelled: "导入已取消",
+    editorTargetContextChanged: "来源查询标签已关闭，或其连接/数据库已发生变化，请在目标表上重新打开菜单后再导入数据。",
+    editorTargetNotWritableTable: "“{name}”不是可写的表，无法执行数据导入。",
+    editorTargetNotFound: "无法在目标数据库中核实表“{name}”。",
+    editorTargetReadOnly: "当前连接处于只读模式，请先解锁写入权限后再导入数据。",
+    editorTargetUnsupported: "当前连接不支持数据导入。",
+    editorTargetVerifyFailed: "核实目标表失败：{message}",
   },
   dataGenerate: {
     title: "数据生成",

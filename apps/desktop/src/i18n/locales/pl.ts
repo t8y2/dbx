@@ -7819,6 +7819,12 @@ export default withEnglishFallback({
     status_done: "Import zakończony",
     status_error: "Import nie powiódł się",
     status_cancelled: "Import anulowany",
+    editorTargetContextChanged: "Źródłowa karta zapytania została zamknięta lub zmieniło się jej połączenie albo baza danych. Otwórz ponownie menu kontekstowe z poziomu tabeli, aby zaimportować dane.",
+    editorTargetNotWritableTable: "„{name}” nie jest tabelą z możliwością zapisu i nie można do niej zaimportować danych.",
+    editorTargetNotFound: "Nie udało się zweryfikować zapisywalnej tabeli „{name}” w docelowej bazie danych.",
+    editorTargetReadOnly: "To połączenie jest tylko do odczytu. Odblokuj dostęp do zapisu przed importem danych.",
+    editorTargetUnsupported: "Import danych nie jest obsługiwany dla tego połączenia.",
+    editorTargetVerifyFailed: "Nie udało się zweryfikować tabeli docelowej: {message}",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

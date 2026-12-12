@@ -11,6 +11,7 @@ test("routes table context actions with the resolved target payload", () => {
   assert.deepEqual(queryContextObjectRoute("view-data", tableTarget), { event: "viewTableData", payload: [tableTarget] });
   assert.deepEqual(queryContextObjectRoute("peek-table-structure", tableTarget), { event: "peekTableStructure", payload: [tableTarget] });
   assert.deepEqual(queryContextObjectRoute("edit-table-structure", tableTarget), { event: "editTableStructure", payload: [tableTarget] });
+  assert.deepEqual(queryContextObjectRoute("import-data", tableTarget), { event: "importTableData", payload: [tableTarget] });
   assert.deepEqual(queryContextObjectRoute("view-ddl", tableTarget), { event: "viewTableDdl", payload: [tableTarget] });
 });
 

@@ -1,12 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { cbc, ecb } from "@noble/ciphers/aes.js";
+import { cbc, ecb, gcm } from "@noble/ciphers/aes.js";
 import { deflateRaw } from "pako";
-import { isSqlarkImportPayload, parseSqlarkImport } from "@/lib/imports/sqlarkImport";
+import { isSqlarkImportPayload, isSqlarkXmlDocument, parseSqlarkImport, parseSqlarkXmlImport } from "@/lib/imports/sqlarkImport";
 
 // The fixture is synthesised here with the same primitives SQLark uses, so the
 // repository never carries a real user backup (which contains hosts and secrets).
 const BACKUP_KEY = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
+const XML_DETAIL_KEY = "fudih4xp113znwp7";
+const XML_SEAL_KEY = Uint8Array.from(Buffer.from("4dee06710b992e027dc2dccdab8f5c59bafb9dd51e49b8cc2ea9318b69110ccc", "hex"));
+const XML_SEAL_AAD = new TextEncoder().encode("SQLARK-EXPORT-V1");
 const CONNECTION_COLUMNS = ["ID", "DB_TYPE", "DB_VERSION", "CONNECTION_NAME", "CONNECTION_TYPE", "CONNECTION_DETAIL", "HOST", "PORT", "USER_ID", "USER_NAME", "STATE", "COLOR", "SORT", "CREATE_TIME", "UPDATED_TIME", "LAST_ROOT_REFRESH_TIME", "DRIVER_ID", "IS_PRODUCE"];
+
+function encryptXmlDetail(detail: Record<string, unknown>): string {
+  const key = new TextEncoder().encode(XML_DETAIL_KEY);
+  const iv = new TextEncoder().encode(Array.from(XML_DETAIL_KEY).reverse().join(""));
+  return Buffer.from(cbc(key, iv).encrypt(new TextEncoder().encode(JSON.stringify(detail)))).toString("base64");
+}
+
+function sealXmlExport(payload: Record<string, unknown>, nonceSeed = 1): string {
+  const nonce = new Uint8Array(12);
+  for (let i = 0; i < 12; i += 1) nonce[i] = (nonceSeed + i) & 0xff;
+  const ciphertextWithTag = gcm(XML_SEAL_KEY, nonce, XML_SEAL_AAD).encrypt(new TextEncoder().encode(JSON.stringify(payload)));
+  const merged = new Uint8Array(nonce.length + ciphertextWithTag.length);
+  merged.set(nonce, 0);
+  merged.set(ciphertextWithTag, nonce.length);
+  return `exp:v1:k:${Buffer.from(merged).toString("base64")}`;
+}
 
 function encryptBackupLine(statement: string): string {
   const cipher = ecb(BACKUP_KEY).encrypt(new TextEncoder().encode(statement));
@@ -206,8 +225,283 @@ describe("SQLark config backup import", () => {
 
   it("recognises its own payload shape only", () => {
     expect(isSqlarkImportPayload({ format: "sqlark-import", zipBase64: "AA==" })).toBe(true);
+    expect(isSqlarkImportPayload({ format: "sqlark-import", xmlContent: "<CONNECTIONS/>" })).toBe(true);
     expect(isSqlarkImportPayload({ format: "datagrip-import", dataSources: "" })).toBe(false);
     expect(isSqlarkImportPayload({ format: "sqlark-import", zipBase64: "" })).toBe(false);
+    expect(isSqlarkImportPayload({ format: "sqlark-import", xmlContent: "   " })).toBe(false);
     expect(isSqlarkImportPayload(null)).toBe(false);
+  });
+});
+
+describe("SQLark connection-server.xml import", () => {
+  it("imports SQLark 4.5 XML with <sec> credentials, SSH tunnels, nested groups, and diverse DB types", async () => {
+    const dmDetailStripped = { dbType: "DM", host: "10.1.2.3", port: 5236, keepAlive: true, keepAliveInterval: 180, sslOpen: true };
+    const dmSec = sealXmlExport(
+      {
+        userName: "SYSDBA",
+        connectionDetail: { ...dmDetailStripped, user: "SYSDBA", password: "dm-secret!", rememberPassword: true },
+        sshDetail: { sshHost: "bastion.internal", sshPort: 2222, sshUser: "ops", authWay: "password", sshPassword: "ssh-pass", savePassword: true },
+      },
+      1,
+    );
+
+    const oracleStripped = { dbType: "ORACLE", host: "10.2.3.4", port: 1521, serviceName: "ORCLPDB1" };
+    const oracleSec = sealXmlExport(
+      {
+        userName: "app_user",
+        connectionDetail: { ...oracleStripped, user: "app_user", password: "ora-secret", rememberPassword: true },
+        sshDetail: { sshHost: "jump.internal", sshPort: 22, sshUser: "deploy", authWay: "publicKey", privateKeyPath: "/home/me/.ssh/id_ed25519", passphrase: "key-phrase", savePassphrase: true },
+      },
+      2,
+    );
+
+    const tidbSec = sealXmlExport(
+      {
+        userName: "tidb_admin",
+        connectionDetail: { dbType: "TIDB", host: "10.3.4.5", port: 4000, database: "analytics", password: "ignored-when-not-remembered", rememberPassword: false },
+      },
+      3,
+    );
+
+    const redisSec = sealXmlExport(
+      {
+        userName: "default",
+        connectionDetail: { dbType: "REDIS", host: "10.4.5.6", port: 6379, databaseIndex: 3, password: "redis-auth", rememberPassword: true },
+      },
+      4,
+    );
+
+    const xml = `<?xml version="1.0" standalone="yes"?>
+<CONNECTIONS version="2.0">
+<CONNECTION>
+<connectionName>核心 &amp; 达梦</connectionName>
+<host>10.1.2.3</host>
+<port>5236</port>
+<dbType>DM8</dbType>
+<connectionDetail>${encryptXmlDetail(dmDetailStripped)}</connectionDetail>
+<color>#ff5500</color>
+<rememberPassword>1</rememberPassword>
+<openSsh>1</openSsh>
+<sshDetail>${encryptXmlDetail({ sshHost: "bastion.internal", sshPort: 2222, authWay: "password" })}</sshDetail>
+<sec>${dmSec}</sec>
+</CONNECTION>
+
+<CONNECTION>
+<connectionName>Oracle Prod</connectionName>
+<host>10.2.3.4</host>
+<port>1521</port>
+<dbType>ORACLE</dbType>
+<connectionDetail>${encryptXmlDetail(oracleStripped)}</connectionDetail>
+<rememberPassword>1</rememberPassword>
+<openSsh>1</openSsh>
+<sec>${oracleSec}</sec>
+</CONNECTION>
+
+<CONNECTION>
+<connectionName>TiDB Cluster</connectionName>
+<host>10.3.4.5</host>
+<port>4000</port>
+<dbType>TIDB</dbType>
+<rememberPassword>0</rememberPassword>
+<sec>${tidbSec}</sec>
+</CONNECTION>
+
+<CONNECTION>
+<connectionName>Redis Cache</connectionName>
+<host>10.4.5.6</host>
+<port>6379</port>
+<dbType>REDIS</dbType>
+<rememberPassword>1</rememberPassword>
+<sec>${redisSec}</sec>
+</CONNECTION>
+
+<CONNECTION>
+<connectionName>Kingbase &amp; openGauss</connectionName>
+<host>10.5.6.7</host>
+<port>54321</port>
+<userName>SYSTEM</userName>
+<dbType>KING_BASE</dbType>
+</CONNECTION>
+
+<CONNECTION>
+<connectionName>Unsupported DB2</connectionName>
+<host>10.9.9.9</host>
+<port>50000</port>
+<dbType>DB2</dbType>
+</CONNECTION>
+
+<GROUP id="g1" pid="0" name="生产环境" sort="1">
+  <CONNECTION_REF>Oracle Prod</CONNECTION_REF>
+  <GROUP id="g2" pid="g1" name="信创 &amp; 达梦" sort="0">
+    <CONNECTION_REF>核心 &amp; 达梦</CONNECTION_REF>
+  </GROUP>
+</GROUP>
+<GROUP id="g3" pid="0" name="缓存">
+  <SUB_GROUP id="g4" pid="g3" name="Redis">
+    <CONNECTION_REF>Redis Cache</CONNECTION_REF>
+  </SUB_GROUP>
+</GROUP>
+</CONNECTIONS>`;
+
+    const result = await parseSqlarkImport({ format: "sqlark-import", xmlContent: xml });
+
+    expect(result.version).toBe("2.0");
+    expect(result.connections).toHaveLength(5);
+    expect(result.skippedCount).toBe(1);
+    expect(result.passwordCount).toBe(3);
+
+    const [dm, oracle, tidb, redis, kingbase] = result.connections;
+    expect(dm).toMatchObject({
+      name: "核心 & 达梦",
+      db_type: "dameng",
+      driver_profile: "dm",
+      host: "10.1.2.3",
+      port: 5236,
+      username: "SYSDBA",
+      password: "dm-secret!",
+      color: "#ff5500",
+      ssl: true,
+      keepalive_interval_secs: 180,
+    });
+    expect(dm!.transport_layers).toHaveLength(1);
+    expect(dm!.transport_layers![0]).toMatchObject({
+      type: "ssh",
+      enabled: true,
+      host: "bastion.internal",
+      port: 2222,
+      user: "ops",
+      password: "ssh-pass",
+      auth_method: "password",
+    });
+
+    expect(oracle).toMatchObject({
+      name: "Oracle Prod",
+      db_type: "oracle",
+      username: "app_user",
+      password: "ora-secret",
+      database: "ORCLPDB1",
+      oracle_connection_type: "service_name",
+    });
+    expect(oracle!.transport_layers![0]).toMatchObject({
+      type: "ssh",
+      host: "jump.internal",
+      port: 22,
+      user: "deploy",
+      auth_method: "key",
+      key_path: "/home/me/.ssh/id_ed25519",
+      key_passphrase: "key-phrase",
+    });
+
+    expect(tidb).toMatchObject({
+      name: "TiDB Cluster",
+      db_type: "mysql",
+      driver_profile: "tidb",
+      username: "tidb_admin",
+      password: "",
+      database: "analytics",
+    });
+
+    expect(redis).toMatchObject({
+      name: "Redis Cache",
+      db_type: "redis",
+      username: "default",
+      password: "redis-auth",
+      database: "3",
+    });
+
+    expect(kingbase).toMatchObject({
+      name: "Kingbase & openGauss",
+      db_type: "kingbase",
+      username: "SYSTEM",
+      password: "",
+    });
+
+    const layout = result.layout!;
+    expect(layout.groups.map((g) => g.name)).toEqual(["生产环境", "信创 & 达梦", "缓存", "Redis"]);
+    // Standalone connections stay at the root.
+    expect(layout.order).toContainEqual({ type: "connection", id: tidb!.id });
+    expect(layout.order).toContainEqual({ type: "connection", id: kingbase!.id });
+  });
+
+  it("imports legacy SQLark XML without <sec>, decrypting salted passwords and <GROUPS>", async () => {
+    const legacyDetail = {
+      dbType: "POSTGRESQL",
+      host: "192.168.10.20",
+      port: 5432,
+      user: "pgadmin",
+      database: "orders",
+      salt: SALT,
+      password: encryptPassword("legacy-pw", SALT),
+      rememberPassword: true,
+    };
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<CONNECTIONS>
+  <CONNECTION>
+    <connectionName>Legacy PG</connectionName>
+    <host>192.168.10.20</host>
+    <port>5432</port>
+    <userName>pgadmin</userName>
+    <dbType>POSTGRESQL</dbType>
+    <connectionDetail>${encryptXmlDetail(legacyDetail)}</connectionDetail>
+  </CONNECTION>
+  <GROUPS>
+    <GROUP>
+      <groupName>测试库</groupName>
+      <cName>Legacy PG</cName>
+    </GROUP>
+  </GROUPS>
+</CONNECTIONS>`;
+
+    const result = await parseSqlarkXmlImport(xml);
+    expect(result.connections).toHaveLength(1);
+    expect(result.passwordCount).toBe(1);
+    expect(result.connections[0]).toMatchObject({
+      name: "Legacy PG",
+      db_type: "postgres",
+      host: "192.168.10.20",
+      port: 5432,
+      username: "pgadmin",
+      password: "legacy-pw",
+      database: "orders",
+    });
+    expect(result.layout?.groups.map((g) => g.name)).toEqual(["测试库"]);
+  });
+
+  it("falls back gracefully when <sec> is corrupted or uses an unknown seal version", async () => {
+    const xml = `<CONNECTIONS version="2.0">
+  <CONNECTION>
+    <connectionName>Broken Sec</connectionName>
+    <host>127.0.0.1</host>
+    <port>3306</port>
+    <dbType>MYSQL</dbType>
+    <sec>exp:v1:k:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</sec>
+  </CONNECTION>
+</CONNECTIONS>`;
+
+    const result = await parseSqlarkXmlImport(xml);
+    expect(result.connections).toHaveLength(1);
+    expect(result.passwordCount).toBe(0);
+    expect(result.connections[0]).toMatchObject({
+      name: "Broken Sec",
+      db_type: "mysql",
+      host: "127.0.0.1",
+      port: 3306,
+      username: "root",
+      password: "",
+    });
+  });
+
+  it("distinguishes SQLark XML from Navicat NCX XML and rejects malformed/empty XML", async () => {
+    const sqlarkXml = `<CONNECTIONS version="2.0"><CONNECTION><connectionName>A</connectionName><dbType>DM8</dbType><host>127.0.0.1</host></CONNECTION></CONNECTIONS>`;
+    const navicatXml = `<?xml version="1.0" encoding="UTF-8"?><Connections Ver="1.1"><Connection ConnectionName="NavicatMySQL" ConnType="MYSQL" Host="127.0.0.1" Port="3306" UserName="root"/></Connections>`;
+
+    expect(isSqlarkXmlDocument(sqlarkXml)).toBe(true);
+    expect(isSqlarkXmlDocument(navicatXml)).toBe(false);
+    expect(isSqlarkXmlDocument("<not-xml")).toBe(false);
+
+    await expect(parseSqlarkXmlImport("<CONNECTIONS><CONNECTION>")).rejects.toThrow("Invalid SQLark XML file");
+    await expect(parseSqlarkXmlImport("<OTHER/>")).rejects.toThrow("<CONNECTIONS> root element is missing");
+    await expect(parseSqlarkXmlImport('<CONNECTIONS version="2.0"></CONNECTIONS>')).rejects.toThrow("contains no database connections");
   });
 });

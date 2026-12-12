@@ -6,7 +6,18 @@ import { findCteColumnResolution, findCteReferenceAt } from "@/lib/sql/semantic/
 import { resolveOraclePackageMemberNavigation } from "@/lib/sql/oraclePackageMemberNavigation";
 import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups } from "@/lib/sql/semantic/aliasHighlights";
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
-import { extractIdentifierDetailsAt, isSqlKeyword, matchSqlObject, matchTable, resolveSqlObjectNavigationIdentity, sqlObjectNavigationTarget, sqlObjectNavigationTargetFromIdentity, sqlObjectNavigationTypeFromCompletionObjectType, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import {
+  extractIdentifierDetailsAt,
+  extractQualifiedIdentifierAt,
+  isSqlKeyword,
+  matchSqlObject,
+  matchTable,
+  resolveSqlObjectNavigationIdentity,
+  sqlObjectNavigationTarget,
+  sqlObjectNavigationTargetFromIdentity,
+  sqlObjectNavigationTypeFromCompletionObjectType,
+  type SqlObjectNavigationTarget,
+} from "@/lib/sql/sqlNavigation";
 import { matchHoverTableCandidates, pickHoverObjectMatch, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { stabilizeUnfocusedQueryEditorPointerDown } from "@/lib/editor/queryEditorUnfocusedPointer";
 import { usesQueryEditorObjectNavigationModifier } from "@/lib/editor/queryEditorPointerSelection";
@@ -35,6 +46,7 @@ interface QueryEditorObjectNavigationOptions {
   emit: {
     (event: "closeColumnPanel"): void;
     (event: "clickTable", target: SqlObjectNavigationTarget): void;
+    (event: "viewTableDdl", target: SqlObjectNavigationTarget): void;
     (event: "openObjectSource", target: SqlObjectNavigationTarget, initialEditing: boolean): void;
     (event: "clickColumn", columns: Array<{ name: string; table: string; schema?: string }>, error?: string): void;
   };
@@ -121,25 +133,32 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     // Use posAtCoords for accurate click position
     const coords = { x: event.clientX, y: event.clientY };
     const pos = currentView.posAtCoords(coords);
-    if (pos == null) {
-      return false;
-    }
-
-    const clickedDocument = currentView.state.doc;
-    const doc = clickedDocument.toString();
-    const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
-    const extracted = extractIdentifierDetailsAt(doc, pos, dialectId);
-    if (!extracted) {
-      return false;
-    }
-    if (!extracted.quoted && isSqlKeyword(extracted.identifier)) {
-      return false;
-    }
-    const identifier = extracted.identifier;
+    if (pos == null || !navigateObjectAt(currentView, pos, false)) return false;
 
     // Object navigation owns this press and may set the selection before mouseup.
     endNativeSelectionDrag();
     event.preventDefault();
+    return true;
+  }
+
+  function goToObjectDefinition(currentView: EditorViewType) {
+    if (!props.connectionId || props.database == null || currentView.composing || currentView.state.selection.ranges.length !== 1) return false;
+    const { main } = currentView.state.selection;
+    return navigateObjectAt(currentView, main.empty ? main.head : main.to - 1, true);
+  }
+
+  function navigateObjectAt(currentView: EditorViewType, pos: number, definitionOnly: boolean) {
+    const clickedDocument = currentView.state.doc;
+    const doc = clickedDocument.toString();
+    const dialectId = resolveSqlDialectId({ databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
+    const extracted = extractQualifiedIdentifierAt(doc, pos, dialectId);
+    if (!extracted) return false;
+    const identifier = extracted.parts.map((part) => part.value).join(".");
+    if (!extracted.parts.some((part) => part.quoted) && isSqlKeyword(identifier)) return false;
+
+    const { main } = currentView.state.selection;
+    if (definitionOnly && !main.empty && (main.from < extracted.start || main.to > extracted.end)) return false;
+
     setTimeout(async () => {
       try {
         // A click on the qualifier jumps to its declaration. A click on the
@@ -203,6 +222,10 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             },
             target,
           );
+        const openRelation = (target: SqlObjectNavigationTarget) => {
+          if (definitionOnly) emit("viewTableDdl", target);
+          else emit("clickTable", target);
+        };
 
         // 0. CTE (WITH ... AS) in-editor navigation — jump within the editor instead of
         //    opening metadata for a name that does not exist as a physical table.
@@ -250,7 +273,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         completionMetadata.cachedTables = mergeCompletionTables(localScopedTables, completionMetadata.cachedTables);
         let matchedTable = matchNavigationTable(localScopedTables);
         if (matchedTable) {
-          emit("clickTable", relationNavigationTarget(matchedTable));
+          openRelation(relationNavigationTarget(matchedTable));
           return;
         }
 
@@ -259,7 +282,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, localGlobalTables);
           matchedTable = matchNavigationTable(localGlobalTables);
           if (matchedTable) {
-            emit("clickTable", relationNavigationTarget(matchedTable));
+            openRelation(relationNavigationTarget(matchedTable));
             return;
           }
         }
@@ -373,7 +396,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
             completionMetadata.cachedTables = mergeCompletionTables(scopedTables, completionMetadata.cachedTables);
             matchedTable = matchNavigationTable(scopedTables);
             if (matchedTable) {
-              emit("clickTable", relationNavigationTarget(matchedTable));
+              openRelation(relationNavigationTarget(matchedTable));
               return true;
             }
             if (tableLookup.allowGlobalFallback && !tableLookup.preferGlobalFirst) {
@@ -381,7 +404,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
               completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, globalTables);
               matchedTable = matchNavigationTable(globalTables);
               if (matchedTable) {
-                emit("clickTable", relationNavigationTarget(matchedTable));
+                openRelation(relationNavigationTarget(matchedTable));
                 return true;
               }
             }
@@ -439,7 +462,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         const matchedRef = matchTable(identifier, referencedTables);
         if (matchedRef) {
           if (matchedRef.metadataMatched) {
-            emit("clickTable", relationNavigationTarget(matchedRef));
+            openRelation(relationNavigationTarget(matchedRef));
           } else {
             const fallbackSchema = matchedRef.schema ? sqlSemanticDialectFor({ databaseType: effectiveDatabaseType }).normalizeIdentifier(matchedRef.schema, matchedRef.schemaQuoted) : preferredTableSchema;
             const fallbackCandidate = queryTableCandidateAtSqlPosition({
@@ -450,8 +473,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
               sql: doc,
               position: pos,
             });
-            emit(
-              "clickTable",
+            openRelation(
               fallbackCandidate
                 ? sqlObjectNavigationTarget({
                     name: fallbackCandidate.tableName,
@@ -464,6 +486,8 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           }
           return;
         }
+        if (definitionOnly) return;
+
         const colName = identifierParts[identifierParts.length - 1] ?? identifier;
         const colLower = colName.toLowerCase();
 
@@ -513,7 +537,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           emit("clickColumn", matchedCols);
         }
       } catch (e) {
-        console.error("[DBX] Ctrl+click error:", e);
+        console.error("[DBX] Editor object navigation error:", e);
       }
     }, 0);
     return true;
@@ -529,5 +553,5 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     window.removeEventListener("blur", clearTableNavigationHover);
   }
 
-  return { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown, attach, dispose };
+  return { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown, goToObjectDefinition, attach, dispose };
 }

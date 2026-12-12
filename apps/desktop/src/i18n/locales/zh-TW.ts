@@ -10534,6 +10534,7 @@ export default withEnglishFallback({
     completionAutoActivationDelay: "補全自動啟用延遲（毫秒）",
     completionAutoActivationDelayDescription: "輸入後延遲多久彈出補全候選，預設 50 毫秒；調大可避免連續輸入時補全頻繁彈出干擾編輯，0 表示立即彈出。",
     shortcutGoToLastEditLocation: "跳轉到上次編輯位置",
+    shortcutGoToObjectDefinition: "跳轉到物件定義",
     mcpToolQuery: "執行唯讀 SQL 查詢",
     dataGridStructuralColumnColors: "結構欄背景色",
     dataGridStructuralColumnColorsDescription: "在資料表資料頁和已解析欄位中繼資料的查詢結果中，依欄位定義為整欄著色。同時符合兩條規則時，以主鍵顏色為準。",

@@ -13698,18 +13698,18 @@ fn postgres_object_source_sql_inner(
                 return opengauss_sequence_object_source_sql(schema, name, true);
             }
             // `pg_sequence` (and `CREATE SEQUENCE ... AS`) are PostgreSQL 10
-            // additions; legacy servers get the plain pre-10 DDL instead
-            // (found while verifying #11161 on a real 9.6 server).
+            // additions, and `concat_ws()` arrived in PostgreSQL 9.1 (#16819);
+            // legacy servers get the plain pre-10 DDL joined without
+            // `concat_ws()` (found while verifying #11161 on a real 9.6 server).
             if !caps.has_pg_sequence {
                 return format!(
-                    "SELECT concat_ws(E'\\n\\n', \
-                   '-- auto-generated definition' || E'\\n' || \
-                   'create sequence ' || quote_ident(c.relname) || ';', \
-                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';', \
+                    "SELECT '-- auto-generated definition' || E'\\n' || \
+                   'create sequence ' || quote_ident(c.relname) || ';' || E'\\n\\n' || \
+                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';' || \
                    CASE WHEN owned.relname IS NOT NULL AND a.attname IS NOT NULL \
-                     THEN 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     THEN E'\\n\\n' || 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     ELSE '' \
                    END \
-                 ) \
                  FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  LEFT JOIN pg_catalog.pg_depend d \
@@ -16241,8 +16241,8 @@ mod object_source_tests {
         assert!(modern.contains("JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid"));
         assert!(modern.contains("'    as ' || pg_catalog.format_type(s.seqtypid, NULL)"));
 
-        // PostgreSQL 9.6 has neither the pg_sequence catalog view nor the
-        // CREATE SEQUENCE ... AS syntax (#11161).
+        // PostgreSQL 9.0–9.6 have neither pg_sequence nor CREATE SEQUENCE ... AS
+        // (#11161), and PostgreSQL 9.0 also predates concat_ws() (#16819).
         let legacy = postgres_object_source_sql_inner(
             "public",
             "order_id_seq",
@@ -16255,9 +16255,12 @@ mod object_source_tests {
         );
         assert!(!legacy.contains("pg_sequence"));
         assert!(!legacy.contains("seqtypid"));
+        assert!(!legacy.contains("concat_ws("), "PostgreSQL 9.0 has no concat_ws(): {legacy}");
+        assert!(!legacy.contains("concat("), "PostgreSQL 9.0 has no concat(): {legacy}");
         assert!(legacy.contains("'create sequence ' || quote_ident(c.relname) || ';'"));
         assert!(legacy.contains("pg_get_userbyid(c.relowner)"));
         assert!(legacy.contains("owned by ' || quote_ident(owned.relname)"));
+        assert!(legacy.contains("ELSE '' END"), "{legacy}");
     }
 
     #[test]

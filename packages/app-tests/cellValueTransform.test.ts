@@ -35,8 +35,9 @@ test("timestamp rejects an unknown timezone", () => {
   assert.deepEqual(transformCellValue("1700000000", { kind: "timestamp", timezone: "Mars/Olympus" }), { ok: false, error: "invalid" });
 });
 
-test("timestamp rejects patterns outside the supported set", () => {
-  assert.deepEqual(transformCellValue("1700000000", { kind: "timestamp", pattern: "DD/MM/YYYY" }), { ok: false, error: "invalidTimestamp" });
+test("timestamp accepts DD/MM/YYYY patterns from the supported set", () => {
+  assert.deepEqual(transformCellValue("1700000000", { kind: "timestamp", pattern: "DD/MM/YYYY" }), { ok: true, text: "14/11/2023", unit: "seconds" });
+  assert.deepEqual(transformCellValue("1700000000", { kind: "timestamp", pattern: "not/a/valid/token" }), { ok: false, error: "invalidTimestamp" });
 });
 
 test("timestamp formats with an allowed pattern", () => {

@@ -2723,6 +2723,10 @@ export default withEnglishFallback({
       executeScriptFromHere: "เรียกใช้สคริปต์ SQL จากที่นี่",
       compareWithClipboard: "เปรียบเทียบกับคลิปบอร์ด",
       executeAllWithoutTimeout: "เรียกใช้ทั้งหมด (ครั้งนี้ไม่กำหนดเวลาจำกัดฝั่งไคลเอนต์)",
+      executeCodeBlock: "เรียกใช้บล็อกโค้ด",
+      executeCodeBlockNamed: "เรียกใช้บล็อกโค้ด: {name}",
+      defineCodeBlock: "กำหนดเป็นบล็อกโค้ด",
+      removeCodeBlock: "ยกเลิกบล็อกโค้ด",
     },
     delimitedList: {
       title: "แปลงเป็นรายการคั่น",
@@ -2810,6 +2814,12 @@ export default withEnglishFallback({
       clipboardEmpty: "คลิปบอร์ดว่างเปล่า",
     },
     scriptExecutionNoTimeout: "สคริปต์เริ่มทำงานแล้ว ไคลเอนต์จะไม่กำหนดเวลาหมดเวลา; หากต้องการให้คลิก “หยุด” เพื่อยกเลิก",
+    codeBlock: {
+      execute: "เรียกใช้บล็อกโค้ด",
+      executeNamed: "เรียกใช้บล็อกโค้ด: {name}",
+      defaultName: "บล็อกโค้ด",
+      invalidSelection: "โปรดเลือกบรรทัดที่ตำแหน่งเริ่มต้นและสิ้นสุดอยู่นอกลิเทอรัลและคอมเมนต์ เพื่อหลีกเลี่ยงการข้ามขอบเขตเพียงด้านเดียวของบล็อกโค้ดที่มีอยู่",
+    },
   },
   tabs: {
     sql: "SQL",

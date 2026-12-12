@@ -393,12 +393,13 @@ function sqlCommentDialectSpec(dialectName: CodeMirrorSqlDialectName, databaseTy
 }
 
 /** Preserve literal boundaries for regions even when highlighting parses routine bodies as SQL. */
-export function sqlRegionDialectSpec(dialect: SQLDialect, dialectName: CodeMirrorSqlDialectName = "mysql", databaseType?: DatabaseType): SqlRegionDialectSpec {
+export function sqlRegionDialectSpec(dialect: SQLDialect, dialectName: CodeMirrorSqlDialectName = "mysql", databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlRegionDialectSpec {
   databaseType = sqlPolicyDatabaseType(dialectName, databaseType);
   const policy = databaseType ? SQL_REGION_DOLLAR_QUOTES[databaseType] : "dialect";
   const regionDollarQuotes = policy === "dialect" ? (dialectName === "postgres" || dialectName === "clickhouse" ? "tagged" : "none") : policy;
   return {
     ...dialect.spec,
+    regionMybatisParameters: !parameterOptions?.enabledSyntaxes || parameterOptions.enabledSyntaxes.includes("mybatis"),
     regionDollarQuotes: dialectName === "soql" ? "none" : regionDollarQuotes,
     ...(databaseType ? SQL_REGION_STRING_SPECS[SQL_REGION_STRING_POLICIES[databaseType]] : {}),
     // Generic PostgreSQL editors have no concrete database policy.

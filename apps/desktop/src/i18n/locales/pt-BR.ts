@@ -2652,6 +2652,10 @@ export default withEnglishFallback({
       executeScriptFromHere: "Executar script SQL a partir daqui",
       compareWithClipboard: "Comparar com a área de transferência",
       executeAllWithoutTimeout: "Executar tudo (sem limite de tempo do cliente desta vez)",
+      executeCodeBlock: "Executar bloco de código",
+      executeCodeBlockNamed: "Executar bloco de código: {name}",
+      defineCodeBlock: "Definir como bloco de código",
+      removeCodeBlock: "Remover bloco de código",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",
@@ -2747,6 +2751,12 @@ export default withEnglishFallback({
       clipboardEmpty: "A área de transferência está vazia.",
     },
     scriptExecutionNoTimeout: "A execução do script foi iniciada; o cliente não define tempo limite. Clique em “Parar” quando precisar cancelar.",
+    codeBlock: {
+      execute: "Executar bloco de código",
+      executeNamed: "Executar bloco de código: {name}",
+      defaultName: "Bloco de código",
+      invalidSelection: "Selecione linhas cujas posições de início e fim estejam fora de literais e comentários, evitando cruzar apenas um dos limites de um bloco de código existente.",
+    },
   },
   tabs: {
     sql: "SQL",

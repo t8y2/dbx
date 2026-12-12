@@ -49,4 +49,18 @@ describe("CodeMirror statement gutter marker", () => {
     expect(marker.querySelector(".cm-statement-execution-spinner")).not.toBeNull();
     expect(marker.getAttribute("aria-label")).toBe("1 statement running");
   });
+
+  it("renders a distinct run button for code blocks", () => {
+    const marker = createStatementGutterMarkerDom({
+      canExecute: true,
+      kind: "code-block",
+      executeLabel: "Execute code block: Params",
+    });
+
+    expect(marker.tagName).toBe("BUTTON");
+    expect(marker.classList.contains("cm-run-statement-marker--code-block")).toBe(true);
+    expect(marker.getAttribute("data-code-block-marker")).toBe("true");
+    expect(marker.getAttribute("aria-label")).toBe("Execute code block: Params");
+    expect(marker.getAttribute("title")).toBe("Execute code block: Params");
+  });
 });

@@ -2023,6 +2023,10 @@ export default withEnglishFallback({
       deleteEmptyLines: "Hapus baris kosong",
       selectAll: "Pilih semua",
       executeAllWithoutTimeout: "Jalankan semua (kali ini tanpa batas waktu klien)",
+      executeCodeBlock: "Jalankan blok kode",
+      executeCodeBlockNamed: "Jalankan blok kode: {name}",
+      defineCodeBlock: "Definisikan sebagai blok kode",
+      removeCodeBlock: "Batalkan blok kode",
     },
     delimitedList: {
       title: "Konversi ke Daftar Berpemisah",
@@ -2083,6 +2087,12 @@ export default withEnglishFallback({
       allCommands: "Semua perintah",
     },
     scriptExecutionNoTimeout: 'Skrip telah mulai dijalankan, klien tidak menetapkan waktu tunggu; klik "Hentikan" untuk membatalkan jika perlu',
+    codeBlock: {
+      execute: "Jalankan blok kode",
+      executeNamed: "Jalankan blok kode: {name}",
+      defaultName: "Blok kode",
+      invalidSelection: "Pilih baris yang posisi awal dan akhirnya berada di luar literal dan komentar, serta hindari hanya melintasi satu batas sisi blok kode yang sudah ada.",
+    },
   },
   tabs: {
     sql: "SQL",

@@ -61,6 +61,17 @@ export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HT
   return marker;
 }
 
+export function createRunCodeBlockButtonDom(ariaLabel = "Execute code block"): HTMLButtonElement {
+  const marker = document.createElement("button");
+  marker.className = "cm-run-statement-marker cm-run-statement-marker--code-block";
+  marker.setAttribute("type", "button");
+  marker.setAttribute("aria-label", ariaLabel);
+  marker.title = ariaLabel;
+  marker.dataset.codeBlockMarker = "true";
+  marker.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"></rect><path d="m9 8 6 4-6 4Z"></path></svg>';
+  return marker;
+}
+
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
   return cachedEditorTheme(EditorView, "sql-semantic", () =>
     EditorView.theme({
@@ -993,6 +1004,15 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       background: "rgb(16 185 129 / 0.2)",
       color: "rgb(6 95 70)",
     },
+    ".cm-run-statement-marker--code-block": {
+      background: "rgb(59 130 246 / 0.12)",
+      color: "rgb(29 78 216)",
+      cursor: "pointer",
+    },
+    ".cm-run-statement-marker--code-block:hover": {
+      background: "rgb(59 130 246 / 0.22)",
+      color: "rgb(30 64 175)",
+    },
     "&.cm-editor .cm-run-statement-marker > svg": {
       display: "block",
       flexShrink: "0",
@@ -1041,6 +1061,14 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
     },
     ".dark &.cm-editor .cm-run-statement-marker--active:hover, .dark &.cm-editor .cm-run-statement-marker--executed": {
       color: "rgb(167 243 208)",
+    },
+    ".dark &.cm-editor .cm-run-statement-marker--code-block": {
+      background: "rgb(59 130 246 / 0.18)",
+      color: "rgb(147 197 253)",
+    },
+    ".dark &.cm-editor .cm-run-statement-marker--code-block:hover": {
+      background: "rgb(59 130 246 / 0.28)",
+      color: "rgb(191 219 254)",
     },
   };
 }

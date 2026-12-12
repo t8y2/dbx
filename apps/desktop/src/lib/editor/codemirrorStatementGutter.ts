@@ -1,9 +1,12 @@
-import { createRunStatementButtonDom } from "@/lib/editor/editorThemes";
+import { createRunCodeBlockButtonDom, createRunStatementButtonDom } from "@/lib/editor/editorThemes";
 import type { StatementExecutionMarkerStatus } from "@/lib/tabs/tabPresentation";
+
+export type StatementGutterMarkerKind = "statement" | "code-block";
 
 export interface StatementGutterMarkerDomOptions {
   canExecute: boolean;
   executeLabel: string;
+  kind?: StatementGutterMarkerKind;
   status?: StatementExecutionMarkerStatus;
   statusLabel?: string;
 }
@@ -46,7 +49,7 @@ function createStatusIconDom(status: StatementExecutionMarkerStatus, includeCirc
 export function createStatementGutterMarkerDom(options: StatementGutterMarkerDomOptions): HTMLElement {
   const statusLabel = options.statusLabel?.trim();
   if (options.canExecute) {
-    const button = createRunStatementButtonDom(options.executeLabel);
+    const button = options.kind === "code-block" ? createRunCodeBlockButtonDom(options.executeLabel) : createRunStatementButtonDom(options.executeLabel);
     if (!options.status) return button;
 
     const badge = document.createElement("span");

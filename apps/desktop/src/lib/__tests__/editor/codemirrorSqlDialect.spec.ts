@@ -1,5 +1,6 @@
 import { EditorState } from "@codemirror/state";
 import { sqlRegionDialect, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
+import { computeBlockFoldRanges } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { analyzeSqlStatements } from "@/lib/sql/sqlStatementAnalysis";
 import { describe, expect, it } from "vitest";
 import * as langSql from "@codemirror/lang-sql";
@@ -39,6 +40,64 @@ describe("codemirrorSqlDialect", () => {
     const background = analyzeSqlStatements({ sql, databaseType: "kingbase", syntaxDialect: mode, includeFolds: true });
     expect(background.folds?.has(2)).toBe(false);
     expect(background.folds?.get(6)).toEqual(sqlRegionFoldRanges(state).get(6));
+  });
+
+  it("folds hash-prefixed markers only outside a Kingbase MySQL quoted identifier", () => {
+    const sql = ["SELECT `name", "-- #region hidden", "value", "-- #endregion", "`;", "-- #region visible", "SELECT 1;", "-- #endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "kingbase");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "kingbase"))] });
+    const expected = { from: state.doc.line(6).to, to: state.doc.line(8).to };
+    const foreground = computeBlockFoldRanges(state, "kingbase");
+    const background = analyzeSqlStatements({ sql, databaseType: "kingbase", syntaxDialect: "mysql", includeFolds: true });
+    expect(foreground.has(2)).toBe(false);
+    expect(background.folds?.has(2)).toBe(false);
+    expect(foreground.get(6)).toEqual(expected);
+    expect(background.folds?.get(6)).toEqual(expected);
+  });
+
+  it("keeps legal MyBatis placeholders from starting MySQL hash comments", () => {
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
+    const sql = ["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"].join("\n");
+    const enabled = EditorState.create({
+      doc: sql,
+      extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "mysql"))],
+    });
+    const disabled = EditorState.create({
+      doc: sql,
+      extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "mysql", { enabledSyntaxes: [] }))],
+    });
+
+    // With MyBatis enabled, the quote after the placeholder opens a multiline string.
+    expect([...sqlRegionFoldRanges(enabled).keys()]).toEqual([]);
+    // When disabled, #{value} is an ordinary MySQL # comment, so the later region is real.
+    expect([...sqlRegionFoldRanges(disabled).keys()]).toEqual([2]);
+  });
+
+  it("recognizes multiline MyBatis placeholders and keeps invalid forms as hash comments", () => {
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
+    const multiline = ["SELECT #{", "  value", "}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"].join("\n");
+    const enabled = EditorState.create({
+      doc: multiline,
+      extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "mysql"))],
+    });
+    expect([...sqlRegionFoldRanges(enabled).keys()]).toEqual([]);
+
+    const invalid = ["SELECT #{not-valid}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"].join("\n");
+    const invalidState = EditorState.create({
+      doc: invalid,
+      extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "mysql"))],
+    });
+    expect([...sqlRegionFoldRanges(invalidState).keys()]).toEqual([2]);
+  });
+
+  it("continues to recognize ordinary MySQL hash comments", () => {
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
+    const sql = ["SELECT 1 # ordinary comment", "-- region A", "SELECT 2;", "-- endregion"].join("\n");
+    const state = EditorState.create({
+      doc: sql,
+      extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "mysql"))],
+    });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
   });
 
   it("does not let raw GoogleSQL triple strings swallow following regions", () => {

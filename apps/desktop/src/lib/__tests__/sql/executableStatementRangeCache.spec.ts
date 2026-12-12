@@ -9,6 +9,7 @@ import {
   statementGutterStartIndexHasStartAt,
   type ExecutableStatementRangeParser,
 } from "@/lib/sql/executableStatementRangeCache";
+import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 
 describe("executableStatementRangeCacheForDoc", () => {
   it("tracks MongoDB commands for current-statement framing", () => {
@@ -34,6 +35,39 @@ describe("executableStatementRangeCacheForDoc", () => {
     expect(second).toBe(first);
     expect(parse).toHaveBeenCalledTimes(1);
     expect(executableStatementRangeStartingAt(second, 10)?.sql).toBe("SELECT 2");
+  });
+
+  it("rebuilds code-block results when the semantic region dialect changes", () => {
+    const doc = Text.of(["/* outer /* inner */", "-- region Nested", "SELECT 1;", "-- endregion", "*/"]);
+    const nested = executableStatementRangeCacheForDoc(null, doc, "postgres", undefined, undefined, { regionNestedBlockComments: true });
+    const flat = executableStatementRangeCacheForDoc(nested, doc, "postgres", undefined, undefined, { regionNestedBlockComments: false });
+    const equivalent = executableStatementRangeCacheForDoc(flat, doc, "postgres", undefined, undefined, { regionNestedBlockComments: false });
+
+    expect(nested.codeBlocks).toHaveLength(0);
+    expect(flat.codeBlocks).toHaveLength(1);
+    expect(flat).not.toBe(nested);
+    expect(equivalent).toBe(flat);
+  });
+
+  it("uses SQL region support for MongoDB SQL while keeping Shell excluded", () => {
+    const doc = Text.of(["-- region A", "SELECT * FROM users;", "-- endregion"]);
+    const sqlDatabaseType = queryEditorStatementDatabaseType("mongodb", "sql");
+    const sql = executableStatementRangeCacheForDoc(null, doc, sqlDatabaseType, undefined, undefined, {});
+    const shell = executableStatementRangeCacheForDoc(null, doc, "mongodb", undefined, undefined, {});
+
+    expect(sqlDatabaseType).toBeUndefined();
+    expect(sql.codeBlocks).toHaveLength(1);
+    expect(sql.executableCodeBlockByHeaderFrom.size).toBe(1);
+    expect(shell.codeBlocks).toEqual([]);
+  });
+
+  it("keeps valid MyBatis placeholders from starting hash comments during region scans", () => {
+    const doc = Text.of(["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"]);
+    const enabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["mybatis"] }, undefined, { hashComments: true, regionMybatisParameters: true });
+    const disabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["shell"] }, undefined, { hashComments: true, regionMybatisParameters: false });
+
+    expect(enabled.codeBlocks).toEqual([]);
+    expect(disabled.codeBlocks).toHaveLength(1);
   });
 
   it("resolves the exact multi-line statement for a gutter run button", () => {

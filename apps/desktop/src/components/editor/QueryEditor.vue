@@ -72,7 +72,16 @@ import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql } from "@/lib/sql/contextMenuExportSql";
 import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
-import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import {
+  executableCodeBlockRangeStartingAt as executableCodeBlockRangeStartingAtLine,
+  executableScriptFromStatement,
+  executableStatementRangeAtCursor,
+  executableStatementRangeCacheForDoc,
+  executableStatementRangeStartingAt as executableStatementRangeStartingAtLine,
+  type ExecutableStatementRangeCache,
+} from "@/lib/sql/executableStatementRangeCache";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
+import { buildUnwrapCodeBlockEdit, executableCodeBlockRange, findEnclosingCodeBlock, nextDefaultCodeBlockName, parseSqlCodeBlocksInDoc, supportsSqlCodeBlocks, validatedWrapCodeBlockEdit } from "@/lib/sql/sqlCodeBlocks";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
 
 import { looksLikeDmlStatement } from "@/lib/sql/dmlChangePreview";
@@ -618,6 +627,7 @@ function runStatementGutterExtension(): import("@codemirror/state").Extension {
 }
 
 let executableStatementRangeCache: ExecutableStatementRangeCache | null = null;
+const codeBlockMenuStateRevision = ref(0);
 
 const statementBoundaries = useQueryEditorStatementBoundaries({
   props,
@@ -626,6 +636,9 @@ const statementBoundaries = useQueryEditorStatementBoundaries({
   syntaxDialect: sqlSyntaxDialect,
   runtime: codeMirrorRuntime,
   driverProfile: () => sqlDriverProfile.value,
+  onAnalysisInstalled: () => {
+    codeBlockMenuStateRevision.value += 1;
+  },
   cache: {
     get value() {
       return executableStatementRangeCache;
@@ -1134,7 +1147,7 @@ function executeScriptFromContextPosition() {
   if (!currentView || props.isExecuting) return;
   const doc = currentView.state.doc;
   const position = contextMenuPosition.value ?? currentView.state.selection.main.head;
-  const cache = executableStatementRangeCacheForDoc(executableStatementRangeCache, doc, statementDatabaseType(), sqlStatementParameterOptions());
+  const cache = executableStatementRangeCacheForDoc(executableStatementRangeCache, doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
   executableStatementRangeCache = cache;
   const currentStatement = executableStatementRangeAtCursor(cache, position);
   const start = currentStatement ? cache.ranges.indexOf(currentStatement) : cache.ranges.findIndex((range) => range.to >= position);
@@ -1358,14 +1371,21 @@ function emitContextObjectAction(action: QueryContextObjectAction) {
   focusEditor();
 }
 
+function ensureExecutableStatementRangeCache(currentView: EditorViewType): ExecutableStatementRangeCache {
+  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
+  return executableStatementRangeCache;
+}
+
 function executableStatementRangeStartingAt(currentView: EditorViewType, lineFrom: number) {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions());
-  return executableStatementRangeStartingAtLine(executableStatementRangeCache, lineFrom);
+  return executableStatementRangeStartingAtLine(ensureExecutableStatementRangeCache(currentView), lineFrom);
+}
+
+function executableCodeBlockRangeStartingAt(currentView: EditorViewType, lineFrom: number) {
+  return executableCodeBlockRangeStartingAtLine(ensureExecutableStatementRangeCache(currentView), lineFrom);
 }
 
 function executableStatementRangeAtPosition(currentView: EditorViewType, position: number): SqlTextRange | null {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions());
-  return executableStatementRangeAtCursor(executableStatementRangeCache, position);
+  return executableStatementRangeAtCursor(ensureExecutableStatementRangeCache(currentView), position);
 }
 
 function currentExecutableStatementRange(currentView: EditorViewType): SqlTextRange | null {
@@ -1376,6 +1396,24 @@ function currentExecutableStatementRange(currentView: EditorViewType): SqlTextRa
 
 function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
   if (!(event instanceof MouseEvent) || event.button !== 0) return false;
+  const codeBlockExecution = executableCodeBlockRangeStartingAt(currentView, line.from);
+  if (codeBlockExecution) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (props.isExecuting) return true;
+    const editorViewportRequestId = executionViewportOwnership.beginRequest();
+    if (settingsStore.editorSettings.locateCursorOnGutterExecute) {
+      currentView.dispatch({
+        selection: { anchor: codeBlockExecution.cursorFrom, head: codeBlockExecution.cursorFrom },
+        scrollIntoView: false,
+        userEvent: "select.pointer",
+      });
+      currentView.focus();
+    }
+    const executionSnapshot = sqlExecutionSnapshotForRange(currentView, codeBlockExecution.range);
+    emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
+    return true;
+  }
   const statementRange = executableStatementRangeStartingAt(currentView, line.from);
   if (!statementRange) return false;
   event.preventDefault();
@@ -1389,6 +1427,89 @@ function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from
   const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, statementRange);
   emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
   return true;
+}
+
+function defineCodeBlockFromContextMenu() {
+  const currentView = view.value;
+  if (!currentView || props.readOnly || !supportsSqlCodeBlocks(statementDatabaseType())) return;
+  const selection = currentView.state.selection.main;
+  const position = contextMenuPosition.value ?? selection.head;
+  const targetRange = !selection.empty ? { from: selection.from, to: selection.to } : executableStatementRangeAtPosition(currentView, position);
+  if (!targetRange) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const name = nextDefaultCodeBlockName(cache.codeBlocks, t("editor.codeBlock.defaultName"));
+  const edit = validatedWrapCodeBlockEdit(currentView.state, targetRange, {
+    databaseType: statementDatabaseType(),
+    name,
+  });
+  if (!edit) {
+    toast(t("editor.codeBlock.invalidSelection"), 3000);
+    return;
+  }
+  currentView.dispatch({
+    changes: edit.changes,
+    selection: edit.selection,
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  statementBoundaries.refreshNow(currentView);
+  focusEditor();
+}
+
+function executeCodeBlockFromContextMenu(headerFrom: number) {
+  const currentView = view.value;
+  if (!currentView || props.isExecuting) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const block = cache.codeBlockByHeaderFrom.get(headerFrom) ?? findEnclosingCodeBlock(cache.codeBlocks, contextMenuPosition.value ?? currentView.state.selection.main.head);
+  if (!block) return;
+  const execution = executableCodeBlockRange(cache.doc, block, cache.ranges, cache.mysqlDelimiterCommands, cache.databaseType);
+  if (!execution) {
+    toast(t("editor.noExecutableStatementAtCursor"), 3000);
+    return;
+  }
+  emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, execution.range));
+  focusEditor();
+}
+
+function removeCodeBlockFromContextMenu(headerFrom: number) {
+  const currentView = view.value;
+  if (!currentView || props.readOnly) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const block = cache.codeBlockByHeaderFrom.get(headerFrom) ?? findEnclosingCodeBlock(cache.codeBlocks, contextMenuPosition.value ?? currentView.state.selection.main.head);
+  if (!block) return;
+  const edit = buildUnwrapCodeBlockEdit(currentView.state.doc, block);
+  currentView.dispatch({
+    changes: edit.changes,
+    selection: edit.selection,
+    scrollIntoView: true,
+    userEvent: "delete",
+  });
+  statementBoundaries.refreshNow(currentView);
+  focusEditor();
+}
+
+function resolveContextMenuCodeBlockState(currentView: EditorViewType | null) {
+  if (!currentView) return { canDefineCodeBlock: false, activeCodeBlock: null };
+  // Worker results are stored outside Vue's reactive state. Keep an explicit
+  // dependency so an already-open context menu refreshes after analysis lands.
+  void codeBlockMenuStateRevision.value;
+  const selection = currentView.state.selection.main;
+  const position = contextMenuPosition.value ?? selection.head;
+  const hasFreshCache = !boundedEditorAnalysisEnabled() || executableStatementRangeCache?.doc === currentView.state.doc;
+  const cache = hasFreshCache ? ensureExecutableStatementRangeCache(currentView) : null;
+  const canDefineCodeBlock = !props.readOnly && supportsSqlCodeBlocks(statementDatabaseType()) && (!selection.empty || !!(cache ? executableStatementRangeAtCursor(cache, position) : null));
+  const blocks = cache ? cache.codeBlocks : supportsSqlCodeBlocks(statementDatabaseType()) ? parseSqlCodeBlocksInDoc(currentView.state.doc, currentView.state.facet(sqlRegionDialect)) : [];
+  const enclosing = findEnclosingCodeBlock(blocks, position);
+  if (!enclosing) return { canDefineCodeBlock, activeCodeBlock: null };
+  const executable = cache ? cache.executableCodeBlockByHeaderFrom.has(enclosing.headerFrom) : false;
+  return {
+    canDefineCodeBlock,
+    activeCodeBlock: {
+      name: enclosing.name,
+      executable,
+      headerFrom: enclosing.headerFrom,
+    },
+  };
 }
 
 function selectSqlLineFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
@@ -1448,7 +1569,7 @@ async function copyCurrentStatementFromContextMenu(): Promise<void> {
  * navigation boundaries always match what execution would run.
  */
 function navigateStatementFromView(currentView: EditorViewType, direction: StatementNavigationDirection): boolean {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, props.databaseType, sqlStatementParameterOptions());
+  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
   const target = statementNavigationTarget(executableStatementRangeCache.ranges, currentView.state.selection.main.head, direction);
   if (target === null) return false;
   currentView.dispatch({
@@ -1483,6 +1604,9 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   executeAllFromContextMenu,
   executeAllWithoutClientTimeout,
   executeScriptFromContextPosition,
+  executeCodeBlockFromContextMenu,
+  defineCodeBlockFromContextMenu,
+  removeCodeBlockFromContextMenu,
   executeInNewResultTabFromContextMenu,
   explainFromContextMenu,
   requestPreviewChanges,
@@ -1531,6 +1655,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
+  const codeBlockState = resolveContextMenuCodeBlockState(view.value);
   return {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
@@ -1549,6 +1674,8 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canRedo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorRedoDepth?.(view.value.state) ?? 0) > 0,
     showExecuteScriptFromHere: queryEditorSelectionLanguage() === "sql" && supportsExecutionTargetPicker(statementDatabaseType()),
     canExecuteScriptFromHere: !props.isExecuting && (view.value?.state.doc.length ?? 0) > 0,
+    canDefineCodeBlock: codeBlockState.canDefineCodeBlock,
+    activeCodeBlock: codeBlockState.activeCodeBlock,
   };
 }
 
@@ -2430,7 +2557,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       await ensureCodeMirrorVim();
     }
     const vimCommands = initialSettings.vimModeEnabled ? await loadVimConfig() : [];
-    const { currentStatementFrameExtension, activeLineHighlighter } = sqlExtensions.createViewDecorations();
+    const { currentStatementFrameExtension, activeLineHighlighter, codeBlockDecorationsExtension } = sqlExtensions.createViewDecorations();
     function updateLargeDocumentMode(currentView: EditorViewType) {
       largeDocumentMode.value = shouldUseQueryEditorLargeDocumentModeForSize(currentView.state.doc.length, currentView.state.doc.lines);
       const parseSyntax = shouldParseQueryEditorSyntax(currentView.state.doc.length);
@@ -2488,6 +2615,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         initializedRuntime.lineNumbersComp.of(lineNumbersExtension(initialSettings.showLineNumbers)),
         createQueryEditorLineNumberAlignmentExtension(ViewPlugin),
         currentStatementFrameExtension,
+        codeBlockDecorationsExtension,
         highlightActiveCursorLineGutter(),
         keepGuttersAttachedDuringSync(ViewPlugin),
         highlightSpecialChars(),
@@ -3790,6 +3918,27 @@ defineExpose({
 
 :deep(.dark .cm-run-statement-marker--active:hover) {
   color: rgb(167 243 208);
+}
+
+:deep(.cm-run-statement-marker--code-block) {
+  background: rgb(59 130 246 / 0.12);
+  color: rgb(29 78 216);
+  cursor: pointer;
+}
+
+:deep(.cm-run-statement-marker--code-block:hover) {
+  background: rgb(59 130 246 / 0.22);
+  color: rgb(30 64 175);
+}
+
+:deep(.dark .cm-run-statement-marker--code-block) {
+  background: rgb(59 130 246 / 0.18);
+  color: rgb(147 197 253);
+}
+
+:deep(.dark .cm-run-statement-marker--code-block:hover) {
+  background: rgb(59 130 246 / 0.28);
+  color: rgb(191 219 254);
 }
 
 :deep(.cm-run-statement-marker > svg) {

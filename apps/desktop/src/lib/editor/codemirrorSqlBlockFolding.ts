@@ -1,6 +1,7 @@
 import { foldService, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
+import type { SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
@@ -299,9 +300,19 @@ function sqlBlockPairs(state: EditorState, tree: Tree) {
   return pairs;
 }
 
-export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state)): Map<number, FoldRange> {
+export function codeBlockFoldRanges(blocks: readonly SqlCodeBlock[]): FoldRange[] {
+  const ranges: FoldRange[] = [];
+  for (const block of blocks) {
+    if (block.endLine > block.startLine && block.footerTo > block.headerTo) {
+      ranges.push({ from: block.headerTo, to: block.footerTo });
+    }
+  }
+  return ranges;
+}
+
+export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), includeRegions = true): Map<number, FoldRange> {
   const cacheByDatabaseType = rangeCache.get(tree);
-  const cacheKey = databaseType ?? "auto-detect";
+  const cacheKey = `${databaseType ?? "auto-detect"}:${includeRegions}`;
   const cached = cacheByDatabaseType?.get(cacheKey);
   if (cached) return cached;
 
@@ -311,9 +322,10 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
-    if (supportsSqlRegionFolding(databaseType)) {
-      for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);
-    }
+  }
+  if (includeRegions && supportsSqlRegionFolding(databaseType)) {
+    // Folds, the gutter button and the executed range share this scanner.
+    for (const [line, range] of sqlRegionFoldRanges(state, true)) byOpenerLine.set(line, range);
   }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
   nextCacheByDatabaseType.set(cacheKey, byOpenerLine);

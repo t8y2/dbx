@@ -2526,6 +2526,10 @@ export default withEnglishFallback({
       copyCurrentStatement: "Copier la commande actuelle",
       executeScriptFromHere: "Exécuter le script à partir d'ici",
       executeAllWithoutTimeout: "Exécuter tout (aucune limite de temps côté client pour cette exécution)",
+      executeCodeBlock: "Exécuter le bloc de code",
+      executeCodeBlockNamed: "Exécuter le bloc de code : {name}",
+      defineCodeBlock: "Définir comme bloc de code",
+      removeCodeBlock: "Supprimer le bloc de code",
     },
     delimitedList: {
       title: "Convertir en liste délimitée",
@@ -2614,6 +2618,12 @@ export default withEnglishFallback({
     },
     writeTimeoutDetached: "Toujours en cours après {seconds} s. La commande continue sur le serveur et son résultat est inconnu — vérifiez les données avant de réessayer. Rien n'a été annulé.",
     scriptExecutionNoTimeout: "Le script a commencé à s'exécuter ; le client n'applique aucun délai d'expiration. Cliquez sur « Arrêter » pour annuler si nécessaire",
+    codeBlock: {
+      execute: "Exécuter le bloc de code",
+      executeNamed: "Exécuter le bloc de code : {name}",
+      defaultName: "Bloc de code",
+      invalidSelection: "Veuillez sélectionner des lignes dont les positions de début et de fin se trouvent en dehors des littéraux et des commentaires, en évitant de ne franchir qu’une seule des limites d’un bloc de code existant.",
+    },
   },
   tabs: {
     sql: "SQL",

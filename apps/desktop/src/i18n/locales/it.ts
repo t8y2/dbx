@@ -2564,6 +2564,10 @@ export default withEnglishFallback({
       executeScriptFromHere: "Esegui script SQL da qui",
       compareWithClipboard: "Confronta con gli appunti",
       executeAllWithoutTimeout: "Esegui tutto (nessun limite di tempo lato client per questa esecuzione)",
+      executeCodeBlock: "Esegui blocco di codice",
+      executeCodeBlockNamed: "Esegui blocco di codice: {name}",
+      defineCodeBlock: "Definisci come blocco di codice",
+      removeCodeBlock: "Rimuovi blocco di codice",
     },
     bookmarks: {
       workspaceTitle: "Segnalibri",
@@ -2659,6 +2663,12 @@ export default withEnglishFallback({
       clipboardEmpty: "Gli appunti sono vuoti.",
     },
     scriptExecutionNoTimeout: "Lo script è stato avviato; il client non applica un timeout; se necessario, fai clic su «Interrompi» per annullare",
+    codeBlock: {
+      execute: "Esegui blocco di codice",
+      executeNamed: "Esegui blocco di codice: {name}",
+      defaultName: "Blocco di codice",
+      invalidSelection: "Seleziona le righe con posizioni di inizio e fine al di fuori di letterali e commenti, evitando di attraversare solo un lato del confine di un blocco di codice esistente.",
+    },
   },
   tabs: {
     sql: "SQL",

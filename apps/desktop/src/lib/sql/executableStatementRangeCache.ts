@@ -3,6 +3,8 @@ import { RangeSet, RangeValue, type ChangeSet, type Text } from "@codemirror/sta
 import type { DatabaseType } from "@/types/database";
 import type { SqlParameterOptions, SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { executableStatementRanges, mysqlDelimiterAt, mysqlDelimiterPrefixAt, startsLineComment, statementParsingDatabaseType, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { executableCodeBlockRange, isCodeBlockExecutable, parseSqlCodeBlocksInDoc, supportsSqlCodeBlocks, type ExecutableCodeBlockRange, type SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
+import type { SqlRegionDialectSpec } from "@/lib/editor/sqlRegionDialectPolicy";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 
 export interface ExecutableStatementRangeCache {
@@ -10,10 +12,14 @@ export interface ExecutableStatementRangeCache {
   databaseType?: DatabaseType;
   parameterOptions?: SqlParameterOptions;
   parameterSyntaxKey: string;
+  regionDialectKey: string;
   byStart: Map<number, SqlTextRange>;
   byExecutableLineStart: Map<number, SqlTextRange>;
   ranges: SqlTextRange[];
   mysqlDelimiterCommands: MysqlDelimiterCommand[];
+  codeBlocks: SqlCodeBlock[];
+  codeBlockByHeaderFrom: Map<number, SqlCodeBlock>;
+  executableCodeBlockByHeaderFrom: Map<number, SqlCodeBlock>;
 }
 
 /**
@@ -26,11 +32,25 @@ export interface ExecutableStatementRangeCache {
 export interface StatementGutterStartIndex {
   starts: RangeSet<StatementGutterStartMarker>;
   executableLineStarts: RangeSet<StatementGutterStartMarker>;
+  codeBlockStarts: RangeSet<CodeBlockGutterStartMarker>;
 }
 
 class StatementGutterStartMarker extends RangeValue {
   startSide = 1;
   endSide = 1;
+}
+
+class CodeBlockGutterStartMarker extends RangeValue {
+  startSide = 1;
+  endSide = 1;
+
+  constructor(readonly name: string) {
+    super();
+  }
+
+  eq(other: RangeValue): boolean {
+    return other instanceof CodeBlockGutterStartMarker && other.name === this.name;
+  }
 }
 
 const statementGutterStartMarker = new StatementGutterStartMarker();
@@ -42,19 +62,36 @@ function statementGutterStartRangeSet(positions: Iterable<number>): RangeSet<Sta
   );
 }
 
+function codeBlockGutterStartRangeSet(blocks: Iterable<SqlCodeBlock>): RangeSet<CodeBlockGutterStartMarker> {
+  return RangeSet.of(
+    Array.from(blocks, (block) => new CodeBlockGutterStartMarker(block.name).range(block.headerFrom)),
+    true,
+  );
+}
+
 export function statementGutterStartIndexForCache(cache: ExecutableStatementRangeCache): StatementGutterStartIndex {
   return {
     starts: statementGutterStartRangeSet(cache.byStart.keys()),
     executableLineStarts: statementGutterStartRangeSet(cache.byExecutableLineStart.keys()),
+    codeBlockStarts: codeBlockGutterStartRangeSet(cache.executableCodeBlockByHeaderFrom.values()),
   };
 }
 
 export function mapStatementGutterStartIndex(index: StatementGutterStartIndex, changes: ChangeSet): StatementGutterStartIndex {
-  return { starts: index.starts.map(changes), executableLineStarts: index.executableLineStarts.map(changes) };
+  return {
+    starts: index.starts.map(changes),
+    executableLineStarts: index.executableLineStarts.map(changes),
+    codeBlockStarts: index.codeBlockStarts.map(changes),
+  };
 }
 
 export function statementGutterStartIndexHasStartAt(index: StatementGutterStartIndex, lineFrom: number): boolean {
   return rangeSetHasPointAt(index.starts, lineFrom) || rangeSetHasPointAt(index.executableLineStarts, lineFrom);
+}
+
+export function statementGutterCodeBlockAt(index: StatementGutterStartIndex, lineFrom: number): { name: string } | null {
+  const cursor = index.codeBlockStarts.iter(lineFrom);
+  return cursor.value !== null && cursor.from === lineFrom ? { name: cursor.value.name } : null;
 }
 
 function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, position: number): boolean {
@@ -64,17 +101,31 @@ function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, positi
 
 export type ExecutableStatementRangeParser = (sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) => SqlTextRange[];
 
+/** SQLRegionDialectSpec is a flat data object. Sort its keys so equivalent editor and worker specs share a cache key. */
+function sqlRegionDialectKey(dialect: SqlRegionDialectSpec | undefined): string {
+  if (!dialect) return "{}";
+  const sorted: Record<string, string | boolean | undefined> = {};
+  for (const key of Object.keys(dialect).sort()) {
+    const value = dialect[key as keyof SqlRegionDialectSpec];
+    if (typeof value === "string" || typeof value === "boolean" || value === undefined) sorted[key] = value;
+  }
+  return JSON.stringify(sorted);
+}
+
 export function executableStatementRangeCacheForDoc(
   cache: ExecutableStatementRangeCache | null,
   doc: Text,
   databaseType?: DatabaseType,
   parameterOptionsOrParse?: SqlParameterOptions | ExecutableStatementRangeParser,
   customParse: ExecutableStatementRangeParser = executableStatementRanges,
+  // The editor's region dialect (sqlRegionDialect facet), shared with the region folds.
+  regionDialect?: SqlRegionDialectSpec,
 ): ExecutableStatementRangeCache {
   const parameterOptions = typeof parameterOptionsOrParse === "function" ? undefined : parameterOptionsOrParse;
   const parse = typeof parameterOptionsOrParse === "function" ? parameterOptionsOrParse : customParse;
   const parameterSyntaxKey = `${parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*"}|compat=${parameterOptions?.compatibilityMode?.trim().toUpperCase() ?? ""}|dialect=${parameterOptions?.syntaxDialect ?? ""}`;
-  if (cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === parameterSyntaxKey) return cache;
+  const regionDialectKey = sqlRegionDialectKey(regionDialect);
+  if (cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === parameterSyntaxKey && cache.regionDialectKey === regionDialectKey) return cache;
 
   const byStart = new Map<number, SqlTextRange>();
   const byExecutableLineStart = new Map<number, SqlTextRange>();
@@ -95,7 +146,17 @@ export function executableStatementRangeCacheForDoc(
       byExecutableLineStart.set(doc.lineAt(executableStart).from, range);
     }
   }
-  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, mysqlDelimiterCommands };
+  // Executable code blocks reuse the region fold scanner.
+  const codeBlocks = supportsSqlCodeBlocks(databaseType) ? parseSqlCodeBlocksInDoc(doc, regionDialect) : [];
+  const codeBlockByHeaderFrom = new Map<number, SqlCodeBlock>();
+  const executableCodeBlockByHeaderFrom = new Map<number, SqlCodeBlock>();
+  for (const block of codeBlocks) {
+    codeBlockByHeaderFrom.set(block.headerFrom, block);
+    if (isCodeBlockExecutable(block, ranges, databaseType)) {
+      executableCodeBlockByHeaderFrom.set(block.headerFrom, block);
+    }
+  }
+  return { doc, databaseType, parameterOptions, parameterSyntaxKey, regionDialectKey, byStart, byExecutableLineStart, ranges, mysqlDelimiterCommands, codeBlocks, codeBlockByHeaderFrom, executableCodeBlockByHeaderFrom };
 }
 
 export function executableScriptFromStatement(cache: ExecutableStatementRangeCache, startIndex: number, position: number): SqlTextRange | null {
@@ -149,6 +210,12 @@ function executableStartAfterLeadingComments(sql: string, range: SqlTextRange, d
 
 export function executableStatementRangeStartingAt(cache: ExecutableStatementRangeCache, lineFrom: number): SqlTextRange | null {
   return cache.byStart.get(lineFrom) ?? cache.byExecutableLineStart.get(lineFrom) ?? null;
+}
+
+export function executableCodeBlockRangeStartingAt(cache: ExecutableStatementRangeCache, lineFrom: number): ExecutableCodeBlockRange | null {
+  const block = cache.executableCodeBlockByHeaderFrom.get(lineFrom);
+  if (!block) return null;
+  return executableCodeBlockRange(cache.doc, block, cache.ranges, cache.mysqlDelimiterCommands, cache.databaseType);
 }
 
 export function executableStatementRangeAtCursor(cache: ExecutableStatementRangeCache, cursorPos: number): SqlTextRange | null {

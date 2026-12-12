@@ -50,6 +50,7 @@ vi.mock("@/lib/sql/sqlStatementAnalysisWorker", async () => {
   const langSql = await import("@codemirror/lang-sql");
   const { ensureSyntaxTree } = await import("@codemirror/language");
   const { createDbxCodeMirrorSqlDialect } = await import("@/lib/editor/codemirrorSqlDialect");
+  const { sqlRegionDialect } = await import("@/lib/editor/sqlRegionFoldRanges");
   const { computeBlockFoldRanges } = await import("@/lib/editor/codemirrorSqlBlockFolding");
   return {
     createSqlStatementAnalysisWorker: () => {
@@ -62,9 +63,12 @@ vi.mock("@/lib/sql/sqlStatementAnalysisWorker", async () => {
           if (analysisProbe.backgroundGate) await analysisProbe.backgroundGate;
           await Promise.resolve();
           if (current !== generation) return null;
-          const { doc: _doc, ...result } = actual.executableStatementRangeCacheForDoc(null, Text.of(request.sql.split("\n")), request.databaseType, request.parameterOptions);
+          const { doc: _doc, ...result } = actual.executableStatementRangeCacheForDoc(null, Text.of(request.sql.split("\n")), request.databaseType, request.parameterOptions, undefined, request.regionDialect);
           if (!request.includeFolds) return result;
-          const state = EditorState.create({ doc: request.sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, request.syntaxDialect ?? "mysql", request.databaseType, request.driverProfile) })] });
+          const state = EditorState.create({
+            doc: request.sql,
+            extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, request.syntaxDialect ?? "mysql", request.databaseType, request.driverProfile) }), sqlRegionDialect.of(request.regionDialect ?? {})],
+          });
           let tree = ensureSyntaxTree(state, state.doc.length, 1000);
           while (!tree) tree = ensureSyntaxTree(state, state.doc.length, 1000);
           return { ...result, folds: computeBlockFoldRanges(state, request.databaseType, tree) };

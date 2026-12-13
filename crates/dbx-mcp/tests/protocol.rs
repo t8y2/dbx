@@ -506,9 +506,9 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 51);
+    assert_eq!(names.len(), 54);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 52);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
@@ -522,6 +522,9 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_salesforce_prepare_write"));
     assert!(names.contains(&"dbx_salesforce_apply_write"));
     assert!(names.contains(&"dbx_execute_and_show"));
+    assert!(names.contains(&"dbx_virtual_fk_list"));
+    assert!(names.contains(&"dbx_virtual_fk_upsert"));
+    assert!(names.contains(&"dbx_virtual_fk_delete"));
     assert!(names.contains(&"dbx_execute_batch"));
     assert!(names.contains(&"dbx_query"));
     assert!(names.contains(&"dbx_explain_query"));

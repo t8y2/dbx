@@ -352,4 +352,102 @@ describe("DataGridVirtualForeignKeyDialog", () => {
     expect(host.textContent).toContain("DATASKIP_DEMO.PUBLIC.DS_ORDER.(TENANT_ID, CUSTOMER_ID)");
     expect(host.textContent).toContain("DATASKIP_DEMO.PUBLIC.DS_CUSTOMER.(TENANT_ID, ID)");
   });
+
+  it("suggests and applies ShardingSphere shard patterns for co-sharded tables and databases while loading columns from the first physical shard", async () => {
+    apiMocks.listDatabases.mockResolvedValueOnce([{ name: "ds_0" }, { name: "ds_1" }, { name: "ds_2" }, { name: "ds_3" }]);
+    apiMocks.listTables.mockResolvedValueOnce([
+      { name: "t_order_0", table_type: "TABLE" },
+      { name: "t_order_1", table_type: "TABLE" },
+      { name: "t_order_2", table_type: "TABLE" },
+      { name: "t_order_3", table_type: "TABLE" },
+      { name: "t_order_item_0", table_type: "TABLE" },
+      { name: "t_order_item_1", table_type: "TABLE" },
+      { name: "t_order_item_2", table_type: "TABLE" },
+      { name: "t_order_item_3", table_type: "TABLE" },
+    ]);
+    apiMocks.getColumns.mockResolvedValue([
+      { name: "id", data_type: "BIGINT", nullable: false, is_primary_key: true },
+      { name: "order_id", data_type: "BIGINT", nullable: false, is_primary_key: false },
+    ]);
+
+    const { host, onSave } = mountDialog({
+      databaseTreeHierarchy: true,
+      databaseType: "mysql",
+      database: "ds_2",
+      schema: "",
+      tableName: "t_order_2",
+      columns: ["id", "order_id", "user_id"],
+      initialColumn: "order_id",
+    });
+    await flushPromises();
+
+    // 1-click source table & source database shard chips appear
+    const applySourceShard = host.querySelector("[data-virtual-fk-apply-source-shard]") as HTMLButtonElement;
+    expect(applySourceShard).toBeTruthy();
+    expect(applySourceShard.textContent).toContain("t_order_${0..3}");
+    applySourceShard.click();
+    await nextTick();
+
+    const applySourceScopeShard = host.querySelector("[data-virtual-fk-apply-source-scope-shard]") as HTMLButtonElement;
+    expect(applySourceScopeShard).toBeTruthy();
+    expect(applySourceScopeShard.textContent).toContain("ds_${0..3}");
+    applySourceScopeShard.click();
+    await nextTick();
+
+    // Select concrete target shard table, then click target scope & table shard chips
+    const targetTableSelect = host.querySelector("[data-virtual-fk-target-table]") as HTMLSelectElement;
+    targetTableSelect.value = "t_order_item_0";
+    targetTableSelect.dispatchEvent(new Event("change"));
+    await flushPromises();
+
+    const applyTargetScopeShard = host.querySelector("[data-virtual-fk-apply-target-scope-shard]") as HTMLButtonElement;
+    expect(applyTargetScopeShard).toBeTruthy();
+    applyTargetScopeShard.click();
+    await flushPromises();
+
+    const applyTargetShard = host.querySelector("[data-virtual-fk-apply-target-shard]") as HTMLButtonElement;
+    expect(applyTargetShard).toBeTruthy();
+    applyTargetShard.click();
+    await flushPromises();
+
+    // Columns were resolved against the first physical shard (ds_0.t_order_item_0)
+    expect(apiMocks.getColumns).toHaveBeenLastCalledWith("conn-h2", "ds_0", "ds_0", "t_order_item_0", undefined);
+
+    // Live preview shows deterministic resolution for the open table ds_2.t_order_2 -> ds_2.t_order_item_2
+    const preview = host.querySelector("[data-virtual-fk-shard-preview]");
+    expect(preview?.textContent).toContain("ds_2.t_order_2 → ds_2.t_order_item_2");
+
+    const targetColSelect = host.querySelector("[data-virtual-fk-target-column]") as HTMLSelectElement;
+    targetColSelect.value = "order_id";
+    targetColSelect.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    const addButton = host.querySelector("[data-virtual-fk-add]") as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    addButton.click();
+    await nextTick();
+
+    expect(onSave).toHaveBeenCalledWith({
+      connectionId: "conn-h2",
+      source: { database: "ds_${0..3}", table: "t_order_${0..3}", columns: ["order_id"] },
+      target: { database: "ds_${0..3}", table: "t_order_item_${0..3}", columns: ["order_id"] },
+      bidirectional: true,
+    });
+  });
+
+  it("blocks saving when a malformed ShardingSphere pattern is entered", async () => {
+    const { host, onSave } = mountDialog();
+    await flushPromises();
+
+    const sourceInput = host.querySelector("[data-virtual-fk-source-table]") as HTMLInputElement;
+    sourceInput.value = "t_order_${0..15";
+    sourceInput.dispatchEvent(new Event("input"));
+    await nextTick();
+
+    expect(host.querySelector("[data-virtual-fk-pattern-error]")).toBeTruthy();
+    const addButton = host.querySelector("[data-virtual-fk-add]") as HTMLButtonElement;
+    expect(addButton.disabled).toBe(true);
+    addButton.click();
+    expect(onSave).not.toHaveBeenCalled();
+  });
 });

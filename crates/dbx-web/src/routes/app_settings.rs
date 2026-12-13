@@ -405,6 +405,107 @@ pub async fn decrypt_config(Json(body): Json<DecryptConfigRequest>) -> Result<Js
     decrypt_config_payload(&body.payload, &body.passphrase).map(Json).map_err(AppError::from)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListVirtualForeignKeysRequest {
+    pub connection_id: String,
+    #[serde(default)]
+    pub filter: dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertVirtualForeignKeysRequest {
+    pub connection_id: String,
+    pub rules: Vec<dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteVirtualForeignKeysRequest {
+    pub connection_id: String,
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub clear_all: bool,
+}
+
+pub async fn list_virtual_foreign_keys(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<ListVirtualForeignKeysRequest>,
+) -> Result<Json<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>>, AppError> {
+    let connection = state
+        .app
+        .storage
+        .load_connections()
+        .await
+        .map_err(AppError::from)?
+        .into_iter()
+        .find(|c| c.id == body.connection_id)
+        .ok_or_else(|| AppError::bad_request("CONNECTION_NOT_FOUND: connection is not available."))?;
+    state
+        .app
+        .storage
+        .list_virtual_foreign_keys(
+            &connection.id,
+            &body.filter,
+            Some(connection.db_type),
+            connection.database_info.as_ref(),
+        )
+        .await
+        .map(Json)
+        .map_err(AppError::bad_request)
+}
+
+pub async fn upsert_virtual_foreign_keys(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<UpsertVirtualForeignKeysRequest>,
+) -> Result<Json<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult>, AppError> {
+    let connection = state
+        .app
+        .storage
+        .load_connections()
+        .await
+        .map_err(AppError::from)?
+        .into_iter()
+        .find(|c| c.id == body.connection_id)
+        .ok_or_else(|| AppError::bad_request("CONNECTION_NOT_FOUND: connection is not available."))?;
+    state
+        .app
+        .storage
+        .upsert_virtual_foreign_keys(
+            &connection.id,
+            &body.rules,
+            Some(connection.db_type),
+            connection.database_info.as_ref(),
+        )
+        .await
+        .map(Json)
+        .map_err(AppError::bad_request)
+}
+
+pub async fn delete_virtual_foreign_keys(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<DeleteVirtualForeignKeysRequest>,
+) -> Result<Json<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult>, AppError> {
+    let connection = state
+        .app
+        .storage
+        .load_connections()
+        .await
+        .map_err(AppError::from)?
+        .into_iter()
+        .find(|c| c.id == body.connection_id)
+        .ok_or_else(|| AppError::bad_request("CONNECTION_NOT_FOUND: connection is not available."))?;
+    state
+        .app
+        .storage
+        .delete_virtual_foreign_keys(&connection.id, body.ids.as_deref(), body.clear_all)
+        .await
+        .map(Json)
+        .map_err(AppError::bad_request)
+}
+
 fn decrypt_config_payload(payload: &EncryptedConfigPayload, passphrase: &str) -> Result<String, String> {
     if payload.format != "dbx-encrypted" || payload.version != 1 {
         return Err("Unsupported encrypted config format".to_string());

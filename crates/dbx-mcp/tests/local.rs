@@ -1404,3 +1404,120 @@ async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
     client.cancel().await.expect("close client");
     server_task.abort();
 }
+
+#[tokio::test]
+async fn local_backend_manages_virtual_foreign_keys_atomically_preserving_editor_settings() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy {
+            read_only: false,
+            allow_dangerous_sql: false,
+            allowed_connection_ids: None,
+            ..Default::default()
+        })
+        .await
+        .expect("enable MCP writes");
+    storage
+        .save_editor_settings(&json!({
+            "theme": "nord",
+            "columnFormatters": {
+                "mysql-shard::ds_0::::t_order_0::user_id": {
+                    "kind": "mask",
+                    "prefix": 1,
+                    "suffix": 1
+                }
+            }
+        }))
+        .await
+        .expect("seed existing editor settings");
+
+    let mysql_conn: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-shard",
+        "name": "ShardingSphere MySQL",
+        "db_type": "mysql",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "username": "root",
+        "password": "",
+        "database": "ds_0",
+        "ssl": false
+    }))
+    .expect("mysql connection config");
+    storage.save_connections(&[mysql_conn]).await.expect("save connection");
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    let upsert_args = json!({
+        "connection_id": "mysql-shard",
+        "rules": [
+            {
+                "source": { "database": "ds_${0..3}", "table": "t_order_${0..15}", "columns": ["tenant_id", "order_id"] },
+                "target": { "database": "ds_${0..3}", "table": "t_order_item_${0..15}", "columns": ["tenant_id", "order_id"] },
+                "bidirectional": true,
+                "note": "Co-sharded order items"
+            }
+        ]
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_else(Map::new);
+    let upsert = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_virtual_fk_upsert").with_arguments(upsert_args))
+        .await
+        .expect("call dbx_virtual_fk_upsert");
+    assert_ne!(upsert.is_error, Some(true), "upsert failed: {:?}", upsert.content);
+    let upsert_sc = upsert.structured_content.as_ref().expect("upsert structured content");
+    assert_eq!(upsert_sc["added"], json!(1));
+    let rule_id = upsert_sc["rules"][0]["id"].as_str().expect("rule id").to_string();
+
+    let list_args = json!({
+        "connection_id": "mysql-shard",
+        "database": "ds_2",
+        "table": "t_order_12"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_else(Map::new);
+    let list = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_virtual_fk_list").with_arguments(list_args))
+        .await
+        .expect("call dbx_virtual_fk_list");
+    assert_ne!(list.is_error, Some(true));
+    assert_eq!(list.structured_content.as_ref().unwrap()["count"], json!(1));
+
+    // Verify sibling editor_settings keys survived intact on disk
+    let persisted = storage.load_editor_settings().await.expect("reload settings").expect("settings JSON");
+    assert_eq!(persisted["theme"], json!("nord"));
+    assert_eq!(persisted["columnFormatters"]["mysql-shard::ds_0::::t_order_0::user_id"]["kind"], json!("mask"));
+    assert_eq!(persisted["virtualForeignKeys"].as_array().unwrap().len(), 1);
+
+    let del_args = json!({
+        "connection_id": "mysql-shard",
+        "ids": [rule_id]
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_else(Map::new);
+    let deleted = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_virtual_fk_delete").with_arguments(del_args))
+        .await
+        .expect("call dbx_virtual_fk_delete");
+    assert_ne!(deleted.is_error, Some(true));
+    assert_eq!(deleted.structured_content.as_ref().unwrap()["removedCount"], json!(1));
+
+    let after_del = storage.load_editor_settings().await.expect("reload settings after delete").expect("settings JSON");
+    assert_eq!(after_del["theme"], json!("nord"));
+    assert_eq!(after_del["virtualForeignKeys"].as_array().unwrap().len(), 0);
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}

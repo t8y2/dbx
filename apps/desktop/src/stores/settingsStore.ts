@@ -3084,6 +3084,13 @@ export const useSettingsStore = defineStore("settings", () => {
     persistedAlwaysOnTopToolbarVisibility = next.toolbarItems.alwaysOnTop;
   }
 
+  async function reloadEditorSettingsFromDisk(): Promise<void> {
+    const saved = await api.loadEditorSettings();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      applySharedEditorSettings(saved as Partial<EditorSettings>);
+    }
+  }
+
   function applySharedDesktopSettings(raw: DesktopSettings) {
     desktopSettings.value = normalizeDesktopSettings(raw);
     setDebugLoggingEnabled(desktopSettings.value.debug_logging_enabled);
@@ -4065,6 +4072,7 @@ export const useSettingsStore = defineStore("settings", () => {
     desktopSettings,
     mcpGlobalPolicy,
     initEditorSettings,
+    reloadEditorSettingsFromDisk,
     applySharedEditorSettings,
     applySharedDesktopSettings,
     syncAlwaysOnTopToolbarVisibility,

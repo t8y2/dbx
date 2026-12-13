@@ -156,4 +156,29 @@ describe("settingsStore virtual foreign keys", () => {
     expect(persistedSnapshot.columnFormatters[autoKey]).toEqual(store.editorSettings.columnFormatters[autoKey]);
     expect(persistedSnapshot.columnFormatters[manualKey]).toEqual(store.editorSettings.columnFormatters[manualKey]);
   });
+
+  it("reloads MCP-written sharded virtual foreign keys from disk without clobbering unrelated settings", async () => {
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    expect(store.editorSettings.virtualForeignKeys).toEqual([]);
+
+    backend.loadEditorSettings.mockResolvedValueOnce({
+      ...DEFAULT_EDITOR_SETTINGS,
+      virtualForeignKeys: [
+        {
+          id: "vfk_mcp_shard",
+          connectionId: "mysql-1",
+          source: { database: "ds_${0..3}", table: "t_order_${0..15}", columns: ["tenant_id", "order_id"] },
+          target: { database: "ds_${0..3}", table: "t_order_item_${0..15}", columns: ["tenant_id", "order_id"] },
+          bidirectional: true,
+          note: "Added by MCP",
+        },
+      ],
+    });
+
+    await store.reloadEditorSettingsFromDisk();
+    expect(store.editorSettings.virtualForeignKeys).toHaveLength(1);
+    expect(store.editorSettings.virtualForeignKeys[0]?.source.table).toBe("t_order_${0..15}");
+    expect(store.editorSettings.virtualForeignKeys[0]?.target.table).toBe("t_order_item_${0..15}");
+  });
 });

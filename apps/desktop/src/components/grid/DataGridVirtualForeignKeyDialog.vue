@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, ArrowRight, Copy, Link2, Plus, Trash2, Upload } from "@lucide/vue";
+import { ArrowLeftRight, ArrowRight, Copy, Layers, Link2, Plus, Trash2, Upload, X } from "@lucide/vue";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,7 @@ import * as api from "@/lib/backend/api";
 import {
   exportPortableVirtualForeignKeyBundle,
   formatVirtualForeignKeyEndpoint,
+  isVirtualForeignKeyIdentifierCaseSensitive,
   parsePortableVirtualForeignKeyBundle,
   virtualForeignKeyIdentifierKey,
   virtualForeignKeyRuleIsSelfReference,
@@ -22,6 +23,7 @@ import {
   type VirtualForeignKeyIdentifierMatchOptions,
   type VirtualForeignKeyRule,
 } from "@/lib/dataGrid/virtualForeignKeys";
+import { countMatchingNamesForPattern, findFirstMatchingNameForPattern, isValidVirtualForeignKeyPattern, isVirtualForeignKeyPattern, matchVirtualForeignKeyPattern, resolveVirtualForeignKeyPatternTargets, suggestShardPatternFromTableName } from "@/lib/dataGrid/virtualForeignKeyPatterns";
 import type { DatabaseType } from "@/types/database";
 
 const props = defineProps<{
@@ -55,12 +57,15 @@ interface ColumnMappingRow {
 }
 
 const columnPairs = ref<ColumnMappingRow[]>([{ sourceColumn: "", targetColumn: "" }]);
+const sourceScope = ref("");
+const sourceTable = ref("");
 const targetScope = ref("");
 const targetTable = ref("");
 const bidirectional = ref(true);
 const note = ref("");
 
 const scopeOptions = ref<string[]>([]);
+const sourceSiblingTables = ref<string[]>([]);
 const tableOptions = ref<string[]>([]);
 const columnOptions = ref<string[]>([]);
 const scopesLoading = ref(false);
@@ -86,6 +91,87 @@ const identifierMatchOptions = computed<VirtualForeignKeyIdentifierMatchOptions>
   databaseType: props.databaseType,
   databaseInfo: props.databaseInfo,
 }));
+
+const caseSensitive = computed(() => isVirtualForeignKeyIdentifierCaseSensitive(identifierMatchOptions.value));
+
+const sourceTablePatternInvalid = computed(() => {
+  const value = sourceTable.value.trim();
+  return value.length > 0 && !isValidVirtualForeignKeyPattern(value);
+});
+
+const sourceScopePatternInvalid = computed(() => {
+  const value = sourceScope.value.trim();
+  return value.length > 0 && !isValidVirtualForeignKeyPattern(value);
+});
+
+const targetTablePatternInvalid = computed(() => {
+  const value = targetTable.value.trim();
+  return value.length > 0 && !isValidVirtualForeignKeyPattern(value);
+});
+
+const targetScopePatternInvalid = computed(() => {
+  const value = targetScope.value.trim();
+  return value.length > 0 && !isValidVirtualForeignKeyPattern(value);
+});
+
+const hasInvalidPattern = computed(() => sourceTablePatternInvalid.value || sourceScopePatternInvalid.value || targetTablePatternInvalid.value || targetScopePatternInvalid.value);
+
+const sourceTableShardSuggestion = computed(() => suggestShardPatternFromTableName(props.tableName, sourceSiblingTables.value, caseSensitive.value));
+
+const sourceScopeShardSuggestion = computed(() => suggestShardPatternFromTableName(defaultScope.value, scopeOptions.value, caseSensitive.value));
+
+const targetTableShardSuggestion = computed(() => {
+  const value = targetTable.value.trim();
+  if (!value || isVirtualForeignKeyPattern(value)) return null;
+  return suggestShardPatternFromTableName(value, tableOptions.value, caseSensitive.value);
+});
+
+const targetScopeShardSuggestion = computed(() => {
+  const value = targetScope.value.trim();
+  if (!value || isVirtualForeignKeyPattern(value)) return null;
+  return suggestShardPatternFromTableName(value, scopeOptions.value, caseSensitive.value);
+});
+
+const sourceScopeIsCustom = computed(() => {
+  const current = sourceScope.value.trim();
+  return current.length > 0 && current !== defaultScope.value.trim();
+});
+
+const hasAnyShardPattern = computed(() => isVirtualForeignKeyPattern(sourceTable.value) || isVirtualForeignKeyPattern(sourceScope.value) || isVirtualForeignKeyPattern(targetTable.value) || isVirtualForeignKeyPattern(targetScope.value));
+
+const shardMatchCount = computed(() => {
+  const value = sourceTable.value.trim();
+  if (!isVirtualForeignKeyPattern(value) || !isValidVirtualForeignKeyPattern(value)) return 0;
+  return countMatchingNamesForPattern(value, sourceSiblingTables.value, caseSensitive.value);
+});
+
+const SHARD_PATTERN_EXAMPLES = "${0..15}, $->{0..15}, ${a,b}";
+
+const shardResolutionPreview = computed(() => {
+  if (!hasAnyShardPattern.value || hasInvalidPattern.value) return "";
+  const srcTable = sourceTable.value.trim();
+  const tgtTable = targetTable.value.trim();
+  if (!srcTable || !tgtTable) return "";
+  const tableMatch = matchVirtualForeignKeyPattern(srcTable, props.tableName, caseSensitive.value);
+  if (!tableMatch) return "";
+  const resolvedTables = resolveVirtualForeignKeyPatternTargets(tgtTable, tableMatch.captures, { caseSensitive: caseSensitive.value });
+  if (resolvedTables.length === 0) return "";
+
+  const srcScopeRaw = sourceScope.value.trim() || defaultScope.value.trim();
+  const tgtScopeRaw = targetScope.value.trim();
+  let resolvedScope = tgtScopeRaw;
+  if (tgtScopeRaw && isVirtualForeignKeyPattern(tgtScopeRaw)) {
+    const scopeMatch = srcScopeRaw && defaultScope.value.trim() ? matchVirtualForeignKeyPattern(srcScopeRaw, defaultScope.value.trim(), caseSensitive.value) : null;
+    const resolvedScopes = resolveVirtualForeignKeyPatternTargets(tgtScopeRaw, scopeMatch?.captures ?? [], { caseSensitive: caseSensitive.value });
+    if (resolvedScopes.length === 0) return "";
+    resolvedScope = resolvedScopes[0]!;
+  }
+
+  const fromLabel = defaultScope.value ? `${defaultScope.value}.${props.tableName}` : props.tableName;
+  const targetFirst = resolvedScope ? `${resolvedScope}.${resolvedTables[0]!}` : resolvedTables[0]!;
+  const suffix = resolvedTables.length > 1 ? ` (+${resolvedTables.length - 1})` : "";
+  return `${fromLabel} → ${targetFirst}${suffix}`;
+});
 
 const normalizedColumnPairs = computed(() =>
   columnPairs.value.map((pair) => ({
@@ -115,21 +201,32 @@ const hasDuplicateColumns = computed(() => {
 });
 
 const sourceEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
-  if (!props.tableName || !allPairsComplete.value) return null;
+  const table = sourceTable.value.trim();
+  if (!table || !isValidVirtualForeignKeyPattern(table) || !allPairsComplete.value) return null;
   const cols = normalizedColumnPairs.value.map((pair) => pair.sourceColumn);
+  const scope = sourceScope.value.trim();
+  if (scope && !isValidVirtualForeignKeyPattern(scope)) return null;
+  if (props.databaseTreeHierarchy) {
+    return {
+      ...(scope ? { database: scope } : props.database ? { database: props.database } : {}),
+      table,
+      columns: cols,
+    };
+  }
   return {
     ...(props.database ? { database: props.database } : {}),
-    ...(!props.databaseTreeHierarchy && props.schema ? { schema: props.schema } : {}),
-    table: props.tableName,
+    ...(scope ? { schema: scope } : props.schema ? { schema: props.schema } : {}),
+    table,
     columns: cols,
   };
 });
 
 const targetEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
   const table = targetTable.value.trim();
-  if (!table || !allPairsComplete.value) return null;
+  if (!table || !isValidVirtualForeignKeyPattern(table) || !allPairsComplete.value) return null;
   const cols = normalizedColumnPairs.value.map((pair) => pair.targetColumn);
   const scope = targetScope.value.trim();
+  if (scope && !isValidVirtualForeignKeyPattern(scope)) return null;
   if (props.databaseTreeHierarchy) {
     return {
       ...(scope ? { database: scope } : props.database ? { database: props.database } : {}),
@@ -147,7 +244,7 @@ const targetEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
 
 const isSelfReference = computed(() => !!sourceEndpoint.value && !!targetEndpoint.value && virtualForeignKeyRuleIsSelfReference(sourceEndpoint.value, targetEndpoint.value, identifierMatchOptions.value));
 
-const canSave = computed(() => !!props.connectionId && !!sourceEndpoint.value && !!targetEndpoint.value && !hasDuplicateColumns.value && !isSelfReference.value);
+const canSave = computed(() => !!props.connectionId && !!sourceEndpoint.value && !!targetEndpoint.value && !hasInvalidPattern.value && !hasDuplicateColumns.value && !isSelfReference.value);
 
 const canAddColumnPair = computed(() => props.columns.length === 0 || columnPairs.value.length < props.columns.length);
 
@@ -197,6 +294,20 @@ async function loadScopes() {
   }
 }
 
+function resolveConcreteScopeForMetadata(rawScope: string): string {
+  const trimmed = rawScope.trim();
+  if (!trimmed) return defaultScope.value;
+  if (!isVirtualForeignKeyPattern(trimmed)) return trimmed;
+  return findFirstMatchingNameForPattern(trimmed, scopeOptions.value, caseSensitive.value) ?? defaultScope.value;
+}
+
+function resolveConcreteTableForMetadata(rawTable: string): string {
+  const trimmed = rawTable.trim();
+  if (!trimmed) return "";
+  if (!isVirtualForeignKeyPattern(trimmed)) return trimmed;
+  return findFirstMatchingNameForPattern(trimmed, tableOptions.value, caseSensitive.value) ?? "";
+}
+
 async function loadTables() {
   const reqId = ++tableRequestId;
   tableOptions.value = [];
@@ -204,13 +315,18 @@ async function loadTables() {
   metadataError.value = "";
   try {
     if (!props.connectionId) return;
-    const targetDb = props.databaseTreeHierarchy ? targetScope.value || props.database || "" : props.database || "";
-    const targetSch = props.databaseTreeHierarchy ? "" : targetScope.value || props.schema || "";
+    const concreteScope = resolveConcreteScopeForMetadata(targetScope.value);
+    const targetDb = props.databaseTreeHierarchy ? concreteScope || props.database || "" : props.database || "";
+    const targetSch = props.databaseTreeHierarchy ? "" : concreteScope || props.schema || "";
     const tables = await api.listTables(props.connectionId, targetDb, targetSch, undefined, undefined, undefined, undefined, props.catalog);
     if (reqId !== tableRequestId || !props.open) return;
     const names = [...new Set(tables.map((item) => item.name))].sort((a, b) => a.localeCompare(b));
-    if (targetTable.value && !names.includes(targetTable.value)) names.unshift(targetTable.value);
-    tableOptions.value = names;
+    if (concreteScope === defaultScope.value && sourceSiblingTables.value.length === 0) {
+      sourceSiblingTables.value = names;
+    }
+    const listWithSelected = [...names];
+    if (targetTable.value && !listWithSelected.includes(targetTable.value)) listWithSelected.unshift(targetTable.value);
+    tableOptions.value = listWithSelected;
   } catch (error: any) {
     if (reqId !== tableRequestId) return;
     metadataError.value = String(error?.message || error);
@@ -223,12 +339,15 @@ async function loadTargetColumns() {
   const reqId = ++columnRequestId;
   columnOptions.value = [];
   if (!props.connectionId || !targetTable.value.trim()) return;
+  const concreteTable = resolveConcreteTableForMetadata(targetTable.value);
+  if (!concreteTable) return;
   columnsLoading.value = true;
   metadataError.value = "";
   try {
-    const targetDb = props.databaseTreeHierarchy ? targetScope.value || props.database || "" : props.database || "";
-    const targetSch = props.databaseTreeHierarchy ? targetScope.value || props.database || "" : targetScope.value || props.schema || "";
-    const columns = await api.getColumns(props.connectionId, targetDb, targetSch, targetTable.value, props.catalog);
+    const concreteScope = resolveConcreteScopeForMetadata(targetScope.value);
+    const targetDb = props.databaseTreeHierarchy ? concreteScope || props.database || "" : props.database || "";
+    const targetSch = props.databaseTreeHierarchy ? concreteScope || props.database || "" : concreteScope || props.schema || "";
+    const columns = await api.getColumns(props.connectionId, targetDb, targetSch, concreteTable, props.catalog);
     if (reqId !== columnRequestId || !props.open) return;
     const names = columns.map((col) => col.name);
     for (const pair of columnPairs.value) {
@@ -245,6 +364,36 @@ async function loadTargetColumns() {
   } finally {
     if (reqId === columnRequestId) columnsLoading.value = false;
   }
+}
+
+function applySourceTableShardSuggestion() {
+  if (!sourceTableShardSuggestion.value) return;
+  sourceTable.value = sourceTableShardSuggestion.value.pattern;
+}
+
+function applySourceScopeShardSuggestion() {
+  if (!sourceScopeShardSuggestion.value) return;
+  sourceScope.value = sourceScopeShardSuggestion.value.pattern;
+}
+
+function resetSourceScope() {
+  sourceScope.value = defaultScope.value;
+}
+
+function applyTargetScopeShardSuggestion() {
+  if (!targetScopeShardSuggestion.value) return;
+  targetScope.value = targetScopeShardSuggestion.value.pattern;
+  if (targetTable.value) void loadTargetColumns();
+}
+
+function applyTargetTableShardSuggestion() {
+  if (!targetTableShardSuggestion.value) return;
+  const pattern = targetTableShardSuggestion.value.pattern;
+  targetTable.value = pattern;
+  if (!tableOptions.value.includes(pattern)) {
+    tableOptions.value = [pattern, ...tableOptions.value];
+  }
+  void loadTargetColumns();
 }
 
 function onSelectScope(value: unknown) {
@@ -334,6 +483,9 @@ watch(
       return;
     }
     columnPairs.value = [{ sourceColumn: props.initialColumn || props.columns[0] || "", targetColumn: "" }];
+    sourceScope.value = defaultScope.value;
+    sourceTable.value = props.tableName;
+    sourceSiblingTables.value = [];
     targetScope.value = defaultScope.value;
     targetTable.value = "";
     bidirectional.value = true;
@@ -368,9 +520,7 @@ watch(
           <div class="grid grid-cols-3 gap-2">
             <div class="min-w-0 space-y-1.5">
               <Label class="text-xs text-muted-foreground">{{ t("grid.virtualForeignKeySourceTable") }}</Label>
-              <div class="flex h-8 items-center truncate rounded border bg-muted/40 px-2.5 font-mono text-xs" :title="tableName">
-                {{ tableName }}
-              </div>
+              <Input v-model="sourceTable" data-virtual-fk-source-table class="h-8 font-mono text-xs" :placeholder="tableName" :title="sourceTable || tableName" />
             </div>
             <div class="min-w-0 space-y-1.5">
               <Label class="text-xs text-muted-foreground">
@@ -380,6 +530,7 @@ watch(
                 data-virtual-fk-target-scope
                 :model-value="targetScope"
                 :options="scopeOptions"
+                :allow-custom="true"
                 :placeholder="scopesLoading ? t('common.loading') : t('grid.formatterForeignKeySchemaPlaceholder')"
                 :search-placeholder="t('grid.formatterForeignKeySearchSchema')"
                 :empty-text="t('grid.formatterForeignKeyNoSchemas')"
@@ -396,6 +547,7 @@ watch(
                 data-virtual-fk-target-table
                 :model-value="targetTable"
                 :options="tableOptions"
+                :allow-custom="true"
                 :placeholder="tablesLoading ? t('common.loading') : t('grid.formatterForeignKeyTablePlaceholder')"
                 :search-placeholder="t('grid.formatterForeignKeySearchTable')"
                 :empty-text="t('grid.formatterForeignKeyNoTables')"
@@ -405,6 +557,62 @@ watch(
                 item-class="h-auto min-h-8 px-2 py-1.5 text-xs"
                 @update:model-value="onSelectTargetTable"
               />
+            </div>
+          </div>
+
+          <div v-if="sourceTableShardSuggestion || sourceScopeShardSuggestion || targetScopeShardSuggestion || targetTableShardSuggestion || sourceScopeIsCustom || hasAnyShardPattern" class="space-y-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-if="sourceTableShardSuggestion && sourceTable.trim() !== sourceTableShardSuggestion.pattern"
+                type="button"
+                data-virtual-fk-apply-source-shard
+                class="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/5 px-2 py-0.5 font-mono text-[11px] text-primary transition-colors hover:bg-primary/10"
+                @click="applySourceTableShardSuggestion"
+              >
+                <Layers class="h-3 w-3 shrink-0" />
+                {{ t("grid.virtualForeignKeyApplyShardPattern", { pattern: sourceTableShardSuggestion.pattern, count: sourceTableShardSuggestion.matchedCount }) }}
+              </button>
+              <button
+                v-if="sourceScopeShardSuggestion && sourceScope.trim() !== sourceScopeShardSuggestion.pattern"
+                type="button"
+                data-virtual-fk-apply-source-scope-shard
+                class="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/5 px-2 py-0.5 font-mono text-[11px] text-primary transition-colors hover:bg-primary/10"
+                @click="applySourceScopeShardSuggestion"
+              >
+                <Layers class="h-3 w-3 shrink-0" />
+                {{ t("grid.virtualForeignKeyApplySourceScopeShard", { pattern: sourceScopeShardSuggestion.pattern, count: sourceScopeShardSuggestion.matchedCount }) }}
+              </button>
+              <span v-if="sourceScopeIsCustom" data-virtual-fk-source-scope-badge class="inline-flex items-center gap-1 rounded border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground">
+                {{ t("grid.virtualForeignKeySourceScopeActive", { scope: sourceScope.trim() }) }}
+                <button type="button" class="text-muted-foreground hover:text-foreground" :title="t('common.clear')" @click="resetSourceScope">
+                  <X class="h-3 w-3" />
+                </button>
+              </span>
+              <button
+                v-if="targetScopeShardSuggestion"
+                type="button"
+                data-virtual-fk-apply-target-scope-shard
+                class="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/5 px-2 py-0.5 font-mono text-[11px] text-primary transition-colors hover:bg-primary/10"
+                @click="applyTargetScopeShardSuggestion"
+              >
+                <Layers class="h-3 w-3 shrink-0" />
+                {{ t("grid.virtualForeignKeyApplyTargetScopeShard", { pattern: targetScopeShardSuggestion.pattern, count: targetScopeShardSuggestion.matchedCount }) }}
+              </button>
+              <button
+                v-if="targetTableShardSuggestion"
+                type="button"
+                data-virtual-fk-apply-target-shard
+                class="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/5 px-2 py-0.5 font-mono text-[11px] text-primary transition-colors hover:bg-primary/10"
+                @click="applyTargetTableShardSuggestion"
+              >
+                <Layers class="h-3 w-3 shrink-0" />
+                {{ t("grid.virtualForeignKeyApplyTargetShard", { pattern: targetTableShardSuggestion.pattern, count: targetTableShardSuggestion.matchedCount }) }}
+              </button>
+            </div>
+            <div v-if="hasAnyShardPattern && !hasInvalidPattern" data-virtual-fk-shard-preview class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+              <span v-if="shardMatchCount > 0">{{ t("grid.virtualForeignKeyShardMatchedCount", { count: shardMatchCount }) }}</span>
+              <span v-if="shardResolutionPreview" class="font-mono text-foreground">{{ t("grid.virtualForeignKeyShardPreview", { preview: shardResolutionPreview }) }}</span>
+              <span>{{ t("grid.virtualForeignKeyShardHint", { examples: SHARD_PATTERN_EXAMPLES }) }}</span>
             </div>
           </div>
 
@@ -468,6 +676,9 @@ watch(
             </div>
           </div>
 
+          <div v-if="hasInvalidPattern" data-virtual-fk-pattern-error class="text-[11px] text-destructive">
+            {{ t("grid.virtualForeignKeyPatternInvalid", { examples: SHARD_PATTERN_EXAMPLES }) }}
+          </div>
           <div v-if="hasDuplicateColumns" class="text-[11px] text-destructive">
             {{ t("grid.virtualForeignKeyDuplicateColumnError") }}
           </div>

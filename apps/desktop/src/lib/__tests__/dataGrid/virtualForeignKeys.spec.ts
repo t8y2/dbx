@@ -469,3 +469,126 @@ describe("portable JSON bundle import and export", () => {
     expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "orders", columns: [] }, target: { table: "customers", columns: ["id"] } }])).error).toContain("non-empty array");
   });
 });
+
+describe("ShardingSphere sharded table and database virtual foreign keys", () => {
+  it("matches sharded child tables to single parent and resolves co-sharded binding tables across databases", () => {
+    const rules = normalizeVirtualForeignKeyRules(
+      [
+        {
+          id: "vfk_sharded_order_user",
+          connectionId: "mysql-sharding",
+          source: { database: "ds_${0..3}", table: "t_order_${0..15}", columns: ["user_id"] },
+          target: { database: "ds_common", table: "t_user", columns: ["id"] },
+          bidirectional: true,
+          note: "Sharded orders -> broadcast users",
+        },
+        {
+          id: "vfk_binding_order_item",
+          connectionId: "mysql-sharding",
+          source: { database: "ds_$->{0..3}", table: "t_order_$->{0..15}", columns: ["tenant_id", "order_id"] },
+          target: { database: "ds_$->{0..3}", table: "t_order_item_$->{0..15}", columns: ["tenant_id", "order_id"] },
+          bidirectional: true,
+          note: "ShardingSphere binding tables (composite key)",
+        },
+      ],
+      { databaseType: "mysql" },
+    );
+    expect(rules).toHaveLength(2);
+
+    const fromOrderShard = virtualForeignKeysForTable(rules, {
+      connectionId: "mysql-sharding",
+      database: "ds_2",
+      schema: "",
+      tableName: "t_order_7",
+      databaseTreeHierarchy: true,
+      databaseType: "mysql",
+    });
+    expect(fromOrderShard.map((fk) => `${fk.column}->${fk.ref_schema}.${fk.ref_table}.${fk.ref_column}`)).toEqual(["user_id->ds_common.t_user.id", "tenant_id->ds_2.t_order_item_7.tenant_id", "order_id->ds_2.t_order_item_7.order_id"]);
+    // Composite binding FK keeps shared name across both columns
+    expect(fromOrderShard[1]?.name).toBe(fromOrderShard[2]?.name);
+
+    // Reverse jump from binding table ds_2.t_order_item_7 deterministically resolves back to ds_2.t_order_7
+    const fromItemShard = virtualForeignKeysForTable(rules, {
+      connectionId: "mysql-sharding",
+      database: "ds_2",
+      schema: "",
+      tableName: "t_order_item_7",
+      databaseTreeHierarchy: true,
+      databaseType: "mysql",
+    });
+    expect(fromItemShard.map((fk) => `${fk.column}->${fk.ref_schema}.${fk.ref_table}.${fk.ref_column}`)).toEqual(["tenant_id->ds_2.t_order_7.tenant_id", "order_id->ds_2.t_order_7.order_id"]);
+
+    // Out-of-range shard does not match
+    expect(
+      virtualForeignKeysForTable(rules, {
+        connectionId: "mysql-sharding",
+        database: "ds_9",
+        schema: "",
+        tableName: "t_order_7",
+        databaseTreeHierarchy: true,
+        databaseType: "mysql",
+      }),
+    ).toEqual([]);
+
+    // Reverse from broadcast t_user to 4*16=64 shards exceeds unbound expansion cap and never leaks raw patterns
+    const fromUser = virtualForeignKeysForTable(rules, {
+      connectionId: "mysql-sharding",
+      database: "ds_common",
+      schema: "",
+      tableName: "t_user",
+      databaseTreeHierarchy: true,
+      databaseType: "mysql",
+    });
+    expect(fromUser).toEqual([]);
+  });
+
+  it("expands small finite single-db sharded reverse targets with distinct FK names per shard", () => {
+    const rules = normalizeVirtualForeignKeyRules([
+      {
+        id: "vfk_small_shards",
+        connectionId: "pg-1",
+        source: { database: "app", schema: "public", table: "t_order_${0..2}", columns: ["tenant_id", "customer_id"] },
+        target: { database: "app", schema: "public", table: "customers", columns: ["tenant_id", "id"] },
+        bidirectional: true,
+      },
+    ]);
+
+    const reverse = virtualForeignKeysForTable(rules, {
+      connectionId: "pg-1",
+      database: "app",
+      schema: "public",
+      tableName: "customers",
+      databaseTreeHierarchy: false,
+      databaseType: "postgres",
+    });
+    expect(reverse).toHaveLength(6);
+    expect([...new Set(reverse.map((fk) => fk.ref_table))]).toEqual(["t_order_0", "t_order_1", "t_order_2"]);
+    // Each expanded shard has its own composite FK name while still mapping back to the rule id
+    const uniqueNames = [...new Set(reverse.map((fk) => fk.name))];
+    expect(uniqueNames).toHaveLength(3);
+    for (const name of uniqueNames) {
+      expect(virtualForeignKeyRuleIdFromName(name)).toBe("vfk_small_shards");
+    }
+  });
+
+  it("rejects malformed shard patterns in normalization and portable JSON import", () => {
+    expect(
+      normalizeVirtualForeignKeyRules([
+        {
+          connectionId: "mysql-1",
+          source: { database: "ds_${0..3", table: "t_order_${0..15}", columns: ["user_id"] },
+          target: { database: "ds_common", table: "t_user", columns: ["id"] },
+          bidirectional: true,
+        },
+        {
+          connectionId: "mysql-1",
+          source: { table: "*", columns: ["user_id"] },
+          target: { table: "t_user", columns: ["id"] },
+          bidirectional: true,
+        },
+      ]),
+    ).toEqual([]);
+
+    expect(parsePortableVirtualForeignKeyBundle(JSON.stringify([{ source: { table: "t_order_${0..15", columns: ["user_id"] }, target: { table: "t_user", columns: ["id"] } }])).error).toContain("invalid shard pattern");
+  });
+});

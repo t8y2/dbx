@@ -1,4 +1,5 @@
 import type { DatabaseConnectionInfo, DatabaseType, ForeignKeyInfo } from "@/types/database";
+import { VIRTUAL_FK_DEFAULT_MAX_UNBOUND_EXPANSION, isValidVirtualForeignKeyPattern, isVirtualForeignKeyPattern, matchVirtualForeignKeyPattern, resolveVirtualForeignKeyPatternTargets } from "@/lib/dataGrid/virtualForeignKeyPatterns";
 
 export const VIRTUAL_FOREIGN_KEY_BUNDLE_VERSION = 1 as const;
 export const VIRTUAL_FOREIGN_KEY_NAME_PREFIX = "dbx_vfk:";
@@ -115,7 +116,7 @@ export function normalizeVirtualForeignKeyEndpoint(value: unknown): VirtualForei
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const table = trimOptional(record.table);
-  if (!table || !Array.isArray(record.columns) || record.columns.length === 0) return null;
+  if (!table || !isValidVirtualForeignKeyPattern(table) || !Array.isArray(record.columns) || record.columns.length === 0) return null;
 
   const columns: string[] = [];
   for (const item of record.columns) {
@@ -125,7 +126,9 @@ export function normalizeVirtualForeignKeyEndpoint(value: unknown): VirtualForei
   }
 
   const database = trimOptional(record.database);
+  if (database && !isValidVirtualForeignKeyPattern(database)) return null;
   const schema = trimOptional(record.schema);
+  if (schema && !isValidVirtualForeignKeyPattern(schema)) return null;
   return {
     ...(database ? { database } : {}),
     ...(schema ? { schema } : {}),
@@ -173,6 +176,13 @@ export function formatVirtualForeignKeyEndpoint(endpoint: VirtualForeignKeyEndpo
   return scope ? `${scope}.${base}` : base;
 }
 
+function slugifyVirtualForeignKeyIdSegment(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
 export function createVirtualForeignKeyRuleId(connectionId: string, source: VirtualForeignKeyEndpoint, target: VirtualForeignKeyEndpoint): string {
   // Always hash exact-cased endpoints so quoted identifiers differing only by
   // case (e.g. PostgreSQL `"CustomerID"` vs `"customerid"`) keep distinct IDs.
@@ -183,9 +193,11 @@ export function createVirtualForeignKeyRuleId(connectionId: string, source: Virt
     hash = Math.imul(hash, 0x01000193);
   }
   const hex = (hash >>> 0).toString(16).padStart(8, "0");
-  const sourceColsSlug = source.columns.map((col) => col.toLowerCase()).join("_");
-  const targetColsSlug = target.columns.map((col) => col.toLowerCase()).join("_");
-  return `vfk_${hex}_${source.table.toLowerCase()}_${sourceColsSlug}_${target.table.toLowerCase()}_${targetColsSlug}`.slice(0, 96);
+  const sourceTableSlug = slugifyVirtualForeignKeyIdSegment(source.table);
+  const sourceColsSlug = source.columns.map(slugifyVirtualForeignKeyIdSegment).join("_");
+  const targetTableSlug = slugifyVirtualForeignKeyIdSegment(target.table);
+  const targetColsSlug = target.columns.map(slugifyVirtualForeignKeyIdSegment).join("_");
+  return `vfk_${hex}_${sourceTableSlug}_${sourceColsSlug}_${targetTableSlug}_${targetColsSlug}`.slice(0, 96);
 }
 
 function isValidVirtualForeignKeyEndpointPair(source: VirtualForeignKeyEndpoint, target: VirtualForeignKeyEndpoint, options?: VirtualForeignKeyIdentifierMatchOptions): boolean {
@@ -333,6 +345,18 @@ function parsePortableEndpointStrict(raw: unknown, label: string): { endpoint?: 
       return { error: `${label}.${key} must be a string` };
     }
   }
+  const tableRaw = trimOptional(record.table);
+  if (tableRaw && !isValidVirtualForeignKeyPattern(tableRaw)) {
+    return { error: `${label}.table has an invalid shard pattern` };
+  }
+  const databaseRaw = trimOptional(record.database);
+  if (databaseRaw && !isValidVirtualForeignKeyPattern(databaseRaw)) {
+    return { error: `${label}.database has an invalid shard pattern` };
+  }
+  const schemaRaw = trimOptional(record.schema);
+  if (schemaRaw && !isValidVirtualForeignKeyPattern(schemaRaw)) {
+    return { error: `${label}.schema has an invalid shard pattern` };
+  }
   const endpoint = normalizeVirtualForeignKeyEndpoint(record);
   if (!endpoint) return { error: `${label} requires non-empty table and columns` };
   return { endpoint };
@@ -441,53 +465,134 @@ export function virtualForeignKeyRuleIdFromName(name: string | undefined | null)
   return sep > 0 ? body.slice(0, sep) : body;
 }
 
-function endpointMatchesTable(endpoint: VirtualForeignKeyEndpoint, context: VirtualForeignKeyTableContext): boolean {
-  if (virtualForeignKeyIdentifierKey(endpoint.table, context) !== virtualForeignKeyIdentifierKey(context.tableName, context)) return false;
-  if (context.databaseTreeHierarchy) {
-    const endpointScope = virtualForeignKeyIdentifierKey(endpoint.database || endpoint.schema, context);
-    const currentScope = virtualForeignKeyIdentifierKey(context.database || context.schema, context);
-    if (endpointScope && currentScope && endpointScope !== currentScope) return false;
-    return true;
-  }
-  const endpointDatabase = virtualForeignKeyIdentifierKey(endpoint.database, context);
-  const currentDatabase = virtualForeignKeyIdentifierKey(context.database, context);
-  if (endpointDatabase && currentDatabase && endpointDatabase !== currentDatabase) return false;
-
-  const endpointSchema = virtualForeignKeyIdentifierKey(endpoint.schema, context);
-  const currentSchema = virtualForeignKeyIdentifierKey(context.schema, context);
-  if (endpointSchema && currentSchema && endpointSchema !== currentSchema) return false;
-  return true;
+interface EndpointTableMatch {
+  databaseCaptures: string[];
+  schemaCaptures: string[];
+  scopeCaptures: string[];
+  tableCaptures: string[];
 }
 
-function targetRefSchema(endpoint: VirtualForeignKeyEndpoint, context: VirtualForeignKeyTableContext): string | null {
+function matchEndpointToTable(endpoint: VirtualForeignKeyEndpoint, context: VirtualForeignKeyTableContext): EndpointTableMatch | null {
+  const caseSensitive = isVirtualForeignKeyIdentifierCaseSensitive(context);
+  const tableMatch = matchVirtualForeignKeyPattern(endpoint.table, context.tableName, caseSensitive);
+  if (!tableMatch) return null;
+
   if (context.databaseTreeHierarchy) {
-    return endpoint.database || endpoint.schema || null;
+    const endpointScope = (endpoint.database || endpoint.schema || "").trim();
+    const currentScope = (context.database || context.schema || "").trim();
+    let scopeCaptures: string[] = [];
+    if (endpointScope && currentScope) {
+      const scopeMatch = matchVirtualForeignKeyPattern(endpointScope, currentScope, caseSensitive);
+      if (!scopeMatch) return null;
+      scopeCaptures = scopeMatch.captures;
+    }
+    return {
+      databaseCaptures: scopeCaptures,
+      schemaCaptures: [],
+      scopeCaptures,
+      tableCaptures: tableMatch.captures,
+    };
   }
-  return endpoint.schema || null;
+
+  let databaseCaptures: string[] = [];
+  const endpointDatabase = (endpoint.database || "").trim();
+  const currentDatabase = (context.database || "").trim();
+  if (endpointDatabase && currentDatabase) {
+    const dbMatch = matchVirtualForeignKeyPattern(endpointDatabase, currentDatabase, caseSensitive);
+    if (!dbMatch) return null;
+    databaseCaptures = dbMatch.captures;
+  }
+
+  let schemaCaptures: string[] = [];
+  const endpointSchema = (endpoint.schema || "").trim();
+  const currentSchema = (context.schema || "").trim();
+  if (endpointSchema && currentSchema) {
+    const schemaMatch = matchVirtualForeignKeyPattern(endpointSchema, currentSchema, caseSensitive);
+    if (!schemaMatch) return null;
+    schemaCaptures = schemaMatch.captures;
+  }
+
+  return {
+    databaseCaptures,
+    schemaCaptures,
+    scopeCaptures: schemaCaptures.length > 0 ? schemaCaptures : databaseCaptures,
+    tableCaptures: tableMatch.captures,
+  };
+}
+
+function endpointMatchesTable(endpoint: VirtualForeignKeyEndpoint, context: VirtualForeignKeyTableContext): boolean {
+  return matchEndpointToTable(endpoint, context) !== null;
+}
+
+function resolveTargetRefSchemas(endpoint: VirtualForeignKeyEndpoint, match: EndpointTableMatch, context: VirtualForeignKeyTableContext): Array<string | null> {
+  const caseSensitive = isVirtualForeignKeyIdentifierCaseSensitive(context);
+  if (context.databaseTreeHierarchy) {
+    const rawScope = (endpoint.database || endpoint.schema || "").trim();
+    if (!rawScope) return [null];
+    if (!isVirtualForeignKeyPattern(rawScope)) return [rawScope];
+    return resolveVirtualForeignKeyPatternTargets(rawScope, match.scopeCaptures, { caseSensitive });
+  }
+
+  const rawDatabase = (endpoint.database || "").trim();
+  if (rawDatabase && isVirtualForeignKeyPattern(rawDatabase)) {
+    const resolvedDbs = resolveVirtualForeignKeyPatternTargets(rawDatabase, match.databaseCaptures, { caseSensitive });
+    if (resolvedDbs.length === 0) return [];
+  }
+
+  const rawSchema = (endpoint.schema || "").trim();
+  if (!rawSchema) return [null];
+  if (!isVirtualForeignKeyPattern(rawSchema)) return [rawSchema];
+  return resolveVirtualForeignKeyPatternTargets(rawSchema, match.schemaCaptures, { caseSensitive });
 }
 
 export function virtualForeignKeysForTable(rules: readonly VirtualForeignKeyRule[], context: VirtualForeignKeyTableContext): ForeignKeyInfo[] {
   if (!context.connectionId || !context.tableName) return [];
   const projected: ForeignKeyInfo[] = [];
   const seen = new Set<string>();
+  const caseSensitive = isVirtualForeignKeyIdentifierCaseSensitive(context);
+  const currentScopeKey = virtualForeignKeyIdentifierKey(context.databaseTreeHierarchy ? context.database || context.schema : context.schema, context);
+  const currentTableKey = virtualForeignKeyIdentifierKey(context.tableName, context);
 
   const pushEdge = (rule: VirtualForeignKeyRule, direction: "fwd" | "rev", from: VirtualForeignKeyEndpoint, to: VirtualForeignKeyEndpoint) => {
-    if (!endpointMatchesTable(from, context)) return;
+    const match = matchEndpointToTable(from, context);
+    if (!match) return;
     if (from.columns.length === 0 || from.columns.length !== to.columns.length) return;
-    const refSchema = targetRefSchema(to, context);
+
+    const refSchemas = resolveTargetRefSchemas(to, match, context);
+    if (refSchemas.length === 0) return;
+
+    const refTables = resolveVirtualForeignKeyPatternTargets(to.table, match.tableCaptures, { caseSensitive });
+    if (refTables.length === 0) return;
+
+    const totalTargets = refSchemas.length * refTables.length;
+    if (totalTargets > VIRTUAL_FK_DEFAULT_MAX_UNBOUND_EXPANSION) return;
+
     const pairKeys = from.columns.map((fromCol, index) => `${virtualForeignKeyIdentifierKey(fromCol, context)}\u0000${virtualForeignKeyIdentifierKey(to.columns[index], context)}`).sort();
-    const dedupeKey = [virtualForeignKeyIdentifierKey(refSchema ?? "", context), virtualForeignKeyIdentifierKey(to.table, context), ...pairKeys].join("\u0001");
-    if (seen.has(dedupeKey)) return;
-    seen.add(dedupeKey);
-    const name = `${VIRTUAL_FOREIGN_KEY_NAME_PREFIX}${rule.id}:${direction}`;
-    for (let index = 0; index < from.columns.length; index += 1) {
-      projected.push({
-        name,
-        column: from.columns[index]!,
-        ref_schema: refSchema,
-        ref_table: to.table,
-        ref_column: to.columns[index]!,
-      });
+    const sameColumns = from.columns.every((fromCol, index) => virtualForeignKeyIdentifierKey(fromCol, context) === virtualForeignKeyIdentifierKey(to.columns[index], context));
+
+    let targetIndex = 0;
+    for (const refSchema of refSchemas) {
+      for (const refTable of refTables) {
+        const refSchemaKey = virtualForeignKeyIdentifierKey(refSchema ?? "", context);
+        const refTableKey = virtualForeignKeyIdentifierKey(refTable, context);
+        if (sameColumns && refTableKey === currentTableKey && (!refSchemaKey || !currentScopeKey || refSchemaKey === currentScopeKey)) {
+          continue;
+        }
+        const dedupeKey = [refSchemaKey, refTableKey, ...pairKeys].join("\u0001");
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const name = totalTargets > 1 ? `${VIRTUAL_FOREIGN_KEY_NAME_PREFIX}${rule.id}:${direction}#${targetIndex}` : `${VIRTUAL_FOREIGN_KEY_NAME_PREFIX}${rule.id}:${direction}`;
+        targetIndex += 1;
+        for (let index = 0; index < from.columns.length; index += 1) {
+          projected.push({
+            name,
+            column: from.columns[index]!,
+            ref_schema: refSchema,
+            ref_table: refTable,
+            ref_column: to.columns[index]!,
+          });
+        }
+      }
     }
   };
 

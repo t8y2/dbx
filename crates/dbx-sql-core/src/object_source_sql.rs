@@ -50,6 +50,25 @@ pub struct EditableObjectSourceSqlInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NewObjectSourceStatements {
+    pub statements: Vec<String>,
+    /// Object the draft's source declares. `None` when the header cannot be read; the
+    /// statements still run, but nothing then tells where the object went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NewObjectSourceTarget>,
+}
+
+/// Unquoted name a draft creates, with its schema only when the source qualifies it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewObjectSourceTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OracleObjectSourceValidationInput {
     pub database_type: DatabaseType,
     pub object_type: ObjectSourceKind,
@@ -528,6 +547,80 @@ pub fn build_mysql_routine_replacement_statements(
         return Err("MySQL routine validation name must not be empty.".to_string());
     }
     build_executable_object_source_statements_with_mysql_validation_name(input, Some(validation_name), false)
+}
+
+/// Statements that create a brand-new object from a template draft.
+///
+/// A draft has no database object behind it: `name` is the template's placeholder
+/// (`new_procedure`), never an object the user selected. It must not reuse
+/// [`build_executable_object_source_statements`]. That sequence drops the tab's own object
+/// when the source was renamed and drops the target before creating it, and for a draft both
+/// names belong to objects the user never chose to replace. A draft only creates, so a name
+/// that is already taken fails on the server and nothing is dropped.
+pub fn build_new_object_source_statements(
+    input: EditableObjectSourceSqlInput,
+) -> Result<NewObjectSourceStatements, String> {
+    if !is_new_object_source_supported(&input) {
+        return Err(
+            "Creating a new object from a draft is supported only for MySQL procedures, functions and triggers."
+                .to_string(),
+        );
+    }
+    let source = input.source.trim();
+    // Same reading of the script as the replacement path: directives are dropped only when
+    // they wrap exactly one object definition.
+    let Some(body) = mysql_script_without_delimiter_directives(source) else {
+        return Ok(NewObjectSourceStatements::replayed(source));
+    };
+    let is_definition = if input.object_type == ObjectSourceKind::Trigger {
+        mysql_source_starts_with_create_trigger(&body)
+    } else {
+        mysql_source_starts_with_create_routine(&body)
+    };
+    if !is_definition {
+        return Ok(NewObjectSourceStatements::replayed(&body));
+    }
+    Ok(NewObjectSourceStatements {
+        target: mysql_declaration_target(&body, &input.object_type),
+        statements: vec![ensure_semicolon(&body)],
+    })
+}
+
+impl NewObjectSourceStatements {
+    /// A script that is not one object definition is replayed exactly as written.
+    fn replayed(source: &str) -> Self {
+        Self { statements: vec![ensure_semicolon(source)], target: None }
+    }
+}
+
+/// Only the objects a sidebar template can draft: MySQL routines and triggers.
+fn is_new_object_source_supported(input: &EditableObjectSourceSqlInput) -> bool {
+    is_mysql_like(input.database_type)
+        && matches!(
+            input.object_type,
+            ObjectSourceKind::Procedure | ObjectSourceKind::Function | ObjectSourceKind::Trigger
+        )
+}
+
+/// Schema and name a MySQL routine or trigger header declares, unquoted. `None` when the
+/// header is unreadable or declares a different routine kind.
+fn mysql_declaration_target(body: &str, object_type: &ObjectSourceKind) -> Option<NewObjectSourceTarget> {
+    let reference = if *object_type == ObjectSourceKind::Trigger {
+        mysql_trigger_declaration_reference(body)?
+    } else {
+        let (kind, reference) = mysql_routine_declaration_reference(body)?;
+        if kind != *object_type {
+            return None;
+        }
+        reference
+    };
+    let parts = split_mysql_qualified_routine_name(reference);
+    let (schema, name) = match parts.as_slice() {
+        [name] => (None, name),
+        [schema, name] => (Some(schema), name),
+        _ => return None,
+    };
+    Some(NewObjectSourceTarget { schema: schema.cloned(), name: name.clone() })
 }
 
 fn build_executable_object_source_statements_with_mysql_validation_name(
@@ -1887,16 +1980,21 @@ fn mysql_source_starts_with_create_trigger(source: &str) -> bool {
 /// The trigger name being (re)created, taken from the declaration so a rename in
 /// the source drops the right object; unquoted and unqualified.
 fn mysql_trigger_declaration_name(source: &str) -> Option<String> {
-    let captures = Regex::new(r"(?is)^\s*CREATE\s+(?:DEFINER\s*=.+?\s+)?TRIGGER\s+((?:`[^`]+`|[A-Za-z0-9_$]+)(?:\s*\.\s*(?:`[^`]+`|[A-Za-z0-9_$]+))?)")
-        .unwrap()
-        .captures(source)?;
-    let reference = captures.get(1)?.as_str();
+    let reference = mysql_trigger_declaration_reference(source)?;
     let name = reference.rsplit('.').next()?.trim().trim_matches('`');
     if name.is_empty() {
         None
     } else {
         Some(name.to_string())
     }
+}
+
+/// Name reference of a `CREATE TRIGGER` header, as written (possibly qualified and quoted).
+fn mysql_trigger_declaration_reference(source: &str) -> Option<&str> {
+    let captures = Regex::new(r"(?is)^\s*CREATE\s+(?:DEFINER\s*=.+?\s+)?TRIGGER\s+((?:`[^`]+`|[A-Za-z0-9_$]+)(?:\s*\.\s*(?:`[^`]+`|[A-Za-z0-9_$]+))?)")
+        .unwrap()
+        .captures(source)?;
+    Some(captures.get(1)?.as_str())
 }
 
 /// MySQL has no `CREATE OR REPLACE TRIGGER`: replaying the dictionary source fails
@@ -2437,15 +2535,21 @@ fn identifier_matches(identifier: &sqlparser::tokenizer::Word, expected: &str) -
     }
 }
 
-fn mysql_routine_declaration(source: &str) -> Option<RoutineDeclaration> {
+/// Kind and name reference of a `CREATE {PROCEDURE|FUNCTION}` header, the reference as
+/// written (possibly qualified and quoted).
+fn mysql_routine_declaration_reference(source: &str) -> Option<(ObjectSourceKind, &str)> {
     let re = Regex::new(
         r"(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)",
     )
     .unwrap();
     let captures = re.captures(source)?;
     let kind = parse_object_source_kind(captures.get(1)?.as_str())?;
-    let name_parts = split_mysql_qualified_routine_name(captures.get(2)?.as_str());
-    let name = name_parts.last()?.clone();
+    Some((kind, captures.get(2)?.as_str()))
+}
+
+fn mysql_routine_declaration(source: &str) -> Option<RoutineDeclaration> {
+    let (kind, reference) = mysql_routine_declaration_reference(source)?;
+    let name = split_mysql_qualified_routine_name(reference).pop()?;
     Some(RoutineDeclaration { kind, name, signature: String::new() })
 }
 
@@ -4502,6 +4606,255 @@ end try;
         // A multi-statement script cannot be narrowed to one object, so it is replayed
         // as-is rather than silently collapsed into a single statement.
         assert_eq!(statements, vec![source.to_string()]);
+    }
+
+    fn new_object(
+        database_type: DatabaseType,
+        object_type: &ObjectSourceKind,
+        source: &str,
+    ) -> NewObjectSourceStatements {
+        new_object_result(database_type, object_type, source).unwrap()
+    }
+
+    fn new_object_result(
+        database_type: DatabaseType,
+        object_type: &ObjectSourceKind,
+        source: &str,
+    ) -> Result<NewObjectSourceStatements, String> {
+        build_new_object_source_statements(EditableObjectSourceSqlInput {
+            database_type,
+            object_type: object_type.clone(),
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+    }
+
+    fn target(schema: Option<&str>, name: &str) -> Option<NewObjectSourceTarget> {
+        Some(NewObjectSourceTarget { schema: schema.map(str::to_string), name: name.to_string() })
+    }
+
+    fn drops_nothing(statements: &[String]) -> bool {
+        statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DROP"))
+    }
+
+    // The template exactly as the sidebar writes it: `DELIMITER $$` around one qualified
+    // routine. Nothing exists under that name yet, so creating is all there is to do.
+    #[test]
+    fn new_object_from_routine_template_only_creates() {
+        let source =
+            "DELIMITER $$\n\nCREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let result = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, source);
+
+        assert_eq!(
+            result.statements,
+            vec!["CREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+        assert!(drops_nothing(&result.statements), "{:?}", result.statements);
+        assert_eq!(result.target, target(Some("shop"), "new_procedure"));
+    }
+
+    // Reviewer scenario: the draft is renamed to a real name while the database already holds
+    // an unrelated routine under the placeholder name. The draft never selected that routine,
+    // so nothing it runs may touch it.
+    #[test]
+    fn new_object_from_renamed_draft_leaves_the_placeholder_alone() {
+        let source =
+            "DELIMITER $$\nCREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let draft = EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        };
+
+        let result = build_new_object_source_statements(draft.clone()).unwrap();
+        assert_eq!(
+            result.statements,
+            vec!["CREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+        assert!(drops_nothing(&result.statements), "{:?}", result.statements);
+        assert_eq!(result.target, target(Some("shop"), "new_customer_report"));
+
+        // What the draft must not run. The replacement sequence reads the same source as a
+        // rename away from the placeholder and ends by dropping it.
+        let replacement = build_executable_object_source_statements(draft).unwrap();
+        assert_eq!(replacement.last().unwrap(), "DROP PROCEDURE IF EXISTS `shop`.`new_procedure`;");
+    }
+
+    // An untouched draft whose placeholder name is already taken must fail on the server
+    // instead of replacing the object that holds it.
+    #[test]
+    fn new_object_from_untouched_draft_does_not_replace_a_taken_name() {
+        for (object_type, source, expected) in [
+            (
+                ObjectSourceKind::Procedure,
+                "CREATE PROCEDURE new_procedure()\nSELECT 1",
+                "CREATE PROCEDURE new_procedure()\nSELECT 1;",
+            ),
+            (
+                ObjectSourceKind::Function,
+                "CREATE FUNCTION new_function()\nRETURNS INT\nRETURN 0",
+                "CREATE FUNCTION new_function()\nRETURNS INT\nRETURN 0;",
+            ),
+            (
+                ObjectSourceKind::Trigger,
+                "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1",
+                "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1;",
+            ),
+        ] {
+            let result = new_object(DatabaseType::Mysql, &object_type, source);
+            assert_eq!(result.statements, vec![expected.to_string()], "{object_type:?}");
+            assert!(drops_nothing(&result.statements), "{object_type:?}: {:?}", result.statements);
+        }
+
+        // The replacement sequence would have dropped that object first.
+        let replacement = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "new_trigger".to_string(),
+            source: "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1".to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(replacement.first().unwrap(), "DROP TRIGGER IF EXISTS `shop`.`new_trigger`;");
+    }
+
+    #[test]
+    fn new_object_from_function_and_trigger_templates() {
+        let function = new_object(DatabaseType::Mysql, &ObjectSourceKind::Function, "DELIMITER $$\nCREATE FUNCTION `shop`.`new_function`()\nRETURNS INT\nDETERMINISTIC\nBEGIN\n  RETURN 0;\nEND$$\nDELIMITER ;");
+        assert_eq!(
+            function.statements,
+            vec!["CREATE FUNCTION `shop`.`new_function`()\nRETURNS INT\nDETERMINISTIC\nBEGIN\n  RETURN 0;\nEND;"
+                .to_string()]
+        );
+        assert_eq!(function.target, target(Some("shop"), "new_function"));
+
+        let trigger = new_object(DatabaseType::Mysql, &ObjectSourceKind::Trigger, "DELIMITER $$\nCREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND$$\nDELIMITER ;");
+        assert_eq!(trigger.statements, vec!["CREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND;".to_string()]);
+        assert_eq!(trigger.target, target(Some("shop"), "new_trigger"));
+    }
+
+    // The tab binds itself to the object the source declares, not to the template's name.
+    #[test]
+    fn new_object_target_follows_the_declaration() {
+        let unqualified = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "CREATE PROCEDURE new_procedure()\nBEGIN\n  SELECT 1;\nEND",
+        );
+        assert_eq!(unqualified.target, target(None, "new_procedure"));
+        assert_eq!(
+            unqualified.statements,
+            vec!["CREATE PROCEDURE new_procedure()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+
+        // A quoted dot is part of the name, not a qualifier.
+        let dotted = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Trigger,
+            "CREATE TRIGGER `audit.v1` BEFORE INSERT ON t FOR EACH ROW SET @x = 1",
+        );
+        assert_eq!(dotted.target, target(None, "audit.v1"));
+
+        let conditional = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "create procedure if not exists `shop`.`p`() select 1",
+        );
+        assert_eq!(conditional.target, target(Some("shop"), "p"));
+    }
+
+    // Without a readable declaration the statement still runs, but the draft cannot be bound
+    // to a name it cannot see.
+    #[test]
+    fn new_object_reports_no_target_it_cannot_read() {
+        // Declares a different routine kind than the tab.
+        let foreign_kind = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "CREATE FUNCTION `shop`.`f`() RETURNS INT RETURN 0",
+        );
+        assert_eq!(foreign_kind.target, None);
+        assert_eq!(foreign_kind.statements, vec!["CREATE FUNCTION `shop`.`f`() RETURNS INT RETURN 0;".to_string()]);
+
+        // Not a definition: replayed with the directives gone, as the replacement path does.
+        let other = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "DELIMITER $$\nDROP PROCEDURE `shop`.`p`$$\nDELIMITER ;",
+        );
+        assert_eq!(other.target, None);
+        assert_eq!(other.statements, vec!["DROP PROCEDURE `shop`.`p`;".to_string()]);
+
+        // Several statements: no single object, so the script is kept exactly as written.
+        let multi = "DELIMITER $$\nCREATE PROCEDURE p1() BEGIN SELECT 1; END$$\nCREATE PROCEDURE p2() BEGIN SELECT 2; END$$\nDELIMITER ;";
+        let script = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, multi);
+        assert_eq!(script.target, None);
+        assert_eq!(script.statements, vec![multi.to_string()]);
+    }
+
+    #[test]
+    fn new_object_is_rejected_outside_mysql_routines_and_triggers() {
+        for (database_type, object_type) in [
+            (DatabaseType::Postgres, ObjectSourceKind::Procedure),
+            (DatabaseType::SqlServer, ObjectSourceKind::Procedure),
+            (DatabaseType::Mysql, ObjectSourceKind::View),
+            (DatabaseType::Mysql, ObjectSourceKind::Event),
+        ] {
+            let error = new_object_result(database_type, &object_type, "CREATE PROCEDURE p() SELECT 1").unwrap_err();
+            assert!(
+                error.contains("only for MySQL procedures, functions and triggers"),
+                "{database_type:?} {object_type:?}: {error}"
+            );
+        }
+    }
+
+    // Every database type is classified, not only the ones the sidebar templates today.
+    #[test]
+    fn new_object_support_is_limited_to_the_mysql_family() {
+        for &database_type in DatabaseType::ALL {
+            for object_type in [
+                ObjectSourceKind::Procedure,
+                ObjectSourceKind::Function,
+                ObjectSourceKind::Trigger,
+                ObjectSourceKind::View,
+                ObjectSourceKind::Event,
+                ObjectSourceKind::Sequence,
+            ] {
+                let supported = matches!(database_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+                    && matches!(
+                        object_type,
+                        ObjectSourceKind::Procedure | ObjectSourceKind::Function | ObjectSourceKind::Trigger
+                    );
+                assert_eq!(
+                    new_object_result(database_type, &object_type, "CREATE PROCEDURE p() SELECT 1").is_ok(),
+                    supported,
+                    "{database_type:?} {object_type:?}"
+                );
+            }
+        }
+    }
+
+    // The tab binds itself to `target`, so its wire shape is part of the contract.
+    #[test]
+    fn new_object_result_serializes_target_in_camel_case() {
+        let result =
+            new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, "CREATE PROCEDURE `shop`.`p`() SELECT 1");
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({ "statements": ["CREATE PROCEDURE `shop`.`p`() SELECT 1;"], "target": { "schema": "shop", "name": "p" } })
+        );
+
+        let unreadable = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, "DROP PROCEDURE p");
+        assert_eq!(
+            serde_json::to_value(&unreadable).unwrap(),
+            serde_json::json!({ "statements": ["DROP PROCEDURE p;"] })
+        );
     }
 
     #[test]

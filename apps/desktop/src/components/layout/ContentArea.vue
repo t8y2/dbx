@@ -474,7 +474,8 @@ const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.ac
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
 const debugRoutine = computed(() => {
   const { objectSource, sql, originalSql } = props.activeTab;
-  if (!objectSource || sql !== originalSql) return undefined;
+  // A draft only carries its template's placeholder name; there is no such routine to debug yet.
+  if (!objectSource || objectSource.draft || sql !== originalSql) return undefined;
   const { schema, name, objectType } = objectSource;
   if (objectType === "PROCEDURE" || objectType === "FUNCTION") return { schema, name, objectType };
   return undefined;

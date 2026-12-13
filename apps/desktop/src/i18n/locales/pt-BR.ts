@@ -2542,6 +2542,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Desmarcar tudo",
       selectColumnsBeforeInsert: "Selecione pelo menos uma coluna primeiro",
       tableAlias: "Alias da tabela",
+      loadingMore: "Carregando mais…",
+      loadingMoreTables: "Carregando mais tabelas…",
+      loadingMoreColumns: "Carregando mais colunas…",
       functionDescriptions: {
         COUNT: "Retorna o número de linhas",
         SUM: "Retorna a soma de uma coluna numérica",

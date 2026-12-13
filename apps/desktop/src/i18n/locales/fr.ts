@@ -2413,6 +2413,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Tout désélectionner",
       selectColumnsBeforeInsert: "Sélectionnez d'abord au moins une colonne",
       tableAlias: "Alias de table",
+      loadingMore: "Chargement supplémentaire…",
+      loadingMoreTables: "Chargement de plus de tables…",
+      loadingMoreColumns: "Chargement de plus de colonnes…",
       functionDescriptions: {
         COUNT: "Renvoie le nombre de lignes",
         SUM: "Renvoie la somme d'une colonne numérique",

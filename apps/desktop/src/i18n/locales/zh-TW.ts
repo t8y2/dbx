@@ -2436,6 +2436,9 @@ export default withEnglishFallback({
       deselectAllColumns: "取消全選",
       selectColumnsBeforeInsert: "請至少選擇一個欄位",
       tableAlias: "資料表別名",
+      loadingMore: "正在載入更多…",
+      loadingMoreTables: "正在載入更多資料表…",
+      loadingMoreColumns: "正在載入更多欄位…",
       functionDescriptions: {
         COUNT: "回傳列數",
         SUM: "回傳數值欄位的總和",

@@ -61,6 +61,7 @@ export interface QueryEditorContextMenuState {
   canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
   expandSelectStar: (() => void) | undefined;
+  renameAlias?: (() => void) | undefined;
   canExplain?: boolean;
   hasContent?: boolean;
   canUndo?: boolean;
@@ -190,6 +191,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;
+  const renameAlias = state.renameAlias;
   return [
     ...(state.hideExecutionControls
       ? []
@@ -272,6 +274,14 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       disabled: !expandSelectStar,
       icon: Table2,
       shortcut: shortcuts.expandSelectStar,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.renameAlias",
+      label: t("editor.contextMenu.renameAlias"),
+      action: () => renameAlias?.(),
+      disabled: !renameAlias,
+      icon: Pencil,
+      shortcut: shortcuts.renameSqlAlias,
     },
     { label: "", separator: true },
     {

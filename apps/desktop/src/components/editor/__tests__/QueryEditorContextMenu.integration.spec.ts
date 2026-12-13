@@ -308,6 +308,21 @@ describe("QueryEditor extracted context menu", () => {
     expect(expand).toHaveBeenCalledTimes(1);
   });
 
+  it("retains the resolved rename alias callback after the menu close callback clears it", async () => {
+    const { state, open, onClose } = mountMenu();
+    const rename = vi.fn();
+    onClose.mockImplementation(() => {
+      state.renameAlias = undefined;
+    });
+    await open(() => {
+      state.renameAlias = rename;
+    });
+    button("editor.contextMenu.renameAlias").click();
+    await nextTick();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(rename).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the current preview SQL when invoking the action", async () => {
     const { state, actions, open } = mountMenu();
     state.previewContextSql = "UPDATE users SET name = 'before'";

@@ -7,8 +7,9 @@ import type { DataGridConditionHistoryKind } from "@/lib/dataGrid/dataGridCondit
 
 const mountedApps: Array<{ app: App; host: HTMLElement }> = [];
 
-function mountEditor(kind: DataGridConditionHistoryKind, initialValue: string, options: { columns?: string[]; identifierQuote?: string } = {}) {
+function mountEditor(kind: DataGridConditionHistoryKind, initialValue: string, options: { columns?: string[]; identifierQuote?: string; autoCompletion?: boolean; suggestionDebounceMs?: number } = {}) {
   const value = ref(initialValue);
+  const autoCompletion = ref(options.autoCompletion ?? true);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const app = createApp(
@@ -22,13 +23,15 @@ function mountEditor(kind: DataGridConditionHistoryKind, initialValue: string, o
             historyScope: {},
             columns: options.columns,
             identifierQuote: options.identifierQuote,
+            autoCompletion: autoCompletion.value,
+            suggestionDebounceMs: options.suggestionDebounceMs,
           });
       },
     }),
   );
   app.mount(host);
   mountedApps.push({ app, host });
-  return { value, input: host.querySelector("textarea") as HTMLTextAreaElement, host };
+  return { value, autoCompletion, input: host.querySelector("textarea") as HTMLTextAreaElement, host };
 }
 
 function mockTextareaMetrics(input: HTMLTextAreaElement, options: { clientWidth: number; scrollWidth?: number; clientHeight?: number; scrollHeight?: number }) {
@@ -53,6 +56,7 @@ function mockTextareaMetrics(input: HTMLTextAreaElement, options: { clientWidth:
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const { app, host } of mountedApps.splice(0)) {
@@ -74,6 +78,39 @@ describe("DataGridConditionEditor quote completion", () => {
     input.setSelectionRange(3, 3);
     input.dispatchEvent(new Event("select", { bubbles: true }));
     await vi.waitFor(() => expect(document.querySelectorAll('[role="option"]')).toHaveLength(2));
+  });
+
+  it.each(["where", "orderBy"] as const)("debounces %s suggestions and cancels them when automatic completion is disabled", async (kind) => {
+    vi.useFakeTimers();
+    const { input, autoCompletion } = mountEditor(kind, "", { columns: ["status"], suggestionDebounceMs: 100 });
+    input.focus();
+    const type = (value: string) => {
+      input.value = value;
+      input.setSelectionRange(value.length, value.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type("s");
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(60);
+
+    type("st");
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.querySelector('[role="option"]')?.textContent?.trim()).toBe("status");
+
+    type("sta");
+    await nextTick();
+    autoCompletion.value = false;
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+
+    type("stat");
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 
   it("inserts paired quotes in WHERE and places the caret between them", async () => {
@@ -443,6 +480,7 @@ describe("DataGridConditionEditor quote completion", () => {
 
     expect(value.value).toBe("id");
     expect(input.selectionStart).toBe(2);
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -508,6 +546,7 @@ describe("DataGridConditionEditor quote completion", () => {
     await nextTick();
 
     expect(document.body.querySelector(".data-grid-topbar-condition-input--expanded")).toBeTruthy();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -536,6 +575,7 @@ describe("DataGridConditionEditor quote completion", () => {
     expect(document.activeElement).toBe(overlay);
     expect(overlay?.selectionStart).toBe(30);
     expect(overlay?.selectionEnd).toBe(30);
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -564,6 +604,7 @@ describe("DataGridConditionEditor quote completion", () => {
     const expandedHighlight = document.body.querySelector(".data-grid-condition-highlight--expanded") as HTMLElement | null;
     expect(expandedHighlight).toBeTruthy();
     expect(expandedHighlight?.style.transform).toBe("translate(0px, 0px)");
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -620,6 +661,7 @@ describe("DataGridConditionEditor quote completion", () => {
     await nextTick();
 
     expect(expandedHighlight?.style.getPropertyValue("--data-grid-condition-highlight-scrollbar")).toBe("0px");
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -669,6 +711,7 @@ describe("DataGridConditionEditor quote completion", () => {
     await nextTick();
 
     expect(expandedHighlight?.style.getPropertyValue("--data-grid-condition-highlight-scrollbar")).toBe("0px");
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 });

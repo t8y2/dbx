@@ -1216,11 +1216,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "") {
     clearDeferredCompletionTrigger();
+    const mode = settingsStore.editorSettings.completionTriggerMode;
+    if (mode === "manual") return;
     const version = deferredCompletionTriggerVersion;
     const expectedDoc = currentView.state.doc;
     const expectedSelection = currentView.state.selection;
     const delay = settingsStore.editorSettings.completionAutoActivationDelayMs;
-    const mode = settingsStore.editorSettings.completionTriggerMode;
     const compositionEnded = insertedText === undefined;
     // Both auto-open paths use the document from the whitespace-only edit.
     whitespaceOnlyInputDoc = insertedText && /^[ \t]+$/.test(insertedText) ? expectedDoc : null;

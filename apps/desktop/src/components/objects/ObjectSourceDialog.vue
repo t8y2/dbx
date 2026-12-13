@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { BookMarked, Clipboard, FileDown, Loader2, PencilLine, RefreshCw } from "@lucide/vue";
+import { Clipboard, Loader2, PencilLine, RefreshCw } from "@lucide/vue";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -26,6 +26,7 @@ import * as api from "@/lib/backend/api";
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import RoutineMetadataPanel from "@/components/objects/RoutineMetadataPanel.vue";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { useQueryStore } from "@/stores/queryStore";
@@ -677,14 +678,7 @@ defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableT
           <Clipboard class="h-4 w-4" />
           {{ t("grid.copy") }}
         </Button>
-        <Button v-if="section === 'source'" variant="outline" data-test="object-source-save-local" :disabled="!canSaveDialogSourceCopy" @click="saveSourceToLocal">
-          <FileDown class="h-4 w-4" />
-          {{ t("savedSql.saveToFile") }}
-        </Button>
-        <Button v-if="section === 'source' && toolbarActions?.saveObjectSourcePayloadToLibrary" variant="outline" data-test="object-source-save-library" :disabled="!canSaveDialogSourceCopy" @click="saveSourceToLibrary">
-          <BookMarked class="h-4 w-4" />
-          {{ t("savedSql.saveToLibrary") }}
-        </Button>
+        <ObjectSourceSaveMenu v-if="section === 'source'" variant="outline" size="default" icon-class="h-4 w-4" :disabled="!canSaveDialogSourceCopy" :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary" @save-local="saveSourceToLocal" @save-library="saveSourceToLibrary" />
         <Button v-if="!editing && canEdit && section === 'source'" variant="outline" :disabled="!editableText || isReadOnlyConnection" @click="editSource">
           <PencilLine class="h-4 w-4" />
           {{ editLabel }}

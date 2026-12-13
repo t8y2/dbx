@@ -120,6 +120,7 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
@@ -3174,6 +3175,10 @@ async function openSaveSqlDialog(tabId?: string) {
   saveSqlObjectSourcePayload.value = null;
   saveSqlDialogTabId.value = tab.id;
   if (tab.objectSource) {
+    if (connectionIsEffectivelyReadOnly(connectionStore.getConfig(tab.connectionId))) {
+      openObjectSourceSaveToLibraryDialogForTab(tab.id);
+      return;
+    }
     await saveActiveObjectSource(tab);
     return;
   }

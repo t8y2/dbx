@@ -27,7 +27,6 @@ import {
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
-  BookMarked,
   Braces,
   Check,
   CheckSquare,
@@ -44,7 +43,6 @@ import {
   Eraser,
   Eye,
   FileCode,
-  FileDown,
   FilePlus2,
   FileText,
   Info,
@@ -212,6 +210,7 @@ import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
@@ -8517,32 +8516,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <Button v-if="!sourceEditing && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="copySource">
               <Copy class="h-3 w-3" />
             </Button>
-            <Button
+            <ObjectSourceSaveMenu
               v-if="sourceSection === 'source'"
               variant="ghost"
-              size="icon"
-              class="h-5 w-5"
-              data-test="object-source-save-local"
+              size="sm"
+              align="end"
+              trigger-class="h-5 gap-0.5 px-1 text-xs"
+              icon-class="h-3 w-3"
+              icon-only
               :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
-              :title="t('savedSql.saveToFile')"
-              :aria-label="t('savedSql.saveToFile')"
-              @click="saveSourcePanelToLocal"
-            >
-              <FileDown class="h-3 w-3" />
-            </Button>
-            <Button
-              v-if="sourceSection === 'source' && toolbarActions?.saveObjectSourcePayloadToLibrary"
-              variant="ghost"
-              size="icon"
-              class="h-5 w-5"
-              data-test="object-source-save-library"
-              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
-              :title="t('savedSql.saveToLibrary')"
-              :aria-label="t('savedSql.saveToLibrary')"
-              @click="saveSourcePanelToLibrary"
-            >
-              <BookMarked class="h-3 w-3" />
-            </Button>
+              :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary"
+              @save-local="saveSourcePanelToLocal"
+              @save-library="saveSourcePanelToLibrary"
+            />
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />
             </Button>

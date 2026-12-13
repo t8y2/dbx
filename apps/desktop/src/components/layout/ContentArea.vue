@@ -54,8 +54,6 @@ import {
   AlignLeft,
   AlignRight,
   Binary,
-  BookMarked,
-  FileDown,
   PanelsTopLeft,
   Palette,
   CircleAlert,
@@ -90,6 +88,7 @@ import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import OraclePackageMembers from "@/components/objects/OraclePackageMembers.vue";
 import ObjectSourceCompileErrors from "@/components/objects/ObjectSourceCompileErrors.vue";
@@ -2527,14 +2526,7 @@ defineExpose({
               <Button v-if="activeTab.typeSourceEditing && !unfinishedTypeChange && !verifiedTypeDeletion" size="sm" data-test="object-source-save-db" :disabled="isReadOnlyManagedTypeSource" @click="emit('saveSql', activeTab.id)">{{ t("objects.typeManagementPreviewSave") }}</Button>
               <Button v-if="unfinishedTypeChange" variant="outline" size="sm" @click="resumeTypeManagement">{{ t("objects.typeManagementResume") }}</Button>
               <Button v-if="!unfinishedTypeChange && !verifiedTypeDeletion" variant="outline" size="sm" @click="refreshTypeSource">{{ t("structureEditor.refresh") }}</Button>
-              <Button variant="outline" size="sm" data-test="object-source-save-local" :disabled="!activeTab.sql.trim()" @click="toolbarActions?.saveObjectSourceLocal(activeTab.id)">
-                <FileDown class="h-3.5 w-3.5" />
-                {{ t("savedSql.saveToFile") }}
-              </Button>
-              <Button variant="outline" size="sm" data-test="object-source-save-library" :disabled="!activeTab.sql.trim()" @click="toolbarActions?.saveObjectSourceToLibrary(activeTab.id)">
-                <BookMarked class="h-3.5 w-3.5" />
-                {{ t("savedSql.saveToLibrary") }}
-              </Button>
+              <ObjectSourceSaveMenu variant="outline" size="sm" :disabled="!activeTab.sql.trim()" :show-library="!!toolbarActions?.saveObjectSourceToLibrary" @save-local="toolbarActions?.saveObjectSourceLocal(activeTab.id)" @save-library="toolbarActions?.saveObjectSourceToLibrary(activeTab.id)" />
               <span v-if="verifiedTypeDeletion" role="status" class="text-sm text-muted-foreground">{{ t("objects.typeManagementDeleted") }}</span>
             </div>
             <ConnectionWatermark v-if="activeWatermark" v-bind="activeWatermark" />

@@ -838,6 +838,9 @@ export default withEnglishFallback({
   savedSql: {
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
+    saveTo: "Zapisz w...",
+    localFile: "Plik lokalny",
+    sqlLibrary: "Biblioteka SQL",
     save: "Zapisz",
     saved: "Zapisano SQL",
     saveFailed: "Nie udało się zapisać SQL: {message}",
@@ -5783,6 +5786,7 @@ export default withEnglishFallback({
     updatedAt: "Zaktualizowano",
     source: "Źródło",
     saveSource: "Zapisz",
+    writeToDatabase: "Zapisz w bazie danych",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",

@@ -31,6 +31,7 @@ vi.mock("@/lib/sqlFile/sqlFileUiState", () => ({
 }));
 
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile } from "@/lib/table/objectSourceExport";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 
 describe("objectSourceExportFileName (#16586)", () => {
   it("uses <object>.sql for standard objects and <name>.body.sql for package/type bodies", () => {
@@ -139,6 +140,126 @@ describe("buildReplayableObjectSourceSql (#16586)", () => {
     expect(buildReplayableObjectSourceSql({ databaseType: "sqlserver", objectType: "PROCEDURE", name: "sp_demo", source: "CREATE PROCEDURE dbo.sp_demo AS SELECT 1\nGO" })).toBe("CREATE PROCEDURE dbo.sp_demo AS SELECT 1\nGO");
     expect(buildReplayableObjectSourceSql({ databaseType: "mysql", objectType: "PROCEDURE", name: "sp_demo", source: "DELIMITER //\nCREATE PROCEDURE sp_demo() BEGIN SELECT 1; END//\nDELIMITER ;" })).toBe("DELIMITER //\nCREATE PROCEDURE sp_demo() BEGIN SELECT 1; END//\nDELIMITER ;");
     expect(buildReplayableObjectSourceSql({ databaseType: "dameng", objectType: "PACKAGE_BODY", source: "   \n  " })).toBe("");
+    expect(buildReplayableObjectSourceSql({ databaseType: "postgres", objectType: "VIEW", name: "v_note", source: "CREATE OR REPLACE VIEW v_note AS\nSELECT 1; -- trailing comment" })).toBe("CREATE OR REPLACE VIEW v_note AS\nSELECT 1; -- trailing comment");
+    expect(buildReplayableObjectSourceSql({ databaseType: "sqlserver", objectType: "PROCEDURE", name: "sp_demo", source: "CREATE PROCEDURE dbo.sp_demo AS SELECT 1\nGO\n-- trailing comment" })).toBe("CREATE PROCEDURE dbo.sp_demo AS SELECT 1\nGO\n-- trailing comment");
+  });
+
+  it("preserves raw CR/CRLF inside string literals and quoted identifiers without rewriting them", () => {
+    const pgView = `CREATE OR REPLACE VIEW public."v_crlf\r\nident" AS\nSELECT 'line one\r\nline two' AS "col\r\nbody", 'mac\rline' AS mac_body, E'it\\'s\r\nescaped' AS esc_body, $$dollar\r\nbody$$ AS doc_body`;
+    const exportedPgView = buildReplayableObjectSourceSql({
+      databaseType: "postgres",
+      objectType: "VIEW",
+      schema: "public",
+      name: "v_crlf\r\nident",
+      source: pgView,
+    });
+    expect(exportedPgView).toBe(`${pgView};`);
+    expect(exportedPgView).toContain("'line one\r\nline two'");
+    expect(exportedPgView).toContain("'mac\rline'");
+    expect(exportedPgView).toContain(`"v_crlf\r\nident"`);
+    expect(exportedPgView).toContain(`"col\r\nbody"`);
+    expect(exportedPgView).toContain("$$dollar\r\nbody$$");
+    expect(splitSqlStatementRanges(exportedPgView, "postgres").map((item) => item.sql)).toEqual([pgView]);
+    expect(buildReplayableObjectSourceSql({ databaseType: "postgres", objectType: "VIEW", schema: "public", name: "v_crlf\r\nident", source: exportedPgView })).toBe(exportedPgView);
+
+    const barePgView = "SELECT 'line one\r\nline two' AS note";
+    const wrappedPgView = buildReplayableObjectSourceSql({
+      databaseType: "postgres",
+      objectType: "VIEW",
+      schema: "public",
+      name: "v_notes",
+      source: barePgView,
+    });
+    expect(wrappedPgView).toBe(`CREATE OR REPLACE VIEW "public"."v_notes" AS\nSELECT 'line one\r\nline two' AS note;`);
+    expect(wrappedPgView).toContain("'line one\r\nline two'");
+  });
+
+  it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("preserves existing slash boundaries followed by comments before the next CREATE on %s without inserting duplicate slashes", (databaseType) => {
+    const countSlashLines = (sql: string) => sql.split(/\r\n|\n|\r/).filter((line) => line.trim() === "/").length;
+
+    const twoProcsWithCommentAfterSlash = ["CREATE OR REPLACE PROCEDURE p_first AS", "BEGIN", "  NULL;", "END;", "/", "-- second procedure header comment", "CREATE OR REPLACE PROCEDURE p_second AS", "BEGIN", "  NULL;", "END;", "/"].join("\n");
+
+    const exported = buildReplayableObjectSourceSql({
+      databaseType,
+      objectType: "PROCEDURE",
+      schema: "APP",
+      name: "P_FIRST",
+      source: twoProcsWithCommentAfterSlash,
+    });
+    expect(exported).toBe(twoProcsWithCommentAfterSlash);
+    expect(countSlashLines(exported)).toBe(2);
+
+    // Replay with DBX's dialect splitter must yield the exact 2 executable procedures.
+    const replayed = splitSqlStatementRanges(exported, databaseType);
+    expect(replayed).toHaveLength(2);
+    expect(replayed[0]?.sql).toContain("CREATE OR REPLACE PROCEDURE p_first AS");
+    expect(replayed[1]?.sql).toContain("CREATE OR REPLACE PROCEDURE p_second AS");
+
+    // Re-exporting the saved script must be strictly idempotent.
+    const reExported = buildReplayableObjectSourceSql({
+      databaseType,
+      objectType: "PROCEDURE",
+      schema: "APP",
+      name: "P_FIRST",
+      source: exported,
+    });
+    expect(reExported).toBe(exported);
+    expect(countSlashLines(reExported)).toBe(2);
+
+    // Trailing comment after the second slash must also not trigger a third slash.
+    const withTrailingComment = `${twoProcsWithCommentAfterSlash}\n-- end of deployment script`;
+    const exportedWithTrailing = buildReplayableObjectSourceSql({
+      databaseType,
+      objectType: "PROCEDURE",
+      schema: "APP",
+      name: "P_FIRST",
+      source: withTrailingComment,
+    });
+    expect(exportedWithTrailing).toBe(withTrailingComment);
+    expect(countSlashLines(exportedWithTrailing)).toBe(2);
+    expect(splitSqlStatementRanges(exportedWithTrailing, databaseType)).toHaveLength(2);
+    expect(buildReplayableObjectSourceSql({ databaseType, objectType: "PROCEDURE", schema: "APP", name: "P_FIRST", source: exportedWithTrailing })).toBe(exportedWithTrailing);
+  });
+
+  it("inserts missing Oracle slash before inter-unit comments, handles CRLF and q-quotes, and skips extra slash after ordinary ALTER DDL", () => {
+    const countSlashLines = (sql: string) => sql.split(/\r\n|\n|\r/).filter((line) => line.trim() === "/").length;
+
+    const missingSlashes = ["CREATE OR REPLACE PROCEDURE p_one AS", "BEGIN", "  NULL;", "END;", "-- comment introducing p_two", "CREATE OR REPLACE PROCEDURE p_two AS", "BEGIN", "  NULL;", "END;"].join("\n");
+
+    const exportedMissing = buildReplayableObjectSourceSql({ databaseType: "oracle", objectType: "PROCEDURE", name: "P_ONE", source: missingSlashes });
+    expect(exportedMissing).toBe(["CREATE OR REPLACE PROCEDURE p_one AS", "BEGIN", "  NULL;", "END;", "/", "-- comment introducing p_two", "CREATE OR REPLACE PROCEDURE p_two AS", "BEGIN", "  NULL;", "END;", "/"].join("\n"));
+    expect(countSlashLines(exportedMissing)).toBe(2);
+    expect(splitSqlStatementRanges(exportedMissing, "oracle")).toHaveLength(2);
+    expect(buildReplayableObjectSourceSql({ databaseType: "oracle", objectType: "PROCEDURE", name: "P_ONE", source: exportedMissing })).toBe(exportedMissing);
+
+    const crlfScript = [
+      "CREATE OR REPLACE PROCEDURE p_crlf_1 AS",
+      "  v_msg VARCHAR2(50) := 'line one\r\nline two';",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+      "-- next",
+      "CREATE OR REPLACE PROCEDURE p_crlf_2 AS",
+      "  v_q VARCHAR2(80) := q'[it's END;",
+      "/",
+      "still literal]';",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+    ].join("\r\n");
+    const exportedCrlf = buildReplayableObjectSourceSql({ databaseType: "oracle", objectType: "PROCEDURE", name: "P_CRLF_1", source: crlfScript });
+    expect(exportedCrlf).toBe(crlfScript);
+    expect(countSlashLines(exportedCrlf)).toBe(3); // 2 real delimiters + 1 literal "/" line inside q'[...]'
+    expect(splitSqlStatementRanges(exportedCrlf, "oracle")).toHaveLength(2);
+    expect(buildReplayableObjectSourceSql({ databaseType: "oracle", objectType: "PROCEDURE", name: "P_CRLF_1", source: exportedCrlf })).toBe(exportedCrlf);
+
+    const triggerWithAlter = ["CREATE OR REPLACE TRIGGER trg_orders BEFORE INSERT ON orders FOR EACH ROW", "BEGIN", "  NULL;", "END;", "/", "ALTER TRIGGER trg_orders DISABLE;"].join("\n");
+    const exportedTrigger = buildReplayableObjectSourceSql({ databaseType: "oracle", objectType: "TRIGGER", name: "TRG_ORDERS", source: triggerWithAlter });
+    expect(exportedTrigger).toBe(triggerWithAlter);
+    expect(countSlashLines(exportedTrigger)).toBe(1);
+    expect(splitSqlStatementRanges(exportedTrigger, "oracle")).toHaveLength(2);
   });
 });
 

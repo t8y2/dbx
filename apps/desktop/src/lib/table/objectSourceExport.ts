@@ -3,6 +3,10 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { exportSavedSqlFileContent, savedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { stripSqlExtension } from "@/lib/savedSql/savedSqlFileName";
 import { getSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { isOraclePlSqlStatement, splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType, ObjectSourceKind, QueryTab } from "@/types/database";
 
 export interface ObjectSourceExportDescriptor {
@@ -37,7 +41,6 @@ const BACKTICK_IDENTIFIER_DATABASES = new Set<DatabaseType>(["mysql", "goldendb"
 const CREATE_ONLY_VIEW_DATABASES = new Set<DatabaseType>(["sqlite", "rqlite", "turso", "cloudflare-d1", "sqlserver", "informix", "gbase8s"]);
 
 const BARE_ORACLE_PLSQL_HEADER_RE = /^(?:PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TRIGGER|TYPE(?:\s+BODY)?)\b/i;
-const CREATE_ORACLE_PLSQL_UNIT_RE = /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PACKAGE(?:\s+BODY)?|PROCEDURE|FUNCTION|TRIGGER|TYPE(?:\s+BODY)?)\b/i;
 const CREATE_OR_ALTER_HEADER_RE = /^(?:CREATE|ALTER)\s+/i;
 
 /**
@@ -89,6 +92,19 @@ export function objectSourceExportFileName(name: string, objectType?: ObjectSour
   return savedSqlExportFileName(isBody ? `${base}.body.sql` : `${base}.sql`);
 }
 
+function tokenizeForDatabase(sql: string, databaseType?: DatabaseType): SqlSemanticToken[] {
+  const dialectId = databaseType ? resolveSqlDialectId({ databaseType }) : "generic";
+  const mysqlLike = !!databaseType && BACKTICK_IDENTIFIER_DATABASES.has(databaseType);
+  return tokenizeSqlSemantic(sql, dialectId, {
+    mysqlBackslashEscape: mysqlLike,
+    mysqlDashCommentRequiresWhitespace: mysqlLike,
+  });
+}
+
+function firstExecutableTokenStart(sql: string, databaseType?: DatabaseType): number | undefined {
+  return tokenizeForDatabase(sql, databaseType).find((token) => token.kind !== "comment")?.span.start;
+}
+
 function stripStandaloneTrailingSlash(sql: string): string {
   let text = sql.trimEnd();
   while (text.endsWith("/")) {
@@ -101,191 +117,167 @@ function stripStandaloneTrailingSlash(sql: string): string {
   return text;
 }
 
-function skipLeadingSqlCommentsAndWhitespace(sql: string): number {
-  let index = 0;
-  while (index < sql.length) {
-    while (index < sql.length && /\s/.test(sql[index]!)) index += 1;
-    if (sql.startsWith("--", index)) {
-      const nl = sql.indexOf("\n", index + 2);
-      index = nl < 0 ? sql.length : nl + 1;
-      continue;
+function isStandaloneTokenOnLine(text: string, span: { start: number; end: number }, requirePrecedingNewline = false): boolean {
+  let sawNewline = false;
+  for (let i = span.start - 1; i >= 0; i -= 1) {
+    const ch = text[i]!;
+    if (ch === "\n" || ch === "\r") {
+      sawNewline = true;
+      break;
     }
-    if (sql.startsWith("/*", index)) {
-      const close = sql.indexOf("*/", index + 2);
-      index = close < 0 ? sql.length : close + 2;
-      continue;
-    }
-    break;
+    if (ch !== " " && ch !== "\t") return false;
   }
-  return index;
-}
-
-function readOracleAlternativeQuoteEnd(sql: string, start: number): number | undefined {
-  const ch = sql[start];
-  let quotePos = start + 1;
-  if ((ch === "n" || ch === "N") && (sql[quotePos] === "q" || sql[quotePos] === "Q")) quotePos += 1;
-  if (sql[quotePos] !== "'") return undefined;
-  const opener = sql[quotePos + 1];
-  if (!opener || /\s/.test(opener)) return undefined;
-  const closerMap: Record<string, string> = { "[": "]", "{": "}", "(": ")", "<": ">" };
-  const closer = closerMap[opener] ?? opener;
-  const close = sql.indexOf(`${closer}'`, quotePos + 2);
-  return close < 0 ? sql.length : close + 2;
-}
-
-/**
- * Finds line-start offsets of top-level `CREATE [OR REPLACE] ...` PL/SQL units
- * outside comments and quoted literals so multi-unit package exports receive `/`
- * separators without splitting dynamic SQL strings.
- */
-function findTopLevelOraclePlsqlUnitStarts(sql: string, firstStatementStart: number): number[] {
-  const starts: number[] = [];
-  let index = 0;
-  let atLineStart = true;
-
-  while (index < sql.length) {
-    const ch = sql[index]!;
-    if (ch === "\n") {
-      atLineStart = true;
-      index += 1;
-      continue;
-    }
-    if (ch === " " || ch === "\t") {
-      index += 1;
-      continue;
-    }
-    if (sql.startsWith("--", index)) {
-      const nl = sql.indexOf("\n", index + 2);
-      index = nl < 0 ? sql.length : nl;
-      atLineStart = false;
-      continue;
-    }
-    if (sql.startsWith("/*", index)) {
-      const close = sql.indexOf("*/", index + 2);
-      index = close < 0 ? sql.length : close + 2;
-      atLineStart = false;
-      continue;
-    }
-    if ((ch === "q" || ch === "Q" || ch === "n" || ch === "N") && (sql[index + 1] === "'" || ((sql[index + 1] === "q" || sql[index + 1] === "Q") && sql[index + 2] === "'"))) {
-      const altEnd = readOracleAlternativeQuoteEnd(sql, index);
-      if (altEnd !== undefined) {
-        index = altEnd;
-        atLineStart = false;
-        continue;
-      }
-    }
-    if (ch === "'") {
-      index += 1;
-      while (index < sql.length) {
-        if (sql[index] === "'" && sql[index + 1] === "'") {
-          index += 2;
-          continue;
-        }
-        if (sql[index] === "'") {
-          index += 1;
-          break;
-        }
-        index += 1;
-      }
-      atLineStart = false;
-      continue;
-    }
-    if (ch === '"') {
-      index += 1;
-      while (index < sql.length) {
-        if (sql[index] === '"' && sql[index + 1] === '"') {
-          index += 2;
-          continue;
-        }
-        if (sql[index] === '"') {
-          index += 1;
-          break;
-        }
-        index += 1;
-      }
-      atLineStart = false;
-      continue;
-    }
-
-    if (atLineStart && index > firstStatementStart && CREATE_ORACLE_PLSQL_UNIT_RE.test(sql.slice(index))) {
-      starts.push(index);
-    }
-    atLineStart = false;
-    index += 1;
+  if (requirePrecedingNewline && !sawNewline) return false;
+  for (let i = span.end; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === "\n" || ch === "\r") break;
+    if (ch !== " " && ch !== "\t") return false;
   }
-
-  return starts;
+  return true;
 }
 
-function lastLineOf(text: string): string {
-  const nl = text.lastIndexOf("\n");
-  return nl < 0 ? text : text.slice(nl + 1);
+function eolAt(text: string, index: number, fallback = "\n"): string {
+  if (text[index] === "\r" && text[index + 1] === "\n") return "\r\n";
+  if (text[index] === "\n") return "\n";
+  if (text[index] === "\r") return "\r";
+  return fallback;
 }
 
-function buildOraclePlsqlReplayableSql(source: string): string {
-  const withoutTrailingSlash = stripStandaloneTrailingSlash(source);
-  if (!withoutTrailingSlash.trim()) return "";
-  const statementStart = skipLeadingSqlCommentsAndWhitespace(withoutTrailingSlash);
-  const leading = withoutTrailingSlash.slice(0, statementStart);
-  const executable = withoutTrailingSlash.slice(statementStart);
-  const unit = BARE_ORACLE_PLSQL_HEADER_RE.test(executable) ? `${leading}CREATE OR REPLACE ${executable}` : withoutTrailingSlash;
-
-  const extraStarts = findTopLevelOraclePlsqlUnitStarts(unit, statementStart);
-  let script = "";
-  let previous = 0;
-  for (const next of extraStarts) {
-    const previousUnit = unit.slice(previous, next).trimEnd();
-    script += previousUnit;
-    const lastLine = lastLineOf(previousUnit).trim();
-    script += lastLine === "/" ? "\n" : "\n/\n";
-    previous = next;
+function findFirstTopLevelNewline(text: string, tokens: readonly SqlSemanticToken[]): number {
+  let tokenIndex = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch !== "\n" && ch !== "\r") continue;
+    while (tokenIndex < tokens.length && tokens[tokenIndex]!.span.end <= i) tokenIndex += 1;
+    const token = tokens[tokenIndex];
+    if (token && token.span.start < i && i < token.span.end) continue;
+    return i;
   }
-  script += unit.slice(previous).trimEnd();
-  return `${script}\n/`;
+  return -1;
 }
 
-function endsWithTrailingLineComment(sql: string, databaseType?: DatabaseType): boolean {
-  const lastLine = lastLineOf(sql);
-  let inSingle = false;
-  let inDouble = false;
-  let inBacktick = false;
-  const allowHashComment = !!databaseType && BACKTICK_IDENTIFIER_DATABASES.has(databaseType);
-  for (let i = 0; i < lastLine.length; i += 1) {
-    const ch = lastLine[i]!;
-    if (inSingle) {
-      if (ch === "'" && lastLine[i + 1] === "'") i += 1;
-      else if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === '"' && lastLine[i + 1] === '"') i += 1;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inBacktick) {
-      if (ch === "`" && lastLine[i + 1] === "`") i += 1;
-      else if (ch === "`") inBacktick = false;
-      continue;
-    }
-    if (ch === "'") inSingle = true;
-    else if (ch === '"') inDouble = true;
-    else if (ch === "`") inBacktick = true;
-    else if (ch === "-" && lastLine[i + 1] === "-") return true;
-    else if (allowHashComment && ch === "#") return true;
+function detectTopLevelLineEnding(sql: string, databaseType?: DatabaseType): string {
+  const tokens = tokenizeForDatabase(sql, databaseType);
+  const newlinePos = findFirstTopLevelNewline(sql, tokens);
+  return newlinePos >= 0 ? eolAt(sql, newlinePos, "\n") : "\n";
+}
+
+function isLineCommentToken(token: SqlSemanticToken, mysqlLike: boolean): boolean {
+  if (token.kind !== "comment") return false;
+  return token.text.startsWith("--") || (mysqlLike && token.text.startsWith("#"));
+}
+
+function gapHasStandaloneSqlServerGo(gap: string): boolean {
+  const tokens = tokenizeForDatabase(gap, "sqlserver");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind !== "word" || token.normalized !== "go") continue;
+    const next = tokens[i + 1];
+    const end = next && next.kind === "number" && !/[\r\n]/.test(gap.slice(token.span.end, next.span.start)) ? next.span.end : token.span.end;
+    if (isStandaloneTokenOnLine(gap, { start: token.span.start, end }, true)) return true;
   }
   return false;
+}
+
+function isOracleSlashTerminatedStatement(statementSql: string, databaseType: DatabaseType): boolean {
+  if (isOraclePlSqlStatement(statementSql, databaseType)) return true;
+  const words = tokenizeForDatabase(statementSql, databaseType)
+    .filter((token) => token.kind !== "comment")
+    .map((token) => token.normalized);
+  if (words[0] !== "create") return false;
+  let index = 1;
+  if (words[index] === "or" && words[index + 1] === "replace") index += 2;
+  while (words[index] === "editionable" || words[index] === "noneditionable" || words[index] === "force" || words[index] === "noforce") {
+    index += 1;
+  }
+  return words[index] === "type";
+}
+
+function terminateOraclePlsqlGap(gap: string, isLast: boolean, databaseType: DatabaseType, fallbackEol: string): string {
+  const tokens = tokenizeForDatabase(gap, databaseType);
+  if (tokens.some((token) => token.kind === "operator" && token.text === "/" && isStandaloneTokenOnLine(gap, token.span, true))) {
+    return gap;
+  }
+  const newlinePos = findFirstTopLevelNewline(gap, tokens);
+  if (newlinePos >= 0) {
+    const eol = eolAt(gap, newlinePos, fallbackEol);
+    const before = gap.slice(0, newlinePos).trimEnd();
+    const after = gap.slice(newlinePos);
+    return `${before}${eol}/${after}`;
+  }
+  const trimmedGap = gap.trimEnd();
+  return isLast ? `${trimmedGap}${fallbackEol}/` : `${trimmedGap}${fallbackEol}/${fallbackEol}`;
+}
+
+function terminateStatementGap(statementSql: string, gap: string, databaseType?: DatabaseType, fallbackEol = "\n"): string {
+  const mysqlLike = !!databaseType && BACKTICK_IDENTIFIER_DATABASES.has(databaseType);
+  const tokens = tokenizeForDatabase(gap, databaseType);
+  if (tokens.some((token) => token.kind === "punctuation" && token.text === ";")) return gap;
+  if (databaseType === "sqlserver" && gapHasStandaloneSqlServerGo(gap)) return gap;
+  if (databaseType && ORACLE_PLSQL_SCRIPT_DATABASES.has(databaseType) && tokens.some((token) => token.kind === "operator" && token.text === "/" && isStandaloneTokenOnLine(gap, token.span, true))) {
+    return gap;
+  }
+  if (statementSql.endsWith(";")) {
+    const stmtTokens = tokenizeForDatabase(statementSql, databaseType);
+    let lastCodeIndex = stmtTokens.length - 1;
+    while (lastCodeIndex >= 0 && stmtTokens[lastCodeIndex]!.kind === "comment") lastCodeIndex -= 1;
+    if (lastCodeIndex >= 0 && stmtTokens[lastCodeIndex]!.kind === "punctuation" && stmtTokens[lastCodeIndex]!.text === ";") {
+      return gap;
+    }
+  }
+  if (mysqlLike && tokens.some((token) => token.kind === "word" && token.normalized === "delimiter")) {
+    return gap;
+  }
+  const newlinePos = findFirstTopLevelNewline(gap, tokens);
+  if (newlinePos >= 0 && !gap.slice(0, newlinePos).trim()) return `;${gap.slice(newlinePos)}`;
+  const lastToken = tokens[tokens.length - 1];
+  if (lastToken && isLineCommentToken(lastToken, mysqlLike)) {
+    if (newlinePos > 0) {
+      const eol = eolAt(gap, newlinePos, fallbackEol);
+      return `${gap.slice(0, newlinePos)}${eol};${gap.slice(newlinePos)}`;
+    }
+    return `${gap}${fallbackEol};`;
+  }
+  return `${gap};`;
+}
+
+function buildOraclePlsqlReplayableSql(source: string, databaseType: DatabaseType): string {
+  const trimmed = source.trim();
+  if (!trimmed) return "";
+  const statementStart = firstExecutableTokenStart(trimmed, databaseType);
+  if (statementStart === undefined) return trimmed;
+  const leading = trimmed.slice(0, statementStart);
+  const executable = trimmed.slice(statementStart);
+  const unit = BARE_ORACLE_PLSQL_HEADER_RE.test(executable) ? `${leading}CREATE OR REPLACE ${executable}` : trimmed;
+
+  const ranges = splitSqlStatementRanges(unit, databaseType);
+  if (ranges.length === 0) {
+    const hasOnlySlashes = tokenizeForDatabase(unit, databaseType).every((token) => token.kind === "comment" || (token.kind === "operator" && token.text === "/"));
+    return hasOnlySlashes ? "" : unit;
+  }
+
+  const fallbackEol = detectTopLevelLineEnding(unit, databaseType);
+  let script = unit.slice(0, ranges[0]!.from);
+  for (let i = 0; i < ranges.length; i += 1) {
+    const current = ranges[i]!;
+    const isLast = i === ranges.length - 1;
+    const nextFrom = isLast ? unit.length : ranges[i + 1]!.from;
+    const gap = unit.slice(current.to, nextFrom);
+    script += current.sql;
+    script += isOracleSlashTerminatedStatement(current.sql, databaseType) ? terminateOraclePlsqlGap(gap, isLast, databaseType, fallbackEol) : terminateStatementGap(current.sql, gap, databaseType, fallbackEol);
+  }
+  return script;
 }
 
 function ensureStatementTerminated(sql: string, databaseType?: DatabaseType): string {
   const trimmed = sql.trimEnd();
   if (!trimmed) return "";
-  const lastLine = lastLineOf(trimmed).trim();
-  if (trimmed.endsWith(";")) return trimmed;
-  if (databaseType === "sqlserver" && /^GO$/i.test(lastLine)) return trimmed;
-  if (databaseType && BACKTICK_IDENTIFIER_DATABASES.has(databaseType) && /^DELIMITER\s+;/i.test(lastLine)) return trimmed;
-  if (databaseType && ORACLE_PLSQL_SCRIPT_DATABASES.has(databaseType) && lastLine === "/") return trimmed;
-  if (endsWithTrailingLineComment(trimmed, databaseType)) return `${trimmed}\n;`;
-  return `${trimmed};`;
+  const ranges = splitSqlStatementRanges(trimmed, databaseType);
+  const lastRange = ranges[ranges.length - 1];
+  if (!lastRange) return trimmed;
+  const fallbackEol = detectTopLevelLineEnding(trimmed, databaseType);
+  const trailingGap = trimmed.slice(lastRange.to);
+  return `${trimmed.slice(0, lastRange.to)}${terminateStatementGap(lastRange.sql, trailingGap, databaseType, fallbackEol)}`;
 }
 
 function quoteObjectIdentifier(identifier: string, useBacktick: boolean): string {
@@ -305,30 +297,32 @@ function formatQualifiedObjectName(schema: string | null | undefined, name: stri
  * Normalizes an object source document into complete, replayable DDL suitable
  * for saving to a local `.sql` file or the SQL Library.
  *
- * Pure local transformation: never talks to the database or triggers compilation.
+ * Pure local transformation: preserves literal/identifier bytes verbatim and
+ * never talks to the database or triggers compilation.
  */
 export function buildReplayableObjectSourceSql(input: BuildReplayableObjectSourceSqlInput): string {
-  const normalized = input.source.replace(/\r\n?/g, "\n").trim();
-  if (!normalized) return "";
+  const trimmed = input.source.trim();
+  if (!trimmed) return "";
 
   const { databaseType, objectType } = input;
   if (databaseType && objectType && ORACLE_PLSQL_SCRIPT_DATABASES.has(databaseType) && ORACLE_PLSQL_SCRIPT_KINDS.has(objectType)) {
-    return buildOraclePlsqlReplayableSql(normalized);
+    return buildOraclePlsqlReplayableSql(trimmed, databaseType);
   }
 
-  let text = normalized;
+  let text = trimmed;
   if (databaseType && objectType === "PROCEDURE" && OPENGAUSS_PROCEDURE_DATABASES.has(databaseType)) {
     text = stripStandaloneTrailingSlash(text);
     if (!text.trim()) return "";
   }
 
   if (objectType === "VIEW" && input.name?.trim()) {
-    const start = skipLeadingSqlCommentsAndWhitespace(text);
-    const executable = text.slice(start);
-    if (!CREATE_OR_ALTER_HEADER_RE.test(executable)) {
+    const start = firstExecutableTokenStart(text, databaseType);
+    const executable = start === undefined ? "" : text.slice(start);
+    if (executable && !CREATE_OR_ALTER_HEADER_RE.test(executable)) {
       const qualifiedName = formatQualifiedObjectName(input.schema, input.name, databaseType, input.identifierQuote);
       const createPrefix = databaseType && CREATE_ONLY_VIEW_DATABASES.has(databaseType) ? "CREATE VIEW" : "CREATE OR REPLACE VIEW";
-      return `${createPrefix} ${qualifiedName} AS\n${ensureStatementTerminated(text, databaseType)}`;
+      const eol = detectTopLevelLineEnding(text, databaseType);
+      return `${createPrefix} ${qualifiedName} AS${eol}${ensureStatementTerminated(text, databaseType)}`;
     }
   }
 

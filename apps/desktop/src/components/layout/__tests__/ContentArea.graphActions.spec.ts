@@ -10,6 +10,7 @@ interface GraphActions {
   graph: GraphResult;
   saveProperty: (entity: GraphNode | GraphEdge, property: GraphProperty, value: string | boolean) => Promise<GraphProperty | undefined>;
   expandNode: (node: GraphNode) => Promise<GraphResult | undefined>;
+  connectNodes?: (nodes: readonly GraphNode[]) => Promise<GraphEdge[] | undefined>;
 }
 
 const graphViews = vi.hoisted(() => [] as GraphActions[]);
@@ -20,7 +21,7 @@ vi.mock("@/components/grid/DataGridColumnLayoutPopover.vue", () => ({ default: {
 vi.mock("@/components/graph/GraphResultView.vue", () => ({
   __esModule: true,
   default: defineComponent({
-    props: ["graph", "rows", "columns", "readOnly", "saveProperty", "expandNode"],
+    props: ["graph", "rows", "columns", "readOnly", "saveProperty", "expandNode", "connectNodes"],
     setup(props) {
       onMounted(() => graphViews.push(props as unknown as GraphActions));
       return () => h("div", { "data-test": "graph-view" });
@@ -219,5 +220,87 @@ describe.each(["nebula", "neo4j"] as const)("ContentArea %s graph actions", (typ
       await expect(saved).rejects.toThrow("graph.conflict");
       expect(property.value).toBe("3.14");
     }
+  });
+
+  it("exposes connectNodes only for Neo4j and keeps tabular query results untouched", async () => {
+    const { state } = await mountContentArea();
+    if (type === "nebula") {
+      expect(graphViews[0].connectNodes).toBeUndefined();
+      return;
+    }
+    expect(graphViews[0].connectNodes).toBeDefined();
+    const edge: GraphEdge = {
+      id: '["edge","neo4j-id","7"]',
+      vid: { type: "neo4j-id", value: "7" },
+      source: '["vertex","neo4j-id","1"]',
+      target: '["vertex","neo4j-id","2"]',
+      sourceVid: { type: "neo4j-id", value: "1" },
+      targetVid: { type: "neo4j-id", value: "2" },
+      type: "KNOWS",
+      properties: [],
+    };
+    const execute = vi.spyOn(api, "executeQuery").mockResolvedValue({
+      columns: ["r"],
+      rows: [[{ __dbx_graph_cell: "neo4j-v1", kind: "edge", display: "[:KNOWS]", nodes: [], edges: [edge] }]] as unknown as QueryResult["rows"],
+      affected_rows: 0,
+      execution_time_ms: 1,
+    });
+    const legacyNodes: GraphNode[] = [
+      { id: '["vertex","neo4j-id","1"]', vid: { type: "neo4j-id", value: "1" }, labels: ["Person"], properties: [] },
+      { id: '["vertex","neo4j-id","2"]', vid: { type: "neo4j-id", value: "2" }, labels: ["Person"], properties: [] },
+    ];
+    const edges = await graphViews[0].connectNodes!(legacyNodes);
+    expect(edges).toEqual([edge]);
+    expect(execute).toHaveBeenCalledWith("a", "space_a", "WITH [1, 2] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT 2000", undefined, undefined, { maxRows: 2000 });
+    expect(state.activeTab.result!.rows).toEqual([["original"]]);
+    expect(state.activeTab.result!.graph_data!.edges).toEqual([]);
+  });
+});
+
+describe("ContentArea neo4j connectNodes compatibility and isolation", () => {
+  beforeEach(() => {
+    databaseType = "neo4j";
+  });
+
+  it("falls back from elementId() to id() on Neo4j 4.x errors and allows empty default database", async () => {
+    const { state } = await mountContentArea();
+    state.activeTab.database = "";
+    await flush();
+    const edge: GraphEdge = { id: "e1", vid: { type: "neo4j-element-id", value: "9" }, source: "n1", target: "n2", type: "LINKS", properties: [] };
+    const execute = vi
+      .spyOn(api, "executeQuery")
+      .mockResolvedValueOnce({
+        columns: [],
+        rows: [],
+        affected_rows: 0,
+        execution_time_ms: 0,
+        execution_error: true,
+        error: { version: 1, code: "ERR", messageKey: "err", messageParams: {}, source: "driver", operationOutcome: "failed", origin: { subsystem: "driver", adapter: "neo4j" }, detail: "Neo.ClientError.Statement.SyntaxError: Unknown function 'elementId'" },
+      })
+      .mockResolvedValueOnce({
+        columns: ["r"],
+        rows: [[{ __dbx_graph_cell: "neo4j-v1", kind: "edge", display: "[:LINKS]", nodes: [], edges: [edge] }]] as unknown as QueryResult["rows"],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      });
+    const nodes: GraphNode[] = [
+      { id: "n1", vid: { type: "neo4j-element-id", value: "10" }, labels: ["Person"], properties: [] },
+      { id: "n2", vid: { type: "neo4j-element-id", value: "20" }, labels: ["Person"], properties: [] },
+    ];
+    const edges = await graphViews[0].connectNodes!(nodes);
+    expect(edges).toEqual([edge]);
+    expect(execute).toHaveBeenNthCalledWith(1, "a", "", 'WITH ["10", "20"] AS dbx_ids MATCH (a)-[r]->(b) WHERE elementId(a) IN dbx_ids AND elementId(b) IN dbx_ids RETURN r LIMIT 2000', undefined, undefined, { maxRows: 2000 });
+    expect(execute).toHaveBeenNthCalledWith(2, "a", "", "WITH [10, 20] AS dbx_ids MATCH (a)-[r]->(b) WHERE id(a) IN dbx_ids AND id(b) IN dbx_ids RETURN r LIMIT 2000", undefined, undefined, { maxRows: 2000 });
+  });
+
+  it("discards connectNodes responses when switching tabs mid-flight", async () => {
+    const pending = deferred<QueryResult>();
+    vi.spyOn(api, "executeQuery").mockReturnValue(pending.promise);
+    const { state, queryStore } = await mountContentArea();
+    const request = graphViews[0].connectNodes!(graphViews[0].graph.nodes);
+    state.activeTab = queryStore.tabs[1];
+    await flush();
+    pending.resolve({ columns: ["r"], rows: [], affected_rows: 0, execution_time_ms: 0 });
+    await expect(request).resolves.toBeUndefined();
   });
 });

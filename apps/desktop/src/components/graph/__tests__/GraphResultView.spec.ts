@@ -3,7 +3,7 @@ import { createApp, defineComponent, h, nextTick, reactive, type App } from "vue
 import { createI18n } from "vue-i18n";
 import type { Core, LayoutOptions } from "cytoscape";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GraphNode, GraphProperty, GraphResult } from "@/lib/graph/graphResult";
+import type { GraphEdge, GraphNode, GraphProperty, GraphResult } from "@/lib/graph/graphResult";
 
 const renderer = vi.hoisted(() => ({ instances: [] as Core[], layouts: [] as (LayoutOptions & { fixedNodeConstraint?: { nodeId: string }[] })[] }));
 vi.mock("cytoscape", async (importOriginal) => {
@@ -272,5 +272,139 @@ describe("graph result layout and append", () => {
     expect(core().getElementById("a").locked()).toBe(true);
     expect(core().getElementById("a").position()).toEqual({ x: 150, y: 200 });
     expect(host.querySelector("aside")!.textContent).toContain("Person.name");
+  });
+});
+
+function edge(id: string, source: string, target: string, type = "KNOWS"): GraphEdge {
+  return { id, vid: { type: "neo4j-id", value: id }, source, target, sourceVid: { type: "neo4j-id", value: source }, targetVid: { type: "neo4j-id", value: target }, type, properties: [{ owner: "", name: "since", type: "int", value: "2024" }] };
+}
+
+describe("graph result connect result nodes", () => {
+  it("auto-connects returned nodes (including self-loops and parallel edges), deduplicates, and toggles cleanly", async () => {
+    const a = node("a", "Alice");
+    const b = node("b", "Bob");
+    const explicit = edge("e-explicit", "a", "b", "EXPLICIT");
+    const autoParallel = edge("e-auto", "a", "b", "KNOWS");
+    const autoSelfLoop = edge("e-self", "a", "a", "SELF");
+    const strayEdge = edge("e-stray", "a", "missing", "STRAY");
+    const initial: GraphResult = {
+      nodes: [a, b],
+      edges: [explicit],
+      cells: [
+        { row: 0, column: 0, kind: "vertex", nodeIds: ["a"], edgeIds: [] },
+        { row: 1, column: 0, kind: "vertex", nodeIds: ["b"], edgeIds: [] },
+      ],
+    };
+    const connectNodes = vi.fn().mockResolvedValue([explicit, autoParallel, autoSelfLoop, strayEdge]);
+    const { host } = await mountGraph(initial, { connectNodes });
+    await flush();
+
+    expect(connectNodes).toHaveBeenCalledTimes(1);
+    expect(
+      core()
+        .edges()
+        .map((item) => item.id()),
+    ).toEqual(["e-explicit", "e-auto", "e-self"]);
+    expect(
+      core()
+        .nodes()
+        .map((item) => item.id()),
+    ).toEqual(["a", "b"]);
+    const toggle = host.querySelector<HTMLButtonElement>("[data-graph-connect-nodes]")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    // Selecting an auto-connected edge shows its properties, and toggling off clears it and hides auto edges while preserving explicit ones.
+    await select("e-auto");
+    expect(host.querySelector("aside")!.textContent).toContain("KNOWS");
+    await click(host, "connectResultNodes");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(
+      core()
+        .edges()
+        .map((item) => item.id()),
+    ).toEqual(["e-explicit"]);
+    expect(host.querySelector("aside")!.textContent).not.toContain("KNOWS");
+
+    // Re-enabling restores cached auto-connected edges without issuing another query.
+    await click(host, "connectResultNodes");
+    expect(connectNodes).toHaveBeenCalledTimes(1);
+    expect(
+      core()
+        .edges()
+        .map((item) => item.id()),
+    ).toEqual(["e-explicit", "e-auto", "e-self"]);
+  });
+
+  it("re-runs edge-aware layout when initial MATCH (n) RETURN n nodes receive interconnecting edges", async () => {
+    const a = node("a", "Alice");
+    const b = node("b", "Bob");
+    const pending = deferred<GraphEdge[]>();
+    const connectNodes = vi.fn().mockReturnValue(pending.promise);
+    const { host } = await mountGraph(graph(a, b), { connectNodes });
+    expect(renderer.layouts).toHaveLength(1);
+    pending.resolve([edge("e1", "a", "b", "FOLLOWS")]);
+    await flush();
+    expect(
+      core()
+        .edges()
+        .map((item) => item.id()),
+    ).toEqual(["e1"]);
+    // Edge-less initial layout gets a fresh edge-aware fcose pass rather than freezing nodes at random positions.
+    expect(renderer.layouts).toHaveLength(2);
+    expect(renderer.layouts.at(-1)!.fixedNodeConstraint).toEqual([]);
+    // Original table records remain untouched.
+    await click(host, "records");
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+  });
+
+  it("re-syncs interconnecting edges on page append and node expand while preserving positions", async () => {
+    const a = node("a", "Alice");
+    const b = node("b", "Bob");
+    const c = node("c", "Carol");
+    const connectNodes = vi
+      .fn()
+      .mockResolvedValueOnce([edge("e-ab", "a", "b", "KNOWS")])
+      .mockResolvedValueOnce([edge("e-ab", "a", "b", "KNOWS"), edge("e-bc", "b", "c", "WORKS_WITH")]);
+    const { state } = await mountGraph(graph(a, b), { connectNodes });
+    await flush();
+    core().getElementById("a").position({ x: 80, y: 90 });
+
+    state.graph = graph(a, b, c);
+    await flush();
+    await flush();
+    expect(connectNodes).toHaveBeenCalledTimes(2);
+    expect(
+      core()
+        .edges()
+        .map((item) => item.id()),
+    ).toEqual(["e-ab", "e-bc"]);
+    expect(core().getElementById("a").position()).toEqual({ x: 80, y: 90 });
+  });
+
+  it("isolates stale connect requests across result replacement, cancellation, and errors", async () => {
+    const pending = deferred<GraphEdge[]>();
+    const connectNodes = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce([]);
+    const { state, host } = await mountGraph(graph(node("a"), node("b")), { connectNodes });
+    state.graph = graph(node("a", "other"), node("b", "other"));
+    await flush();
+    pending.resolve([edge("stale", "a", "b", "STALE")]);
+    await flush();
+    expect(core().edges()).toHaveLength(0);
+
+    const failing = await mountGraph(graph(node("x"), node("y")), {
+      connectNodes: async () => {
+        throw new Error("Connect nodes timed out");
+      },
+    });
+    await flush();
+    expect(failing.host.textContent).toContain("Connect nodes timed out");
+    expect(
+      core()
+        .nodes()
+        .map((item) => item.id()),
+    ).toEqual(["x", "y"]);
+    await click(failing.host, "connectResultNodes");
+    expect(failing.host.textContent).not.toContain("Connect nodes timed out");
+    expect(host.querySelector("[data-graph-connect-nodes]")).not.toBeNull();
   });
 });

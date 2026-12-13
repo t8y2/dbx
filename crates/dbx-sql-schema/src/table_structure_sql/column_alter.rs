@@ -1271,9 +1271,7 @@ fn sqlserver_identity_reseed_change(column: &EditableStructureColumn) -> Option<
         original.identity_current.as_deref().and_then(|value| normalize_sqlserver_identity_reseed_value(value).ok());
     let trimmed = raw_current.trim();
     if trimmed.is_empty() {
-        if original_current.is_none() {
-            return None;
-        }
+        original_current.as_ref()?;
         return Some(Err(format!("SQL Server identity column \"{}\" reseed value must be an integer.", original.name)));
     }
     match normalize_sqlserver_identity_reseed_value(trimmed) {

@@ -149,6 +149,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
 
     @Override
     protected Connection openConnection(ConnectParams params) throws SQLException {
+        sanitizeNonAsciiUserDir();
         String url = jdbcUrl(params);
         try {
             return DriverManager.getConnection(url, params.getUsername(), params.getPassword());
@@ -158,6 +159,30 @@ public final class InformixAgent extends AbstractJdbcAgent {
                 error.getSQLState(), error.getErrorCode()
             );
         }
+    }
+
+    /**
+     * Informix JDBC encodes {@code System.getProperty("user.dir")} with strict ISO-8859-1 during
+     * ASF handshake ({@code Connection.encodeEnvPInfo}), failing with -23103 before any bytes hit
+     * the wire when the agent directory contains non-ISO-8859-1 characters (e.g. CJK Windows user
+     * profiles), and emitting raw Latin-1 bytes into UTF-8 sessions for 0x80-0xFF paths. Replacing
+     * non-ASCII {@code user.dir} with {@code "."} after JVM boot keeps {@code new File(".")}
+     * pointing at the real OS working directory while keeping the handshake payload pure ASCII.
+     */
+    static void sanitizeNonAsciiUserDir() {
+        String userDir = System.getProperty("user.dir");
+        if (userDir != null && !isAscii(userDir)) {
+            System.setProperty("user.dir", ".");
+        }
+    }
+
+    private static boolean isAscii(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            if (value.charAt(index) > 0x7F) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -625,6 +650,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     public static void main(String[] args) {
+        sanitizeNonAsciiUserDir();
         new MultiSessionJsonRpcServer(InformixAgent::new).run();
     }
 }

@@ -4,9 +4,15 @@ import com.dbx.agent.ConnectParams;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.test.JdbcMetadataSqlFake;
 import com.dbx.agent.test.TestSupport;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -324,5 +330,83 @@ class InformixAgentTest {
         Assertions.assertTrue(triggerSql.contains("WHERE s.tabname = ? AND s.owner = ?"), triggerSql);
         Assertions.assertEquals("param:2=xtdpcky", JdbcMetadataSqlFake.statements.get(2));
         Assertions.assertEquals("param:2=xtdpcky", JdbcMetadataSqlFake.statements.get(5));
+    }
+
+    @Test
+    void sanitizesNonAsciiUserDirWhilePreservingAsciiPaths() {
+        String original = System.getProperty("user.dir");
+        try {
+            System.setProperty("user.dir", "/tmp/ascii/informix");
+            InformixAgent.sanitizeNonAsciiUserDir();
+            Assertions.assertEquals("/tmp/ascii/informix", System.getProperty("user.dir"));
+
+            System.setProperty("user.dir", "C:\\Users\\测试用户\\.dbx\\agents\\drivers\\informix");
+            InformixAgent.sanitizeNonAsciiUserDir();
+            Assertions.assertEquals(".", System.getProperty("user.dir"));
+
+            System.setProperty("user.dir", "C:\\Users\\Jos\u00e9\\.dbx\\agents\\drivers\\informix");
+            InformixAgent.sanitizeNonAsciiUserDir();
+            Assertions.assertEquals(".", System.getProperty("user.dir"));
+        } finally {
+            if (original == null) {
+                System.clearProperty("user.dir");
+            } else {
+                System.setProperty("user.dir", original);
+            }
+        }
+    }
+
+    @Test
+    void informixDriverHandshakeSucceedsPastEncodingWhenUserDirContainsCjkCharacters() throws Exception {
+        Class.forName("com.informix.jdbc.IfxDriver");
+        String original = System.getProperty("user.dir");
+        AtomicReference<byte[]> receivedHandshake = new AtomicReference<>(new byte[0]);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            Thread acceptor = new Thread(() -> {
+                try (Socket client = server.accept()) {
+                    byte[] buffer = new byte[4096];
+                    int read = client.getInputStream().read(buffer);
+                    if (read > 0) {
+                        receivedHandshake.set(Arrays.copyOf(buffer, read));
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+
+            System.setProperty("user.dir", "/tmp/测试用户/.dbx/agents/drivers/informix");
+            ConnectParams params = new ConnectParams(
+                "127.0.0.1",
+                server.getLocalPort(),
+                "testdb",
+                "informix",
+                "secret",
+                "DB_LOCALE=en_US.57372;CLIENT_LOCALE=en_US.57372",
+                "",
+                false
+            );
+            params.setInformix_server("informix");
+
+            SQLException error = Assertions.assertThrows(
+                SQLException.class,
+                () -> new InformixAgent().openConnection(params)
+            );
+            acceptor.join(2000);
+
+            Assertions.assertNotEquals(-23103, error.getErrorCode(), error.getMessage());
+            Assertions.assertFalse(error.getMessage().contains("Code-set conversion function failed"), error.getMessage());
+            byte[] handshake = receivedHandshake.get();
+            Assertions.assertTrue(handshake.length > 0, "expected Informix ASF handshake packet to be sent");
+            String wire = new String(handshake, StandardCharsets.ISO_8859_1);
+            Assertions.assertTrue(wire.contains("en_US.57372"), wire);
+            Assertions.assertEquals(".", System.getProperty("user.dir"));
+        } finally {
+            if (original == null) {
+                System.clearProperty("user.dir");
+            } else {
+                System.setProperty("user.dir", original);
+            }
+        }
     }
 }

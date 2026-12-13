@@ -4520,7 +4520,7 @@ export default withEnglishFallback({
     catOther: "Outro",
     unsupported: "O plano de execução ainda não é suportado para este banco de dados",
     emptySql: "Nenhum SQL para explicar",
-    unsafe: "Esta primeira versão explica apenas instruções SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecione uma única instrução SQL compatível. Para operações de gravação, use um plano de execução estimado.",
   },
   profile: {
     title: "Perfil",

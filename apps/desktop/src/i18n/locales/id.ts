@@ -3656,7 +3656,7 @@ export default withEnglishFallback({
     catOther: "Lainnya",
     unsupported: "Explain plan belum didukung untuk database ini",
     emptySql: "Tidak ada SQL untuk dijelaskan",
-    unsafe: "Versi pertama ini hanya menjelaskan pernyataan SELECT / WITH / TABLE / VALUES",
+    unsafe: "Pilih satu pernyataan SQL yang didukung. Untuk operasi tulis, gunakan perkiraan rencana eksekusi.",
   },
   profile: {
     title: "Profil",

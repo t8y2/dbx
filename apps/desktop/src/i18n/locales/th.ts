@@ -4649,7 +4649,7 @@ export default withEnglishFallback({
     catOther: "อื่น ๆ",
     unsupported: "ยังไม่รองรับ Explain Plan สำหรับฐานข้อมูลนี้",
     emptySql: "ไม่มี SQL ให้ Explain",
-    unsafe: "เวอร์ชันแรกนี้ Explain ได้เฉพาะ Statement SELECT / WITH / TABLE / VALUES",
+    unsafe: "เลือกคำสั่ง SQL ที่รองรับเพียงคำสั่งเดียว สำหรับคำสั่งเขียนข้อมูล ให้ใช้แผนการดำเนินการโดยประมาณ",
   },
   profile: {
     title: "โปรไฟล์",

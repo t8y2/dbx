@@ -4316,7 +4316,7 @@ export default withEnglishFallback({
     catOther: "기타",
     unsupported: "이 데이터베이스에서는 아직 실행 계획을 지원하지 않습니다",
     emptySql: "실행 계획을 볼 SQL이 없습니다",
-    unsafe: "이 첫 번째 버전은 SELECT / WITH / TABLE / VALUES 구문만 지원합니다",
+    unsafe: "지원되는 SQL 문을 하나만 선택하세요. 쓰기 작업에는 예상 실행 계획만 사용할 수 있습니다.",
   },
   profile: {
     title: "프로파일러",

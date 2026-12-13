@@ -4741,7 +4741,7 @@ export default withEnglishFallback({
     catOther: "其他",
     unsupported: "当前数据库暂不支持执行计划",
     emptySql: "当前没有可分析的 SQL",
-    unsafe: "第一版执行计划仅支持 SELECT / WITH / TABLE / VALUES",
+    unsafe: "请选择一条支持的 SQL 语句。写入语句仅支持预估执行计划。",
   },
   profile: {
     title: "查询剖析",

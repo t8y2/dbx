@@ -4521,7 +4521,7 @@ export default withEnglishFallback({
     catOther: "Otro",
     unsupported: "El plan de ejecución aún no está disponible para esta base de datos",
     emptySql: "No hay SQL para analizar",
-    unsafe: "Esta versión solo analiza sentencias SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecciona una sola sentencia SQL compatible. Para las escrituras, usa un plan de ejecución estimado.",
   },
   profile: {
     title: "Perfil",

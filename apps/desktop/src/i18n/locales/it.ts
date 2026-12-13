@@ -4356,7 +4356,7 @@ export default withEnglishFallback({
     catOther: "Altro",
     unsupported: "Il piano di spiegazione non è ancora supportato per questo database",
     emptySql: "Nessun SQL da spiegare",
-    unsafe: "Questa prima versione spiega solo istruzioni SELECT / WITH / TABLE / VALUES",
+    unsafe: "Seleziona una sola istruzione SQL supportata. Per le operazioni di scrittura, usa un piano di esecuzione stimato.",
   },
   profile: {
     title: "Profilo",

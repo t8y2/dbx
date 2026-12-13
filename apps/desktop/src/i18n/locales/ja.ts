@@ -4690,7 +4690,7 @@ export default withEnglishFallback({
     catOther: "その他",
     unsupported: "このデータベースではまだ実行計画をサポートしていません",
     emptySql: "実行計画を表示するSQLがありません",
-    unsafe: "この最初のバージョンではSELECT / WITH / TABLE / VALUES文のみの実行計画を表示します",
+    unsafe: "対応する SQL 文を 1 つ選択してください。書き込み文では推定実行計画のみを表示できます。",
   },
   profile: {
     title: "プロファイラ",

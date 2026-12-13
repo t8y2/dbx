@@ -3727,7 +3727,9 @@ fn is_postgres_binary_literal_column(
 
 fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
+    // The text protocol returns PostgreSQL's native \x prefix instead of DBX's 0x.
+    let hex =
+        trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).or_else(|| trimmed.strip_prefix(r"\x"))?;
     if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
         Some(format!("decode('{hex}', 'hex')"))
     } else {
@@ -13018,6 +13020,12 @@ mod tests {
             "decode('', 'hex')"
         );
         assert_eq!(format_grid_sql_literal(&json!("0xabc"), Some(DatabaseType::Postgres), Some(&bytea)), "'0xabc'");
+        for value in [r"\xabc", r"\xzz", r"\x00..."] {
+            assert_eq!(
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&bytea)),
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&text))
+            );
+        }
         assert_eq!(format_grid_sql_literal(&json!("0x00ab"), Some(DatabaseType::Postgres), Some(&text)), "'0x00ab'");
     }
 

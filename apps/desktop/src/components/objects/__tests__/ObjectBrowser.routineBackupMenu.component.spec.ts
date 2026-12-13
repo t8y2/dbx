@@ -147,14 +147,15 @@ describe("ObjectBrowser routine backup menu", () => {
     expect(copyIndex).toBeGreaterThan(pasteIndex);
 
     pasteButton!.click();
-    expect(mocks.openBackup).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "mysql-backup", database: "app", name: "sync_users", objectType: "PROCEDURE" }), expect.anything());
+    expect(mocks.openBackup).toHaveBeenCalledTimes(1);
+    expect(mocks.openBackup.mock.calls[0][0]).toMatchObject({ connectionId: "mysql-backup", database: "app", name: "sync_users", objectType: "PROCEDURE" });
   });
 
   it("passes duplicate detection and a refresh callback to one-step backup", async () => {
     const host = await mountBrowser();
     mocks.contextMenuAction = "contextMenu.createRoutineBackup";
     contextMenuFor(host, "sync_users");
-    const options = mocks.openBackup.mock.calls[0][1] as { nameExists: (name: string) => boolean; onSaved: () => void };
+    const options = mocks.openBackup.mock.calls[0][2] as { nameExists: (name: string) => boolean; onSaved: () => void };
     expect(typeof options.nameExists).toBe("function");
     expect(typeof options.onSaved).toBe("function");
   });
@@ -181,6 +182,25 @@ describe("ObjectBrowser routine backup menu", () => {
     mocks.contextMenuAction = "contextMenu.pasteRoutine";
     contextMenuFor(host, "fn_total");
     expect(mocks.lastMenuLabels).toContain("contextMenu.pasteRoutine");
-    expect(mocks.openBackup).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "mysql-backup", database: "app", name: "sync_users", objectType: "PROCEDURE" }), expect.anything());
+    expect(mocks.openBackup.mock.calls[0][0]).toMatchObject({ connectionId: "mysql-backup", database: "app", name: "sync_users", objectType: "PROCEDURE" });
+  });
+
+  it("routes a cross-connection clipboard to this browser tab as the paste target", async () => {
+    mocks.treeClipboard = { kind: "routine-copy", connectionId: "other-conn", database: "remote_db", objectName: "remote_proc", objectType: "FUNCTION" };
+    const host = await mountBrowser();
+    host.querySelector<HTMLElement>("[data-object-paste-routine]")!.click();
+    expect(mocks.openBackup).toHaveBeenCalledTimes(1);
+    const [src, tgt] = mocks.openBackup.mock.calls[0];
+    // Source is the clipboard entry; the write target is the current browser tab.
+    expect(src).toMatchObject({ connectionId: "other-conn", database: "remote_db", name: "remote_proc", objectType: "FUNCTION" });
+    expect(tgt).toMatchObject({ connectionId: "mysql-backup", database: "app" });
+  });
+
+  it("refreshes the current browser tab after a cross-connection paste", async () => {
+    mocks.treeClipboard = { kind: "routine-copy", connectionId: "other-conn", database: "remote_db", objectName: "remote_proc", objectType: "PROCEDURE" };
+    const host = await mountBrowser();
+    host.querySelector<HTMLElement>("[data-object-paste-routine]")!.click();
+    const options = mocks.openBackup.mock.calls[0][2] as { onSaved: () => void };
+    expect(typeof options.onSaved).toBe("function");
   });
 });

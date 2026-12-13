@@ -17,8 +17,8 @@ import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
-import { useRoutineBackup, type RoutineBackupSource } from "@/composables/useRoutineBackup";
-import { supportsRoutineBackup } from "@/lib/routine/routineBackup";
+import { useRoutineBackup, type RoutineBackupSource, type RoutineBackupTarget } from "@/composables/useRoutineBackup";
+import { supportsRoutineBackup, type RoutineBackupObjectType } from "@/lib/routine/routineBackup";
 import RoutineBackupDialog from "@/components/objects/RoutineBackupDialog.vue";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
@@ -1099,7 +1099,7 @@ const isGridView = computed(() => viewMode.value === "grid");
 const isCompactView = computed(() => viewMode.value === "compact");
 // Clipboard-driven toolbar action: visible as soon as a MySQL procedure/function
 // was copied, whether from this tab or another one.
-const canPasteRoutineBackup = computed(() => routineBackupClipboardToTarget() !== null);
+const canPasteRoutineBackup = computed(() => routineBackupSourceFromClipboard() !== null);
 const compactCardWidth = computed(() => normalizeObjectBrowserCompactWidth(settingsStore.editorSettings.objectBrowserCompactWidth));
 const objectToolbarOverflowRef = ref<HTMLElement>();
 let openObjectColumnConfigAfterOverflow = false;
@@ -7130,14 +7130,22 @@ function routineBackupSourceForRow(item: ObjectBrowserRow): RoutineBackupSource 
   };
 }
 
-function routineNameExistsInRows(source: RoutineBackupSource, name: string): boolean {
-  if (source.connectionId !== props.connection.id || source.database !== props.database) return false;
-  return rows.value.some((row) => row.type === source.objectType && row.name === name && (!source.schema || !row.schema || row.schema === source.schema));
+function routineBackupTargetForBrowser(schema?: string): RoutineBackupTarget {
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: schema || selectedSchema.value || props.database,
+  };
 }
 
-async function refreshRoutineBackupList(source: RoutineBackupSource) {
-  const schema = source.schema || selectedSchema.value || props.database;
-  const scope = { connectionId: props.connection.id, database: props.database, schema, tableName: source.name };
+function routineNameExistsInRows(target: RoutineBackupTarget, objectType: RoutineBackupObjectType, name: string): boolean {
+  if (target.connectionId !== props.connection.id || target.database !== props.database) return false;
+  return rows.value.some((row) => row.type === objectType && row.name === name && (!target.schema || !row.schema || row.schema === target.schema));
+}
+
+async function refreshRoutineBackupList(target: RoutineBackupTarget) {
+  const schema = target.schema || selectedSchema.value || props.database;
+  const scope = { connectionId: props.connection.id, database: props.database, schema, tableName: "" };
   await Promise.all([invalidateObjectMetadataCache(scope), invalidateObjectDdl(scope)]);
   invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema });
   objectBrowserRowsLoadGuard.invalidate();
@@ -7145,12 +7153,14 @@ async function refreshRoutineBackupList(source: RoutineBackupSource) {
 }
 
 function pasteRoutineFromToolbar() {
-  const source = routineBackupClipboardToTarget();
+  const source = routineBackupSourceFromClipboard();
   if (!source) return;
-  routineBackup.openBackup(source, { nameExists: (name) => routineNameExistsInRows(source, name), onSaved: () => void refreshRoutineBackupList(source) });
+  const target = routineBackupTargetForBrowser();
+  routineBackup.openBackup(source, target, { nameExists: (name) => routineNameExistsInRows(target, source.objectType, name), onSaved: () => void refreshRoutineBackupList(target) });
 }
 
-function routineBackupClipboardToTarget(): RoutineBackupSource | null {
+/** Read side only: the routine carried by the clipboard, regardless of paste destination. */
+function routineBackupSourceFromClipboard(): RoutineBackupSource | null {
   const clipboard = connectionStore.treeClipboard;
   if (clipboard?.kind !== "routine-copy" || !supportsRoutineBackup(effectiveDatabaseType.value)) return null;
   return {
@@ -7206,17 +7216,21 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         sidebarActionId: "contextMenu.createRoutineBackup",
         label: t("contextMenu.createRoutineBackup"),
         icon: CopyPlus,
-        action: () => routineBackup.openBackup(routineSource, { nameExists: (name) => routineNameExistsInRows(routineSource, name), onSaved: () => void refreshRoutineBackupList(routineSource) }),
+        action: () => {
+          const target = routineBackupTargetForBrowser(routineSource.schema);
+          routineBackup.openBackup(routineSource, target, { nameExists: (name) => routineNameExistsInRows(target, routineSource.objectType, name), onSaved: () => void refreshRoutineBackupList(target) });
+        },
       },
     );
   }
-  const pasteSource = routineBackupClipboardToTarget();
+  const pasteSource = routineBackupSourceFromClipboard();
   if (pasteSource) {
+    const pasteTarget = routineBackupTargetForBrowser();
     items.push({
       sidebarActionId: "contextMenu.pasteRoutine",
       label: t("contextMenu.pasteRoutine"),
       icon: Clipboard,
-      action: () => routineBackup.openBackup(pasteSource, { nameExists: (name) => routineNameExistsInRows(pasteSource, name), onSaved: () => void refreshRoutineBackupList(pasteSource) }),
+      action: () => routineBackup.openBackup(pasteSource, pasteTarget, { nameExists: (name) => routineNameExistsInRows(pasteTarget, pasteSource.objectType, name), onSaved: () => void refreshRoutineBackupList(pasteTarget) }),
     });
   }
   items.push(

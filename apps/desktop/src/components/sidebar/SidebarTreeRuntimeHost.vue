@@ -13,8 +13,8 @@ import { useSidebarConnectionMutationRuntime } from "@/composables/useSidebarCon
 import { useSidebarDatabaseSpecificMutationRuntime } from "@/composables/useSidebarDatabaseSpecificMutationRuntime";
 import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMutationRuntime";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
-import { useRoutineBackup, type RoutineBackupSource } from "@/composables/useRoutineBackup";
-import { supportsRoutineBackup } from "@/lib/routine/routineBackup";
+import { useRoutineBackup, type RoutineBackupSource, type RoutineBackupTarget } from "@/composables/useRoutineBackup";
+import { supportsRoutineBackup, type RoutineBackupObjectType } from "@/lib/routine/routineBackup";
 import RoutineBackupDialog from "@/components/objects/RoutineBackupDialog.vue";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
@@ -1754,18 +1754,27 @@ function routineCopyMenuItem(node: TreeNode): ContextMenuItem | null {
   };
 }
 
-function routineNameExistsInTree(source: RoutineBackupSource, name: string): boolean {
-  const wantedType = source.objectType === "PROCEDURE" ? "procedure" : "function";
+function routineBackupTargetForNode(node: TreeNode): RoutineBackupTarget | null {
+  if (!node.connectionId || !node.database) return null;
+  return {
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: normalizeTreeClipboardSchema(node.connectionId, node.database, node.schema),
+  };
+}
+
+function routineNameExistsInTree(target: RoutineBackupTarget, objectType: RoutineBackupObjectType, name: string): boolean {
+  const wantedType = objectType === "PROCEDURE" ? "procedure" : "function";
   const scan = (nodes: TreeNode[]): boolean =>
     nodes.some((node) => {
-      if (node.connectionId === source.connectionId && node.database === source.database && node.type === wantedType && (node.objectName || node.label) === name && (!source.schema || !node.schema || node.schema === source.schema)) return true;
+      if (node.connectionId === target.connectionId && node.database === target.database && node.type === wantedType && (node.objectName || node.label) === name && (!target.schema || !node.schema || node.schema === target.schema)) return true;
       return node.children ? scan(node.children) : false;
     });
   return scan(connectionStore.treeNodes);
 }
 
-function refreshRoutineBackupList(source: RoutineBackupSource) {
-  void connectionStore.refreshObjectListTreeNode(source.connectionId, source.database, source.schema);
+function refreshRoutineBackupList(target: RoutineBackupTarget) {
+  void connectionStore.refreshObjectListTreeNode(target.connectionId, target.database, target.schema);
 }
 
 function routinePasteMenuItem(node: TreeNode): ContextMenuItem | null {
@@ -1852,7 +1861,9 @@ function requestPasteTreeClipboard(): boolean {
       objectType: clipboard.objectType,
       signature: clipboard.signature,
     };
-    routineBackup.openBackup(source, { nameExists: (name) => routineNameExistsInTree(source, name), onSaved: () => refreshRoutineBackupList(source) });
+    const target = routineBackupTargetForNode(activeNode.value);
+    if (!target) return false;
+    routineBackup.openBackup(source, target, { nameExists: (name) => routineNameExistsInTree(target, clipboard.objectType, name), onSaved: () => refreshRoutineBackupList(target) });
     return true;
   }
   if (clipboard?.kind !== "table-copy") return false;
@@ -9384,7 +9395,11 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         sidebarActionId: "contextMenu.createRoutineBackup",
         label: t("contextMenu.createRoutineBackup"),
         icon: CopyPlus,
-        action: () => routineBackup.openBackup(routineSource, { nameExists: (name) => routineNameExistsInTree(routineSource, name), onSaved: () => refreshRoutineBackupList(routineSource) }),
+        action: () => {
+          const target = routineBackupTargetForNode(node);
+          if (!target) return;
+          routineBackup.openBackup(routineSource, target, { nameExists: (name) => routineNameExistsInTree(target, routineSource.objectType, name), onSaved: () => refreshRoutineBackupList(target) });
+        },
       });
     }
     if (!isPackageMember) {

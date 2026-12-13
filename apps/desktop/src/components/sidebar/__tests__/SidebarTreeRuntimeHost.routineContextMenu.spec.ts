@@ -1,10 +1,20 @@
 // @vitest-environment happy-dom
 import { createApp, defineComponent, h, nextTick, ref, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { DatabaseType, TreeNode } from "@/types/database";
+
+const routineBackupMocks = vi.hoisted(() => ({
+  openBackup: vi.fn(),
+  close: vi.fn(),
+  confirm: vi.fn(),
+  state: { open: false, busy: false, error: "", name: "", initialName: "", sourceLabel: "", objectType: "PROCEDURE", source: undefined, target: undefined },
+}));
+vi.mock("@/composables/useRoutineBackup", () => ({
+  useRoutineBackup: () => ({ state: routineBackupMocks.state, openBackup: routineBackupMocks.openBackup, close: routineBackupMocks.close, confirm: routineBackupMocks.confirm }),
+}));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
@@ -58,6 +68,9 @@ async function mountHost(dbType: DatabaseType = "postgres") {
 }
 
 describe("Procedure and function sidebar context menu", () => {
+  beforeEach(() => {
+    routineBackupMocks.openBackup.mockClear();
+  });
   afterEach(() => {
     for (const app of mountedApps.splice(0)) app.unmount();
     document.body.innerHTML = "";
@@ -165,5 +178,36 @@ describe("Procedure and function sidebar context menu", () => {
     const host = await mountHost("postgres");
     const menu = host.buildContextMenu(node("procedure", "calculate_total"));
     expect(labels(menu)).not.toContain(tr("contextMenu.createRoutineBackup"));
+  });
+
+  it("pastes into the right-clicked database, not the clipboard source database", async () => {
+    const host = await mountHost("mysql");
+    const store = useConnectionStore();
+    // Clipboard comes from source_db; paste target is a different database node.
+    store.treeClipboard = { kind: "routine-copy", connectionId: "test-conn", database: "source_db", objectName: "sync_users", objectType: "PROCEDURE" };
+    const pasteNode = node("database", "target_db", { database: "target_db", schema: "target_db" });
+
+    host.requestPaste(pasteNode);
+
+    expect(routineBackupMocks.openBackup).toHaveBeenCalledTimes(1);
+    const [src, tgt] = routineBackupMocks.openBackup.mock.calls[0];
+    // Source (read side) is the clipboard entry; target (write side) is the right-clicked node.
+    expect(src).toMatchObject({ connectionId: "test-conn", database: "source_db", name: "sync_users", objectType: "PROCEDURE" });
+    expect(tgt).toMatchObject({ connectionId: "test-conn", database: "target_db" });
+  });
+
+  it("resolves the paste target from a different connection", async () => {
+    const host = await mountHost("mysql");
+    const store = useConnectionStore();
+    store.connections = [...store.connections, { id: "other-conn", name: "Other", db_type: "mysql", driver_profile: "mysql", host: "localhost", port: 3306, username: "root", password: "" }] as any;
+    store.treeClipboard = { kind: "routine-copy", connectionId: "other-conn", database: "other_db", objectName: "remote_proc", objectType: "PROCEDURE" };
+    const targetNode = node("database", "testdb", { connectionId: "test-conn", database: "testdb", schema: "testdb" });
+
+    host.requestPaste(targetNode);
+
+    expect(routineBackupMocks.openBackup).toHaveBeenCalledTimes(1);
+    const [src, tgt] = routineBackupMocks.openBackup.mock.calls[0];
+    expect(src).toMatchObject({ connectionId: "other-conn", database: "other_db", name: "remote_proc", objectType: "PROCEDURE" });
+    expect(tgt).toMatchObject({ connectionId: "test-conn", database: "testdb" });
   });
 });

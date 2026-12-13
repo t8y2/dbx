@@ -3432,6 +3432,7 @@ fn infer_document_columns(documents: &[Value]) -> Vec<ColumnInfo> {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         })
         .collect()
 }

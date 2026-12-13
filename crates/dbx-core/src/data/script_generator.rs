@@ -1468,6 +1468,7 @@ mod tests {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         }
     }
 
@@ -2469,6 +2470,7 @@ mod tests {
                 character_set: None,
                 collation: None,
                 metadata_capabilities: None,
+                ..Default::default()
             }),
             target: Some(ColumnInfo {
                 name: "large_val".to_string(),
@@ -2489,6 +2491,7 @@ mod tests {
                 character_set: None,
                 collation: None,
                 metadata_capabilities: None,
+                ..Default::default()
             }),
             changes: vec!["data_type BIGINT → INT".to_string()],
             add_position: None,

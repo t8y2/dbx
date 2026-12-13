@@ -876,6 +876,7 @@ fn parse_describe_columns(describe: &Value) -> Vec<ColumnInfo> {
                         collation: None,
                         name,
                         data_type,
+                        ..Default::default()
                     }
                 })
                 .collect()

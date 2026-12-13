@@ -5134,3 +5134,69 @@ test("table and column completions can be searched by comments (#12033)", () => 
   assert.ok(userLogIndex >= 0 && historyIndex >= 0);
   assert.ok(userLogIndex < historyIndex, "Name match should rank ahead of comment match");
 });
+
+test("qualifies multi-table UPDATE columns across MySQL JOIN/comma forms and keeps PostgreSQL SET LHS bare (#16787)", () => {
+  const updateTables = [
+    { name: "orders", type: "table" as const },
+    { name: "users", type: "table" as const },
+  ];
+  const updateColumns = new Map([
+    [
+      "orders",
+      [
+        { name: "id", table: "orders", dataType: "bigint" },
+        { name: "user_id", table: "orders", dataType: "bigint" },
+        { name: "status", table: "orders", dataType: "varchar(32)" },
+        { name: "amount", table: "orders", dataType: "decimal(10,2)" },
+      ],
+    ],
+    [
+      "users",
+      [
+        { name: "id", table: "users", dataType: "bigint" },
+        { name: "status", table: "users", dataType: "varchar(32)" },
+        { name: "email", table: "users", dataType: "varchar(128)" },
+      ],
+    ],
+  ]);
+
+  const commaSetRhs = "UPDATE orders o, users u SET o.status = e";
+  const commaSetRhsItems = buildSqlCompletionItems(commaSetRhs, commaSetRhs.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaSetRhsItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const commaWhere = "UPDATE orders o, users u SET o.status = u.status WHERE e";
+  const commaWhereItems = buildSqlCompletionItems(commaWhere, commaWhere.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaWhereItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const pgSetLhs = "UPDATE orders o SET s FROM users u WHERE o.user_id = u.id";
+  const pgSetLhsItems = buildSqlCompletionItems(pgSetLhs, "UPDATE orders o SET s".length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "postgres",
+    dialect: "postgres",
+  });
+  assert.equal(pgSetLhsItems.find((item) => item.type === "column" && item.label === "status")?.apply, "status");
+  assert.equal(
+    pgSetLhsItems.some((item) => item.type === "column" && item.label.includes(".")),
+    false,
+  );
+
+  const singleUpdate = "UPDATE orders o SET a";
+  const singleUpdateItems = buildSqlCompletionItems(singleUpdate, singleUpdate.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(singleUpdateItems.find((item) => item.type === "column" && item.label === "amount")?.apply, "amount");
+});

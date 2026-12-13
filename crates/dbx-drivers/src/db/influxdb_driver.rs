@@ -693,14 +693,37 @@ pub async fn execute_query(client: &InfluxdbClient, database: &str, sql: &str) -
     if client.version == InfluxdbApiVersion::V2 && looks_like_flux_query(sql) {
         return influx_flux_query(client, sql).await;
     }
-    // Click-to-open generates InfluxQL (`SELECT * FROM "meas" …`). On InfluxDB 2.1.x that
-    // path needs a DBRP and still scans poorly for large measurements. Prefer an equivalent
-    // Flux query with an explicit range so the data grid stays usable.
+    execute_influxql_query(client, database, sql).await
+}
+
+/// Sidebar / generated table-data open path for InfluxDB 2.x.
+///
+/// Click-to-open emits InfluxQL (`SELECT * FROM "meas" …`). On 2.1.x that path
+/// needs a DBRP and still scans poorly for large measurements, so rewrite the
+/// generated shape into a bounded Flux query. Editor / hand-written InfluxQL
+/// must keep using [`execute_query`] so aggregates, OFFSET, and full-range
+/// semantics are preserved.
+pub async fn execute_table_open_query(
+    client: &InfluxdbClient,
+    database: &str,
+    sql: &str,
+) -> Result<QueryResult, String> {
+    if client.version == InfluxdbApiVersion::V2 && looks_like_flux_query(sql) {
+        return influx_flux_query(client, sql).await;
+    }
     if client.version == InfluxdbApiVersion::V2 {
-        if let Some(flux) = rewrite_simple_influxql_select_to_flux(database, sql) {
+        if let Some(flux) = rewrite_table_open_influxql_to_flux(database, sql) {
             return influx_flux_query(client, &flux).await;
         }
     }
+    execute_influxql_query(client, database, sql).await
+}
+
+async fn execute_influxql_query(
+    client: &InfluxdbClient,
+    database: &str,
+    sql: &str,
+) -> Result<QueryResult, String> {
     let start = Instant::now();
     let json = influx_query(client, sql, Some(database)).await?;
     let series = json.results.iter().flat_map(|r| r.series.iter()).collect::<Vec<_>>();
@@ -874,12 +897,12 @@ fn looks_like_flux_query(sql: &str) -> bool {
         || trimmed.contains("|>")
 }
 
-/// Translate the data-grid's default InfluxQL into Flux for InfluxDB 2.x.
+/// Translate sidebar-generated InfluxQL into Flux for InfluxDB 2.x table open.
 ///
-/// Only handles the common click-to-open shape:
+/// Only the click-to-open shape is accepted:
 /// `SELECT * FROM "measurement" [WHERE …] [ORDER BY time DESC] LIMIT n`
-/// Anything richer falls through to the InfluxQL `/query` endpoint (needs DBRP).
-fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<String> {
+/// Aggregations, projections, OFFSET, and non-time ORDER BY stay on InfluxQL.
+fn rewrite_table_open_influxql_to_flux(bucket: &str, sql: &str) -> Option<String> {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     let lower = trimmed.to_ascii_lowercase();
     if !lower.starts_with("select") || !lower.contains(" from ") {
@@ -889,23 +912,34 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
     if lower.contains(';') || lower.starts_with("show ") || lower.starts_with("delete ") {
         return None;
     }
+    // Pagination and non-star projections are editor/InfluxQL concerns.
+    if find_influxql_clause(&lower, "offset").is_some() {
+        return None;
+    }
 
     let from_idx = lower.find(" from ")?;
+    let select_list = trimmed["select".len()..from_idx].trim();
+    if !is_select_star_list(select_list) {
+        return None;
+    }
+
     let after_from = trimmed[from_idx + " from ".len()..].trim_start();
     let (measurement_token, rest) = split_influxql_identifier(after_from)?;
     let measurement = unquote_influxql_identifier(measurement_token);
 
     let rest_lower = rest.to_ascii_lowercase();
+    // `rest` often starts with WHERE/ORDER BY/LIMIT (no leading space). Pad so
+    // keyword scans match both "WHERE …" and "… WHERE …".
     // Default a short window: unbounded InfluxQL click-to-open hangs on large 2.x buckets
     // (see t8y2/dbx#6791 / #15673 tradeoff). Prefer recent points over a full scan.
     let mut range_start = "-15m".to_string();
     let mut tag_filters: Vec<(String, String)> = Vec::new();
-    if let Some(where_idx) = rest_lower.find(" where ") {
-        let after_where = rest[where_idx + " where ".len()..].trim_start();
+    if let Some(where_idx) = find_influxql_clause(&rest_lower, "where") {
+        let after_where = rest[where_idx + "where".len()..].trim_start();
         let where_lower = after_where.to_ascii_lowercase();
-        let where_end = [" order by ", " limit ", " offset "]
+        let where_end = ["order by", "limit", "offset"]
             .iter()
-            .filter_map(|marker| where_lower.find(marker))
+            .filter_map(|marker| find_influxql_clause(&where_lower, marker))
             .min()
             .unwrap_or(after_where.len());
         let predicate = after_where[..where_end].trim();
@@ -916,10 +950,23 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
         tag_filters = tags;
     }
 
+    let mut sort_desc = true;
+    if let Some(order_idx) = find_influxql_clause(&rest_lower, "order by") {
+        let after_order = rest[order_idx + "order by".len()..].trim_start();
+        let order_lower = after_order.to_ascii_lowercase();
+        let order_end = ["limit", "offset"]
+            .iter()
+            .filter_map(|marker| find_influxql_clause(&order_lower, marker))
+            .min()
+            .unwrap_or(after_order.len());
+        let order_expr = after_order[..order_end].trim();
+        sort_desc = parse_time_order_by(order_expr)?;
+    }
+
     // Cap hard: Flux long-form multiplies rows by field count (hundreds on paas_history).
     let mut limit_n = 50u64;
-    if let Some(limit_idx) = rest_lower.rfind(" limit ") {
-        let after_limit = rest[limit_idx + " limit ".len()..].trim_start();
+    if let Some(limit_idx) = find_influxql_clause(&rest_lower, "limit") {
+        let after_limit = rest[limit_idx + "limit".len()..].trim_start();
         let digits: String = after_limit.chars().take_while(|c| c.is_ascii_digit()).collect();
         if let Ok(n) = digits.parse::<u64>() {
             limit_n = n.clamp(1, 50);
@@ -939,8 +986,35 @@ fn rewrite_simple_influxql_select_to_flux(bucket: &str, sql: &str) -> Option<Str
             escape_flux_string(&value),
         ));
     }
-    flux.push_str(&format!("\n  |> limit(n: {limit_n})"));
+    flux.push_str(&format!(
+        "\n  |> sort(columns: [\"_time\"], desc: {})\n  |> limit(n: {limit_n})",
+        if sort_desc { "true" } else { "false" },
+    ));
     Some(flux)
+}
+
+fn is_select_star_list(select_list: &str) -> bool {
+    let compact = select_list.split_whitespace().collect::<Vec<_>>();
+    matches!(compact.as_slice(), ["*"])
+}
+
+/// Find an InfluxQL clause keyword at the start of `lower` or after whitespace.
+///
+/// `lower` must already be ASCII-lowercased. Returns the byte index where the
+/// keyword begins (e.g. `where` in `where device='x'` or in `… where device='x'`).
+fn find_influxql_clause(lower: &str, keyword: &str) -> Option<usize> {
+    let search = format!(" {lower} ");
+    let pattern = format!(" {keyword} ");
+    search.find(&pattern)
+}
+
+fn parse_time_order_by(order_expr: &str) -> Option<bool> {
+    let compact = order_expr.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    match compact.as_str() {
+        "time" | "timeasc" | "\"time\"" | "\"time\"asc" => Some(false),
+        "timedesc" | "\"time\"desc" => Some(true),
+        _ => None,
+    }
 }
 
 /// Split a simple WHERE into an optional relative time window plus tag equalities.
@@ -955,6 +1029,11 @@ fn parse_simple_influxql_where(predicate: &str) -> Option<(Option<String>, Vec<(
     let predicate = predicate.trim().trim_start_matches('(').trim_end_matches(')').trim();
     if predicate.is_empty() {
         return Some((None, Vec::new()));
+    }
+    let lower = predicate.to_ascii_lowercase();
+    // Only AND-joined atoms are supported; OR/NOT stay on InfluxQL.
+    if find_influxql_clause(&lower, "or").is_some() || find_influxql_clause(&lower, "not").is_some() {
+        return None;
     }
 
     let mut time_range = None;
@@ -1030,11 +1109,31 @@ fn parse_influxql_tag_equality(predicate: &str) -> Option<(String, String)> {
 
 fn unquote_influxql_string_literal(token: &str) -> Option<String> {
     let token = token.trim();
-    if token.len() >= 2 {
-        let bytes = token.as_bytes();
-        let quote = bytes[0];
-        if (quote == b'\'' || quote == b'"') && bytes[token.len() - 1] == quote {
-            let inner = &token[1..token.len() - 1];
+    if token.len() < 2 {
+        return None;
+    }
+    let quote = token.as_bytes()[0];
+    if quote != b'\'' && quote != b'"' {
+        return None;
+    }
+    // Require a single quoted literal that consumes the whole token. A naive
+    // first/last-char check would accept `'x' OR device = 'y'` because it both
+    // starts and ends with `'`.
+    let mut escaped = false;
+    for (idx, ch) in token.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch as u8 == quote {
+            if idx + ch.len_utf8() != token.len() {
+                return None;
+            }
+            let inner = &token[1..idx];
             return Some(inner.replace("\\'", "'").replace("\\\"", "\"").replace("\\\\", "\\"));
         }
     }
@@ -1653,7 +1752,7 @@ mod tests {
 
     #[test]
     fn rewrites_click_open_influxql_to_bounded_flux() {
-        let flux = rewrite_simple_influxql_select_to_flux(
+        let flux = rewrite_table_open_influxql_to_flux(
             "paas_bucket",
             "SELECT * FROM \"paas_history\" ORDER BY time DESC LIMIT 100;",
         )
@@ -1663,12 +1762,12 @@ mod tests {
         assert!(flux.contains("r._measurement == \"paas_history\""));
         // Cap LIMIT 100 → 50 so wide measurements stay usable.
         assert!(flux.contains("limit(n: 50)"));
-        assert!(!flux.contains("sort("));
+        assert!(flux.contains("sort(columns: [\"_time\"], desc: true)"));
     }
 
     #[test]
     fn rewrites_honors_relative_time_where() {
-        let flux = rewrite_simple_influxql_select_to_flux(
+        let flux = rewrite_table_open_influxql_to_flux(
             "paas_bucket",
             "SELECT * FROM \"paas_perf\" WHERE (time > now() - 5m) LIMIT 10;",
         )
@@ -1679,7 +1778,7 @@ mod tests {
 
     #[test]
     fn rewrites_tag_equality_with_default_time_window() {
-        let flux = rewrite_simple_influxql_select_to_flux(
+        let flux = rewrite_table_open_influxql_to_flux(
             "paas_bucket",
             "SELECT * FROM \"paas_history\" where device='IHU_E12012548000066'",
         )
@@ -1691,7 +1790,7 @@ mod tests {
 
     #[test]
     fn rewrites_tag_and_relative_time() {
-        let flux = rewrite_simple_influxql_select_to_flux(
+        let flux = rewrite_table_open_influxql_to_flux(
             "paas_bucket",
             "SELECT * FROM \"paas_history\" WHERE \"device\" = 'x' AND time > now() - 1h LIMIT 10;",
         )
@@ -1703,10 +1802,82 @@ mod tests {
 
     #[test]
     fn does_not_rewrite_complex_predicates() {
-        assert!(rewrite_simple_influxql_select_to_flux(
+        assert!(rewrite_table_open_influxql_to_flux(
             "paas_bucket",
             "SELECT * FROM \"paas_history\" WHERE device = 'x' OR device = 'y' LIMIT 10;",
         )
         .is_none());
+        assert!(parse_influxql_tag_equality("device = 'x' OR device = 'y'").is_none());
+    }
+
+    #[test]
+    fn does_not_rewrite_handwritten_aggregates() {
+        assert!(rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT mean(value) FROM cpu",
+        )
+        .is_none());
+        assert!(rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT mean(\"value\") FROM \"cpu\" WHERE time > now() - 1h LIMIT 10",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn does_not_rewrite_offset_pagination() {
+        assert!(rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" ORDER BY time DESC LIMIT 50 OFFSET 100",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn does_not_rewrite_non_time_order_by() {
+        assert!(rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" ORDER BY device DESC LIMIT 10",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rewrites_time_asc_order_by() {
+        let flux = rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" ORDER BY time ASC LIMIT 10",
+        )
+        .unwrap();
+        assert!(flux.contains("sort(columns: [\"_time\"], desc: false)"));
+    }
+
+    #[test]
+    fn rewrites_limit_without_order_by() {
+        let flux = rewrite_table_open_influxql_to_flux(
+            "paas_bucket",
+            "SELECT * FROM \"paas_history\" LIMIT 10",
+        )
+        .unwrap();
+        assert!(flux.contains("range(start: -15m)"));
+        assert!(flux.contains("limit(n: 10)"));
+        assert!(flux.contains("sort(columns: [\"_time\"], desc: true)"));
+    }
+
+    #[test]
+    fn schema_measurement_queries_omit_start_for_influx_2_1() {
+        // Keep the 2.1.x schema package compatibility explicit: older Flux
+        // rejects `start` on schema.measurements / TagKeys / FieldKeys.
+        assert!(!format!(
+            "import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"{}\")",
+            escape_flux_string("paas_bucket")
+        )
+        .contains("start"));
+        assert!(!format!(
+            "import \"influxdata/influxdb/schema\"\nschema.measurementTagKeys(bucket: \"{}\", measurement: \"{}\")",
+            escape_flux_string("paas_bucket"),
+            escape_flux_string("paas_history")
+        )
+        .contains("start"));
     }
 }

@@ -290,4 +290,33 @@ describe("SQL formatter settings panel rules and preview", () => {
     expect(root.querySelector("pre")?.textContent).toBe(expected);
     expect(expected).toBe(["SELECT", "  employee_id,", "  first_name", "FROM", "  employees", "LEFT JOIN", "  departments ON employees.department_id = departments.id", "WHERE", "  department_id = 10;"].join("\n"));
   });
+
+  it("selects caseWhenLayout and updates CASE WHEN formatting in live preview", async () => {
+    vi.useFakeTimers();
+    const { root, update } = mountPanel({ ...DEFAULT_SQL_FORMATTER_SETTINGS, customRulesEnabled: true, listLayout: "vertical" });
+    const caseWhenSelect = selectForLabel(root, "settings.sqlFormatterCaseWhenLayout");
+    expect(Array.from(caseWhenSelect.querySelectorAll('[data-stub="SelectItem"]')).map((option) => option.getAttribute("value"))).toEqual(["auto", "inline", "newLine"]);
+
+    const source = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="settings.sqlFormatterPreviewSource"]')!;
+    source.value = "SELECT id, CASE WHEN cast(df AS numeric) >= 95 THEN '1' WHEN cast(df AS numeric) >= 90 THEN '2' ELSE '5' END AS dwkhjgm FROM t;";
+    source.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    expect(root.querySelector("pre")?.textContent).toContain("WHEN cast(df AS numeric) >= 95 THEN\n           '1'");
+
+    pick(caseWhenSelect, "inline");
+    await nextTick();
+    expect(update).toHaveBeenLastCalledWith({ ...DEFAULT_SQL_FORMATTER_SETTINGS, customRulesEnabled: true, listLayout: "vertical", caseWhenLayout: "inline" });
+    expect(caseWhenSelect.dataset.modelValue).toBe("inline");
+
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    expect(root.querySelector("pre")?.textContent).toBe(["SELECT id,", "       CASE", "         WHEN cast(df AS numeric) >= 95 THEN '1'", "         WHEN cast(df AS numeric) >= 90 THEN '2'", "         ELSE '5'", "       END AS dwkhjgm", "FROM t;"].join("\n"));
+
+    pick(caseWhenSelect, "newLine");
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(200);
+    await nextTick();
+    expect(root.querySelector("pre")?.textContent).toContain("WHEN cast(df AS numeric) >= 95 THEN\n           '1'");
+  });
 });

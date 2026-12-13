@@ -1,3 +1,5 @@
+import { formatTextWithZeroWidthMarkers, hasZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
+
 export type CellValue = string | number | boolean | null;
 
 export const DATA_GRID_CELL_DISPLAY_MAX_LENGTH = 256;
@@ -14,7 +16,11 @@ export function clipboardCellValue(value: CellValue): string {
   return value === null ? "" : displayCellValue(value);
 }
 
-export function firstLineCellDisplayValue(value: string, flatteningMultiLine: boolean): string {
+function lineHasVisibleContent(line: string, preserveZeroWidth: boolean): boolean {
+  return /\S/u.test(line) || (preserveZeroWidth && hasZeroWidthCharacters(line));
+}
+
+export function firstLineCellDisplayValue(value: string, flatteningMultiLine: boolean, preserveZeroWidth = false): string {
   const lineBreakPattern = /\r\n|\r|\n/g;
   if (flatteningMultiLine) {
     return value && value.replaceAll(lineBreakPattern, "¶");
@@ -23,7 +29,7 @@ export function firstLineCellDisplayValue(value: string, flatteningMultiLine: bo
     if (!firstLineBreak) return value;
 
     const firstLine = value.slice(0, firstLineBreak.index);
-    if (/\S/u.test(firstLine)) return firstLine;
+    if (lineHasVisibleContent(firstLine, preserveZeroWidth)) return firstLine;
 
     let lineStart = lineBreakPattern.lastIndex;
 
@@ -31,7 +37,7 @@ export function firstLineCellDisplayValue(value: string, flatteningMultiLine: bo
       const lineBreak = lineBreakPattern.exec(value);
       const lineEnd = lineBreak?.index ?? value.length;
       const line = value.slice(lineStart, lineEnd);
-      if (/\S/u.test(line)) return line;
+      if (lineHasVisibleContent(line, preserveZeroWidth)) return line;
       if (!lineBreak) return value;
       lineStart = lineBreakPattern.lastIndex;
     }
@@ -46,8 +52,14 @@ export function limitDataGridCellDisplay(value: string, maxLength = DATA_GRID_CE
 }
 
 /** Visual-only cell text; never use whitespace markers for editing or serialization. */
-export function gridCellDisplayValue(value: string, flatteningMultiLine: boolean, showWhitespace: boolean): string {
-  const text = firstLineCellDisplayValue(value, flatteningMultiLine);
+export function gridCellDisplayValue(value: string, flatteningMultiLine: boolean, showWhitespace: boolean, preserveZeroWidth = false): string {
+  const text = firstLineCellDisplayValue(value, flatteningMultiLine, preserveZeroWidth);
   // Map one space to one marker so monospace fonts preserve the original cell width.
   return showWhitespace ? text.replace(/[ \t]/g, (character) => (character === " " ? "·" : "→")) : text;
+}
+
+/** Visual-only text for column-width / overflow measurement with inline zero-width markers. */
+export function gridCellMeasureDisplayValue(value: string, flatteningMultiLine: boolean, showWhitespace: boolean, showZeroWidthChars: boolean): string {
+  const text = gridCellDisplayValue(value, flatteningMultiLine, showWhitespace, showZeroWidthChars);
+  return showZeroWidthChars ? formatTextWithZeroWidthMarkers(text) : text;
 }

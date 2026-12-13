@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { postgresql } from "sql-formatter";
+import { mysql, postgresql } from "sql-formatter";
 import { formatDataGripSql } from "@/lib/sql/datagrip";
 import { DEFAULT_SQL_FORMATTER_SETTINGS } from "@/lib/sql/sqlFormatterConfig";
 
@@ -10,6 +10,11 @@ async function format(sql: string, overrides: Partial<typeof settings> = {}): Pr
   const result = await formatDataGripSql({ sql, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
   const again = await formatDataGripSql({ sql: result.formatted, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
   expect(again.formatted).toBe(result.formatted);
+  return result.formatted;
+}
+
+async function formatMysql(sql: string): Promise<string> {
+  const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings, paramTypes: null });
   return result.formatted;
 }
 
@@ -71,5 +76,11 @@ describe("DataGrip literal and comment preservation", () => {
   it("preserves semantic newlines between adjacent string literals", async () => {
     expect(await format("SELECT 'one'\n 'two' AS combined;")).toMatch(/'one'\n\s*'two' AS combined/);
     expect(await format("SELECT B'101'\n '10' AS combined;")).toMatch(/B'101'\n\s*'10' AS combined/);
+  });
+
+  it("keeps commas and newlines inside literals and comments on the MySQL REPLACE INTO line", async () => {
+    expect(await formatMysql("replace into t (a, b) values ('x, y', 'p,\nq');")).toContain("into t (a,b) values ('x, y','p,\nq');");
+    expect(await formatMysql("replace into t (a, b) -- cols,\nvalues (1, 2);")).toContain("-- cols,\nvalues (1,2);");
+    expect(await formatMysql("replace into t (a, b) /* keep, me */ values (1, 2);")).toContain("/* keep, me */");
   });
 });

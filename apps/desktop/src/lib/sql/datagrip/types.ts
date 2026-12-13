@@ -35,6 +35,8 @@ export interface DataGripLayoutSettings {
   collapseShortStatements: boolean;
   customRulesEnabled: boolean;
   emptyLineMode: SqlFormatterSettings["emptyLineMode"];
+  /** Print-only switch for the `REPLACE INTO` line: no space after commas. */
+  tightCommas?: boolean;
 }
 
 export interface DataGripBlock {

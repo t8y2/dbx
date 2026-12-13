@@ -42,7 +42,9 @@ function printStatement(writer: DataGripWriter, statement: StatementNode, settin
     writer.write(keywordDataGripText({ ...firstNode.nameKw, text: "REPLACE", raw: firstNode.nameKw.raw.replace(/\s+into$/i, "") }, settings));
     writer.newline(baseIndent);
     const into = { ...firstNode, nameKw: { ...firstNode.nameKw, text: "INTO", raw: firstNode.nameKw.raw.slice(-4) } };
-    const text = renderDataGripInlineNodes([into, ...statement.children.slice(1)], settings).replace(/,\s+/g, ",");
+    // DataGrip prints this line without a space after commas. Dropping the separator keeps
+    // literal and comment text intact; a text-level replace would also rewrite it.
+    const text = renderDataGripInlineNodes([into, ...statement.children.slice(1)], { ...settings, tightCommas: true });
     writer.write(text);
     if (statement.hasSemicolon) writer.write(";");
     return;

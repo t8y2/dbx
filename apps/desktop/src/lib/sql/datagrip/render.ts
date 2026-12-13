@@ -134,7 +134,7 @@ export function dataGripInlineSeparator(previous: AstNode, next: AstNode, settin
   if (next.type === "line_comment") return next.precedingWhitespace?.includes("\n") ? "\n" : " ";
   if (previous.type === "line_comment") return "\n";
   if (next.type === "comma" || (next.type === "operator" && NO_SPACE_BEFORE.has(next.text))) return "";
-  if (previous.type === "comma") return " ";
+  if (previous.type === "comma") return settings.tightCommas ? "" : " ";
   if (previous.type === "literal" && next.type === "literal" && settings.dialect === "postgres") return "\n";
   if (previous.type === "operator" || next.type === "operator") {
     if (previous.type === "operator" && next.type === "literal" && /^[+-]/.test(next.text)) return " ";

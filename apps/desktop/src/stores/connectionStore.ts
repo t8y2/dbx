@@ -12504,6 +12504,15 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function updateLayoutWithoutRebuild(nextLayout: SidebarLayout) {
+    // Bump before touching the layout: a poll that started while this edit was in
+    // flight must not be allowed to overwrite it just because the debounce has not
+    // fired yet.
+    sidebarLayoutRevision += 1;
+    sidebarLayout.value = nextLayout;
+    persistSidebarLayoutDebounced();
+  }
+
   function updateLayoutAndRebuild(nextLayout: SidebarLayout) {
     // Bump before touching the layout: a poll that started while this edit was in
     // flight must not be allowed to overwrite it just because the debounce has not
@@ -12568,8 +12577,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function collapseAllTreeNodes() {
-    updateLayoutAndRebuild(collapseAllGroupsOp(sidebarLayout.value));
+    const nextLayout = collapseAllGroupsOp(sidebarLayout.value);
     collapseExpandedTreeNodes(treeNodes.value);
+    updateLayoutWithoutRebuild(nextLayout);
   }
 
   async function refreshAllTree() {
@@ -13465,14 +13475,31 @@ export const useConnectionStore = defineStore("connection", () => {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);
     },
     toggleConnectionGroupCollapsed(groupId: string) {
+      const nextLayout = toggleGroupCollapsedOp(sidebarLayout.value, groupId);
+      const nextGroup = nextLayout.groups.find((group) => group.id === groupId);
       const groupNode = findNode(treeNodes.value, groupId);
-      if (groupNode) {
-        collapseSubtreeDescendants(groupNode);
+      if (groupNode && groupNode.type === "connection-group") {
+        const nextExpanded = nextGroup ? !nextGroup.collapsed : !groupNode.isExpanded;
+        groupNode.isExpanded = nextExpanded;
+        if (!nextExpanded) {
+          collapseSubtreeDescendants(groupNode);
+        }
+        updateLayoutWithoutRebuild(nextLayout);
+        return;
       }
-      updateLayoutAndRebuild(toggleGroupCollapsedOp(sidebarLayout.value, groupId));
+      updateLayoutAndRebuild(nextLayout);
     },
     expandConnectionGroups(groupIds: Iterable<string>) {
-      updateLayoutAndRebuild(expandGroupsOp(sidebarLayout.value, groupIds));
+      const ids = [...new Set(groupIds)];
+      if (!ids.length) return;
+      const nextLayout = expandGroupsOp(sidebarLayout.value, ids);
+      const groupNodes = ids.map((id) => findNode(treeNodes.value, id));
+      if (groupNodes.every((node): node is TreeNode => node?.type === "connection-group")) {
+        for (const groupNode of groupNodes) groupNode.isExpanded = true;
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

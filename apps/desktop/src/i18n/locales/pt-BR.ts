@@ -9813,6 +9813,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular direita (primeira palavra-chave)",
     sqlFormatterLayoutStyle: "Estilo de layout",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Clássico",
     sqlFormatterLayoutStyleClauseNewline: "Cláusula em linha própria",
     sqlFormatterLogicalOperatorNewline: "Quebra de linha no operador lógico",

@@ -11411,6 +11411,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "จัดตารางชิดขวา (คีย์เวิร์ดแรก)",
     sqlFormatterLayoutStyle: "รูปแบบ Layout",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "คลาสสิก",
     sqlFormatterLayoutStyleClauseNewline: "ขึ้นบรรทัดใหม่หลังคีย์เวิร์ดหลัก",
     sqlFormatterLogicalOperatorNewline: "ขึ้นบรรทัดใหม่ของตัวดำเนินการตรรกะ",

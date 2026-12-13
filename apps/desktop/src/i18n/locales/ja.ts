@@ -9841,6 +9841,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "表形式右寄せ（先頭キーワード）",
     sqlFormatterLayoutStyle: "レイアウトスタイル",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "クラシック",
     sqlFormatterLayoutStyleClauseNewline: "主要句を独立改行",
     sqlFormatterLogicalOperatorNewline: "論理演算子の改行",

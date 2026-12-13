@@ -10887,6 +10887,7 @@ export default {
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular right (first keyword)",
     sqlFormatterLayoutStyle: "Layout style",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Classic",
     sqlFormatterLayoutStyleClauseNewline: "Clause on own line",
     sqlFormatterLogicalOperatorNewline: "Logical operator newline",

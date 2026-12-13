@@ -9579,6 +9579,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "표 오른쪽 정렬(첫 키워드)",
     sqlFormatterLayoutStyle: "레이아웃 스타일",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "클래식",
     sqlFormatterLayoutStyleClauseNewline: "주요 절 단독 줄바꿈",
     sqlFormatterLogicalOperatorNewline: "논리 연산자 줄바꿈",

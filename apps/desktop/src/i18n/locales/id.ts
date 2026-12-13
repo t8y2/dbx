@@ -8722,6 +8722,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabular rata kanan (kata kunci pertama)",
     sqlFormatterLayoutStyle: "Gaya tata letak",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Klasik",
     sqlFormatterLayoutStyleClauseNewline: "Klausa di baris terpisah",
     sqlFormatterLogicalOperatorNewline: "Baris baru pada operator logika",

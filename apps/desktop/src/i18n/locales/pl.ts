@@ -9142,6 +9142,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Tabelaryczny do prawej (pierwsze słowo kluczowe)",
     sqlFormatterLayoutStyle: "Styl formatowania",
     sqlFormatterLayoutStyleDbx: "DBX (domyślny)",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Klasyczny",
     sqlFormatterLayoutStyleClauseNewline: "Klauzula w osobnej linii",
     sqlFormatterLogicalOperatorNewline: "Nowa linia dla operatora logicznego",

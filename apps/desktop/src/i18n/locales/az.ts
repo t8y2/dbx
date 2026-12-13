@@ -7971,6 +7971,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Sağa düzülmüş cədvəl (ilk açar söz)",
     sqlFormatterLayoutStyle: "Düzən üslubu",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Klassik",
     sqlFormatterLayoutStyleClauseNewline: "Bənd ayrı sətirdə",
     sqlFormatterLogicalOperatorNewline: "Məntiqi operator üçün yeni sətir",

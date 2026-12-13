@@ -7856,6 +7856,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Tablo biçiminde sağa (ilk anahtar sözcük)",
     sqlFormatterLayoutStyle: "Düzen biçemi",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Klasik",
     sqlFormatterLayoutStyleClauseNewline: "Yan tümce ayrı satırda",
     sqlFormatterLogicalOperatorNewline: "Mantıksal işleçte satır sonu",

@@ -10844,6 +10844,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "表格式右对齐（首关键字）",
     sqlFormatterLayoutStyle: "排版风格",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "经典",
     sqlFormatterLayoutStyleClauseNewline: "主子句独立换行",
     sqlFormatterLogicalOperatorNewline: "逻辑运算符换行",

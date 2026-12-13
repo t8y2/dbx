@@ -11035,6 +11035,7 @@ export default withEnglishFallback({
     sqlFormatterIndentStyleTabularRightFirstKeyword: "Табличный справа (первое ключевое слово)",
     sqlFormatterLayoutStyle: "Стиль разметки",
     sqlFormatterLayoutStyleDbx: "DBX",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
     sqlFormatterLayoutStyleClassic: "Классический",
     sqlFormatterLayoutStyleClauseNewline: "Клауза на отдельной строке",
     sqlFormatterLogicalOperatorNewline: "Перенос логических операторов",

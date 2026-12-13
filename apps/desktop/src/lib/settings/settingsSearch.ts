@@ -297,7 +297,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.sqlFormatterLayoutStyle",
     targetId: "formatter",
     route: { formatterMode: "form" },
-    keywordKeys: ["settings.sqlFormatterLayoutStyleClassic", "settings.sqlFormatterLayoutStyleDbx", "settings.sqlFormatterLayoutStyleClauseNewline"],
+    keywordKeys: ["settings.sqlFormatterLayoutStyleClassic", "settings.sqlFormatterLayoutStyleDbx", "settings.sqlFormatterLayoutStyleClauseNewline", "settings.sqlFormatterLayoutStyleDataGrip"],
   },
   {
     id: "formatter-logical-operator-newline",

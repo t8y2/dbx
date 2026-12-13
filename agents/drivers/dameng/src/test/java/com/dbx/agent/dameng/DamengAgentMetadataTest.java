@@ -13,6 +13,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
+import com.dbx.agent.PartitionInfo;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.TriggerInfo;
 import com.dbx.agent.test.JdbcMetadataSqlFake;
@@ -3873,6 +3874,246 @@ class DamengAgentMetadataTest {
             if ("close".equals(name)) {
                 onClose.run();
                 return null;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
+    void listsPartitionsAndSubpartitionsReadingLongHighValueFirst() {
+        DamengAgent agent = new DamengAgent();
+        List<String> executedSqls = new ArrayList<>();
+        List<String> readColumns = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            readColumns,
+            "APP",
+            null,
+            null
+        ));
+
+        List<PartitionInfo> partitions = agent.listPartitions("APP", "SALES");
+        List<PartitionInfo> subpartitions = agent.listSubpartitions("APP", "SALES");
+
+        Assertions.assertEquals(2, partitions.size());
+        Assertions.assertEquals(new PartitionInfo("P2025", 1, "DATETIME'2026-01-01 00:00:00'", "RANGE", "\"SALE_DATE\", \"REGION\""), partitions.get(0));
+        Assertions.assertEquals(new PartitionInfo("PMAX", 2, "MAXVALUE", "RANGE", "\"SALE_DATE\", \"REGION\""), partitions.get(1));
+        Assertions.assertEquals(2, subpartitions.size());
+        Assertions.assertEquals(new PartitionInfo("P2025_SP1", 1, "'EAST'", "LIST", "\"TENANT\""), subpartitions.get(0));
+        Assertions.assertEquals(new PartitionInfo("P2025_SP2", 2, "DEFAULT", "LIST", "\"TENANT\""), subpartitions.get(1));
+        Assertions.assertEquals("HIGH_VALUE", readColumns.get(0), readColumns.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("ALL_TAB_PARTITIONS")), executedSqls.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("ALL_TAB_SUBPARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void resolvesBlankSchemaBeforeListingPartitionsAndExposesViaRpc() {
+        DamengAgent agent = new DamengAgent();
+        List<String> executedSqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "APP",
+            null,
+            null
+        ));
+
+        JsonObject request = new JsonObject();
+        request.addProperty("id", 7);
+        request.addProperty("method", AgentProtocol.METHOD_LIST_PARTITIONS);
+        request.add("params", JsonParser.parseString("{\"schema\":\"\",\"table\":\"SALES\"}"));
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request.toString())).getAsJsonObject();
+
+        Assertions.assertFalse(response.has("error"), response.toString());
+        Assertions.assertEquals(2, response.getAsJsonArray("result").size());
+        Assertions.assertEquals("P2025", response.getAsJsonArray("result").get(0).getAsJsonObject().get("name").getAsString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')")), executedSqls.toString());
+    }
+
+    @Test
+    void fallsBackToUserPartitionViewsWhenAllViewsAreDeniedForOwnSchema() {
+        DamengAgent agent = new DamengAgent();
+        setConnectedUsername(agent, "APP");
+        List<String> executedSqls = new ArrayList<>();
+        SQLException permissionDenied = new SQLException("权限不足", "28000", -5669);
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "APP",
+            permissionDenied,
+            null
+        ));
+
+        List<PartitionInfo> partitions = agent.listPartitions("APP", "SALES");
+        List<PartitionInfo> subpartitions = agent.listSubpartitions("APP", "SALES");
+
+        Assertions.assertEquals(List.of("P2025", "PMAX"), partitions.stream().map(PartitionInfo::name).toList());
+        Assertions.assertEquals("\"SALE_DATE\", \"REGION\"", partitions.get(0).partition_key());
+        Assertions.assertEquals(List.of("P2025_SP1", "P2025_SP2"), subpartitions.stream().map(PartitionInfo::name).toList());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("USER_TAB_PARTITIONS")), executedSqls.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("USER_TAB_SUBPARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void returnsEmptyPartitionsWhenAllViewsAreDeniedForAnotherSchema() {
+        DamengAgent agent = new DamengAgent();
+        setConnectedUsername(agent, "OTHER_USER");
+        List<String> executedSqls = new ArrayList<>();
+        SQLException missingView = new SQLException("无效的表或视图名[ALL_TAB_PARTITIONS]", "42000", -2106);
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "OTHER_USER",
+            missingView,
+            null
+        ));
+
+        Assertions.assertTrue(agent.listPartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("USER_TAB_PARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void propagatesConnectionErrorsAndSkipsLegacyDm6Partitions() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            new ArrayList<>(),
+            new ArrayList<>(),
+            "APP",
+            new SQLNonTransientConnectionException("connection closed", "08003"),
+            null
+        ));
+
+        Assertions.assertThrows(RuntimeException.class, () -> agent.listPartitions("APP", "SALES"));
+
+        List<String> legacySqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(legacySqls, new ArrayList<>(), "APP", null, null));
+        setLegacyJdbcMetadata(agent, true);
+        Assertions.assertTrue(agent.listPartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(agent.listSubpartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(legacySqls.isEmpty(), legacySqls.toString());
+    }
+
+    private static Connection partitionMetadataConnection(
+        List<String> executedSqls,
+        List<String> readColumns,
+        String currentSchema,
+        SQLException allViewsError,
+        SQLException userViewsError
+    ) {
+        return proxy(Connection.class, (method, args) -> {
+            String name = method.getName();
+            if ("isClosed".equals(name)) {
+                return false;
+            }
+            if ("createStatement".equals(name)) {
+                return proxy(Statement.class, (stmtMethod, stmtArgs) -> {
+                    if ("executeQuery".equals(stmtMethod.getName())) {
+                        String sql = (String) stmtArgs[0];
+                        executedSqls.add(sql);
+                        return singleColumnResultSet(currentSchema == null ? List.of() : List.of(currentSchema));
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            if ("prepareStatement".equals(name)) {
+                String sql = (String) args[0];
+                executedSqls.add(sql);
+                List<String> bound = new ArrayList<>();
+                return proxy(PreparedStatement.class, (stmtMethod, stmtArgs) -> {
+                    String stmtName = stmtMethod.getName();
+                    if ("setString".equals(stmtName)) {
+                        bound.add((String) stmtArgs[1]);
+                        return null;
+                    }
+                    if ("executeQuery".equals(stmtName)) {
+                        if (allViewsError != null && (sql.contains("ALL_TAB_PARTITIONS")
+                            || sql.contains("ALL_TAB_SUBPARTITIONS")
+                            || sql.contains("ALL_PART_KEY_COLUMNS")
+                            || sql.contains("ALL_SUBPART_KEY_COLUMNS"))) {
+                            throw allViewsError;
+                        }
+                        if (userViewsError != null && (sql.contains("USER_TAB_PARTITIONS")
+                            || sql.contains("USER_TAB_SUBPARTITIONS"))) {
+                            throw userViewsError;
+                        }
+                        if (sql.contains("_PART_KEY_COLUMNS")) {
+                            return singleColumnResultSet(List.of("SALE_DATE", "REGION"));
+                        }
+                        if (sql.contains("_SUBPART_KEY_COLUMNS")) {
+                            return singleColumnResultSet(List.of("TENANT"));
+                        }
+                        if (sql.contains("_TAB_PARTITIONS")) {
+                            return partitionRowsResultSet(
+                                List.of(
+                                    List.of(new LongText("DATETIME'2026-01-01 00:00:00'", "TRUNCATED"), "P2025", 1, "RANGE"),
+                                    List.of(new LongText("MAXVALUE", "TRUNCATED"), "PMAX", 2, "RANGE")
+                                ),
+                                readColumns
+                            );
+                        }
+                        if (sql.contains("_TAB_SUBPARTITIONS")) {
+                            return partitionRowsResultSet(
+                                List.of(
+                                    List.of(new LongText("'EAST'", "TRUNCATED"), "P2025_SP1", 1, "LIST"),
+                                    List.of(new LongText("DEFAULT", "TRUNCATED"), "P2025_SP2", 2, "LIST")
+                                ),
+                                readColumns
+                            );
+                        }
+                        return singleColumnResultSet(List.of());
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    private static ResultSet singleColumnResultSet(List<String> values) {
+        int[] index = { -1 };
+        return proxy(ResultSet.class, (method, args) -> {
+            String name = method.getName();
+            if ("next".equals(name)) {
+                index[0] += 1;
+                return index[0] < values.size();
+            }
+            if ("getString".equals(name)) {
+                return values.get(index[0]);
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    private static ResultSet partitionRowsResultSet(List<List<Object>> rows, List<String> readColumns) {
+        int[] index = { -1 };
+        boolean[] otherColumnRead = { false };
+        return proxy(ResultSet.class, (method, args) -> {
+            String name = method.getName();
+            if ("next".equals(name)) {
+                index[0] += 1;
+                otherColumnRead[0] = false;
+                return index[0] < rows.size();
+            }
+            if ("getString".equals(name)) {
+                String col = String.valueOf(args[0]).toUpperCase();
+                readColumns.add(col);
+                if ("HIGH_VALUE".equals(col)) {
+                    Object raw = rows.get(index[0]).get(0);
+                    if (raw instanceof LongText longText) {
+                        return otherColumnRead[0] ? longText.truncated : longText.full;
+                    }
+                    return raw == null ? null : raw.toString();
+                }
+                otherColumnRead[0] = true;
+                return switch (col) {
+                    case "NAME" -> string(rows, index[0], 1);
+                    case "PARTITION_TYPE" -> string(rows, index[0], 3);
+                    default -> null;
+                };
+            }
+            if ("getInt".equals(name)) {
+                otherColumnRead[0] = true;
+                return ((Number) rows.get(index[0]).get(2)).intValue();
             }
             return defaultValue(method.getReturnType());
         });

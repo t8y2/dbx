@@ -22,6 +22,7 @@ import com.dbx.agent.MetadataReadOptions;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.OracleTriggerReader;
+import com.dbx.agent.PartitionInfo;
 import com.dbx.agent.QueryPageOptions;
 import com.dbx.agent.QueryPageResult;
 import com.dbx.agent.QueryResult;
@@ -3333,6 +3334,205 @@ public final class DamengAgent extends AbstractJdbcAgent {
     public List<TriggerInfo> listTriggers(String schema, String table, MetadataReadOptions options) {
         if (options == null || !options.exact() || legacyJdbcMetadata) return listTriggers(schema, table);
         return unchecked(() -> new OracleTriggerReader(requireConnected(), "dm").listTriggers(schema, table));
+    }
+
+    @Override
+    public List<PartitionInfo> listPartitions(String rawSchema, String table) {
+        return queryPartitions(rawSchema, table, false);
+    }
+
+    @Override
+    public List<PartitionInfo> listSubpartitions(String rawSchema, String table) {
+        return queryPartitions(rawSchema, table, true);
+    }
+
+    private List<PartitionInfo> queryPartitions(String rawSchema, String table, boolean subpartition) {
+        if (legacyJdbcMetadata || !notBlank(table)) {
+            return List.of();
+        }
+        final String owner = normalizeSchema(rawSchema);
+        return unchecked(() -> {
+            try {
+                return readPartitionRows(owner, table, subpartition, false);
+            } catch (Exception allViewsError) {
+                if (isDamengConnectionError(allViewsError) || !isDamengPartitionMetadataUnavailableError(allViewsError)) {
+                    throw allViewsError;
+                }
+                if (!schemaMatchesConnectedUserOrCurrent(owner)) {
+                    LOGGER.log(Level.FINE, "Dameng partition dictionary unavailable for schema " + owner, allViewsError);
+                    return List.of();
+                }
+                try {
+                    return readPartitionRows(owner, table, subpartition, true);
+                } catch (Exception userViewsError) {
+                    if (isDamengConnectionError(userViewsError) || !isDamengPartitionMetadataUnavailableError(userViewsError)) {
+                        userViewsError.addSuppressed(allViewsError);
+                        throw userViewsError;
+                    }
+                    LOGGER.log(Level.FINE, "Dameng USER partition dictionary unavailable for table " + table, userViewsError);
+                    return List.of();
+                }
+            }
+        });
+    }
+
+    private List<PartitionInfo> readPartitionRows(
+        String owner,
+        String table,
+        boolean subpartition,
+        boolean useUserViews
+    ) throws Exception {
+        String partitionKey = readPartitionKeyColumns(owner, table, subpartition, useUserViews);
+        String prefix = subpartition ? "SUBPARTITION" : "PARTITION";
+        String scope = useUserViews ? "USER" : "ALL";
+        String partView = scope + (subpartition ? "_TAB_SUBPARTITIONS" : "_TAB_PARTITIONS");
+        String tableView = scope + "_PART_TABLES";
+        // HIGH_VALUE is a LONG column in DM8/Oracle; select and read it first to avoid JDBC truncation.
+        String sql = useUserViews
+            ? "SELECT /*+ PARALLEL(1) */ p.HIGH_VALUE, p." + prefix + "_NAME AS NAME, p."
+                + prefix + "_POSITION AS POSITION, t." + prefix + "ING_TYPE AS PARTITION_TYPE"
+                + " FROM " + partView + " p LEFT JOIN " + tableView + " t ON t.TABLE_NAME = p.TABLE_NAME"
+                + " WHERE p.TABLE_NAME = ? ORDER BY "
+                + (subpartition ? "p.PARTITION_NAME, " : "") + "p." + prefix + "_POSITION, p." + prefix + "_NAME"
+            : "SELECT /*+ PARALLEL(1) */ p.HIGH_VALUE, p." + prefix + "_NAME AS NAME, p."
+                + prefix + "_POSITION AS POSITION, t." + prefix + "ING_TYPE AS PARTITION_TYPE"
+                + " FROM " + partView + " p LEFT JOIN " + tableView + " t"
+                + " ON t.OWNER = p.TABLE_OWNER AND t.TABLE_NAME = p.TABLE_NAME"
+                + " WHERE p.TABLE_OWNER = ? AND p.TABLE_NAME = ? ORDER BY "
+                + (subpartition ? "p.PARTITION_NAME, " : "") + "p." + prefix + "_POSITION, p." + prefix + "_NAME";
+        List<PartitionInfo> result = new ArrayList<>();
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            if (useUserViews) {
+                stmt.setString(1, table);
+            } else {
+                stmt.setString(1, owner);
+                stmt.setString(2, table);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String highValue = readLongColumn(rs, "HIGH_VALUE");
+                    String name = rs.getString("NAME");
+                    if (!notBlank(name)) {
+                        continue;
+                    }
+                    int position = rs.getInt("POSITION");
+                    String partitionType = coalesce(rs.getString("PARTITION_TYPE")).trim();
+                    result.add(new PartitionInfo(
+                        name,
+                        position,
+                        highValue == null ? "" : highValue.trim(),
+                        partitionType,
+                        partitionKey
+                    ));
+                }
+            }
+        }
+        return result;
+    }
+
+    private String readPartitionKeyColumns(
+        String owner,
+        String table,
+        boolean subpartition,
+        boolean useUserViews
+    ) throws Exception {
+        String keyView = (useUserViews ? "USER" : "ALL") + (subpartition ? "_SUBPART_KEY_COLUMNS" : "_PART_KEY_COLUMNS");
+        String sql = useUserViews
+            ? "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + keyView
+                + " WHERE NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION"
+            : "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + keyView
+                + " WHERE OWNER = ? AND NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION";
+        try {
+            return queryPartitionKeyColumnList(sql, owner, table, useUserViews);
+        } catch (Exception error) {
+            if (isDamengConnectionError(error)) {
+                throw error;
+            }
+            if (!useUserViews && isDamengPartitionMetadataUnavailableError(error) && schemaMatchesConnectedUserOrCurrent(owner)) {
+                String userKeyView = "USER" + (subpartition ? "_SUBPART_KEY_COLUMNS" : "_PART_KEY_COLUMNS");
+                String userSql = "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + userKeyView
+                    + " WHERE NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION";
+                try {
+                    return queryPartitionKeyColumnList(userSql, owner, table, true);
+                } catch (Exception fallbackError) {
+                    if (isDamengConnectionError(fallbackError)) {
+                        throw fallbackError;
+                    }
+                    return "";
+                }
+            }
+            if (isDamengPartitionMetadataUnavailableError(error)) {
+                return "";
+            }
+            throw error;
+        }
+    }
+
+    private String queryPartitionKeyColumnList(
+        String sql,
+        String owner,
+        String table,
+        boolean useUserViews
+    ) throws Exception {
+        List<String> keys = new ArrayList<>();
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            if (useUserViews) {
+                stmt.setString(1, table);
+            } else {
+                stmt.setString(1, owner);
+                stmt.setString(2, table);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String columnName = rs.getString(1);
+                    if (notBlank(columnName)) {
+                        keys.add(JdbcIdentifiers.INSTANCE.doubleQuote(columnName));
+                    }
+                }
+            }
+        }
+        return String.join(", ", keys);
+    }
+
+    private static boolean isDamengPartitionMetadataUnavailableError(Throwable error) {
+        if (isDamengConnectionError(error)) {
+            return false;
+        }
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (!(current instanceof SQLException sqlError)) {
+                continue;
+            }
+            for (SQLException candidate = sqlError; candidate != null; candidate = candidate.getNextException()) {
+                if (isDamengPermissionError(candidate)) {
+                    return true;
+                }
+                String message = candidate.getMessage();
+                if (message == null) {
+                    continue;
+                }
+                String normalized = message.toLowerCase(Locale.ROOT);
+                boolean partitionObject = normalized.contains("all_tab_partitions")
+                    || normalized.contains("all_tab_subpartitions")
+                    || normalized.contains("all_part_tables")
+                    || normalized.contains("all_part_key_columns")
+                    || normalized.contains("all_subpart_key_columns")
+                    || normalized.contains("user_tab_partitions")
+                    || normalized.contains("user_tab_subpartitions")
+                    || normalized.contains("user_part_tables")
+                    || normalized.contains("user_part_key_columns")
+                    || normalized.contains("user_subpart_key_columns");
+                boolean missingView = candidate.getErrorCode() == -2106
+                    || normalized.contains("无效的表或视图名")
+                    || normalized.contains("invalid table or view")
+                    || normalized.contains("does not exist")
+                    || normalized.contains("not exist")
+                    || normalized.contains("not found");
+                if (partitionObject && missingView) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

@@ -334,3 +334,42 @@ describe("SqlPreviewPanel copy", () => {
     await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("toolbar.formatSqlFailedAtLocation", 5000), { timeout: 5000 });
   });
 });
+
+describe("SqlPreviewPanel saved-change revert", () => {
+  it("renders last saved rollback SQL and emits revertSaved when clicked", async () => {
+    const onRevertSaved = vi.fn();
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(SqlPreviewPanel, {
+      sql: "",
+      canRevertSaved: true,
+      savedRollbackSql: "UPDATE `users` SET `name` = NULL WHERE `id` = 1 AND BINARY `name` = '';",
+      onRevertSaved,
+    });
+    app.mount(host);
+    await flushUi();
+
+    const preview = host.querySelector('[data-testid="saved-rollback-preview"]');
+    expect(preview?.textContent).toContain("UPDATE `users` SET `name` = NULL WHERE `id` = 1 AND BINARY `name` = '';");
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]');
+    expect(button?.disabled).toBe(false);
+    button!.click();
+    expect(onRevertSaved).toHaveBeenCalledOnce();
+  });
+
+  it("shows disabled revert control and explicit reason when saved change cannot be reverted", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(SqlPreviewPanel, {
+      sql: "",
+      canRevertSaved: false,
+      revertSavedDisabledReason: "缺少主键，无法定位原始行",
+    });
+    app.mount(host);
+    await flushUi();
+
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]');
+    expect(button?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain("缺少主键，无法定位原始行");
+  });
+});

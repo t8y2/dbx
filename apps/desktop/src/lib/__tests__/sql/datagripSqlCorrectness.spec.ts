@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mysql, postgresql } from "sql-formatter";
 import { formatDataGripSql } from "@/lib/sql/datagrip";
+import { formatSqlText } from "@/lib/sql/sqlFormatter";
+import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { DEFAULT_SQL_FORMATTER_SETTINGS } from "@/lib/sql/sqlFormatterConfig";
+
+// The DataGrip layout formats inside a module worker. Stub the bridge so formatSqlText's own
+// input protection can be asserted without a browser worker.
+vi.mock("@/lib/sql/sqlFormatterWorker", () => ({ formatDataGripSqlUsingWorker: vi.fn(async (sql: string) => sql) }));
 
 const settings = { ...DEFAULT_SQL_FORMATTER_SETTINGS, keywordCase: "preserve" as const, tabWidth: 4 as const };
 
@@ -82,5 +88,14 @@ describe("DataGrip literal and comment preservation", () => {
     expect(await formatMysql("replace into t (a, b) values ('x, y', 'p,\nq');")).toContain("into t (a,b) values ('x, y','p,\nq');");
     expect(await formatMysql("replace into t (a, b) -- cols,\nvalues (1, 2);")).toContain("-- cols,\nvalues (1,2);");
     expect(await formatMysql("replace into t (a, b) /* keep, me */ values (1, 2);")).toContain("/* keep, me */");
+  });
+
+  it("keeps MySQL DELIMITER blocks byte-for-byte under the DataGrip layout", async () => {
+    const worker = vi.mocked(formatDataGripSqlUsingWorker);
+    worker.mockClear();
+    const routine = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "SELECT 1;", "SELECT 2;", "END$$", "DELIMITER ;"].join("\n");
+    expect(await formatSqlText(routine, "mysql", { ...settings, layoutStyle: "datagrip" })).toBe(routine);
+    expect(worker).toHaveBeenCalledOnce();
+    expect(worker.mock.calls[0][0]).not.toContain("CREATE PROCEDURE");
   });
 });

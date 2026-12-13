@@ -741,7 +741,11 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   if (dialect === "cypher") return formatCypherText(sql, normalizedSettings);
   if (normalizedSettings.layoutStyle === "datagrip") {
     if (dialect !== "postgres" && dialect !== "mysql" && dialect !== "sqlite") throw new Error(`DataGrip formatting does not support the ${dialect} dialect.`);
-    return formatDataGripSqlUsingWorker(sql, dialect, normalizedSettings, requestOwner);
+    // MySQL `DELIMITER` blocks are not SQL: keep them out of the parser exactly as the
+    // sql-formatter path below does, and put them back untouched.
+    const protectedBlocks = protectMysqlDelimiterBlocks(sql, dialect);
+    const formatted = await formatDataGripSqlUsingWorker(protectedBlocks.sql, dialect, normalizedSettings, requestOwner);
+    return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
   const sqlFormatter = await import("sql-formatter");

@@ -175,9 +175,39 @@ const NEGATED_LIKE_MODES: Record<string, DataGridContextFilterMode> = {
   "ends-with": "not-ends-with",
 };
 
+const NUMERIC_COMPARISON_LITERAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 /** Only standalone string and numeric literals can become comparison values. */
 function isLosslessComparisonValue(value: string): boolean {
-  return isSingleQuotedLiteral(value) || /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value);
+  return isSingleQuotedLiteral(value) || NUMERIC_COMPARISON_LITERAL.test(value);
+}
+
+function unwrapClickhouseScalarType(dataType: string): string {
+  let current = dataType.trim();
+  while (current.endsWith(")")) {
+    const open = current.indexOf("(");
+    if (open <= 0) break;
+    const wrapper = current.slice(0, open).trim().toLowerCase();
+    const inner = current.slice(open + 1, -1).trim();
+    if (wrapper === "nullable" || wrapper === "lowcardinality") {
+      current = inner;
+    } else if (wrapper === "simpleaggregatefunction") {
+      const comma = inner.indexOf(",");
+      if (comma < 0) break;
+      current = inner.slice(comma + 1).trim();
+    } else {
+      break;
+    }
+  }
+  return current.toLowerCase();
+}
+
+function clickhouseFloatCastFunction(databaseType: DatabaseType | undefined, columnType: string | undefined): "tofloat32" | "tobfloat16" | null {
+  if (databaseType !== "clickhouse" || !columnType) return null;
+  const scalar = unwrapClickhouseScalarType(columnType);
+  if (scalar === "float32") return "tofloat32";
+  if (scalar === "bfloat16") return "tobfloat16";
+  return null;
 }
 
 /** Splits an IN list on top-level commas (commas inside quotes stay put). */
@@ -217,6 +247,18 @@ function canRebuildLiteral(value: string, column: string, columns: readonly stri
   // The builder emits numeric and boolean literals for typed columns, even
   // when the input was quoted. Preserve those explicit SQL casts as text.
   return !isNumericType(type) && !isBooleanType(type, options.databaseType);
+}
+
+/** Accepts ClickHouse's builder-generated `toFloat32(n)` / `toBFloat16(n)` wrappers on matching columns. */
+function normalizeRebuildableLiteral(value: string, column: string, columns: readonly string[], options: ParseDataGridWhereConditionOptions): string | null {
+  const castFn = clickhouseFloatCastFunction(options.databaseType, options.columnTypes?.[columns.indexOf(column)]);
+  if (castFn) {
+    const castMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*\(\s*([^()]+?)\s*\)$/.exec(value);
+    if (castMatch && castMatch[1]!.toLowerCase() === castFn && NUMERIC_COMPARISON_LITERAL.test(castMatch[2]!)) {
+      return castMatch[2]!;
+    }
+  }
+  return canRebuildLiteral(value, column, columns, options) ? value : null;
 }
 
 // Separate the identifier before reading the operator. A quoted name can contain
@@ -264,9 +306,11 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   if (inMatch) {
     const rawValue = inMatch[2]!.trim();
     const items = splitInListItems(rawValue);
-    if (!items?.length || !items.every((item) => canRebuildLiteral(item, column, columns, options))) return null;
+    if (!items?.length) return null;
+    const normalizedItems = items.map((item) => normalizeRebuildableLiteral(item, column, columns, options));
+    if (normalizedItems.some((item) => item === null)) return null;
     // The compact editor uses a single-line input. Normalize separators only.
-    return { column, mode: inMatch[1] ? "not-in" : "in", value: items.join(", "), conjunction: "AND" };
+    return { column, mode: inMatch[1] ? "not-in" : "in", value: normalizedItems.join(", "), conjunction: "AND" };
   }
 
   if (options.databaseType === "mysql") {
@@ -284,8 +328,9 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   if (!comparison) return null;
   const mode = COMPARISON_MODES[comparison[1]!];
   const value = comparison[2]!.trim();
-  if (!mode || !canRebuildLiteral(value, column, columns, options)) return null;
-  return { column, mode, value, conjunction: "AND" };
+  const normalizedValue = mode ? normalizeRebuildableLiteral(value, column, columns, options) : null;
+  if (!mode || normalizedValue === null) return null;
+  return { column, mode, value: normalizedValue, conjunction: "AND" };
 }
 
 type FilterFragment = ReturnType<typeof splitTopLevelConjunctions>[number];

@@ -459,7 +459,6 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
     { name: "AstraFlow", href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx", logo: "/sponsors/astraflow-tight.png" },
     { name: "x6.ai", href: "https://console.x6.ai/register?code=EKNZzDPn", logo: "/sponsors/x6ai-tight.png" },
     { name: "PackyCode", href: "https://www.packyapi.ai/register?aff=wyDA", logo: "/sponsors/packyapi-tight.png" },
-    { name: "太一企业版", href: "https://mate.vip/ee/", logo: "/sponsors/taiyi-tight.png" },
     { name: "TrustAsia", href: "https://www.trustasia.com/ssl/trustasia/code-signing", logo: "/sponsors/trustasia.png" },
     { name: l === "cn" ? "七牛云" : "Qiniu Cloud", href: "https://www.qiniu.com/", logo: "/sponsors/qiniu-card.png" },
   ];

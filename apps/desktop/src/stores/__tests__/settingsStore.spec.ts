@@ -348,6 +348,8 @@ describe("normalizeEditorSettings", () => {
   it("preserves optional UI colors in customThemes and customThemeColors", () => {
     const customColors: CustomThemeColors = {
       ...DEFAULT_CUSTOM_THEME_COLORS,
+      schema: "#89b4fa",
+      alias: "#f5c2e7",
       background: "#101010",
       foreground: "#f0f0f0",
       activeLine: "#202020",
@@ -368,12 +370,18 @@ describe("normalizeEditorSettings", () => {
         },
       ],
     });
+    expect(DEFAULT_CUSTOM_THEME_COLORS.schema).toBeUndefined();
+    expect(DEFAULT_CUSTOM_THEME_COLORS.alias).toBeUndefined();
+    expect(normalized.customThemeColors.schema).toBe("#89b4fa");
+    expect(normalized.customThemeColors.alias).toBe("#f5c2e7");
     expect(normalized.customThemeColors.activeLine).toBe("#202020");
     expect(normalized.customThemeColors.selection).toBe("#303030");
     expect(normalized.customThemeColors.cursor).toBe("#ff00ff");
     expect(normalized.customThemeColors.gutterBackground).toBe("#151515");
     expect(normalized.customThemeColors.lineNumber).toBe("#666666");
     expect(normalized.customThemeColors.matchingBracket).toBe("#444444");
+    expect(normalized.customThemes[0].colors.schema).toBe("#89b4fa");
+    expect(normalized.customThemes[0].colors.alias).toBe("#f5c2e7");
     expect(normalized.customThemes[0].colors.activeLine).toBe("#202020");
     expect(normalized.customThemes[0].colors.gutterBackground).toBe("#151515");
   });
@@ -1733,10 +1741,29 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("lists APINebula first among the sponsored partner presets", () => {
+    const preset = getAiProviderPresetOption("apinebula");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS[0]).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "apinebula",
+      label: "APINebula",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://apinebula.ai/v1",
+      requiresApiKey: true,
+      apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+      descriptionKey: "ai.apinebulaDescription",
+      badgeKey: "ai.apinebulaSponsored",
+    });
+    expect(getAiProviderPreset("openai-compatible", "https://apinebula.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://APINEBULA.AI/v1/ ")).toBe("apinebula");
+  });
+
   it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
     const preset = getAiProviderPresetOption("x6ai");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
     expect(preset).toMatchObject({
       id: "x6ai",
       label: "x6.ai",

@@ -100,6 +100,7 @@ const OracleInvalidObjectsDialog = defineAsyncComponent(() => import("@/componen
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
 import DataGridStatusSqlControl from "@/components/grid/DataGridStatusSqlControl.vue";
+import DataGridZeroWidthCharsControl from "@/components/grid/DataGridZeroWidthCharsControl.vue";
 import DataGridExportOptionsControl from "@/components/grid/DataGridExportOptionsControl.vue";
 import DataGridExportMenu from "@/components/grid/DataGridExportMenu.vue";
 import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
@@ -200,6 +201,7 @@ import {
   resultRunItems,
   resultSourceRange,
   resultSqlForGrid,
+  runningStatementElapsedMs,
   statementExecutionMarkers,
   tabularResultItems,
   type ExecutionSummaryItem,
@@ -234,12 +236,14 @@ import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
 import { loadQueryResultTransferSourceDdl } from "@/components/transfer/queryResultTransferSource";
 import { sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import type { CustomSaveHandler } from "@/composables/useDataGridEditor";
 import type { QueryMessage, QueryResult, QueryTab, RedisResultViewMode, TableInfoTab, TableStructureEditorDraft, TabOutputView, TreeNode, VectorCollectionMeta } from "@/types/database";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
@@ -1042,6 +1046,19 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+/**
+ * Duration cell for one execution-summary row. A running statement counts live
+ * from its own start; settled statements keep the backend-reported time. The
+ * stale previous-run duration used to leak into the running row (#16762).
+ */
+function summaryItemDurationLabel(item: ExecutionSummaryItem): string {
+  if (item.status === "running") {
+    const batch = batchExecutionProgress.value;
+    if (!batch) return "—";
+    return formatQueryDuration(runningStatementElapsedMs(batch, item.statementIndex, summaryClock.value || Date.now()));
+  }
+  return item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—";
+}
 const batchRecovery = computed(() => batchSqlRecoveryState(props.activeTab));
 const batchExecutionPercent = computed(() => {
   const progress = batchExecutionProgress.value;
@@ -1269,6 +1286,9 @@ const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size"))
 // re-normalize a single pane, and shrinking it would leave a blank dead zone.
 const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.value ? 100 : 100 - resultsPaneSize.value));
 const queryRunningElapsed = ref(0);
+// Wall clock shared by the execution-summary rows so the statement that is still
+// running shows a live duration instead of the previous run's (#16762).
+const summaryClock = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
 const objectSourceSaveElapsed = ref(0);
@@ -1414,6 +1434,7 @@ function pendingDdlLoadStartedAt(): number | undefined {
 function updateRunningElapsed() {
   const startedAt = props.activeTab.queryExecutionStartedAt;
   queryRunningElapsed.value = props.activeTab.isExecuting && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  summaryClock.value = Date.now();
   const sourceStartedAt = pendingSourceLoadStartedAt();
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
@@ -1789,8 +1810,21 @@ async function loadActiveDdlViewer(force: boolean) {
   }
 }
 
+// #16698: a DDL tab keeps its own switches, so two DDL tabs -- or a tab and the
+// dialog that opened it -- no longer drag each other along. The editor settings
+// only supply the initial value.
+const ddlViewerPreferences = computed<DdlTextPreferences>(() => props.activeTab.ddlViewer?.preferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+function effectiveSeparateDdlIndexes(preferences: DdlTextPreferences | undefined): boolean {
+  return preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes;
+}
+function setDdlViewerPreferences(preferences: DdlTextPreferences) {
+  const viewer = props.activeTab.ddlViewer;
+  if (!viewer) return;
+  viewer.preferences = preferences;
+}
+
 watch(
-  [() => props.activeTab.id, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes],
+  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes],
   (current, previous) => {
     if (previous && current[0] !== previous[0]) {
       ddlRefreshGeneration++;
@@ -1800,15 +1834,22 @@ watch(
     const viewer = tab.ddlViewer;
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId) ?? props.activeConnection);
     if (!viewer || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return;
-    const indexChanged = previous && current[0] === previous[0] && current[3] !== previous[3];
+    // #16698: once a tab owns its switches, changing the editor defaults no longer
+    // re-renders it; a tab restored from an older session (no copy yet) still
+    // follows the settings, exactly as before.
+    const preferencesMoved = !!previous && current[1] !== previous[1];
+    // A tab that still has to fetch its DDL keeps going even when it already owns a copy.
+    if (viewer.preferences && !preferencesMoved && viewer.displaySource !== undefined) return;
+    const preferences = ddlViewerPreferences.value;
+    const indexChanged = !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
     if (tab.ddlLoad && !tab.ddlLoad.error && !indexChanged) return;
-    if (viewer.displaySource !== undefined && viewer.separateIndexes === settingsStore.editorSettings.separateDdlIndexes && !tab.ddlLoad?.error) {
+    if (viewer.displaySource !== undefined && viewer.separateIndexes === preferences.separateDdlIndexes && !tab.ddlLoad?.error) {
       if (indexChanged) {
         tab.ddlLoad = undefined;
         ddlRefreshGeneration++;
         ddlRefreshInProgress.value = false;
       }
-      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, settingsStore.editorSettings);
+      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, preferences);
       queryStore.updateSql(tab.id, displayed);
       tab.originalSql = displayed;
       return;
@@ -1841,6 +1882,10 @@ function onHandleViewTableDdl(target: SqlObjectNavigationTarget) {
 
 function onHandleEditTableStructure(target: SqlObjectNavigationTarget) {
   emit("editTableStructure", props.activeTab.id, target);
+}
+
+function onHandleImportTableData(target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) {
+  emit("importTableData", origin?.tabId ?? props.activeTab.id, target, origin);
 }
 
 function onHandleOpenObjectSource(target: SqlObjectNavigationTarget, initialEditing: boolean) {
@@ -2462,7 +2507,7 @@ defineExpose({
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
             <div v-if="activeTab.ddlViewer" class="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
-              <DdlStorageToggle :database-type="activeEffectiveDatabaseType" class="mr-auto" />
+              <DdlStorageToggle :database-type="activeEffectiveDatabaseType" class="mr-auto" :preferences="ddlViewerPreferences" @update:preferences="setDdlViewerPreferences" />
               <Button variant="outline" size="sm" :disabled="ddlRefreshInProgress" @click="refreshDdlViewer">
                 <RefreshCcw class="h-4 w-4" :class="ddlRefreshInProgress ? 'animate-spin' : ''" />
                 {{ t("structureEditor.refresh") }}
@@ -2601,6 +2646,7 @@ defineExpose({
                   @click-table="onHandleClickTable"
                   @view-table-data="onHandleViewTableData"
                   @edit-table-structure="onHandleEditTableStructure"
+                  @import-table-data="onHandleImportTableData"
                   @view-table-ddl="onHandleViewTableDdl"
                   @open-object-source="onHandleOpenObjectSource"
                   @click-column="onHandleClickColumn"
@@ -2748,6 +2794,7 @@ defineExpose({
                   :connection-color="activeResultColor"
                   :display-mode="resultRunDisplayMode"
                   :has-sibling-run-tabs="resultRuns.length > 0"
+                  :tooltip-side="resultFullscreen ? 'bottom' : 'top'"
                   class="min-w-40"
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
@@ -3082,6 +3129,7 @@ defineExpose({
                     <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
                     <DataGridFreezeFirstColumnControl />
                     <DataGridStatusSqlControl />
+                    <DataGridZeroWidthCharsControl />
                     <DataGridExportOptionsControl query-result />
                     <DataGridCopyFormatControl
                       :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
@@ -3299,7 +3347,7 @@ defineExpose({
                         </span>
                       </div>
                       <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.status === "pending" || item.status === "running" || item.status === "skipped" ? "—" : item.rowCount.toLocaleString() }}</div>
-                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ item.executionTimeMs > 0 || item.status === "success" || item.status === "error" ? formatQueryDuration(item.executionTimeMs) : "—" }}</div>
+                      <div class="pointer-events-none relative z-[1] text-right tabular-nums">{{ summaryItemDurationLabel(item) }}</div>
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
@@ -3370,6 +3418,7 @@ defineExpose({
                 :page-limit="activeTab.resultPageLimit"
                 :executed-page-offset="activeTab.resultExecutedPageOffset"
                 :executed-page-limit="activeTab.resultExecutedPageLimit"
+                :query-result-max-rows-override="activeTab.resultQueryResultMaxRowsOverride"
                 :count-sql="activeTab.resultCountSql"
                 :count-total-rows="activeTab.resultCountSql ? () => queryStore.countTabResultRows(activeTab.id) : undefined"
                 :total-row-count="activeTab.resultTotalRowCount"
@@ -3405,7 +3454,7 @@ defineExpose({
                 @update:order-by-input="(v: string) => (activeTab.orderByInput = v)"
                 @local-column-filters-change="(filters: Record<string, string[]>) => queryStore.updateDataGridLocalColumnFilters(activeTab.id, filters)"
                 @reload="(sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) => emit('reload', activeTab.id, sql, searchText, whereInput, orderBy, limit, offset, intent)"
-                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
+                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean, queryResultMaxRowsOverride?: number) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride)"
                 @sort="sortQueryGrid"
                 @change-query-timeout="(connectionId: string) => emit('openConnectionSettings', connectionId, 'advanced')"
               >
@@ -3893,6 +3942,7 @@ defineExpose({
               <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
               <DataGridFreezeFirstColumnControl />
               <DataGridStatusSqlControl />
+              <DataGridZeroWidthCharsControl />
               <DataGridExportOptionsControl />
               <DataGridCopyFormatControl
                 :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
@@ -4223,6 +4273,12 @@ defineExpose({
           "
           :selected-object-filter="activeTab.objectBrowser?.filter"
           :initial-search-query="activeTab.objectBrowser?.searchQuery"
+          :initial-ddl-preferences="activeTab.objectBrowser?.ddlPreferences"
+          @ddl-preferences-change="
+            (preferences) => {
+              if (activeTab.objectBrowser) activeTab.objectBrowser.ddlPreferences = preferences;
+            }
+          "
           :viewport="activeTab.objectBrowser?.viewport"
           :property-request="activeTab.objectPropertiesRequest"
           @property-request-consumed="

@@ -572,6 +572,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   return normalizeConnectionTestResult(await response.json(), config);
 }
 
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  await post("/api/connection/change-expired-password", { config, new_password: newPassword });
+}
+
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------
@@ -3560,6 +3564,11 @@ export async function cancelGlobalSearch(_searchId: string): Promise<void> {
 export interface GlobalSearchSettings {
   roots: string[];
   extensions: string[];
+  matchMode?: "precise" | "enhanced";
+  showQuickFilters?: boolean;
+  itemTypes?: Record<string, boolean>;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
 }
 
 export async function loadGlobalSearchSettings(): Promise<GlobalSearchSettings | null> {
@@ -4038,9 +4047,11 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
   const { exportId } = request;
+  // A proxy may hold the SSE response until the first progress event. The server
+  // replays the latest event even if a small table finishes before we subscribe.
+  await post("/api/export/table", { request });
 
   return new Promise((resolve, reject) => {
-    let started = false;
     let settled = false;
     const eventSource = new EventSource(apiUrl(`/api/export/table/progress/${exportId}`));
 
@@ -4049,14 +4060,6 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       settled = true;
       eventSource.close();
       callback();
-    };
-
-    eventSource.onopen = () => {
-      if (started) return;
-      started = true;
-      post("/api/export/table", { request }).catch((error) => {
-        finish(() => reject(error));
-      });
     };
 
     eventSource.onmessage = (event) => {

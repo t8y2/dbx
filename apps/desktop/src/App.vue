@@ -88,6 +88,7 @@ import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, 
 import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
+import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
 import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence";
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
@@ -129,7 +130,8 @@ import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
-import { defaultSavedQueryFileName, externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
+import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
+import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
 import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
 import { OPEN_PLUGIN_SETTINGS, type PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
@@ -246,6 +248,7 @@ import { objectBrowserTablesToAiTreeNodes } from "@/lib/ai/objectBrowserToAiTarg
 import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
@@ -667,6 +670,57 @@ const showWebSidebarOverlay = computed(() => narrowWebLayout.value && narrowSide
 function updateNarrowWebLayout(event: MediaQueryListEvent) {
   narrowWebLayout.value = event.matches;
   narrowSidebarOpen.value = false;
+}
+
+// Width budget of the workspace row (sidebar | editor | right panels), measured
+// from the row itself so padding and window chrome are already excluded. The
+// 200/320/240px minimums are the desktop 760px floor, so they stay off in the
+// Web build and whenever the visible panels cannot fit them; the row then keeps
+// its original shrink layout instead of overflowing (see lib/layout/workspaceMinimums).
+const workspaceLayoutRef = ref<HTMLDivElement | null>(null);
+const workspaceLayoutWidth = ref(0);
+const workspaceColumnGap = ref(0);
+const workspaceShortcutWidths = ref<number[]>([]);
+let workspaceLayoutResizeObserver: ResizeObserver | undefined;
+let workspaceLayoutChildObserver: MutationObserver | undefined;
+const workspaceRightPanelCount = computed(() => {
+  if (isZenMode.value || isSpecialPageActive.value) return 0;
+  // A maximized right panel takes the whole row and hides the editor.
+  if (isAiPanelMaximized.value || isHistoryPanelMaximized.value) return 0;
+  // The AI panel also exists in detached windows; the SQL panels do not.
+  const panels = [showAiPanel.value, !isDetachedWindowContext && showHistory.value, !isDetachedWindowContext && showSqlLibraryPanel.value, !isDetachedWindowContext && showSqlFilePanel.value];
+  return panels.filter(Boolean).length;
+});
+const workspaceMinimumsActive = computed(() =>
+  shouldApplyWorkspaceMinimums({
+    availableWidth: workspaceLayoutWidth.value,
+    // Detached windows never render the sidebar in the row.
+    sidebarInFlow: !isDetachedWindowContext && sidebarOpen.value && !narrowWebLayout.value && !isZenMode.value,
+    rightPanelCount: workspaceRightPanelCount.value,
+    columnGap: workspaceColumnGap.value,
+    fixedColumnWidths: workspaceShortcutWidths.value,
+    desktop: isDesktop,
+  }),
+);
+
+function observeWorkspaceLayout() {
+  const element = workspaceLayoutRef.value;
+  if (!isDesktop || !element || typeof ResizeObserver === "undefined") return;
+  const measureRowOverhead = () => {
+    workspaceColumnGap.value = Number.parseFloat(getComputedStyle(element).columnGap) || 0;
+    workspaceShortcutWidths.value = Array.from(element.querySelectorAll<HTMLElement>(":scope > nav[data-plugin-shortcut-position]"), (bar) => bar.getBoundingClientRect().width);
+  };
+  // `contentRect` already excludes the row's own padding, so the measurement is
+  // the space the panels actually share. ResizeObserver callbacks run before
+  // paint, so the row never paints the wrong variant after 0 has been measured.
+  workspaceLayoutResizeObserver = new ResizeObserver(([entry]) => {
+    workspaceLayoutWidth.value = entry?.contentRect.width ?? 0;
+    measureRowOverhead();
+  });
+  workspaceLayoutResizeObserver.observe(element);
+  // The shortcut rail can mount after plugins load without resizing the row.
+  workspaceLayoutChildObserver = new MutationObserver(measureRowOverhead);
+  workspaceLayoutChildObserver.observe(element, { childList: true });
 }
 const aiPanelReady = ref(false);
 void loadUiTuning();
@@ -1279,6 +1333,7 @@ const {
   dangerBlockedOperations,
   showResultChangesDialog,
   onResultChangesConfirm,
+  confirmReplaceResultGroupChanges,
   showDangerDialog,
   suppressDangerConfirm,
   tryExecute,
@@ -1545,7 +1600,9 @@ async function requestMultiDbExecute() {
 const dialogs = useDialogSources();
 const { getDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { openLineageTarget, openDatabaseSearchTarget, openDiagramTarget, openObjectBrowserTableTarget, onStructureEditorSaved, openTableTarget } = useNavigationTargets(dialogs);
-const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab);
+const { onExecuteSql, onReloadData, onPaginate, onSort } = useDataGridActions(activeTab, {
+  confirmReplacePendingResultChanges: confirmReplaceResultGroupChanges,
+});
 const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openTableTarget,
   openSqlFilePath,
@@ -1573,6 +1630,8 @@ useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
+const workspaceEditorClass = computed(() => workspaceEditorClasses({ minimumsActive: workspaceMinimumsActive.value, classic: isClassicLayout.value, detached: isDetachedWindowContext }));
+const workspacePanelClass = computed(() => workspacePanelClasses({ minimumsActive: workspaceMinimumsActive.value }));
 const isVerticalTabPlacement = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
 
 // Every pane's vertical strip writes back to this shared width/collapse state.
@@ -3270,7 +3329,7 @@ async function confirmSaveSqlToLibrary() {
   }
 }
 
-async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
+async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): Promise<boolean> {
   if (!canSaveSqlTab(tab) || !isTauriRuntime()) return false;
   try {
     // Non-SQL external tabs (custom-filtered text files) keep their own file
@@ -3280,7 +3339,7 @@ async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
     const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
     const isMongo = databaseType === "mongodb";
     const filterExtension = currentFileName.includes(".") ? currentFileName.split(".").pop()?.toLowerCase() : isMongo ? "js" : undefined;
-    const defaultName = currentFileName || defaultSavedQueryFileName(tab.title, databaseType);
+    const defaultName = localSqlSaveFileName({ typedName: preferredFileName, currentFileName, tabTitle: tab.title, databaseType });
     const defaultDirectory = getSqlFileDefaultSaveDirectory(tab.connectionId);
     const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding === "auto" ? "utf8" : tab.externalSqlEncoding, defaultDirectory);
     if (!saved) return false;
@@ -3299,7 +3358,7 @@ async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
 
 async function saveActiveSqlAsLocalFile() {
   const tab = saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
-  if (tab) await saveExternalSqlTabAs(tab);
+  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value);
 }
 
 async function importResultArchive() {
@@ -3921,6 +3980,28 @@ function onEditTableStructure(table: SqlObjectNavigationTarget) {
   // Keep view-like objects out of the table editor even if a stale menu dispatches this event.
   if (!target || sqlObjectNavigationSourceKind(table)) return;
   queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, undefined, undefined, target.catalog);
+}
+
+let importTableDataRequestSeq = 0;
+
+async function onImportTableData(table: SqlObjectNavigationTarget, tabId?: string, origin?: SqlImportTableOriginContext) {
+  const requestId = ++importTableDataRequestSeq;
+  await runQueryTabTableImport({
+    table,
+    tabId,
+    origin,
+    findTab: (candidateTabId) => queryStore.tabs.find((candidate) => candidate.id === candidateTabId),
+    getConnection: (connectionId) => connectionStore.getConfig(connectionId),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+    listTables: (connectionId, database, schema, filter, catalog) => (catalog ? api.listTables(connectionId, database, schema, filter, undefined, undefined, undefined, catalog) : api.listTables(connectionId, database, schema, filter)),
+    isCurrentRequest: () => requestId === importTableDataRequestSeq,
+    onVerified: (verifiedTarget) => {
+      connectionStore.tableImportSource = verifiedTarget;
+    },
+    onRejected: (failure) => {
+      toast(editorTableImportFailureMessage(failure, t, table.name), 4000);
+    },
+  });
 }
 
 function onOpenDependencyObject(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) {
@@ -5738,6 +5819,7 @@ onMounted(async () => {
   clearStartupPreloadRetry();
   markStartupPhase("app-mounted");
   narrowWebViewport?.addEventListener("change", updateNarrowWebLayout);
+  observeWorkspaceLayout();
   window.addEventListener("keydown", handleNativeSelectAll, true);
   console.log("[STARTUP] onMounted begin");
   const mountStart = performance.now();
@@ -5857,6 +5939,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   narrowWebViewport?.removeEventListener("change", updateNarrowWebLayout);
+  workspaceLayoutResizeObserver?.disconnect();
+  workspaceLayoutResizeObserver = undefined;
+  workspaceLayoutChildObserver?.disconnect();
+  workspaceLayoutChildObserver = undefined;
   disposeUpdater();
   updatePreparation?.dispose();
   connectionLivenessUnlisten?.();
@@ -5981,7 +6067,7 @@ onUnmounted(() => {
           @logout="handleWebLogout"
         />
 
-        <div class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
+        <div ref="workspaceLayoutRef" class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
           <SidebarReveal
@@ -5989,6 +6075,7 @@ onUnmounted(() => {
             ref="sidebarRevealRef"
             :pinned="sidebarOpen"
             :overlay-pinned="narrowWebLayout"
+            :workspace-minimums="workspaceMinimumsActive"
             :hover-enabled="!narrowWebLayout && settingsStore.editorSettings.sidebarHoverEnabled"
             :hover-delay="settingsStore.editorSettings.sidebarHoverDelay"
             :enabled="!isZenMode"
@@ -6017,14 +6104,12 @@ onUnmounted(() => {
             </div>
           </SidebarReveal>
 
-          <div
-            data-editor-content
-            :inert="showWebSidebarOverlay"
-            v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
-            :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
-            @mousedown="rememberEditorContentSurface"
-            @focusin="rememberEditorContentSurface"
-          >
+          <!-- The workspace keeps a usable width when the window narrows: 760 CSS px (tauri minWidth)
+               = 200 sidebar + 320 workspace + 240 right panel, so panels give way instead of collapsing
+               the editor to zero. Those minimums only apply to the desktop shell and only while they
+               fit the row (see workspaceMinimumsActive); narrow Web and crowded layouts keep the
+               original shrink layout rather than overflowing the window. -->
+          <div data-editor-content :inert="showWebSidebarOverlay" v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode" :class="workspaceEditorClass" @mousedown="rememberEditorContentSurface" @focusin="rememberEditorContentSurface">
             <div class="h-full flex min-h-0 min-w-0 flex-col">
               <AppTabBar
                 ref="appTabBarRef"
@@ -6209,12 +6294,13 @@ onUnmounted(() => {
                     @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"
                     @reload="(tabId: string, sql: any, searchText: any, whereInput: any, orderBy: any, limit: any, offset: any, intent: any) => onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent)"
-                    @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult)"
+                    @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean, queryResultMaxRowsOverride?: number) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride)"
                     @sort="(tabId: string, column: string, columnIndex: number, direction: 'asc' | 'desc' | null, whereInput?: string, mode?: DataGridSortMode, effectiveOrderBy?: string) => onSort(tabId, column, columnIndex, direction, whereInput, mode, effectiveOrderBy)"
                     @execute-sql="(tabId: string, sql: string) => onExecuteSql(tabId, sql)"
                     @click-table="(_tabId: string, target: SqlObjectNavigationTarget) => onClickTable(target)"
                     @view-table-data="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableData(target)"
                     @edit-table-structure="(_tabId: string, target: SqlObjectNavigationTarget) => onEditTableStructure(target)"
+                    @import-table-data="(tabId: string, target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) => void onImportTableData(target, tabId, origin)"
                     @view-table-ddl="(_tabId: string, target: SqlObjectNavigationTarget) => onViewTableDdl(target)"
                     @open-object-source="(_tabId: string, target: SqlObjectNavigationTarget, initialEditing: boolean) => onOpenObjectSource(target, initialEditing)"
                     @open-dependency-object="onOpenDependencyObject"
@@ -6384,7 +6470,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext && showSqlLibraryPanel"
             v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
+            :class="[workspacePanelClass, isClassicLayout ? 'bg-background' : 'dbx-panel bg-background']"
             :style="{ width: sqlLibraryWidth + 'px' }"
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('sqlLibrary')">
@@ -6398,7 +6484,7 @@ onUnmounted(() => {
           <div
             v-if="!isDetachedWindowContext"
             v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
-            :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
+            :class="[workspacePanelClass, isClassicLayout ? 'bg-background' : 'dbx-panel bg-background']"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
             <div ref="rightSqlFilesDockTarget" class="h-full min-h-0 overflow-hidden rounded-[inherit]" />

@@ -544,6 +544,25 @@ describe("settingsTransfer", () => {
     expect(result.error.detail).toContain("customThemes");
   });
 
+  it("round-trips optional schema and alias custom theme colors and rejects wrong types (#16599)", () => {
+    const base = DEFAULT_EDITOR_SETTINGS.customThemes[0];
+    const validTheme = {
+      ...base,
+      id: "t1",
+      name: "T1",
+      colors: { ...base.colors, schema: "#89b4fa", alias: "#f5c2e7" },
+    };
+    const serialized = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, customThemes: [validTheme], activeCustomThemeId: validTheme.id });
+    const parsed = parseSettingsTransferFile(serialized);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.value.editorSettings.customThemes).toEqual([validTheme]);
+
+    const badSchema = parseSettingsTransferFile(fileWith({ customThemes: [{ ...base, id: "t1", name: "T1", colors: { ...base.colors, schema: 42 } }] }));
+    expect(badSchema.ok).toBe(false);
+    const badAlias = parseSettingsTransferFile(fileWith({ customThemes: [{ ...base, id: "t1", name: "T1", colors: { ...base.colors, alias: {} } }] }));
+    expect(badAlias.ok).toBe(false);
+  });
+
   it("rejects null custom theme items instead of crashing", () => {
     const result = parseSettingsTransferFile(fileWith({ customThemes: [null] }));
     expect(result.ok).toBe(false);

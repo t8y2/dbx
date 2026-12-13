@@ -12,6 +12,8 @@ export interface SqlExecutionSnapshot {
   cursorPos: number;
   selectionFrom: number;
   selectionTo: number;
+  /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
+  disjointSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
   /** This run must not be stopped by the client-side query deadline. */

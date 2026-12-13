@@ -8,6 +8,7 @@ import {
   isSqlCommentContext,
   isSqlStringLiteralContext,
   shouldAutoOpenSqlCompletion,
+  sqlWhitespaceCompletionContext,
   extractCteDefinitions,
   getSqlCompletionContext,
   prepareSqlCompletionReplacement,
@@ -2258,6 +2259,51 @@ test("auto-opens column completion after SELECT and UPDATE column-list keywords"
   }
 
   assert.equal(shouldAutoOpenSqlCompletion("SELECT ", "SELECT ".length), false);
+});
+
+test("whitespace completion context is limited to projection and SET column slots", () => {
+  const cases: Array<[string, "select-list" | "update-set" | null]> = [
+    ["SELECT | FROM public.users", "select-list"],
+    ["SELECT DISTINCT | FROM public.users", "select-list"],
+    ["SELECT id, | FROM public.users", "select-list"],
+    ["UPDATE public.users SET | WHERE id = 1", "update-set"],
+    ["UPDATE public.users SET id = 1, | WHERE id = 1", "update-set"],
+    ["UPDATE public.users SET id = 1 |", null],
+    ["UPDATE public.users SET id = COALESCE(1, | WHERE id = 1", null],
+    ["SELECT (SELECT 1 WHERE|) FROM public.users", null],
+    ["SELECT CASE WHEN id = 1 AND | END FROM public.users", null],
+    ["SELECT * FROM public.users WHERE |", null],
+    ["UPDATE users SET id = (SELECT 1), label = COALESCE(1, | NULL)", null],
+    ["UPDATE users SET id = CASE WHEN id = 1 THEN 2 ELSE 3 END, | label = 'x'", "update-set"],
+    ["SELECT CASE WHEN id = 1 THEN 2 ELSE 3 END, | label FROM users", "select-list"],
+    ["SELECT id FROM users UNION SELECT | FROM users", "select-list"],
+    ["SELECT [case], | [label] FROM users", "select-list"],
+    ["UPDATE users SET [case] = 1, | [label] = 2", "update-set"],
+    ["SELECT -- comment|", null],
+    ["SELECT 'x| y' FROM users", null],
+    ["SELECT 'x' | FROM users", null],
+    ["SELECT id, 'x' | FROM users", null],
+    ["SELECT id, |name FROM users", null],
+    ["UPDATE users SET id = 1, |label = 'x'", null],
+    ["SELECT id, |テスト FROM users", null],
+    ["UPDATE users SET id = 1, |имя = 2", null],
+  ];
+
+  for (const [markedSql, expected] of cases) {
+    assert.ok(markedSql.includes("|"), `cursor marker missing: ${markedSql}`);
+    const cursor = markedSql.indexOf("|");
+    const sql = markedSql.slice(0, cursor) + " " + markedSql.slice(cursor + 1);
+    assert.equal(sqlWhitespaceCompletionContext(sql, cursor + 1), expected, sql);
+  }
+
+  assert.equal(sqlWhitespaceCompletionContext("SELECT * EXCEPT (secret),  FROM users", "SELECT * EXCEPT (secret),".length + 1, { databaseType: "clickhouse" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT id FROM users EXCEPT SELECT | FROM teams", "SELECT id FROM users EXCEPT SELECT".length + 1, { databaseType: "clickhouse" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT ALL  (SELECT id FROM users)", "SELECT 1 EXCEPT ALL".length + 1, { databaseType: "clickhouse" }), null);
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT DISTINCT  (SELECT id FROM users)", "SELECT 1 EXCEPT DISTINCT".length + 1, { databaseType: "clickhouse" }), null);
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "mysql" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "doris" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "starrocks" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "clickhouse" }), "select-list");
 });
 
 test("does not auto-open column completion immediately after comparison operators", () => {

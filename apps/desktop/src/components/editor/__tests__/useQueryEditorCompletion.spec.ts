@@ -407,6 +407,27 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     expect(metadata.cachedTables.map((table) => table.name)).toContain("SYS_USER");
   });
 
+  it("prefetches the tab's schema scope and the schema name list", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "postgres" });
+    store.listCompletionTables.mockResolvedValue([{ name: "TIS_ORDER", schema: "sales" }]);
+
+    await metadata.prefetchCompletionTables();
+
+    // The listing must be scoped to the tab schema: an unscoped listing only
+    // covers search_path-visible relations, which leaves tabs pinned to a
+    // schema outside the search path with a cold local table index.
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "shop", "", 500, "sales", false, "sales", undefined, { activateConnection: false });
+    expect(store.refreshCompletionSchemas).toHaveBeenCalledWith("connection", "shop");
+    expect(metadata.cachedTables.map((table) => table.name)).toContain("TIS_ORDER");
+  });
+
+  it("skips prefetch for local-only completion metadata databases", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "trino", dialect: "trino" });
+    await metadata.prefetchCompletionTables();
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+    expect(store.refreshCompletionSchemas).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("preserves the quote-identifiers preference (%s) for mixed-case table insertion", async (quoteIdentifiers) => {
     const { catalogs, provide, currentView, settings } = snowflakeHarness("SELECT * FROM ");
     catalogs.DEFAULT_DB!.PUBLIC = ["DimCustomer"];
@@ -573,6 +594,44 @@ describe("QueryEditor completion provider ownership", () => {
     const typed = provide(false);
     await vi.advanceTimersByTimeAsync(100);
     expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
+  it.each([
+    ["SELECT", "SELECT FROM users", "SELECT".length],
+    ["SELECT DISTINCT", "SELECT DISTINCT FROM users", "SELECT DISTINCT".length],
+    ["a projection comma", "SELECT id, FROM users", "SELECT id,".length],
+    ["UPDATE ... SET", "UPDATE users SET WHERE id = 1", "UPDATE users SET".length],
+    ["an assignment comma", "UPDATE users SET id = 1, WHERE id = 1", "UPDATE users SET id = 1,".length],
+  ])("opens SQL completion for a space after %s", async (_clause, modelValue, cursor) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+    const position = schema.length + cursor;
+    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+    completion.scheduleDeferredCompletionTrigger(currentView, " ");
+    const implicit = provide(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(startCompletion).toHaveBeenCalledWith(currentView);
+    expect((await implicit)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
+  it.each([
+    ["inside a nested SELECT expression", "SELECT (SELECT 1 WHERE) FROM users", "SELECT (SELECT 1 WHERE".length],
+    ["after a CASE condition", "SELECT CASE WHEN id = 1 AND END FROM users", "SELECT CASE WHEN id = 1 AND".length],
+    ["after an UPDATE assignment value", "UPDATE users SET id = 1 WHERE id = 1", "UPDATE users SET id = 1".length],
+    ["inside an UPDATE assignment expression", "UPDATE users SET id = COALESCE(1, WHERE id = 1", "UPDATE users SET id = COALESCE(1,".length],
+  ])("does not open SQL completion for a space %s (#15925)", async (_clause, modelValue, cursor) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+    const position = schema.length + cursor;
+    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+    completion.scheduleDeferredCompletionTrigger(currentView, " ");
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(startCompletion).not.toHaveBeenCalled();
+    await expect(provide(false)).resolves.toBeNull();
   });
 
   it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {

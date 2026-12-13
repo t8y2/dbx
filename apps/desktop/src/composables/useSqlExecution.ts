@@ -6,7 +6,7 @@ import { useHistoryStore } from "@/stores/historyStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
-import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { resultGridInstanceKey } from "@/lib/tabs/tabPresentation";
 import { isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseFeatureSupport";
@@ -346,10 +346,10 @@ export function useSqlExecution(deps: {
     if (typeof source === "string") return { sql: expand(source) };
 
     const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
-    const declarationSql = isSqlExecutionSnapshot(source) ? source.fullSql.slice(0, source.selectionTo) : resolved;
+    const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
     const sql = expand(resolved, declarationSql);
     const editorViewportRequestId = isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined;
-    if (!isSqlExecutionSnapshot(source) || !source.selectedSql.trim() || sql !== resolved) return { sql, editorViewportRequestId };
+    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, editorViewportRequestId };
 
     const leadingWhitespace = source.selectedSql.length - source.selectedSql.trimStart().length;
     return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, editorViewportRequestId };
@@ -636,6 +636,32 @@ export function useSqlExecution(deps: {
     queryStore.setActiveResultIndex(executionTabId, sqlServerDataResultIndex !== undefined && sqlServerDataResultIndex >= 0 ? sqlServerDataResultIndex : sqlServerMessageResultIndex);
   }
 
+  async function confirmReplaceResultGroupChanges(tab: QueryTab, options: { allowPrompt?: boolean } = {}): Promise<"proceed" | "cancelled" | "busy"> {
+    if (showResultChangesDialog.value) return "busy";
+    const gridKey = resultGridInstanceKey(tab);
+    const previousResult = tab.result;
+    const previousResults = tab.results;
+    const state = tabResultGroupPendingChangesState(tab);
+    if (options.allowPrompt === false) return state ? "busy" : "proceed";
+    if (state === "saving") {
+      toast(t("grid.queryWhileSaving"), 5000);
+      return "busy";
+    }
+    if (state === "pending") {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        resolveResultChanges = resolve;
+        showResultChangesDialog.value = true;
+      });
+      if (!confirmed || resolveExecutionTab(tab.id) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult || tab.results !== previousResults) {
+        return "cancelled";
+      }
+      if (tab.isExecuting || tabResultGroupPendingChangesState(tab) === "saving") {
+        return "busy";
+      }
+    }
+    return "proceed";
+  }
+
   async function doExecute(sql?: string, sourceOffset?: number, options: SqlExecutionOptions = {}): Promise<SqlExecutionOutcome> {
     if (sql === undefined) {
       const context = captureExecutionContext(options.tabId);
@@ -674,35 +700,10 @@ export function useSqlExecution(deps: {
       return notStarted("blocked", executionTabId);
     }
     if (options.openInNewResultTab !== true) {
-      const gridKey = resultGridInstanceKey(tab);
-      const previousResult = tab.result;
-      const gridKeys = Array.from({ length: Math.max(tab.results?.length ?? 0, 1) }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }));
-      const pendingState = () => {
-        const states = gridKeys.map((key) => dataGridPendingChangesState(key, tab.id, tab.resultViewGeneration));
-        return states.includes("saving") ? "saving" : states.includes("pending") ? "pending" : undefined;
-      };
-      if (showResultChangesDialog.value) {
+      const guardOutcome = await confirmReplaceResultGroupChanges(tab);
+      if (guardOutcome !== "proceed") {
         cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "saving") {
-        toast(t("grid.queryWhileSaving"), 5000);
-        cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "pending") {
-        const confirmed = await new Promise<boolean>((resolve) => {
-          resolveResultChanges = resolve;
-          showResultChangesDialog.value = true;
-        });
-        if (!confirmed || resolveExecutionTab(executionTabId) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult) {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("cancelled", executionTabId);
-        }
-        if (tab.isExecuting || pendingState() === "saving") {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("busy", executionTabId);
-        }
+        return notStarted(guardOutcome, executionTabId);
       }
     }
     const sqlStatementParameterOptions = {
@@ -1051,18 +1052,20 @@ export function useSqlExecution(deps: {
         worker.result = results[0];
         worker.resultBaseSql = sql;
         worker.lastExecutedSql = sql;
-      } else
+      } else {
+        const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
           // the editor's first page. The user's own result-row limit still wins.
-          pagination: { limit: MULTI_SOURCE_MAX_ROWS_PER_SOURCE, offset: 0 },
+          pagination: { limit: multiSourceLimit, offset: 0 },
           ...(input.targetContext ? { targetContext: input.targetContext } : {}),
           ...(sourceOffset !== undefined ? { sourceOffset } : {}),
           ...(input.syntaxDialect ? { syntaxDialect: input.syntaxDialect } : {}),
           ...(connection.db_type === "redis" ? { skipRedisSafetyCheck: !blockRedisCommands } : {}),
         });
+      }
       const latest = queryStore.getExecutionTab(executionTabId) ?? tab;
       if (cancelRequested() || tabCancelRequested(cancelRequestCount)) {
         return await failedManualResult("cancelled");
@@ -1396,6 +1399,7 @@ export function useSqlExecution(deps: {
     dangerBlockedOperations,
     showResultChangesDialog,
     onResultChangesConfirm,
+    confirmReplaceResultGroupChanges,
     pendingDangerSql,
     showDangerDialog,
     suppressDangerConfirm,

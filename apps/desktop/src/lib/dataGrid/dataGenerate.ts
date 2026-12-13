@@ -1344,7 +1344,10 @@ function fitCharacterValue(value: string, limit: { length: number; bytes: boolea
   return end === 0 && value.length > 0 ? "X" : value.slice(0, end);
 }
 
-function oracleNumberShape(attrs: ColumnAttrs) {
+function oracleNumberShape(attrs: ColumnAttrs, databaseType?: DatabaseType) {
+  // Bounding by NUMBER(p,s) is an Oracle-family rule. Snowflake and Dameng report NUMBER too,
+  // and their columns keep the generic defaults below.
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return null;
   const match = /^\s*number\s*(?:\(\s*(\d+|\*)\s*(?:,\s*(-?\d+)\s*)?\))?\s*$/i.exec(attrs.dataType);
   if (!match) return null;
   const precision = attrs.numericPrecision || Number(match[1]);
@@ -1400,13 +1403,13 @@ const INHERENTLY_UNIQUE_GENERATORS = new Set(["sequence", "uuid"]);
  * `sequence` / `uuid` already emit a distinct value per row, so the extra
  * bookkeeping stays off for them.
  */
-export function defaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string): GeneratorParams {
-  const params = buildDefaultGeneratorParams(_columnName, attrs, generatorKey);
+export function defaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string, databaseType?: DatabaseType): GeneratorParams {
+  const params = buildDefaultGeneratorParams(_columnName, attrs, generatorKey, databaseType);
   if (attrs.uniqueConstraint && !INHERENTLY_UNIQUE_GENERATORS.has(generatorKey)) params.unique = true;
   return params;
 }
 
-function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string): GeneratorParams {
+function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string, databaseType?: DatabaseType): GeneratorParams {
   const params: GeneratorParams = {};
   const type = attrs.dataType.toLowerCase();
   const precision = attrs.numericPrecision ?? null;
@@ -1424,7 +1427,7 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
   }
 
   if (generatorKey === "number") {
-    const shape = oracleNumberShape(attrs);
+    const shape = oracleNumberShape(attrs, databaseType);
     if (shape) return constrainOracleNumber({ ...params, min: 0, max: 999999 }, shape);
     const isDecimal = type.includes("decimal") || type.includes("numeric") || type.includes("float") || type.includes("double") || type === "real";
     const col = _columnName.toLowerCase();
@@ -1609,7 +1612,7 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
 
   if (generatorKey === "enum") {
     const normalizedType = normalizeColumnDataType(attrs.dataType);
-    const shape = oracleNumberShape(attrs);
+    const shape = oracleNumberShape(attrs, databaseType);
     if (shape && shape.scale >= shape.precision) {
       params.values = `0\n${10 ** -shape.scale}`;
       return params;
@@ -1937,8 +1940,8 @@ export function generateSequenceValue(rowIndex: number, params?: GeneratorParams
   return generatedIntegerValue(value);
 }
 
-export function generateValue(columnName: string, dataType: string, generatorKey: string | undefined, rowIndex: number, params?: GeneratorParams, columnDefault?: string | null): unknown {
-  return createColumnGenerator({ columnName, dataType, generatorKey, generatorParams: params, columnDefault })(rowIndex);
+export function generateValue(columnName: string, dataType: string, generatorKey: string | undefined, rowIndex: number, params?: GeneratorParams, columnDefault?: string | null, databaseType?: DatabaseType): unknown {
+  return createColumnGenerator({ columnName, dataType, generatorKey, generatorParams: params, columnDefault }, databaseType)(rowIndex);
 }
 
 // Resolve constraints once per column for both preview and streamed inserts.
@@ -1946,7 +1949,7 @@ export function generateValue(columnName: string, dataType: string, generatorKey
 function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, databaseType?: DatabaseType) {
   const { columnName, dataType } = column;
   const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
-  const shape = key === "number" ? oracleNumberShape(column) : null;
+  const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;
   let params = shape ? constrainOracleNumber(column.generatorParams ?? {}, shape) : column.generatorParams;
   const limit = oracleCharacterLimit(column, databaseType);
   if (limit && key === "text") {

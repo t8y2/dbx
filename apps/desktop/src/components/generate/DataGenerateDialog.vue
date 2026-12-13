@@ -231,7 +231,7 @@ async function loadColumns(schema: string, table: string) {
         columnName: c.name,
         rowCount: 1000,
         generatorKey: gKey,
-        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey),
+        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey, dbType.value),
         isTag: isTdengineTagColumn(c),
       };
     }),

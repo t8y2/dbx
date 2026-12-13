@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTableGenerateState, defaultGeneratorParams, findGeneratorKey, generateTableData, generateTableRowsChunk, generateValue, UniqueValueGenerationError, type ColumnAttrs, type ColumnGenerateConfig } from "@/lib/dataGrid/dataGenerate";
+import type { DatabaseType } from "@/types/database";
 
-function column(columnName: string, attrs: ColumnAttrs): ColumnGenerateConfig {
+function column(columnName: string, attrs: ColumnAttrs, databaseType: DatabaseType = "oracle"): ColumnGenerateConfig {
   const generatorKey = findGeneratorKey(columnName, attrs.dataType);
-  return { columnName, ...attrs, rowCount: 10, generatorKey, generatorParams: defaultGeneratorParams(columnName, attrs, generatorKey) };
+  return { columnName, ...attrs, rowCount: 10, generatorKey, generatorParams: defaultGeneratorParams(columnName, attrs, generatorKey, databaseType) };
 }
 
 const table = { tableName: "ZJ_SYNC_CONFIG", schema: "CSDATA", database: "orcl", rowCount: 10 };
@@ -55,10 +56,20 @@ describe("Oracle data generation respects column limits (#16989)", () => {
   it("keeps valid exact integer settings and prevents rounding a fractional maximum into overflow", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     const max = "99999999999999999999";
-    expect(generateValue("ID", "NUMBER(20)", "number", 0, { min: max, max })).toBe(99999999999999999999n);
-    expect(generateValue("N", "NUMBER(1)", "number", 0, { min: -100, max: 100 })).toBe(-9);
+    expect(generateValue("ID", "NUMBER(20)", "number", 0, { min: max, max }, undefined, "oracle")).toBe(99999999999999999999n);
+    expect(generateValue("N", "NUMBER(1)", "number", 0, { min: -100, max: 100 }, undefined, "oracle")).toBe(-9);
     vi.mocked(Math.random).mockReturnValue(0.9999);
-    expect(generateValue("N", "NUMBER(3,2)", "number", 0, { min: 0, max: 100, decimalPlaces: 1 })).toBe(9.9);
+    expect(generateValue("N", "NUMBER(3,2)", "number", 0, { min: 0, max: 100, decimalPlaces: 1 }, undefined, "oracle")).toBe(9.9);
+  });
+
+  it("keeps NUMBER columns outside the Oracle family on their generic defaults", () => {
+    vi.spyOn(Math.random).mockReturnValue(0.9999);
+    const rate = column("RATE", { dataType: "NUMBER(38,0)" }, "snowflake");
+    const qty = column("QTY", { dataType: "NUMBER(1)", numericPrecision: 1, numericScale: 0 }, "dameng");
+    expect(rate.generatorParams).toMatchObject({ numberType: "integer", min: 0, max: 100 });
+    expect(qty.generatorParams).toMatchObject({ numberType: "integer", min: 0, max: 127 });
+    expect(generateValue("QTY", "NUMBER(1)", "number", 0, qty.generatorParams, undefined, "dameng")).toBe(127);
+    expect(generateValue("QTY", "NUMBER(1)", "number", 0, qty.generatorParams, undefined, "oracle")).toBe(9);
   });
 
   it("also bounds old profile parameters across streamed chunks without changing the profile", () => {

@@ -5845,6 +5845,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Excluir após forçar o fechamento das conexões existentes",
     dropDatabaseCloseConnectionsHint:
       "O SQL Server não permite excluir um banco de dados que ainda esteja em uso por outras sessões. Antes da exclusão, essas sessões serão desconectadas à força (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); as consultas em execução e as transações não confirmadas nelas serão revertidas.",
+    copyRoutine: "Copiar {type}",
+    pasteRoutine: "Colar como backup",
+    createRoutineBackup: "Criar backup",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",
@@ -6780,6 +6783,15 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Não foi possível validar o procedimento no pacote ou ler os parâmetros. Reabra a caixa de diálogo e tente novamente.",
     packageProcedureNotCallable: "Não é possível chamar este procedimento de fora do pacote. Verifique se a declaração dele corresponde à especificação do pacote no banco de dados.",
     packageProcedureOverloaded: "Este procedimento tem várias sobrecargas. Escreva uma chamada PL/SQL no editor SQL, especificando qual sobrecarga executar.",
+    routineBackupTitle: "Backup de {type}",
+    routineBackupNameLabel: "Nome do backup",
+    routineBackupHint: "Criar um novo objeto com base na definição original, preservando DEFINER e o corpo do procedimento, para permitir restauração idêntica.",
+    routineBackupNameRequired: "Informe um nome de backup válido",
+    routineBackupUnsupported: "O banco de dados atual não suporta backup de procedimentos",
+    routineBackupSourceUnavailable: "Não foi possível ler a definição de “{name}”",
+    routineBackupGuardSource: "Criar backup de procedimento",
+    routineBackupSuccess: "Backup criado como “{name}”",
+    routineBackupFailed: "Falha no backup: {message}",
   },
   postgresForeignTable: {
     tableKind: "Tipo de tabela",

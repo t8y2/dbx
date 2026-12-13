@@ -18,6 +18,9 @@ export interface ColumnInfo {
   isPrimaryKey?: boolean;
   comment?: string | null;
   extra?: string | null;
+  identitySeed?: string | null;
+  identityIncrement?: string | null;
+  identityCurrent?: string | null;
 }
 
 const props = defineProps<{
@@ -118,6 +121,24 @@ async function copyText(text: string) {
               <span class="text-muted-foreground shrink-0">Extra</span>
               <span class="font-medium text-right max-w-[180px] truncate" :title="col.extra">
                 {{ col.extra }}
+              </span>
+            </div>
+            <div v-if="col.identitySeed != null" class="flex items-center justify-between px-2 py-1 gap-2">
+              <span class="text-muted-foreground shrink-0">{{ t("structureEditor.identitySeed") }}</span>
+              <span class="font-mono font-medium text-right max-w-[180px] truncate" :title="col.identitySeed">
+                {{ col.identitySeed }}
+              </span>
+            </div>
+            <div v-if="col.identityIncrement != null" class="flex items-center justify-between px-2 py-1 gap-2">
+              <span class="text-muted-foreground shrink-0">{{ t("structureEditor.identityIncrement") }}</span>
+              <span class="font-mono font-medium text-right max-w-[180px] truncate" :title="col.identityIncrement">
+                {{ col.identityIncrement }}
+              </span>
+            </div>
+            <div v-if="col.identitySeed != null || col.identityIncrement != null || col.identityCurrent != null" class="flex items-center justify-between px-2 py-1 gap-2">
+              <span class="text-muted-foreground shrink-0">{{ t("structureEditor.identityCurrentValue") }}</span>
+              <span class="font-mono font-medium text-right max-w-[180px] truncate" :title="col.identityCurrent ?? t('structureEditor.identityCurrentUnset')">
+                {{ col.identityCurrent ?? t("structureEditor.identityCurrentUnset") }}
               </span>
             </div>
           </div>

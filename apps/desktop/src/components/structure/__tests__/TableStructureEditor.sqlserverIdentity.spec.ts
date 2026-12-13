@@ -1,0 +1,411 @@
+// @vitest-environment happy-dom
+
+import { createApp, nextTick, type App } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
+import type { ColumnInfo } from "@/types/database";
+
+const mocks = vi.hoisted(() => ({
+  connection: {
+    id: "structure-sqlserver-identity-test",
+    name: "SQL Server",
+    db_type: "sqlserver",
+    driver_profile: "sqlserver",
+    driver_label: "SQL Server",
+  },
+  ensureConnected: vi.fn(),
+  executeQuery: vi.fn(),
+  listDataTypes: vi.fn(),
+  buildTableStructureChangeSql: vi.fn(),
+  buildCreateTableSql: vi.fn(),
+  buildMysqlAutoIncrementSql: vi.fn(),
+  getMysqlTableAutoIncrement: vi.fn(),
+  executeBatch: vi.fn(),
+  updateEditorSettings: vi.fn(),
+  loadObjectDdl: vi.fn(),
+  invalidateObjectDdl: vi.fn(),
+  loadObjectMetadataFacet: vi.fn(),
+  invalidateObjectMetadataCache: vi.fn(),
+  invalidateTableMetadataCache: vi.fn(),
+  toast: vi.fn(),
+  updateDraft: vi.fn(),
+}));
+
+vi.mock("vue-i18n", async (original) => ({
+  ...(await original<typeof import("vue-i18n")>()),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params
+        ? `${key}(${Object.entries(params)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(",")})`
+        : key,
+  }),
+}));
+
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
+  const { defineComponent, h } = await import("vue");
+  const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
+});
+
+vi.mock("@/components/ui/button", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    Button: defineComponent({
+      name: "Button",
+      inheritAttrs: false,
+      setup:
+        (_props, { attrs, slots }) =>
+        () =>
+          h("button", attrs, slots.default?.()),
+    }),
+  };
+});
+vi.mock("@/components/ui/input", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    Input: defineComponent({
+      name: "Input",
+      inheritAttrs: false,
+      props: { modelValue: { type: [String, Number], default: "" } },
+      emits: ["update:modelValue"],
+      setup:
+        (props, { attrs, emit }) =>
+        () =>
+          h("input", {
+            ...attrs,
+            value: props.modelValue,
+            onInput: (event: Event) => emit("update:modelValue", (event.target as HTMLInputElement).value),
+          }),
+    }),
+  };
+});
+vi.mock("@/components/ui/badge", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    Badge: defineComponent({
+      name: "Badge",
+      inheritAttrs: false,
+      setup:
+        (_props, { attrs, slots }) =>
+        () =>
+          h("span", attrs, slots.default?.()),
+    }),
+  };
+});
+vi.mock("@/components/ui/tabs", async () => {
+  const { defineComponent, h } = await import("vue");
+  const Div = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("div", attrs, slots.default?.()),
+  });
+  const Button = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("button", attrs, slots.default?.()),
+  });
+  return { Tabs: Div, TabsContent: Div, TabsList: Div, TabsTrigger: Button };
+});
+vi.mock("@/components/ui/dropdown-menu", async () => {
+  const { defineComponent, h } = await import("vue");
+  const Div = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("div", attrs, slots.default?.()),
+  });
+  const Button = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("button", attrs, slots.default?.()),
+  });
+  return { DropdownMenu: Div, DropdownMenuCheckboxItem: Div, DropdownMenuContent: Div, DropdownMenuItem: Button, DropdownMenuTrigger: Div };
+});
+vi.mock("@/components/ui/popover", async () => {
+  const { defineComponent, h } = await import("vue");
+  const Div = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("div", attrs, slots.default?.()),
+  });
+  return { Popover: Div, PopoverContent: Div, PopoverTrigger: Div };
+});
+vi.mock("@/components/ui/tooltip", async () => {
+  const { defineComponent, h } = await import("vue");
+  const Div = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("div", attrs, slots.default?.()),
+  });
+  return { Tooltip: Div, TooltipContent: Div, TooltipTrigger: Div };
+});
+vi.mock("@/components/ui/searchable-select", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    SearchableSelect: defineComponent({
+      name: "SearchableSelect",
+      inheritAttrs: false,
+      props: { modelValue: { type: String, default: "" }, options: { type: Array, default: () => [] } },
+      emits: ["update:modelValue"],
+      setup:
+        (props, { attrs, emit }) =>
+        () =>
+          h(
+            "select",
+            { ...attrs, value: props.modelValue, onChange: (event: Event) => emit("update:modelValue", (event.target as HTMLSelectElement).value) },
+            [...new Set(["", props.modelValue, ...(props.options as string[])])].map((option) => h("option", { value: option }, option)),
+          ),
+    }),
+  };
+});
+vi.mock("@/components/ui/select", async () => {
+  const { defineComponent, h } = await import("vue");
+  const Div = defineComponent({
+    inheritAttrs: false,
+    setup:
+      (_props, { attrs, slots }) =>
+      () =>
+        h("div", attrs, slots.default?.()),
+  });
+  return { Select: Div, SelectContent: Div, SelectItem: Div, SelectTrigger: Div, SelectValue: Div };
+});
+
+vi.mock("@/stores/connectionStore", () => ({
+  useConnectionStore: () => ({
+    ensureConnected: mocks.ensureConnected,
+    connectionStateRevision: () => 1,
+    isCurrentConnectionStateRevision: () => true,
+    getConfig: (connectionId: string) => (connectionId === mocks.connection.id ? mocks.connection : undefined),
+  }),
+}));
+vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: vi.fn() }) }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRefreshVersion: () => 0 }) }));
+vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
+vi.mock("@/stores/settingsStore", () => ({
+  useSettingsStore: () => ({
+    editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], generateSqlQuoteIdentifiers: true },
+    updateEditorSettings: mocks.updateEditorSettings,
+  }),
+}));
+vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: { value: false } }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/lib/sql/sqlHighlighter", () => ({ createShikiSqlHighlighter: vi.fn(async () => (sql: string) => sql) }));
+vi.mock("@/lib/metadata/objectDdlCache", () => ({
+  loadObjectDdl: mocks.loadObjectDdl,
+  invalidateObjectDdl: mocks.invalidateObjectDdl,
+}));
+vi.mock("@/lib/metadata/objectMetadataCache", () => ({ loadObjectMetadataFacet: mocks.loadObjectMetadataFacet, invalidateObjectMetadataCache: mocks.invalidateObjectMetadataCache }));
+vi.mock("@/lib/metadata/tableMetadataCache", () => ({ invalidateTableMetadataCache: mocks.invalidateTableMetadataCache }));
+vi.mock("@/lib/backend/api", () => ({
+  executeQuery: mocks.executeQuery,
+  listDataTypes: mocks.listDataTypes,
+  buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
+  buildCreateTableSql: mocks.buildCreateTableSql,
+  buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
+  getMysqlTableAutoIncrement: mocks.getMysqlTableAutoIncrement,
+  executeBatch: mocks.executeBatch,
+}));
+
+import TableStructureEditor from "@/components/structure/TableStructureEditor.vue";
+
+const mountedApps: App[] = [];
+
+function sqlserverColumns(currentValue: string | null = "42"): ColumnInfo[] {
+  return [
+    {
+      name: "id",
+      data_type: "bigint",
+      is_nullable: false,
+      column_default: null,
+      is_primary_key: true,
+      extra: "identity(10,2)",
+      comment: null,
+      identity_seed: "10",
+      identity_increment: "2",
+      identity_current: currentValue,
+    },
+    {
+      name: "title",
+      data_type: "nvarchar(100)",
+      is_nullable: true,
+      column_default: null,
+      is_primary_key: false,
+      extra: null,
+      comment: null,
+    },
+  ];
+}
+
+async function mountSqlServerEditor(columns: ColumnInfo[], createMode = false) {
+  mocks.ensureConnected.mockResolvedValue(undefined);
+  mocks.listDataTypes.mockResolvedValue(["int", "bigint", "nvarchar(100)"]);
+  mocks.buildTableStructureChangeSql.mockImplementation(async (options) => {
+    const idCol = options.columns.find((col: { name: string }) => col.name === "id");
+    const draftCurrent = idCol?.extra?.identity?.currentValue;
+    const origCurrent = idCol?.original?.identity_current ?? null;
+    if (draftCurrent !== undefined && draftCurrent !== "" && draftCurrent !== origCurrent && /^-?\d+$/.test(draftCurrent)) {
+      return {
+        statements: [`DBCC CHECKIDENT (N'[dbo].[orders]', RESEED, ${draftCurrent});`],
+        warnings: [],
+      };
+    }
+    return { statements: [], warnings: [] };
+  });
+  mocks.buildCreateTableSql.mockResolvedValue({ statements: [], warnings: [] });
+
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(TableStructureEditor, {
+    connectionId: mocks.connection.id,
+    database: "appdb",
+    schema: "dbo",
+    tableName: createMode ? "" : "orders",
+    draft: {
+      initialized: true,
+      activeTab: "columns" as const,
+      newTableName: createMode ? "orders_new" : "",
+      tableComment: "",
+      originalTableComment: "",
+      columns: createMode
+        ? [
+            { id: "new:1", name: "id", dataType: "int", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: true, extra: {}, markedForDrop: false },
+            { id: "new:2", name: "seq", dataType: "bigint", isNullable: false, defaultValue: "", comment: "", isPrimaryKey: false, extra: {}, markedForDrop: false },
+          ]
+        : createColumnDrafts(columns, "sqlserver"),
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+    "onUpdate:draft": mocks.updateDraft,
+  });
+  mountedApps.push(app);
+  app.mount(root);
+  await nextTick();
+  return root;
+}
+
+describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.executeQuery.mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 });
+    mocks.loadObjectDdl.mockResolvedValue({ ddl: "", cacheStatus: "remote" });
+    mocks.invalidateObjectDdl.mockResolvedValue(undefined);
+    mocks.loadObjectMetadataFacet.mockResolvedValue({ value: [], cacheStatus: "remote" });
+    mocks.executeBatch.mockResolvedValue({ affected_rows: 0 });
+  });
+
+  afterEach(() => {
+    mountedApps.splice(0).forEach((app) => app.unmount());
+    document.body.innerHTML = "";
+  });
+
+  it("displays existing seed, increment, and current identity value while keeping seed/increment read-only", async () => {
+    const root = await mountSqlServerEditor(sqlserverColumns("42"));
+
+    const seedInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!;
+    const incrementInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!;
+    const trigger = root.querySelector<HTMLButtonElement>("[data-sqlserver-identity-editor-trigger]")!;
+    const currentInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-current-input]")!;
+
+    expect(seedInput.value).toBe("10");
+    expect(seedInput.disabled).toBe(true);
+    expect(incrementInput.value).toBe("2");
+    expect(incrementInput.disabled).toBe(true);
+    expect(trigger.textContent).toContain("structureEditor.identityCurrentBadge(value=42)");
+    expect(root.querySelector("[data-sqlserver-identity-popover-seed]")?.textContent).toBe("10");
+    expect(root.querySelector("[data-sqlserver-identity-popover-increment]")?.textContent).toBe("2");
+    expect(currentInput.value).toBe("42");
+
+    // Editing current identity value emits DBCC CHECKIDENT via buildTableStructureChangeSql.
+    currentInput.value = "100";
+    currentInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+
+    await vi.waitFor(() =>
+      expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          columns: expect.arrayContaining([
+            expect.objectContaining({
+              name: "id",
+              extra: expect.objectContaining({
+                identity: expect.objectContaining({ seed: 10, increment: 2, currentValue: "100" }),
+              }),
+            }),
+          ]),
+        }),
+      ),
+    );
+    expect(trigger.textContent).toContain("structureEditor.identityCurrentBadge(value=100)");
+
+    // Clicking reset restores the server identity value.
+    const resetButton = root.querySelector<HTMLButtonElement>("[data-sqlserver-identity-reset]")!;
+    resetButton.click();
+    await nextTick();
+    expect(currentInput.value).toBe("42");
+  });
+
+  it("shows unset placeholder when last_value is NULL and allows reseeding to 0", async () => {
+    const root = await mountSqlServerEditor(sqlserverColumns(null));
+
+    const trigger = root.querySelector<HTMLButtonElement>("[data-sqlserver-identity-editor-trigger]")!;
+    const currentInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-current-input]")!;
+
+    expect(trigger.textContent).toContain("structureEditor.identityCurrentBadge(value=—)");
+    expect(currentInput.value).toBe("");
+    expect(currentInput.placeholder).toBe("structureEditor.identityCurrentUnset");
+
+    currentInput.value = "0";
+    currentInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+
+    await vi.waitFor(() =>
+      expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          columns: expect.arrayContaining([
+            expect.objectContaining({
+              name: "id",
+              extra: expect.objectContaining({
+                identity: expect.objectContaining({ currentValue: "0" }),
+              }),
+            }),
+          ]),
+        }),
+      ),
+    );
+  });
+
+  it("allows editing seed/increment on new SQL Server columns and enforces one identity column per table", async () => {
+    const root = await mountSqlServerEditor([], true);
+
+    const checkboxes = Array.from(root.querySelectorAll<HTMLInputElement>('td [data-structure-extended-properties] input[type="checkbox"]'));
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0].disabled).toBe(false);
+    expect(checkboxes[1].disabled).toBe(false);
+
+    checkboxes[0].checked = true;
+    checkboxes[0].dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+
+    // Once one column has IDENTITY, other columns cannot also check IDENTITY.
+    expect(checkboxes[1].disabled).toBe(true);
+    const seedInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!;
+    const incrementInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!;
+    expect(seedInput.disabled).toBe(false);
+    expect(incrementInput.disabled).toBe(false);
+    expect(root.querySelector("[data-sqlserver-identity-editor-trigger]")).toBeNull();
+  });
+});

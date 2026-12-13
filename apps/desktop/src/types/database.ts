@@ -1594,6 +1594,9 @@ export interface ColumnInfo {
   enum_values?: string[] | null;
   character_set?: string | null;
   collation?: string | null;
+  identity_seed?: string | null;
+  identity_increment?: string | null;
+  identity_current?: string | null;
 }
 
 export interface SqlServerColumnMetadata extends ColumnInfo {

@@ -1718,6 +1718,9 @@ async function onHandleClickColumn(matchedCols: Array<{ name: string; table: str
               isPrimaryKey: col.is_primary_key,
               comment: col.comment,
               extra: col.extra,
+              identitySeed: col.identity_seed,
+              identityIncrement: col.identity_increment,
+              identityCurrent: col.identity_current,
             });
           }
         }

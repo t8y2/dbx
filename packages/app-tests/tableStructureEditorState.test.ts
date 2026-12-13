@@ -678,3 +678,27 @@ test("supports columns tab in both modes", () => {
   assert.equal(isStructureMetadataTabSupported("columns", fullCapabilities, false), true);
   assert.equal(isStructureMetadataTabSupported("columns", fullCapabilities, true), true);
 });
+
+test("hydrates SQL Server structured identity metadata including current value", () => {
+  const [draft] = createColumnDrafts(
+    [
+      {
+        name: "id",
+        data_type: "bigint",
+        is_nullable: false,
+        column_default: null,
+        is_primary_key: true,
+        extra: "identity(100,5)",
+        identity_seed: "100",
+        identity_increment: "5",
+        identity_current: "250",
+      },
+    ],
+    "sqlserver",
+  );
+  assert.deepEqual(draft.extra, {
+    autoIncrement: true,
+    identity: { seed: 100, increment: 5, currentValue: "250" },
+  });
+  assert.deepEqual(parseExtraToColumnExtra(draft.original?.extra, "sqlserver", draft.original), draft.extra);
+});

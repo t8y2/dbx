@@ -3370,7 +3370,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "ドラッグまたは矢印キーで条件を並べ替え",
     filterModeOrderCustom: "演算子の順序をカスタマイズ…",
     filterModeOrderTitle: "演算子の順序をカスタマイズ",
-    filterModeOrderDescription: "このデータベース種別の演算子の表示順を選択します。",
+    filterModeOrderDescription: "このデータベース種別の演算子の順序を設定します。テーブルのフィルター条件を追加すると、先頭の演算子が既定で選択されます。",
     filterModeOrderDatabase: "データベース種別: {database}",
     filterModeOrderUnknownDatabase: "不明なデータベース",
     filterModeOrderMoveUp: "演算子を上へ移動",

@@ -3235,7 +3235,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "드래그하거나 방향키로 조건 순서 변경",
     filterModeOrderCustom: "연산자 순서 사용자 지정…",
     filterModeOrderTitle: "연산자 순서 사용자 지정",
-    filterModeOrderDescription: "이 데이터베이스 유형의 연산자 표시 순서를 선택합니다.",
+    filterModeOrderDescription: "이 데이터베이스 유형의 연산자 순서를 지정합니다. 새 테이블 필터에는 첫 번째 연산자가 기본으로 선택됩니다.",
     filterModeOrderDatabase: "데이터베이스 유형: {database}",
     filterModeOrderUnknownDatabase: "알 수 없는 데이터베이스",
     filterModeOrderMoveUp: "연산자 위로 이동",

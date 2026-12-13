@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, markRaw, nextTick, reactive, type App, type PropType } from "vue";
+import { createApp, defineComponent, h, markRaw, nextTick, reactive, shallowRef, type App, type PropType } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { DataGridFilterEditorView } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { clearDataGridStructuredFilterStates } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { clearDataGridStructuredFilterStates, dropDataGridStructuredFilterMemoryCache } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { resetDataGridFilterModeOrder, saveDataGridFilterModeOrder } from "@/lib/dataGrid/dataGridFilterModeOrder";
 import { clearDataGridSortBuilderMemoryCache } from "@/composables/useDataGridSortBuilder";
 import { restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 
@@ -25,6 +26,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
   return {
     ...actual,
+    listPlugins: async () => [],
     buildTableSelectSql: backendMocks.buildTableSelectSql,
     buildDataGridContextFilterCondition: backendMocks.buildDataGridContextFilterCondition,
     loadEditorSettings: backendMocks.loadEditorSettings,
@@ -227,14 +229,19 @@ async function openCellCustomFilter(host: HTMLElement) {
   await settle();
 }
 
-afterEach(() => {
+function unmountGrids() {
   for (const { app, host } of mountedApps.splice(0)) {
     app.unmount();
     host.remove();
   }
+}
+
+afterEach(() => {
+  unmountGrids();
   document.querySelectorAll("[data-dbx-context-menu]").forEach((menu) => menu.remove());
   clearDataGridSortBuilderMemoryCache();
   clearDataGridStructuredFilterStates();
+  resetDataGridFilterModeOrder("mysql");
 });
 
 describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state", (view) => {
@@ -454,6 +461,7 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
 
 describe("DataGrid custom filter menu", () => {
   it.each(["quick", "conditions", "text"] as const)("opens the rule builder seeded from the right-clicked cell in %s view", async (view) => {
+    saveDataGridFilterModeOrder("mysql", ["like", "equals"]);
     const { host } = mountGrid(view, false);
     await settle();
 
@@ -462,6 +470,7 @@ describe("DataGrid custom filter menu", () => {
     expect(host.querySelector("[data-grid-filter-workbench]")).not.toBeNull();
     const valueEditor = [...host.querySelectorAll<HTMLInputElement>("[data-filter-value-editor]")].find((input) => input.value === "1");
     expect(valueEditor, "seeded value editor").toBeDefined();
+    expect(valueEditor?.closest("[data-filter-rule-item]")?.textContent).toContain("Equals");
     await vi.waitFor(() => expect(document.activeElement).toBe(valueEditor));
     await vi.waitFor(() => expect(host.querySelector("[data-grid-filter-workbench]")?.textContent).toContain("`id` = 1"));
   });
@@ -687,6 +696,235 @@ describe("DataGrid typed WHERE commit with an applied structured filter", () => 
 });
 
 describe("DataGrid quick filter editor state", () => {
+  const editor = () => document.querySelector<HTMLInputElement>("[data-filter-value-editor]");
+  const columnSearch = () => document.querySelector("[data-filter-column-search]");
+  const selections = () => [...document.querySelectorAll('[data-filter-rule-item] [data-slot="select-trigger"]')].map((trigger) => trigger.textContent?.trim());
+
+  async function quickGrid(initialWhereInput?: string) {
+    const grid = shallowRef<InstanceType<typeof DataGrid>>();
+    const result = reactive({
+      columns: ["id", "name"],
+      rows: [
+        [1, "alpha"],
+        [2, "beta"],
+        [3, "gamma"],
+      ],
+      affected_rows: 0,
+      execution_time_ms: 0,
+    });
+    const tableMeta = {
+      tableName: "items",
+      columns: [
+        { name: "id", data_type: "int" },
+        { name: "name", data_type: "varchar" },
+      ],
+      primaryKeys: ["id"],
+    };
+    const mounted = mountGrid("quick", false, { initialWhereInput, overrides: { ref: grid, result, tableMeta } });
+    useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom" });
+    await settle();
+    const toggle = filterToggle(mounted.host);
+    async function togglePanel() {
+      toggle.click();
+      await settle();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }
+    const select = (col: number) => grid.value!.selectSingleCell(0, col);
+    return { ...mounted, select, togglePanel, toggle, result };
+  }
+
+  async function clickAction(label: string, index = 0) {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("[data-filter-rules-scroll] button")].filter((b) => b.getAttribute("aria-label") === label || b.textContent?.trim() === label);
+    buttons[index]!.click();
+    await settle();
+  }
+
+  it("uses the first available operator for new rules and leaves edited rules alone", async () => {
+    const { select, togglePanel } = await quickGrid();
+    select(1);
+    await togglePanel();
+    saveDataGridFilterModeOrder("mysql", ["ilike", "like", "equals"]);
+    await settle();
+    expect(selections()).toEqual(["name", "Contains"]);
+    editor()!.value = "draft";
+    editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    resetDataGridFilterModeOrder("mysql");
+    await clickAction("Add rule");
+    expect(selections()).toEqual(["name", "Contains", "Column", "Equals"]);
+    expect(editor()?.value).toBe("draft");
+    await clickAction("Reset rules");
+    expect(selections()).toEqual(["Column", "Equals"]);
+  });
+
+  it.each(["cell", "range", "sparse", "header", "right-click"])("prefills a single column once on open for %s", async (kind) => {
+    saveDataGridFilterModeOrder("mysql", ["ilike", "like", "equals"]);
+    const { host, select, togglePanel, result, onExecuteSql, onReload } = await quickGrid();
+    const cell = (row: number) => host.querySelector<HTMLElement>(`[data-row-index="${row}"] [data-visible-col-index="1"]`)!;
+    if (kind === "header") host.querySelector<HTMLElement>('[data-grid-column-index="1"]')!.click();
+    else if (kind === "right-click") {
+      cell(0).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await settle();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    } else {
+      select(1);
+      if (kind !== "cell") {
+        cell(2).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, shiftKey: kind === "range", ctrlKey: kind === "sparse" }));
+        document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      }
+    }
+    await togglePanel();
+    expect(selections()).toEqual(["name", "Contains"]);
+    expect(editor()?.value).toBe("");
+    expect(document.activeElement).toBe(editor());
+    select(0);
+    result.columns = [...result.columns];
+    await settle();
+    expect(selections()).toEqual(["name", "Contains"]);
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+  });
+
+  it.each(["no selection", "multiple columns", "whole row"])("opens the column picker for %s", async (kind) => {
+    const { host, togglePanel } = await quickGrid();
+    if (kind === "multiple columns") {
+      const headers = host.querySelectorAll<HTMLElement>("[data-grid-column-index]");
+      headers[0].click();
+      headers[1].dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    } else if (kind === "whole row") {
+      host.querySelector<HTMLElement>(".data-grid-row-number")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    }
+    await togglePanel();
+    expect(columnSearch()).not.toBeNull();
+  });
+
+  it.each(["field", "operator"])("keeps a manually selected %s with no value and leaves focus on the trigger", async (draft) => {
+    const { select, togglePanel, toggle } = await quickGrid();
+    select(1);
+    await togglePanel();
+    await clickAction("Reset rules");
+    const field = draft === "field";
+    const trigger = document.querySelectorAll('[data-filter-rule-item] [data-slot="select-trigger"]')[field ? 0 : 1];
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await settle();
+    const option = [...document.querySelectorAll('[role="option"]')].find((item) => item.textContent?.trim() === (field ? "id" : "Contains"));
+    option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    await togglePanel();
+    saveDataGridFilterModeOrder("mysql", ["like", "equals"]);
+    select(1);
+    toggle.focus();
+    await togglePanel();
+    expect(selections()).toEqual(field ? ["id", "Equals"] : ["Column", "Contains"]);
+    expect(editor()?.value).toBe("");
+    expect(columnSearch()).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it.each(["", "LENGTH(name) > 1", "id = 1"])("uses the current default only for empty rules after restoring %s", async (sql) => {
+    const first = await quickGrid(sql || "id = 1");
+    if (sql) first.host.querySelector("textarea[aria-label='WHERE']")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    else {
+      await first.togglePanel();
+      await clickAction("Clear Filter");
+    }
+    await vi.waitFor(() => expect(first.onExecuteSql).toHaveBeenCalledOnce());
+    unmountGrids();
+    dropDataGridStructuredFilterMemoryCache();
+    saveDataGridFilterModeOrder("mysql", ["like", "equals"]);
+    const { host, select, togglePanel } = await quickGrid();
+    select(1);
+    await togglePanel();
+    expect(selections()).toEqual(sql === "id = 1" ? ["id", "Equals"] : [sql ? "Column" : "name", "Contains"]);
+    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe(sql);
+  });
+
+  it.each(["Apply Filter", "Filter only this rule"])("accepts a valueless suggestion only on %s, even if the panel closes during apply", async (label) => {
+    saveDataGridFilterModeOrder("mysql", ["is-null", "equals"]);
+    const { select, togglePanel, onExecuteSql } = await quickGrid();
+    select(1);
+    await togglePanel();
+    expect(selections()).toEqual(["name", "Is NULL"]);
+    expect(editor()).toBeNull();
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    let finish!: (condition: string) => void;
+    backendMocks.buildDataGridContextFilterCondition.mockReturnValueOnce(new Promise<string>((resolve) => (finish = resolve)));
+    await clickAction(label);
+    await togglePanel();
+    finish("name IS NULL");
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE name IS NULL"));
+    select(0);
+    await togglePanel();
+    expect(selections()).toEqual(["name", "Is NULL"]);
+  });
+
+  it.each(["typed", "picked"])("keeps a %s value with the suggested field and applies it on Enter", async (source) => {
+    const { host, select, togglePanel, onExecuteSql } = await quickGrid();
+    select(1);
+    await togglePanel();
+    if (source === "picked") {
+      await clickAction("Database value filter");
+      const value = [...document.querySelectorAll("button span")].find((span) => span.textContent?.trim() === "beta");
+      value!.closest("button")!.click();
+    } else {
+      editor()!.value = "beta";
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await settle();
+    await togglePanel();
+    select(0);
+    await togglePanel();
+    expect(selections()).toEqual(["name", "Equals"]);
+    expect(editor()?.value).toBe("beta");
+    await togglePanel();
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    expect(where.value).toContain("beta");
+    where.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledWith(expect.stringContaining("WHERE `name` = beta")));
+  });
+
+  it.each(["Reset rules", "Remove", "sibling", "group", "no selection"])("suggests a new field after clearing an unapplied rule with %s", async (kind) => {
+    const { select, togglePanel, onExecuteSql } = await quickGrid();
+    if (kind !== "no selection") select(0);
+    await togglePanel();
+    if (kind === "no selection") {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await settle();
+    }
+    if (kind === "sibling" || kind === "no selection") {
+      await clickAction("Add rule");
+      await clickAction("Remove", 1);
+    } else if (kind === "group") {
+      await clickAction("Add filter group");
+      await clickAction("Delete filter group");
+    } else {
+      editor()!.value = "7";
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickAction(kind);
+    }
+    await togglePanel();
+    select(1);
+    await togglePanel();
+    expect(selections()).toEqual(["name", "Equals"]);
+    expect(onExecuteSql).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "id = 1"])("prefills after erasing typed SQL only without an applied WHERE (%s)", async (initialWhere) => {
+    const { host, togglePanel, select } = await quickGrid(initialWhere);
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    for (const value of ["id = 2", ""]) {
+      where.value = value;
+      where.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+    select(1);
+    await togglePanel();
+    expect(selections()[0]).toBe(initialWhere ? "Column" : "name");
+    expect(where.value).toBe("");
+  });
+
   it("keeps empty filter application open and does not execute a query (#13355)", async () => {
     const { host, onExecuteSql } = mountGrid("quick", false);
     await settle();

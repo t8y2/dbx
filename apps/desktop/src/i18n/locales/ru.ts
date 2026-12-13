@@ -3336,7 +3336,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "Перетащите или используйте стрелки для изменения порядка условия",
     filterModeOrderCustom: "Настроить порядок операторов…",
     filterModeOrderTitle: "Настроить порядок операторов",
-    filterModeOrderDescription: "Выберите порядок операторов для этого типа базы данных.",
+    filterModeOrderDescription: "Настройте порядок операторов для этого типа базы данных. В новых фильтрах таблицы по умолчанию выбирается первый оператор.",
     filterModeOrderDatabase: "Тип базы данных: {database}",
     filterModeOrderUnknownDatabase: "Неизвестная база данных",
     filterModeOrderMoveUp: "Переместить оператор вверх",

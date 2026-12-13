@@ -3666,7 +3666,7 @@ export default {
     filterBuilderReorderRule: "Drag or use arrow keys to reorder condition",
     filterModeOrderCustom: "Customize operator order…",
     filterModeOrderTitle: "Customize operator order",
-    filterModeOrderDescription: "Choose the order of operators for this database type.",
+    filterModeOrderDescription: "Choose the operator order for this database type. New table filters use the first operator by default.",
     filterModeOrderDatabase: "Database type: {database}",
     filterModeOrderUnknownDatabase: "Unknown database",
     filterModeOrderMoveUp: "Move operator up",

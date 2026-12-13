@@ -3178,7 +3178,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "Faites glisser ou utilisez les flèches du clavier pour réordonner la condition",
     filterModeOrderCustom: "Personnaliser l'ordre des opérateurs…",
     filterModeOrderTitle: "Personnaliser l'ordre des opérateurs",
-    filterModeOrderDescription: "Choisissez l'ordre des opérateurs pour ce type de base de données.",
+    filterModeOrderDescription: "Choisissez l’ordre des opérateurs pour ce type de base de données. Les nouveaux filtres de tableau utilisent le premier opérateur par défaut.",
     filterModeOrderDatabase: "Type de base de données : {database}",
     filterModeOrderUnknownDatabase: "Base de données inconnue",
     filterModeOrderMoveUp: "Monter l'opérateur",

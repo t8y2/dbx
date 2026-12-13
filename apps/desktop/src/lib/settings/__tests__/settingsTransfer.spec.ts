@@ -398,6 +398,7 @@ describe("settingsTransfer", () => {
       expect(transferCategoryForKey(key), key).toBeDefined();
     }
     expect(transferCategoryForKey("ddlOpenMode")).toBe("editor");
+    expect(transferCategoryForKey("ddlDisplayMode")).toBe("editor");
     expect(transferCategoryForKey("notARealSetting")).toBeUndefined();
   });
 

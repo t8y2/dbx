@@ -236,7 +236,7 @@ import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
-import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
 import { loadQueryResultTransferSourceDdl } from "@/components/transfer/queryResultTransferSource";
 import { sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
@@ -1814,6 +1814,11 @@ async function loadActiveDdlViewer(force: boolean) {
 // dialog that opened it -- no longer drag each other along. The editor settings
 // only supply the initial value.
 const ddlViewerPreferences = computed<DdlTextPreferences>(() => props.activeTab.ddlViewer?.preferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+// #16751: each DDL tab owns its raw/formatted display mode locally, seeded from the
+// editor default when opened; toggling never writes back to settingsStore.
+const ddlViewerDisplayMode = computed<DdlDisplayMode>(() => props.activeTab.ddlViewer?.displayMode ?? resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, activeEffectiveDatabaseType.value));
+const ddlViewerFormatting = computed(() => queryStore.isDdlViewerFormatting(props.activeTab.id));
+const ddlViewerControlsDisabled = computed(() => ddlRefreshInProgress.value || ddlViewerFormatting.value || !!props.activeTab.ddlLoad);
 function effectiveSeparateDdlIndexes(preferences: DdlTextPreferences | undefined): boolean {
   return preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes;
 }
@@ -1821,6 +1826,21 @@ function setDdlViewerPreferences(preferences: DdlTextPreferences) {
   const viewer = props.activeTab.ddlViewer;
   if (!viewer) return;
   viewer.preferences = preferences;
+}
+async function setDdlViewerDisplayMode(mode: DdlDisplayMode) {
+  const tab = props.activeTab;
+  const viewer = tab.ddlViewer;
+  if (!viewer || ddlViewerControlsDisabled.value) return;
+  if (mode === ddlViewerDisplayMode.value && (mode === "original" ? viewer.originalSource !== undefined : viewer.formattedSource !== undefined)) return;
+  if (viewer.originalSource === undefined && (mode === "original" || viewer.formattedSource === undefined)) {
+    const previousMode = viewer.displayMode;
+    viewer.displayMode = mode;
+    await loadActiveDdlViewer(false);
+    if (viewer.originalSource === undefined) viewer.displayMode = previousMode;
+    return;
+  }
+  const result = await queryStore.setDdlViewerDisplayMode(tab.id, mode);
+  if (!result.ok && result.error) toast(result.error, 3000);
 }
 
 watch(
@@ -2507,8 +2527,38 @@ defineExpose({
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
             <div v-if="activeTab.ddlViewer" class="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
-              <DdlStorageToggle :database-type="activeEffectiveDatabaseType" class="mr-auto" :preferences="ddlViewerPreferences" @update:preferences="setDdlViewerPreferences" />
-              <Button variant="outline" size="sm" :disabled="ddlRefreshInProgress" @click="refreshDdlViewer">
+              <div class="mr-auto flex flex-wrap items-center gap-x-4 gap-y-1">
+                <div class="flex items-center gap-1.5" role="group" :aria-label="t('contextMenu.ddlDisplayMode')">
+                  <span class="text-xs text-muted-foreground">{{ t("contextMenu.ddlDisplayMode") }}</span>
+                  <div class="flex items-center gap-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :class="ddlViewerDisplayMode === 'formatted' ? 'border-primary bg-accent' : ''"
+                      :aria-pressed="ddlViewerDisplayMode === 'formatted'"
+                      :disabled="ddlViewerControlsDisabled"
+                      data-ddl-display-mode="formatted"
+                      @click="setDdlViewerDisplayMode('formatted')"
+                    >
+                      <Loader2 v-if="ddlViewerFormatting" class="h-3.5 w-3.5 animate-spin" />
+                      {{ t("contextMenu.ddlDisplayFormatted") }}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :class="ddlViewerDisplayMode === 'original' ? 'border-primary bg-accent' : ''"
+                      :aria-pressed="ddlViewerDisplayMode === 'original'"
+                      :disabled="ddlViewerControlsDisabled"
+                      data-ddl-display-mode="original"
+                      @click="setDdlViewerDisplayMode('original')"
+                    >
+                      {{ t("contextMenu.ddlDisplayOriginal") }}
+                    </Button>
+                  </div>
+                </div>
+                <DdlStorageToggle :database-type="activeEffectiveDatabaseType" :preferences="ddlViewerPreferences" @update:preferences="setDdlViewerPreferences" />
+              </div>
+              <Button variant="outline" size="sm" :disabled="ddlRefreshInProgress || ddlViewerFormatting" @click="refreshDdlViewer">
                 <RefreshCcw class="h-4 w-4" :class="ddlRefreshInProgress ? 'animate-spin' : ''" />
                 {{ t("structureEditor.refresh") }}
               </Button>

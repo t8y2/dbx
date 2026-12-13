@@ -273,6 +273,13 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ ddlOpenMode: "invalid" } as any).ddlOpenMode).toBe("dialog");
   });
 
+  it("defaults DDL display mode to formatted and preserves original (#16751)", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({}).ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode).toBe("original");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "invalid" } as any).ddlDisplayMode).toBe("formatted");
+  });
+
   it("keeps automatic DDL refresh disabled unless explicitly enabled", () => {
     expect(normalizeEditorSettings({}).refreshDdlOnOpen).toBe(false);
     expect(normalizeEditorSettings({ refreshDdlOnOpen: true }).refreshDdlOnOpen).toBe(true);

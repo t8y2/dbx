@@ -5200,3 +5200,61 @@ test("qualifies multi-table UPDATE columns across MySQL JOIN/comma forms and kee
   });
   assert.equal(singleUpdateItems.find((item) => item.type === "column" && item.label === "amount")?.apply, "amount");
 });
+
+test("offers SAP HANA regex templates, MySQL 8 window/JSON functions, and FROM JSON_TABLE (#16951)", () => {
+  const hanaRegex = buildSqlCompletionItems("SELECT SUBSTRING_REG", "SELECT SUBSTRING_REG".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "saphana",
+  }).find((item) => item.type === "function" && item.label === "SUBSTRING_REGEXPR");
+  assert.equal(hanaRegex?.apply, "SUBSTRING_REGEXPR(${pattern} IN ${string})");
+
+  const mysqlCume = buildSqlCompletionItems("SELECT CUME_D", "SELECT CUME_D".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "CUME_DIST");
+  assert.equal(mysqlCume?.apply, "CUME_DIST() OVER (PARTITION BY ${col} ORDER BY ${col})");
+
+  const mysqlJsonOverlaps = buildSqlCompletionItems("SELECT JSON_OVER", "SELECT JSON_OVER".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "JSON_OVERLAPS");
+  assert.ok(mysqlJsonOverlaps);
+
+  for (const databaseType of ["saphana", "mysql"] as const) {
+    const jsonTable = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      tables: [],
+      columnsByTable: new Map(),
+      databaseType,
+    }).find((item) => item.type === "function" && item.label === "JSON_TABLE");
+    assert.equal(jsonTable?.apply, "JSON_TABLE(${expr}, ${path} COLUMNS (${column} ${type} PATH ${column_path}))");
+  }
+});
+
+test("ranks SQL clause keywords above functions after table references in MySQL and SAP HANA (#16951)", () => {
+  const cases: Array<[DatabaseType, string, string]> = [
+    ["mysql", "SELECT * FROM users w", "WHERE"],
+    ["mysql", "SELECT * FROM users ord", "ORDER"],
+    ["mysql", "SELECT * FROM users g", "GROUP"],
+    ["mysql", "SELECT * FROM users left", "LEFT"],
+    ["saphana", "SELECT * FROM users w", "WHERE"],
+    ["saphana", "SELECT * FROM users o", "ORDER"],
+    ["saphana", "SELECT * FROM users g", "GROUP"],
+    ["saphana", "SELECT * FROM users left", "LEFT"],
+  ];
+  for (const [databaseType, sql, expectedKeyword] of cases) {
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables,
+      columnsByTable,
+      databaseType,
+    });
+    const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
+    const firstFunctionIndex = items.findIndex((item) => item.type === "function");
+    assert.ok(keywordIndex >= 0, `expected ${expectedKeyword} for ${databaseType}: ${sql}`);
+    if (firstFunctionIndex >= 0) {
+      assert.ok(keywordIndex < firstFunctionIndex, `${expectedKeyword} should rank ahead of functions for ${databaseType}: ${sql}`);
+    }
+  }
+});

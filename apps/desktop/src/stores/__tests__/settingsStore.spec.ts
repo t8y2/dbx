@@ -219,7 +219,7 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ welcomePageMode: "workspace", welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION }).welcomePageMode).toBe("workspace");
   });
 
-  it("defaults SQL formatter layout to DBX and preserves an explicitly selected Classic layout", () => {
+  it("defaults SQL formatter layout to DBX and preserves an explicitly selected Classic or ClauseNewline layout", () => {
     expect(DEFAULT_EDITOR_SETTINGS.sqlFormatter.layoutStyle).toBe("dbx");
     expect(normalizeEditorSettings({}).sqlFormatter.layoutStyle).toBe("dbx");
     expect(
@@ -227,6 +227,11 @@ describe("normalizeEditorSettings", () => {
         sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "classic" },
       }).sqlFormatter.layoutStyle,
     ).toBe("classic");
+    expect(
+      normalizeEditorSettings({
+        sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "clauseNewline" },
+      }).sqlFormatter.layoutStyle,
+    ).toBe("clauseNewline");
   });
 
   it("defaults compact tab titles on and keeps an explicit choice packed with its version marker", () => {
@@ -266,6 +271,13 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({}).ddlOpenMode).toBe("dialog");
     expect(normalizeEditorSettings({ ddlOpenMode: "tab" }).ddlOpenMode).toBe("tab");
     expect(normalizeEditorSettings({ ddlOpenMode: "invalid" } as any).ddlOpenMode).toBe("dialog");
+  });
+
+  it("defaults DDL display mode to formatted and preserves original (#16751)", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({}).ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode).toBe("original");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "invalid" } as any).ddlDisplayMode).toBe("formatted");
   });
 
   it("keeps automatic DDL refresh disabled unless explicitly enabled", () => {

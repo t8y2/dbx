@@ -119,6 +119,7 @@ import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
   connectionObjectTreeNodeSchema,
@@ -4089,6 +4090,35 @@ export const useQueryStore = defineStore("query", () => {
     revealPendingPackageMember(id);
   }
 
+  const ddlFormattingTabs = ref<Record<string, boolean>>({});
+  const ddlFormatTokens = new Map<string, number>();
+
+  function bumpDdlFormatToken(tabId: string): number {
+    const next = (ddlFormatTokens.get(tabId) ?? 0) + 1;
+    ddlFormatTokens.set(tabId, next);
+    if (ddlFormattingTabs.value[tabId]) {
+      const copy = { ...ddlFormattingTabs.value };
+      delete copy[tabId];
+      ddlFormattingTabs.value = copy;
+    }
+    return next;
+  }
+
+  function isDdlViewerFormatting(tabId: string): boolean {
+    return ddlFormattingTabs.value[tabId] === true;
+  }
+
+  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+    return {
+      dialect: ddlViewer.formatDialect ?? ("generic" as const),
+      databaseType,
+      database: tab.database,
+      catalog: tab.catalog,
+      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    };
+  }
+
   /**
    * 「先出 tab 再加载」（issue #9387）：为 pending 的 DDL 新标签取回 DDL 并回填。
    * 加载在 store 侧进行，不依赖该 tab 是否处于激活状态；失败就地写入
@@ -4099,6 +4129,7 @@ export const useQueryStore = defineStore("query", () => {
     const request = tab?.ddlLoad;
     const ddlViewer = tab?.ddlViewer;
     if (!tab || !request || !ddlViewer || !tab.connectionId) return;
+    bumpDdlFormatToken(id);
     const { connectionId } = tab;
     const { database } = tab;
     const catalog = tab.catalog;
@@ -4127,19 +4158,13 @@ export const useQueryStore = defineStore("query", () => {
       // #16698: the surface that opened the tab seeds its own switches; the editor settings are the fallback.
       return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && (ddlViewer.preferences?.separateDdlIndexes ?? settingsStore.editorSettings.separateDdlIndexes);
     };
+    const currentDisplayMode = (databaseType: DatabaseType | undefined): DdlDisplayMode => ddlViewer.displayMode ?? resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, databaseType);
     let refresh = force ?? settingsStore.editorSettings.refreshDdlOnOpen;
     while (isCurrent()) {
       const separateIndexes = currentSeparateIndexes();
       try {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-        const formatOptions = {
-          dialect: ddlViewer.formatDialect ?? ("generic" as const),
-          databaseType,
-          database,
-          catalog: tab.catalog,
-          includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-          quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
-        };
+        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
         const { ddl } = await loadObjectDdl(
           {
             connectionId,
@@ -4160,15 +4185,25 @@ export const useQueryStore = defineStore("query", () => {
           refresh = false;
           continue;
         }
-        const displaySource = await formatDdlForDisplay(ddl, formatOptions, settingsStore.editorSettings.sqlFormatter);
+        let formattedSource: string | undefined;
+        let finalMode = currentDisplayMode(databaseType);
+        if (finalMode === "formatted") {
+          formattedSource = await formatDdlForDisplay(ddl, formatOptions, settingsStore.editorSettings.sqlFormatter);
+          if (!isCurrent()) return;
+          if (separateIndexes !== currentSeparateIndexes()) {
+            refresh = false;
+            continue;
+          }
+          finalMode = currentDisplayMode(databaseType);
+        }
         // 加载期间 tab 被关掉，或 pending 状态已被一次重试取代：静默丢弃这次结果
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!isCurrent() || !current) return;
-        if (separateIndexes !== currentSeparateIndexes()) {
-          refresh = false;
-          continue;
-        }
+        const displaySource = finalMode === "formatted" ? (formattedSource ?? ddl) : ddl;
         const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+        ddlViewer.displayMode = finalMode;
+        ddlViewer.originalSource = ddl;
+        ddlViewer.formattedSource = formattedSource;
         ddlViewer.displaySource = displaySource;
         ddlViewer.separateIndexes = separateIndexes;
         updateSql(id, displayed);
@@ -4184,6 +4219,82 @@ export const useQueryStore = defineStore("query", () => {
         const failed = tabs.value.find((candidate) => candidate.id === id);
         if (failed?.ddlLoad === request) failed.ddlLoad = { startedAt: Date.now(), error: e?.message || String(e) };
         return;
+      }
+    }
+  }
+
+  /**
+   * Switches a DDL viewer tab between raw and formatted DDL strictly locally
+   * (#16751): never writes back to editorSettings, never re-queries the DB when
+   * raw DDL is already cached, and lazily formats & caches on first request.
+   */
+  async function setDdlViewerDisplayMode(id: string, mode: DdlDisplayMode): Promise<{ ok: boolean; error?: string }> {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    const ddlViewer = tab?.ddlViewer;
+    if (!tab || !ddlViewer || !tab.connectionId) return { ok: true };
+    const settingsStore = useSettingsStore();
+    const connectionStore = useConnectionStore();
+    const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+    const token = bumpDdlFormatToken(id);
+
+    const publish = (target: QueryTab, source: string, nextMode: DdlDisplayMode) => {
+      ddlViewer.displayMode = nextMode;
+      ddlViewer.displaySource = source;
+      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+      updateSql(id, displayed);
+      markTabClean(target);
+    };
+
+    if (mode === "original") {
+      if (ddlViewer.originalSource !== undefined) {
+        publish(tab, ddlViewer.originalSource, "original");
+        return { ok: true };
+      }
+      const previousMode = ddlViewer.displayMode;
+      ddlViewer.displayMode = "original";
+      tab.ddlLoad = { startedAt: Date.now() };
+      await loadDdlViewerTab(id, false);
+      if (ddlViewer.originalSource === undefined) ddlViewer.displayMode = previousMode;
+      return { ok: !tab.ddlLoad?.error, error: tab.ddlLoad?.error };
+    }
+
+    if (ddlViewer.formattedSource !== undefined) {
+      publish(tab, ddlViewer.formattedSource, "formatted");
+      return { ok: true };
+    }
+    if (ddlViewer.originalSource === undefined) {
+      const previousMode = ddlViewer.displayMode;
+      ddlViewer.displayMode = "formatted";
+      tab.ddlLoad = { startedAt: Date.now() };
+      await loadDdlViewerTab(id, false);
+      if (ddlViewer.formattedSource === undefined) ddlViewer.displayMode = previousMode;
+      return { ok: !tab.ddlLoad?.error, error: tab.ddlLoad?.error };
+    }
+
+    const rawDdl = ddlViewer.originalSource;
+    const separateIndexes = ddlViewer.separateIndexes;
+    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
+    ddlFormattingTabs.value = { ...ddlFormattingTabs.value, [id]: true };
+    try {
+      const formatted = await formatDdlForDisplay(rawDdl, formatOptions, settingsStore.editorSettings.sqlFormatter);
+      const current = tabs.value.find((candidate) => candidate.id === id);
+      if (ddlFormatTokens.get(id) !== token || !current || current.ddlViewer !== ddlViewer || current.ddlLoad || ddlViewer.originalSource !== rawDdl || ddlViewer.separateIndexes !== separateIndexes) {
+        return { ok: true };
+      }
+      ddlViewer.formattedSource = formatted;
+      publish(current, formatted, "formatted");
+      return { ok: true };
+    } catch (error) {
+      if (ddlFormatTokens.get(id) !== token) return { ok: true };
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (ddlFormatTokens.get(id) === token) {
+        ddlFormatTokens.delete(id);
+        if (ddlFormattingTabs.value[id]) {
+          const copy = { ...ddlFormattingTabs.value };
+          delete copy[id];
+          ddlFormattingTabs.value = copy;
+        }
       }
     }
   }
@@ -12836,6 +12947,8 @@ export const useQueryStore = defineStore("query", () => {
     refreshObjectSourceTab,
     loadDdlViewerTab,
     retryDdlViewerTab,
+    isDdlViewerFormatting,
+    setDdlViewerDisplayMode,
     showExecutedQueryResults,
     focusGroup,
     activateTab,

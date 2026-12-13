@@ -22,6 +22,24 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, Notify};
 
+#[path = "ai_codex_cli_discovery.rs"]
+mod discovery;
+
+pub use discovery::{
+    discover_codex_runtimes, format_wsl_codex_target, is_valid_wsl_distro_name, parse_wsl_codex_target,
+    windows_path_to_wsl_path, CodexRuntimeSource, DiscoveredCodexRuntime, WslCodexTarget,
+};
+
+use discovery::{
+    build_wsl_codex_command, decode_wsl_output, wsl_program_for_host, CODEX_DISCOVERY_PROBE_TIMEOUT, CODEX_PATH_MARKER,
+};
+#[cfg(windows)]
+use discovery::{
+    current_windows_discovery_env, first_windows_program_path, is_windows_launchable_program,
+    resolve_windows_auto_codex_target, windows_native_cli_dirs, windows_npm_codex_shim_command,
+    windows_program_path_candidates,
+};
+
 const DEFAULT_CODEX_MODELS: &[&str] = &["default", "gpt-5.5", "gpt-5.4-mini"];
 const CODEX_MODEL_SUCCESS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const CODEX_MODEL_COMPATIBILITY_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -31,8 +49,6 @@ const CODEX_MODEL_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(10);
 // to be returned before falling back to the static catalog.
 const CODEX_MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const CODEX_MODEL_COMPATIBILITY_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(not(windows))]
-const CODEX_PATH_MARKER: &str = "__DBX_CODEX_PATH__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CodexModelCacheClass {
@@ -76,21 +92,57 @@ static CODEX_MODEL_CACHE: LazyLock<Mutex<Option<CachedCodexModels>>> = LazyLock:
 pub type CodexRunOptions = CliAgentRunOptions;
 pub type CodexCommandSpec = CliAgentCommandSpec;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedCodexTarget {
+    command: CodexCommandSpec,
+    wsl_target: Option<WslCodexTarget>,
+}
+
 fn codex_program(config: &AiConfig) -> String {
     config.codex_cli_path.as_deref().map(str::trim).filter(|path| !path.is_empty()).unwrap_or("codex").to_string()
 }
 
-async fn resolve_codex_command(config: &AiConfig) -> CodexCommandSpec {
+async fn resolve_codex_target(config: &AiConfig) -> Result<ResolvedCodexTarget, String> {
     let configured = codex_program(config);
+    if let Some(wsl) = parse_wsl_codex_target(&configured)? {
+        let env_vars = codex_cli_env(config)?;
+        let command = build_wsl_codex_command(&wsl_program_for_host(), &wsl, &env_vars);
+        return Ok(ResolvedCodexTarget { command, wsl_target: Some(wsl) });
+    }
     if is_path_like_program(&configured) {
         let expanded = expand_tilde(&configured);
-        return codex_command_for_program(direct_program_path(&expanded).unwrap_or(expanded));
+        return Ok(ResolvedCodexTarget {
+            command: codex_command_for_program(direct_program_path(&expanded).unwrap_or(expanded)),
+            wsl_target: None,
+        });
+    }
+    #[cfg(windows)]
+    if configured.eq_ignore_ascii_case("codex") {
+        if let Some(discovered_path) = resolve_windows_auto_codex_target().await {
+            if let Some(wsl) = parse_wsl_codex_target(&discovered_path)? {
+                let env_vars = codex_cli_env(config)?;
+                let command = build_wsl_codex_command(&wsl_program_for_host(), &wsl, &env_vars);
+                return Ok(ResolvedCodexTarget { command, wsl_target: Some(wsl) });
+            }
+            return Ok(ResolvedCodexTarget { command: codex_command_for_program(discovered_path), wsl_target: None });
+        }
     }
     if let Some(path) = resolve_program_path(&configured).await {
-        codex_command_for_program(path)
+        Ok(ResolvedCodexTarget { command: codex_command_for_program(path), wsl_target: None })
     } else {
-        CodexCommandSpec { program: configured, args: Vec::new() }
+        Ok(ResolvedCodexTarget {
+            command: CodexCommandSpec { program: configured, args: Vec::new() },
+            wsl_target: None,
+        })
     }
+}
+
+#[cfg(all(windows, test))]
+async fn resolve_codex_command(config: &AiConfig) -> CodexCommandSpec {
+    resolve_codex_target(config)
+        .await
+        .map(|target| target.command)
+        .unwrap_or_else(|_| CodexCommandSpec { program: codex_program(config), args: Vec::new() })
 }
 
 fn codex_command_for_program(program: String) -> CodexCommandSpec {
@@ -102,24 +154,16 @@ fn codex_command_for_program(program: String) -> CodexCommandSpec {
     CodexCommandSpec { program, args: Vec::new() }
 }
 
-#[cfg(windows)]
-fn windows_npm_codex_shim_command(program: &str) -> Option<CodexCommandSpec> {
-    let path = Path::new(program);
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if extension != "cmd" && extension != "bat" {
-        return None;
+async fn codex_process_env_for_target(
+    config: &AiConfig,
+    target: &ResolvedCodexTarget,
+) -> Result<Vec<(String, String)>, String> {
+    if target.wsl_target.is_some() {
+        // User-configured codex_cli_env is forwarded inside WSL via `/usr/bin/env`;
+        // keep wsl.exe's host PATH intact and force UTF-8 diagnostics from wsl.exe.
+        return Ok(vec![("WSL_UTF8".to_string(), "1".to_string())]);
     }
-
-    let parent = path.parent()?;
-    let codex_js = parent.join("node_modules").join("@openai").join("codex").join("bin").join("codex.js");
-    if !codex_js.is_file() {
-        return None;
-    }
-
-    let bundled_node = parent.join("node.exe");
-    let node = if bundled_node.is_file() { bundled_node.to_string_lossy().to_string() } else { "node".to_string() };
-
-    Some(CodexCommandSpec { program: node, args: vec![codex_js.to_string_lossy().to_string()] })
+    codex_process_env(config, &target.command).await
 }
 
 async fn codex_process_env(config: &AiConfig, command: &CodexCommandSpec) -> Result<Vec<(String, String)>, String> {
@@ -243,14 +287,6 @@ fn windows_launchable_program_path(path: &Path) -> Option<String> {
         .and_then(|candidate| candidate.is_file().then(|| candidate.to_string_lossy().to_string()))
 }
 
-#[cfg(windows)]
-fn is_windows_launchable_program(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(),
-        Some("exe" | "cmd" | "bat" | "com")
-    )
-}
-
 fn common_program_path(program: &str) -> Option<String> {
     common_executable_dirs()
         .into_iter()
@@ -277,14 +313,7 @@ fn program_path_candidates(dir: &Path, program: &str) -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn program_path_candidates(dir: &Path, program: &str) -> Vec<PathBuf> {
-    let path = Path::new(program);
-    if path.extension().is_some() {
-        return vec![dir.join(program)];
-    }
-    [".cmd", ".exe", ".bat", ".com", "", ".ps1"]
-        .iter()
-        .map(|extension| dir.join(format!("{program}{extension}")))
-        .collect()
+    windows_program_path_candidates(dir, program)
 }
 
 #[cfg(not(windows))]
@@ -292,8 +321,8 @@ async fn shell_program_path(program: &str) -> Option<String> {
     let script = shell_resolve_script(program);
     let mut command = cli_command(user_shell());
     command.args(user_shell_args(&script));
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let output = command.output().await.ok()?;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(CODEX_DISCOVERY_PROBE_TIMEOUT, command.output()).await.ok()?.ok()?;
     output.status.success().then_some(())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     stdout
@@ -310,20 +339,11 @@ async fn shell_program_path(program: &str) -> Option<String> {
     let script = format!("(Get-Command -All {} -ErrorAction SilentlyContinue).Source", windows_shell_quote(program));
     let mut command = cli_command("powershell.exe");
     command.args(["-NoProfile", "-Command", &script]);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let output = command.output().await.ok()?;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(CODEX_DISCOVERY_PROBE_TIMEOUT, command.output()).await.ok()?.ok()?;
     output.status.success().then_some(())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     first_windows_program_path(&stdout)
-}
-
-#[cfg(windows)]
-fn first_windows_program_path(value: &str) -> Option<String> {
-    let paths = value.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>();
-    paths
-        .into_iter()
-        .find(|path| is_windows_launchable_program(Path::new(path)) && Path::new(path).is_file())
-        .map(ToOwned::to_owned)
 }
 
 #[cfg(windows)]
@@ -340,18 +360,16 @@ fn expand_tilde(path: &str) -> String {
 }
 
 fn common_executable_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(path) = env::var("PATH") {
-        dirs.extend(env::split_paths(&path));
-    }
     #[cfg(windows)]
     {
-        if let Ok(app_data) = env::var("APPDATA") {
-            dirs.push(PathBuf::from(app_data).join("npm"));
-        }
+        windows_native_cli_dirs(&current_windows_discovery_env(Vec::new()))
     }
     #[cfg(not(windows))]
     {
+        let mut dirs = Vec::new();
+        if let Ok(path) = env::var("PATH") {
+            dirs.extend(env::split_paths(&path));
+        }
         dirs.extend([
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
@@ -360,8 +378,8 @@ fn common_executable_dirs() -> Vec<PathBuf> {
             PathBuf::from("/usr/sbin"),
             PathBuf::from("/sbin"),
         ]);
+        dirs
     }
-    dirs
 }
 
 #[cfg(test)]
@@ -443,6 +461,14 @@ fn validate_codex_program(config: &AiConfig) -> Result<String, String> {
     if starts_with_env_assignment(&program) {
         return Err("[codexCliPathInvalid] Codex CLI path should contain only the executable path. Add environment variables in the Codex CLI environment variables section.".to_string());
     }
+    if parse_wsl_codex_target(&program)?.is_some() {
+        #[cfg(not(windows))]
+        return Err(
+            "[codexCliPathInvalid] WSL2 Codex CLI targets (`wsl://...`) are only supported on Windows.".to_string()
+        );
+        #[cfg(windows)]
+        return Ok(program);
+    }
     if is_path_like_program(&program) {
         let expanded = expand_tilde(&program);
         let path = Path::new(&expanded);
@@ -505,9 +531,11 @@ pub fn codex_enabled_tools_for_options(options: &CodexRunOptions) -> Vec<String>
     dbx_mcp_enabled_tools_for_options(options)
 }
 
-fn codex_mcp_config_overrides(options: &CodexRunOptions) -> Vec<String> {
-    let mcp_command =
+fn codex_mcp_config_overrides_for_target(options: &CodexRunOptions, is_wsl: bool) -> Vec<String> {
+    let raw_mcp_command =
         options.mcp_server_command.as_ref().map(|command| command.program.as_str()).unwrap_or("dbx-mcp-server");
+    let mcp_command_translated = if is_wsl { windows_path_to_wsl_path(raw_mcp_command) } else { None };
+    let mcp_command = mcp_command_translated.as_deref().unwrap_or(raw_mcp_command);
     let enabled_tools = codex_enabled_tools_for_options(options);
     let enabled_tool_refs = enabled_tools.iter().map(String::as_str).collect::<Vec<_>>();
     let mut overrides = vec![
@@ -522,15 +550,28 @@ fn codex_mcp_config_overrides(options: &CodexRunOptions) -> Vec<String> {
         let args = command.args.iter().map(String::as_str).collect::<Vec<_>>();
         overrides.push(format!("mcp_servers.dbx.args={}", toml_string_array(&args)));
     }
+    let scope_env = dbx_mcp_scope_env(options);
+    if is_wsl && !scope_env.is_empty() {
+        let wslenv = scope_env.iter().map(|(name, _)| format!("{name}/u")).collect::<Vec<_>>().join(":");
+        overrides.push(format!("mcp_servers.dbx.env.WSLENV={}", toml_string(&wslenv)));
+    }
     overrides.extend(
-        dbx_mcp_scope_env(options)
-            .into_iter()
-            .map(|(name, value)| format!("mcp_servers.dbx.env.{name}={}", toml_string(&value))),
+        scope_env.into_iter().map(|(name, value)| format!("mcp_servers.dbx.env.{name}={}", toml_string(&value))),
     );
     overrides
 }
 
-pub fn build_codex_exec_command(config: &AiConfig, _prompt: &str, options: &CodexRunOptions) -> CodexCommandSpec {
+pub fn build_codex_exec_command(config: &AiConfig, prompt: &str, options: &CodexRunOptions) -> CodexCommandSpec {
+    let is_wsl = parse_wsl_codex_target(&codex_program(config)).ok().flatten().is_some();
+    build_codex_exec_command_for_target(config, prompt, options, is_wsl)
+}
+
+fn build_codex_exec_command_for_target(
+    config: &AiConfig,
+    _prompt: &str,
+    options: &CodexRunOptions,
+    is_wsl: bool,
+) -> CodexCommandSpec {
     let mut args = vec![
         "exec".to_string(),
         "--json".to_string(),
@@ -546,7 +587,10 @@ pub fn build_codex_exec_command(config: &AiConfig, _prompt: &str, options: &Code
     if let Some(reasoning_effort) = reasoning_effort {
         config_overrides.push(format!("model_reasoning_effort={}", toml_string(&reasoning_effort)));
     }
-    append_config_overrides(&mut args, config_overrides.into_iter().chain(codex_mcp_config_overrides(options)));
+    append_config_overrides(
+        &mut args,
+        config_overrides.into_iter().chain(codex_mcp_config_overrides_for_target(options, is_wsl)),
+    );
 
     let model = config.model.trim();
     if !model.is_empty() && !model.eq_ignore_ascii_case("default") {
@@ -599,22 +643,35 @@ fn materialize_codex_images(
     Ok((Some(directory), paths))
 }
 
+#[cfg(test)]
 fn attach_codex_images(command: &mut CodexCommandSpec, image_paths: &[PathBuf]) {
+    attach_codex_images_for_target(command, image_paths, false);
+}
+
+fn attach_codex_images_for_target(command: &mut CodexCommandSpec, image_paths: &[PathBuf], is_wsl: bool) {
     let prompt_index = command.args.iter().rposition(|arg| arg == "-").unwrap_or(command.args.len());
     let args = image_paths
         .iter()
-        .flat_map(|path| ["--image".to_string(), path.to_string_lossy().into_owned()])
+        .flat_map(|path| {
+            let raw = path.to_string_lossy();
+            let rendered = if is_wsl {
+                windows_path_to_wsl_path(&raw).unwrap_or_else(|| raw.into_owned())
+            } else {
+                raw.into_owned()
+            };
+            ["--image".to_string(), rendered]
+        })
         .collect::<Vec<_>>();
     command.args.splice(prompt_index..prompt_index, args);
 }
 
 pub async fn list_codex_models(config: &AiConfig) -> Result<Vec<AiModelInfo>, String> {
     validate_codex_program(config)?;
-    let command = resolve_codex_command(config).await;
-    let process_env = codex_process_env(config, &command).await?;
-    let cache_key = codex_model_cache_key(&command, &process_env);
+    let target = resolve_codex_target(config).await?;
+    let process_env = codex_process_env_for_target(config, &target).await?;
+    let cache_key = codex_model_cache_key(&target.command, &process_env);
     Ok(list_codex_models_cached(&CODEX_MODEL_CACHE, cache_key, || async {
-        list_codex_models_uncached(&command, &process_env).await
+        list_codex_models_uncached(&target.command, &process_env).await
     })
     .await)
 }
@@ -981,11 +1038,11 @@ async fn capability_aware_codex_config(config: &AiConfig) -> AiConfig {
 pub async fn test_codex_connection(config: &AiConfig) -> Result<AiTestConnectionResult, String> {
     let start = Instant::now();
     validate_codex_program(config)?;
-    let codex_command = resolve_codex_command(config).await;
-    let mut command = cli_command(&codex_command.program);
-    command.args(codex_command.args.iter().map(String::as_str));
+    let resolved_target = resolve_codex_target(config).await?;
+    let mut command = cli_command(&resolved_target.command.program);
+    command.args(resolved_target.command.args.iter().map(String::as_str));
     command.args(["login", "status"]);
-    let process_env = codex_process_env(config, &codex_command).await?;
+    let process_env = codex_process_env_for_target(config, &resolved_target).await?;
     command.envs(process_env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
 
     let output = command.output().await.map_err(|e| classify_codex_spawn_error(&e.to_string()))?;
@@ -999,7 +1056,11 @@ pub async fn test_codex_connection(config: &AiConfig) -> Result<AiTestConnection
             error_category: None,
         })
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = if resolved_target.wsl_target.is_some() {
+            decode_wsl_output(&output.stderr)
+        } else {
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
         Err(classify_codex_run_error(&stderr))
     }
 }
@@ -1026,7 +1087,11 @@ fn is_command_line_too_long_error(message: &str) -> bool {
 
 fn classify_codex_run_error(stderr: &str) -> String {
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("not authenticated") || lower.contains("login") || lower.contains("auth") {
+    if lower.contains("/usr/bin/env:") && lower.contains("no such file or directory") {
+        format!(
+            "[codexNotInstalled] Codex CLI was not found in WSL2. Install Codex CLI or verify the WSL2 path in DBX AI settings. {stderr}"
+        )
+    } else if lower.contains("not authenticated") || lower.contains("login") || lower.contains("auth") {
         format!("[codexNotAuthenticated] Codex CLI is not authenticated. Run `codex login` and try again. {stderr}")
     } else if lower.contains("dbx-mcp-server") || lower.contains("enoent") {
         format!("[dbxMcpMissing] DBX MCP server was not found. Install @dbx-app/mcp-server and try again. {stderr}")
@@ -1052,12 +1117,13 @@ pub async fn run_codex_agent(
     validate_codex_program(config)?;
     let (_image_directory, image_paths) = materialize_codex_images(images)?;
     let effective_config = capability_aware_codex_config(config).await;
-    let mut command = build_codex_exec_command(&effective_config, prompt, &options);
-    let resolved_command = resolve_codex_command(config).await;
-    command.program = resolved_command.program;
-    command.args.splice(0..0, resolved_command.args);
-    attach_codex_images(&mut command, &image_paths);
-    let env = codex_process_env(config, &command).await?;
+    let resolved_target = resolve_codex_target(config).await?;
+    let is_wsl = resolved_target.wsl_target.is_some();
+    let mut command = build_codex_exec_command_for_target(&effective_config, prompt, &options, is_wsl);
+    command.program = resolved_target.command.program.clone();
+    command.args.splice(0..0, resolved_target.command.args.clone());
+    attach_codex_images_for_target(&mut command, &image_paths, is_wsl);
+    let env = codex_process_env_for_target(config, &resolved_target).await?;
     run_cli_jsonl_agent(
         CliAgentProcessSpec {
             command,
@@ -1901,5 +1967,57 @@ mod tests {
         assert!(ask_enabled.contains("\"dbx_ssh__sftp_stat\""));
         assert!(ask_enabled.contains("\"dbx_ssh__sftp_list_dir\""));
         assert!(!ask_enabled.contains("\"dbx_execute_query\""));
+    }
+
+    #[test]
+    fn wsl_codex_exec_translates_windows_mcp_path_image_path_and_sets_wslenv() {
+        let mut config = codex_config("gpt-5.5");
+        config.codex_cli_path = Some("wsl://Ubuntu/home/alice/.nvm/versions/node/v22.14.0/bin/codex".to_string());
+        let mut options = run_options();
+        options.mcp_server_command =
+            Some(CliAgentCommandSpec { program: r"C:\Users\Alice\.dbx\bin\dbx-mcp.exe".to_string(), args: Vec::new() });
+
+        let mut spec = build_codex_exec_command(&config, "inspect", &options);
+        super::attach_codex_images_for_target(
+            &mut spec,
+            &[std::path::PathBuf::from(r"C:\Users\Alice\AppData\Local\Temp\dbx-ai-images\attachment-1.png")],
+            true,
+        );
+
+        assert!(spec.args.contains(&"mcp_servers.dbx.command=\"/mnt/c/Users/Alice/.dbx/bin/dbx-mcp.exe\"".to_string()));
+        let wslenv_arg = spec.args.iter().find(|arg| arg.starts_with("mcp_servers.dbx.env.WSLENV=")).unwrap();
+        assert!(wslenv_arg.contains("DBX_MCP_ALLOW_WRITES/u"));
+        assert!(wslenv_arg.contains("DBX_MCP_SCOPE_CONNECTION_ID/u"));
+        assert!(wslenv_arg.contains("DBX_MCP_SCOPE_DATABASE/u"));
+        let image_pos = spec.args.iter().position(|arg| arg == "--image").unwrap();
+        assert_eq!(spec.args[image_pos + 1], "/mnt/c/Users/Alice/AppData/Local/Temp/dbx-ai-images/attachment-1.png");
+    }
+
+    #[tokio::test]
+    async fn resolve_codex_target_preserves_explicit_wsl_and_manual_overrides() {
+        let mut wsl_cfg = codex_config("default");
+        wsl_cfg.codex_cli_path = Some("wsl://Debian/usr/local/bin/codex".to_string());
+        wsl_cfg.codex_cli_env.insert("OPENAI_API_KEY".to_string(), "sk-test".to_string());
+
+        let resolved = super::resolve_codex_target(&wsl_cfg).await.unwrap();
+        assert_eq!(resolved.wsl_target.as_ref().map(|t| t.distro.as_str()), Some("Debian"));
+        assert_eq!(resolved.wsl_target.as_ref().map(|t| t.program.as_str()), Some("/usr/local/bin/codex"));
+        assert!(resolved.command.args.contains(&"OPENAI_API_KEY=sk-test".to_string()));
+
+        let env = super::codex_process_env_for_target(&wsl_cfg, &resolved).await.unwrap();
+        assert_eq!(env, vec![("WSL_UTF8".to_string(), "1".to_string())]);
+
+        let mut manual_cfg = codex_config("default");
+        manual_cfg.codex_cli_path = Some("/custom/manual/codex".to_string());
+        let manual = super::resolve_codex_target(&manual_cfg).await.unwrap();
+        assert!(manual.wsl_target.is_none());
+        assert_eq!(manual.command.program, "/custom/manual/codex");
+    }
+
+    #[test]
+    fn classifies_missing_wsl_codex_binary_error() {
+        let err =
+            super::classify_codex_run_error("/usr/bin/env: '/home/alice/.local/bin/codex': No such file or directory");
+        assert!(err.contains("[codexNotInstalled]"));
     }
 }

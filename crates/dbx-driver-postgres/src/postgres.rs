@@ -9821,6 +9821,14 @@ struct PostgresSearchPathBaseline {
 type PostgresSearchPathBaselineEntry = (Weak<deadpool_postgres::StatementCache>, PostgresSearchPathBaseline);
 type PostgresSearchPathBaselineCache = Mutex<HashMap<usize, PostgresSearchPathBaselineEntry>>;
 
+/// Treats `None` and legacy empty-string (`""`) schema values as absent so
+/// PostgreSQL execution never emits `SET search_path TO ""` (SQLSTATE 42601),
+/// while preserving explicit non-empty identifiers including quoted
+/// whitespace-only schema names such as `" "`.
+pub fn normalize_postgres_schema_context(schema: Option<&str>) -> Option<&str> {
+    schema.filter(|schema| !schema.is_empty())
+}
+
 pub fn postgres_set_search_path_sql(schema: &str, context: PostgresSearchPathContext) -> String {
     let (scope, suffix) = match context {
         // Ordinary queries and exports also fall back to public for extensions
@@ -10044,6 +10052,9 @@ pub async fn set_postgres_search_path(
     context: PostgresSearchPathContext,
     timeout_duration: Duration,
 ) -> Result<u64, String> {
+    let Some(schema) = normalize_postgres_schema_context(Some(schema)) else {
+        return Ok(0);
+    };
     let client = &EncodingClient::new(client);
     if postgres_client_uses_single_schema_search_path(client) {
         return execute_postgres_infra_statement(
@@ -10343,7 +10354,7 @@ pub async fn execute_query_in_read_only_transaction_with_rollback(
             for (statement, stage) in setup {
                 execute_postgres_infra_statement(client, &statement, budget.recycle_timeout, stage).await?;
             }
-            if let Some(schema) = schema.map(str::trim).filter(|schema| !schema.is_empty()) {
+            if let Some(schema) = normalize_postgres_schema_context(schema) {
                 set_postgres_search_path(
                     client,
                     schema,
@@ -10392,7 +10403,7 @@ pub async fn stream_select_query_with_cancel(
     let client = &EncodingClient::new(&client);
     let mut on_item = on_item;
     let row_limit = max_rows.map(|limit| limit.max(1));
-    let schema = schema.map(str::trim).filter(|schema| !schema.is_empty());
+    let schema = normalize_postgres_schema_context(schema);
     let schema_was_set = schema.is_some_and(|_| !is_transaction_recovery_statement(sql));
 
     if let Some(schema) = schema.filter(|_| schema_was_set) {
@@ -10498,6 +10509,9 @@ pub async fn execute_query_with_schema_and_max_rows(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<QueryResult, String> {
+    let Some(schema) = normalize_postgres_schema_context(Some(schema)) else {
+        return execute_query_with_max_rows(pool, sql, max_rows).await;
+    };
     let start = Instant::now();
     let checkout_start = Instant::now();
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
@@ -10551,6 +10565,18 @@ pub async fn execute_query_with_schema_and_max_rows_and_cancel(
     cancel_context: Option<PostgresCancelContext>,
     prefer_text_protocol: bool,
 ) -> Result<QueryResult, String> {
+    let Some(schema) = normalize_postgres_schema_context(Some(schema)) else {
+        return execute_query_with_max_rows_and_cancel(
+            pool,
+            sql,
+            max_rows,
+            cancel_token,
+            budget,
+            cancel_context,
+            prefer_text_protocol,
+        )
+        .await;
+    };
     let start = Instant::now();
     let checkout_start = Instant::now();
     let client = checkout_postgres_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
@@ -12363,7 +12389,7 @@ mod tests {
     use openssl::x509::{X509NameBuilder, X509};
     use std::cell::Cell;
     use std::pin::Pin;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -13531,6 +13557,351 @@ mod tests {
     }
 
     #[test]
+    fn postgres_schema_context_drops_only_empty_string_and_preserves_whitespace_names() {
+        assert_eq!(normalize_postgres_schema_context(None), None);
+        assert_eq!(normalize_postgres_schema_context(Some("")), None);
+        assert_eq!(normalize_postgres_schema_context(Some(" ")), Some(" "));
+        assert_eq!(normalize_postgres_schema_context(Some("   \t\r\n ")), Some("   \t\r\n "));
+        assert_eq!(normalize_postgres_schema_context(Some("public")), Some("public"));
+        assert_eq!(normalize_postgres_schema_context(Some("MiXeD Name")), Some("MiXeD Name"));
+        assert_eq!(normalize_postgres_schema_context(Some("\u{2003}tenant\u{2003}")), Some("\u{2003}tenant\u{2003}"));
+
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::Query),
+            r#"SET search_path TO " ", public"#
+        );
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::Transaction),
+            r#"SET search_path TO " ""#
+        );
+        assert_eq!(
+            postgres_set_search_path_sql(" ", PostgresSearchPathContext::LocalTransaction),
+            r#"SET LOCAL search_path TO " ""#
+        );
+        assert_eq!(
+            postgres_set_preserved_search_path_sql(
+                " ",
+                PostgresSearchPathContext::Query,
+                &PostgresSearchPathBaseline {
+                    configured: r#"" ", "$user", public"#.to_string(),
+                    existing_schemas: Some(vec![" ".to_string(), "public".to_string()]),
+                },
+            ),
+            r#"SET search_path TO " ", "public""#
+        );
+    }
+
+    async fn handle_recording_plaintext_postgres_connection(
+        mut socket: tokio::net::TcpStream,
+        recorded: Arc<Mutex<Vec<String>>>,
+    ) {
+        let Ok(startup_len) = socket.read_u32().await else {
+            return;
+        };
+        let mut startup = vec![0_u8; startup_len.saturating_sub(4) as usize];
+        if socket.read_exact(&mut startup).await.is_err() {
+            return;
+        }
+        if socket
+            .write_all(&[
+                b'R', 0, 0, 0, 8, 0, 0, 0, 0, // AuthenticationOk
+                b'K', 0, 0, 0, 12, 0, 0, 0, 1, 0, 0, 0, 2, // BackendKeyData
+                b'Z', 0, 0, 0, 5, b'I', // ReadyForQuery
+            ])
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        let mut pending = Vec::new();
+        let mut batch_error: Option<String> = None;
+        loop {
+            let mut tag = [0_u8; 1];
+            if socket.read_exact(&mut tag).await.is_err() {
+                break;
+            }
+            let Ok(len) = socket.read_u32().await else {
+                break;
+            };
+            let mut body = vec![0_u8; len.saturating_sub(4) as usize];
+            if socket.read_exact(&mut body).await.is_err() {
+                break;
+            }
+            match tag[0] {
+                b'X' => break,
+                b'Q' => {
+                    let sql = body
+                        .split(|byte| *byte == 0)
+                        .next()
+                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        .unwrap_or_default();
+                    if !sql.trim().is_empty() {
+                        recorded.lock().unwrap().push(sql.clone());
+                    }
+                    let reply = if sql.contains(r#""""#) {
+                        postgres_error_response(r#"zero-length delimited identifier at or near """""#)
+                    } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                        postgres_error_response("probe unavailable")
+                    } else if sql.trim().is_empty() {
+                        vec![b'I', 0, 0, 0, 4, b'Z', 0, 0, 0, 5, b'I']
+                    } else {
+                        let tag_bytes = b"OK\0";
+                        let mut out = vec![b'C'];
+                        out.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                        out.extend_from_slice(tag_bytes);
+                        out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                        out
+                    };
+                    if socket.write_all(&reply).await.is_err() {
+                        break;
+                    }
+                }
+                b'P' => {
+                    let mut parts = body.split(|byte| *byte == 0);
+                    let _stmt_name = parts.next();
+                    let sql = parts.next().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+                    recorded.lock().unwrap().push(sql.clone());
+                    if sql.contains(r#""""#) {
+                        batch_error = Some(r#"zero-length delimited identifier at or near """""#.to_string());
+                    } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                        batch_error = Some("probe unavailable".to_string());
+                    } else {
+                        pending.extend_from_slice(&[b'1', 0, 0, 0, 4]); // ParseComplete
+                    }
+                }
+                b'B' => {
+                    if batch_error.is_none() {
+                        pending.extend_from_slice(&[b'2', 0, 0, 0, 4]); // BindComplete
+                    }
+                }
+                b'D' => {
+                    if batch_error.is_none() {
+                        if body.first() == Some(&b'S') {
+                            // ParameterDescription (0)
+                            pending.extend_from_slice(&[b't', 0, 0, 0, 6, 0, 0]);
+                        }
+                        pending.extend_from_slice(&[b'n', 0, 0, 0, 4]); // NoData
+                    }
+                }
+                b'E' => {
+                    if batch_error.is_none() {
+                        let tag_bytes = b"OK\0";
+                        pending.push(b'C');
+                        pending.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                        pending.extend_from_slice(tag_bytes);
+                    }
+                }
+                b'C' => {
+                    if batch_error.is_none() {
+                        pending.extend_from_slice(&[b'3', 0, 0, 0, 4]); // CloseComplete
+                    }
+                }
+                b'S' => {
+                    let reply = match batch_error.take() {
+                        Some(message) => postgres_error_response(&message),
+                        None => {
+                            let mut out = std::mem::take(&mut pending);
+                            out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                            out
+                        }
+                    };
+                    pending.clear();
+                    if socket.write_all(&reply).await.is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn serve_recording_plaintext_postgres(
+        listener: TcpListener,
+        recorded: Arc<Mutex<Vec<String>>>,
+        stop: CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((socket, _)) => {
+                        tokio::spawn(handle_recording_plaintext_postgres_connection(socket, recorded.clone()));
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_empty_schema_skips_search_path_and_preserves_quoted_whitespace_schema_on_wire() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(serve_recording_plaintext_postgres(listener, recorded.clone(), stop.clone()));
+
+        let url = format!("postgres://postgres@127.0.0.1:{port}/postgres?sslmode=disable");
+        let pool = connect_with_max_connections(&url, Duration::from_secs(2), 1).await.expect("connect mock postgres");
+
+        let rename_sql = r#"ALTER SCHEMA "old_schema" RENAME TO "new_schema";"#;
+        {
+            let client = pool.get().await.expect("checkout client");
+            recorded.lock().unwrap().clear();
+            assert_eq!(
+                set_postgres_search_path(&client, "", PostgresSearchPathContext::Query, Duration::from_secs(2))
+                    .await
+                    .expect("empty search_path is a no-op"),
+                0
+            );
+            assert_eq!(
+                set_postgres_search_path(
+                    &client,
+                    "",
+                    PostgresSearchPathContext::LocalTransaction,
+                    Duration::from_secs(2),
+                )
+                .await
+                .expect("empty local transaction search_path is a no-op"),
+                0
+            );
+        }
+        let after_noop = recorded.lock().unwrap().clone();
+        assert!(after_noop.is_empty(), "empty search_path must not touch the wire: {after_noop:?}");
+
+        execute_query_with_schema(&pool, "", rename_sql)
+            .await
+            .expect("empty schema executes DDL without SET search_path");
+        execute_query_with_schema_and_max_rows_and_cancel(
+            &pool,
+            Some(DatabaseType::Postgres),
+            "",
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+            false,
+        )
+        .await
+        .expect("empty schema executes cancel-aware DDL without SET search_path");
+        execute_query_in_read_only_transaction_with_rollback(
+            &pool,
+            Some(""),
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes read-only transaction without SET LOCAL search_path");
+
+        let empty_schema_statements: Vec<String> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|sql| !sql.starts_with("SELECT pg_backend_pid()"))
+            .cloned()
+            .collect();
+        assert!(
+            empty_schema_statements.iter().all(|sql| !sql.to_ascii_lowercase().contains("search_path")),
+            "empty schema must not emit SET or RESET search_path: {empty_schema_statements:?}"
+        );
+        assert_eq!(empty_schema_statements.iter().filter(|sql| sql.as_str() == rename_sql).count(), 3);
+
+        // Quoted whitespace-only schema identifiers (e.g. `CREATE SCHEMA " "`)
+        // are valid PostgreSQL schemas and must keep their explicit search_path.
+        recorded.lock().unwrap().clear();
+        {
+            let client = pool.get().await.expect("checkout client");
+            set_postgres_search_path(&client, " ", PostgresSearchPathContext::LocalTransaction, Duration::from_secs(2))
+                .await
+                .expect("quoted whitespace-only schema sets LOCAL search_path");
+        }
+        let local_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            local_whitespace_statements.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ""#),
+            "expected SET LOCAL search_path for quoted whitespace schema: {local_whitespace_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_with_schema(&pool, " ", rename_sql)
+            .await
+            .expect("quoted whitespace-only schema sets and resets search_path");
+        let whitespace_query_statements = recorded.lock().unwrap().clone();
+        assert!(
+            whitespace_query_statements.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for quoted whitespace schema: {whitespace_query_statements:?}"
+        );
+        assert!(
+            whitespace_query_statements.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema query: {whitespace_query_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_with_schema_and_max_rows_and_cancel(
+            &pool,
+            Some(DatabaseType::Postgres),
+            " ",
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+            false,
+        )
+        .await
+        .expect("cancel-aware query preserves quoted whitespace-only schema");
+        let cancel_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            cancel_whitespace_statements.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for cancel-aware quoted whitespace schema: {cancel_whitespace_statements:?}"
+        );
+        assert!(
+            cancel_whitespace_statements.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after cancel-aware quoted whitespace schema query: {cancel_whitespace_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_in_read_only_transaction_with_rollback(
+            &pool,
+            Some(" "),
+            rename_sql,
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("read-only transaction preserves quoted whitespace-only schema");
+        let ro_whitespace_statements = recorded.lock().unwrap().clone();
+        assert!(
+            ro_whitespace_statements.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ", public"#),
+            "expected SET LOCAL search_path for read-only quoted whitespace schema: {ro_whitespace_statements:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_query_with_schema(&pool, "app", rename_sql)
+            .await
+            .expect("non-empty schema still sets and resets search_path");
+        let scoped_statements = recorded.lock().unwrap().clone();
+        assert!(
+            scoped_statements.iter().any(|sql| sql.contains(r#"SET search_path TO "app""#)),
+            "expected SET search_path for non-empty schema: {scoped_statements:?}"
+        );
+        assert!(
+            scoped_statements.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after non-empty schema query: {scoped_statements:?}"
+        );
+
+        drop(pool);
+        stop.cancel();
+        server.await.unwrap();
+    }
+
+    #[test]
     fn postgres_query_search_path_keeps_the_public_fallback() {
         assert_eq!(
             postgres_set_search_path_sql("application", PostgresSearchPathContext::Query),
@@ -14243,6 +14614,7 @@ mod tests {
     struct DockerPostgres {
         name: String,
         port: u16,
+        relay: Option<tokio::task::JoinHandle<()>>,
     }
 
     impl DockerPostgres {
@@ -14253,7 +14625,56 @@ mod tests {
 
     impl Drop for DockerPostgres {
         fn drop(&mut self) {
+            if let Some(relay) = &self.relay {
+                relay.abort();
+            }
             let _ = Command::new("docker").args(["rm", "-f", &self.name]).status();
+        }
+    }
+
+    async fn relay_docker_postgres(listener: TcpListener, container: String) {
+        // CNB's Docker service can run in a different network namespace. Open
+        // the database socket inside the container and carry it over Docker exec.
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((socket, _)) = accepted else { break };
+                    let container = container.clone();
+                    connections.spawn(async move {
+                        let mut process = tokio::process::Command::new("docker")
+                            .args(["exec", "-i", &container, "bash", "-c",
+                                r#"exec 3<>/dev/tcp/127.0.0.1/5432 || exit 1
+cat <&3 &
+reader=$!
+trap 'kill "$reader" 2>/dev/null || true' EXIT
+cat >&3"#,
+                            ])
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null())
+                            .kill_on_drop(true)
+                            .spawn()?;
+                        let mut stdin = process.stdin.take().expect("piped Docker exec stdin");
+                        let mut stdout = process.stdout.take().expect("piped Docker exec stdout");
+                        let (mut reader, mut writer) = socket.into_split();
+                        tokio::try_join!(
+                            async {
+                                tokio::io::copy(&mut reader, &mut stdin).await?;
+                                drop(stdin);
+                                Ok::<(), std::io::Error>(())
+                            },
+                            async {
+                                tokio::io::copy(&mut stdout, &mut writer).await?;
+                                writer.shutdown().await
+                            },
+                        )?;
+                        let _ = process.wait().await?;
+                        Ok::<(), std::io::Error>(())
+                    });
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+            }
         }
     }
 
@@ -14331,52 +14752,76 @@ mod tests {
             return None;
         }
 
-        let mut container = DockerPostgres { name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()), port: 0 };
+        let mut container =
+            DockerPostgres { name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()), port: 0, relay: None };
+        let use_relay = std::env::var_os("CNB_BUILD_ID").is_some();
 
-        let status = Command::new("docker")
-            .args(["run", "-d", "--rm", "--name", &container.name])
-            .args(extra_args)
-            .args([
-                "-e",
-                "POSTGRES_PASSWORD=postgres",
-                "-e",
-                "POSTGRES_USER=postgres",
-                "-e",
-                "POSTGRES_DB=postgres",
-                "-p",
-                "127.0.0.1::5432",
-                image,
-            ])
-            .args(postgres_args)
-            .status()
-            .expect("start docker postgres");
+        let mut run = Command::new("docker");
+        run.args(["run", "-d", "--rm", "--name", &container.name]).args(extra_args).args([
+            "-e",
+            "POSTGRES_PASSWORD=postgres",
+            "-e",
+            "POSTGRES_USER=postgres",
+            "-e",
+            "POSTGRES_DB=postgres",
+        ]);
+        if !use_relay {
+            run.args(["-p", "127.0.0.1::5432"]);
+        }
+        let status = run.arg(image).args(postgres_args).status().expect("start docker postgres");
         assert!(status.success(), "docker run postgres container should succeed");
 
-        let binding = Command::new("docker")
-            .args([
-                "inspect",
-                "--format",
-                "{{(index (index .NetworkSettings.Ports \"5432/tcp\") 0).HostPort}}",
-                &container.name,
-            ])
-            .output()
-            .expect("inspect docker postgres port");
-        assert!(binding.status.success(), "docker inspect postgres port should succeed");
-        container.port = String::from_utf8(binding.stdout)
-            .expect("docker postgres port is UTF-8")
-            .trim()
-            .parse()
-            .expect("docker postgres port is a u16");
+        if use_relay {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind Docker PostgreSQL relay");
+            container.port = listener.local_addr().expect("read Docker PostgreSQL relay address").port();
+            container.relay = Some(tokio::spawn(relay_docker_postgres(listener, container.name.clone())));
+        } else {
+            let binding = Command::new("docker")
+                .args([
+                    "inspect",
+                    "--format",
+                    "{{(index (index .NetworkSettings.Ports \"5432/tcp\") 0).HostPort}}",
+                    &container.name,
+                ])
+                .output()
+                .expect("inspect docker postgres port");
+            assert!(binding.status.success(), "docker inspect postgres port should succeed");
+            container.port = String::from_utf8(binding.stdout)
+                .expect("docker postgres port is UTF-8")
+                .trim()
+                .parse()
+                .expect("docker postgres port is a u16");
+        }
 
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
+            // Older images accept localhost connections from their temporary
+            // init server. Wait for the final postmaster before probing it.
+            let final_server_started = tokio::process::Command::new("docker")
+                .args(["exec", &container.name, "sh", "-c", "test \"$(cat /proc/1/comm)\" = postgres"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|status| status.success());
+            if !final_server_started {
+                if Instant::now() >= deadline {
+                    let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
+                    panic!("docker postgres did not start its final postmaster");
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
             match connect(&container.url(), Duration::from_secs(2)).await {
                 Ok(pool) => {
                     drop(pool);
                     return Some(container);
                 }
                 Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
-                Err(error) => panic!("docker postgres did not become ready: {error}"),
+                Err(error) => {
+                    let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
+                    panic!("docker postgres did not become ready: {error}");
+                }
             }
         }
     }
@@ -17756,6 +18201,79 @@ mod tests {
 
         drop(client);
         execute_query(&pool, &format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("drop batch repro schema");
+    }
+
+    async fn assert_schema_context_keeps_builtin_types_over_selected_schema(pool: &Pool) {
+        let schema = format!("dbx_date_cast_{}", uuid::Uuid::new_v4().simple());
+        let schema_ident = pg_quote_ident(&schema);
+        let client = pool.get().await.expect("get setup client");
+        client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema_ident};
+                 CREATE TABLE {schema_ident}.date (marker integer);
+                 CREATE TABLE {schema_ident}.pg_settings (marker integer);
+                 CREATE TABLE {schema_ident}.table1 (create_dt pg_catalog.date, gi_teu numeric, go_teu numeric);
+                 INSERT INTO {schema_ident}.table1 VALUES
+                    (pg_catalog.date_trunc('year', CURRENT_DATE)::pg_catalog.date - 1, 100, 100),
+                    (pg_catalog.date_trunc('year', CURRENT_DATE)::pg_catalog.date, 2, 4),
+                    (CURRENT_DATE, 3, 5),
+                    (CURRENT_DATE + 1, 100, 100);"
+            ))
+            .await
+            .expect("create date cast regression fixtures");
+        drop(client);
+
+        let result = execute_query_with_schema_and_max_rows_and_cancel(
+            pool,
+            Some(DatabaseType::Postgres),
+            &schema,
+            "SELECT COALESCE(SUM(t1.go_teu), 0) AS goYearTeu,
+                    COALESCE(SUM(t1.gi_teu), 0) AS giYearTeu
+             FROM table1 t1
+             WHERE t1.create_dt >= DATE_TRUNC('year', CURRENT_DATE)::DATE
+               AND t1.create_dt <= CURRENT_DATE",
+            None,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+            false,
+        )
+        .await;
+        // The counterpart of #830 is intentional: a relation named like a
+        // pg_catalog object resolves to the catalog, exactly as in psql.
+        let catalog_resolution_sql = "SELECT ('pg_settings'::regclass = 'pg_catalog.pg_settings'::regclass)::text";
+        let catalog_resolution = execute_query_with_schema(pool, &schema, catalog_resolution_sql).await;
+
+        let client = pool.get().await.expect("get cleanup client");
+        client.batch_execute(&format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("clean date cast fixtures");
+
+        assert_eq!(
+            result.expect("execute original date cast").rows,
+            vec![vec![serde_json::json!("9"), serde_json::json!("5")]]
+        );
+        assert_eq!(
+            catalog_resolution.expect("resolve an unqualified catalog-named relation").rows,
+            vec![vec![serde_json::json!("true")]]
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_context_keeps_builtin_types_over_selected_schema() {
+        // #16810: a table named `date` in the selected schema must not shadow
+        // the built-in type once DBX switches the search_path.
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
+        assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
+    async fn postgres_schema_context_preserves_implicit_date_type() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.expect("connect postgres");
+        assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
     }
 
     #[tokio::test]

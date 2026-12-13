@@ -20,7 +20,7 @@ import { assessProductionSql, productionContextForDatabase } from "@/lib/databas
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
-import { DBX_NEO4J_ELEMENT_ID_COLUMN, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
+import { DBX_NEO4J_ELEMENT_ID_COLUMN, isComputedOrGeneratedColumnInfo, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
@@ -1027,7 +1027,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   function canEditColumn(columnIndex: number): boolean {
     const sources = sourceColumns.value;
-    return !isConditionalUpdateActive.value && (!sources || sources[columnIndex] !== undefined) && !readonlyColumnIndexes.value?.has(columnIndex);
+    if (isConditionalUpdateActive.value || (sources && sources[columnIndex] === undefined) || readonlyColumnIndexes.value?.has(columnIndex)) {
+      return false;
+    }
+    return !isComputedOrGeneratedColumnInfo(tableColumnForGridColumn(columnIndex));
   }
 
   // --- Row data helpers ---
@@ -1780,7 +1783,9 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       columnIndexes.slice(0, pastedColumnCount).forEach((columnIndex, valueIndex) => valueTargets.push({ columnIndex, valueIndex }));
     }
     if (valueTargets.length === 0) return { ok: false, reason: "no-matching-columns" };
-    if (valueTargets.some(({ columnIndex }) => !canEditColumn(columnIndex))) return { ok: false, reason: "readonly-column" };
+    if (valueTargets.some(({ columnIndex }) => !canEditColumn(columnIndex) && !isComputedOrGeneratedColumnInfo(tableColumnForGridColumn(columnIndex))) || valueTargets.every(({ columnIndex }) => !canEditColumn(columnIndex))) {
+      return { ok: false, reason: "readonly-column" };
+    }
 
     const isCurrent = rowPreparationIsCurrent();
     const sourceRows = toRaw(newRows.value);
@@ -1876,6 +1881,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   function shouldClearClonedColumn(columnName: string, columnInfo: ColumnInfo | undefined): boolean {
     if (usesSyntheticRowIdKey(resolvedDatabaseType.value, [columnName])) return true;
     if (resolvedDatabaseType.value === "neo4j" && columnName === DBX_NEO4J_ELEMENT_ID_COLUMN) return true;
+    if (isComputedOrGeneratedColumnInfo(columnInfo)) return true;
     const extra = columnInfo?.extra ?? "";
     const columnDefault = columnInfo?.column_default ?? "";
     return /\b(auto_increment|autoincrement|identity|generated)\b/i.test(extra) || /\bnextval\s*\(/i.test(columnDefault);

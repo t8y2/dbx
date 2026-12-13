@@ -242,14 +242,17 @@ import {
   isMysqlEnumDataType,
   isMysqlCharacterDataType,
   isProtectedManticoreIdColumn,
+  isSqlServerComputedColumnExtra,
   isSqlServerIdentityCompatibleDataType,
   mysqlEnumDataType,
   parseExtraToColumnExtra,
   parseMysqlGeneratedColumnExtra,
+  parseSqlServerComputedColumnExtra,
   rehydrateColumnDraftsFromMetadata,
   resolveInsertColumnIndex,
   restoreCharacterLengthUnitsAfterSave,
   sameStructureIndexType,
+  sqlServerComputedColumnNeedsRebuild,
   supportsTableStructureExtendedProperties,
   structureColumnSelectionRange,
   isSyntheticContextMenuClick,
@@ -820,6 +823,22 @@ const pendingStatements = ref<string[]>([]);
 const warnings = ref<string[]>([]);
 function structureWarningText(warning: string): string {
   if (warning === "Table name is required.") return t("diagram.tableNameRequired");
+  const sqlServerEmptyExprMatch = warning.match(/^SQL Server computed column "(.+)" requires a non-empty formula expression\.$/);
+  if (sqlServerEmptyExprMatch) {
+    return t("structureEditor.sqlServerComputedEmptyExpressionWarning", { column: sqlServerEmptyExprMatch[1] });
+  }
+  const sqlServerPersistedNotNullMatch = warning.match(/^SQL Server computed column "(.+)" must be PERSISTED to be NOT NULL or part of a primary key\.$/);
+  if (sqlServerPersistedNotNullMatch) {
+    return t("structureEditor.sqlServerComputedPersistedNotNullWarning", { column: sqlServerPersistedNotNullMatch[1] });
+  }
+  const sqlServerDepMatch = warning.match(/^Cannot rebuild SQL Server computed column "(.+)": drop dependent index or foreign key \((.+)\) first\.$/);
+  if (sqlServerDepMatch) {
+    return t("structureEditor.sqlServerComputedDependencyWarning", { column: sqlServerDepMatch[1], dependencies: sqlServerDepMatch[2] });
+  }
+  const sqlServerPkRebuildMatch = warning.match(/^Primary key column "(.+)" cannot be rebuilt via DROP COLUMN and ADD from this editor; drop the primary key constraint first\.$/);
+  if (sqlServerPkRebuildMatch) {
+    return t("structureEditor.sqlServerComputedPkRebuildWarning", { column: sqlServerPkRebuildMatch[1] });
+  }
   return translateMysqlAutoIncrementWarning(t, warning);
 }
 const sqliteSchemaRevision = ref<string>();
@@ -2961,6 +2980,87 @@ function updateMysqlGeneratedStorage(column: EditableStructureColumn, storage: s
     column.extra.generated.storage = storage === "STORED" ? "STORED" : "VIRTUAL";
   }
 }
+
+// SQL Server computed columns (issue #16289). Reuses `extra.generated` with the
+// same tri-state contract: `undefined` inherits the original metadata,
+// `{ expression: "" }` (storage undefined) explicitly removes the computed
+// attribute (converting back to a plain column), and `{ expression, storage }`
+// configures `AS (<expression>) [PERSISTED]`.
+function hasOriginalSqlServerComputedColumn(column: EditableStructureColumn): boolean {
+  return structureDialect.value === "sqlserver" && isSqlServerComputedColumnExtra(column.original?.extra);
+}
+
+function isSqlServerComputedChecked(column: EditableStructureColumn): boolean {
+  if (structureDialect.value !== "sqlserver") return false;
+  if (column.extra.generated !== undefined) {
+    return column.extra.generated.expression.trim() !== "" || column.extra.generated.storage !== undefined;
+  }
+  return hasOriginalSqlServerComputedColumn(column);
+}
+
+function isSqlServerComputedActive(column: EditableStructureColumn): boolean {
+  return isSqlServerComputedChecked(column) && (column.extra.generated?.expression.trim() ?? "") !== "";
+}
+
+function isSqlServerComputedPersisted(column: EditableStructureColumn): boolean {
+  return isSqlServerComputedChecked(column) && (column.extra.generated?.storage === "PERSISTED" || column.extra.generated?.storage === "STORED");
+}
+
+function isSqlServerComputedUnloaded(column: EditableStructureColumn): boolean {
+  return hasOriginalSqlServerComputedColumn(column) && !parseSqlServerComputedColumnExtra(column.original?.extra ?? "") && column.extra.generated === undefined;
+}
+
+function sqlServerComputedExpressionPreview(column: EditableStructureColumn): string {
+  const expr = column.extra.generated?.expression.trim() ?? "";
+  if (expr) return `AS (${expr})`;
+  if (isSqlServerComputedUnloaded(column)) return t("structureEditor.computedDefinitionUnavailable");
+  return t("structureEditor.computedExpressionEmptyShort");
+}
+
+function sqlServerComputedSummaryTitle(column: EditableStructureColumn): string {
+  const expr = column.extra.generated?.expression.trim() ?? "";
+  if (!expr) return isSqlServerComputedUnloaded(column) ? t("structureEditor.computedDefinitionUnavailable") : t("structureEditor.computedExpression");
+  return isSqlServerComputedPersisted(column) ? `AS (${expr}) PERSISTED` : `AS (${expr})`;
+}
+
+function setSqlServerComputed(column: EditableStructureColumn, checked: boolean) {
+  if (column.markedForDrop) return;
+  if (checked) {
+    const original = column.original?.extra ? parseSqlServerComputedColumnExtra(column.original.extra) : undefined;
+    column.extra.generated = original ? { ...original } : { expression: "", storage: "VIRTUAL" };
+    if (!isSqlServerComputedPersisted(column)) {
+      column.isNullable = true;
+      column.isPrimaryKey = false;
+    }
+    return;
+  }
+  column.extra.generated = hasOriginalSqlServerComputedColumn(column) ? { expression: "" } : undefined;
+  if (!column.original && !column.dataType.trim()) {
+    column.dataType = defaultNewColumnDataType(databaseType.value, dataTypeOptions.value);
+  }
+}
+
+function updateSqlServerComputedExpression(column: EditableStructureColumn, expression: string) {
+  if (!column.extra.generated) {
+    column.extra.generated = { expression, storage: "VIRTUAL" };
+    return;
+  }
+  column.extra.generated.expression = expression;
+}
+
+function updateSqlServerComputedPersisted(column: EditableStructureColumn, persisted: boolean) {
+  if (!column.extra.generated) {
+    column.extra.generated = { expression: "", storage: persisted ? "PERSISTED" : "VIRTUAL" };
+  } else {
+    column.extra.generated.storage = persisted ? "PERSISTED" : "VIRTUAL";
+  }
+  if (!persisted) {
+    column.isNullable = true;
+    column.isPrimaryKey = false;
+  }
+}
+
+const sqlServerComputedRebuildColumns = computed(() => (structureDialect.value === "sqlserver" ? columns.value.filter((column) => sqlServerComputedColumnNeedsRebuild(column)) : []));
 function isSqliteAutoIncrement(column: EditableStructureColumn): boolean {
   return structureDialect.value === "sqlite" && column.isPrimaryKey && isSqliteIntegerType(column.dataType) && column.extra.autoIncrement === true;
 }
@@ -3791,6 +3891,13 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
       // draft (and the diff) exactly as the user last saw it.
       if (isMysqlGeneratedActive(column) && normalized.extra) {
         const { autoIncrement: _autoIncrement, onUpdateCurrentTimestamp: _onUpdate, ...restExtra } = normalized.extra;
+        normalized.extra = restExtra;
+        normalized.defaultValue = "";
+      }
+      // SQL Server computed columns cannot carry DEFAULT or IDENTITY; strip
+      // them from the SQL payload while active so unchecking restores them.
+      if (isSqlServerComputedActive(column) && normalized.extra) {
+        const { autoIncrement: _autoIncrement, identity: _identity, ...restExtra } = normalized.extra;
         normalized.extra = restExtra;
         normalized.defaultValue = "";
       }
@@ -5460,6 +5567,36 @@ async function copyColumn(column: EditableStructureColumn) {
   await focusColumnNameInput(copiedColumn.id);
 }
 
+async function addComputedColumn(afterColumn?: EditableStructureColumn) {
+  if (!canAddColumn.value || structureDialect.value !== "sqlserver") return;
+  activeTab.value = "columns";
+  const column: EditableStructureColumn = {
+    id: `new:${uuid()}`,
+    name: "",
+    dataType: "",
+    enumValues: [],
+    isNullable: true,
+    defaultValue: "",
+    comment: "",
+    isPrimaryKey: false,
+    characterSet: "",
+    collation: "",
+    extra: {
+      generated: {
+        expression: "",
+        storage: "VIRTUAL",
+      },
+    },
+    markedForDrop: false,
+  };
+  const sourceIndex = afterColumn ? columns.value.findIndex((item) => item.id === afterColumn.id) : -1;
+  const insertAt = sourceIndex >= 0 ? sourceIndex + 1 : resolveInsertColumnIndex(columns.value, selectedColumnId.value);
+  columns.value.splice(insertAt, 0, column);
+  selectSingleColumn(column);
+  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  await focusColumnNameInput(column.id);
+}
+
 async function addColumn(afterColumn?: EditableStructureColumn) {
   if (!canAddColumn.value) return;
   activeTab.value = "columns";
@@ -5625,7 +5762,7 @@ function isSqlServerIdentityChecked(column: EditableStructureColumn): boolean {
 }
 
 function canEditSqlServerIdentity(column: EditableStructureColumn): boolean {
-  return !column.original && !column.markedForDrop && isSqlServerIdentityCompatibleDataType(column.dataType);
+  return !column.original && !column.markedForDrop && !isSqlServerComputedChecked(column) && isSqlServerIdentityCompatibleDataType(column.dataType);
 }
 
 function clearSqlServerIdentity(column: EditableStructureColumn) {
@@ -6388,6 +6525,7 @@ function commitColumnNameInput(column: EditableStructureColumn) {
 
 function isColumnTypeDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && starRocksColumnDefinitionLocked(column, starrocksAlterContext.value)) return true;
+  if (isSqlServerComputedChecked(column)) return true;
   return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterType);
 }
 
@@ -6409,12 +6547,13 @@ function isColumnLengthUnitDisabled(column: EditableStructureColumn): boolean {
 
 function isColumnNullableDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && (starRocksColumnDefinitionLocked(column, starrocksAlterContext.value) || column.original?.is_nullable)) return true;
+  if (isSqlServerComputedChecked(column) && !isSqlServerComputedPersisted(column)) return true;
   return column.markedForDrop || column.isPrimaryKey || (!!column.original && !structureCapabilities.value.alterNullability);
 }
 
 function isColumnDefaultDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && starRocksColumnDefinitionLocked(column, starrocksAlterContext.value)) return true;
-  return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterDefault) || isMysqlGeneratedActive(column);
+  return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterDefault) || isMysqlGeneratedActive(column) || isSqlServerComputedChecked(column);
 }
 
 function isColumnCommentDisabled(column: EditableStructureColumn): boolean {
@@ -6430,6 +6569,7 @@ function isColumnCharsetDisabled(column: EditableStructureColumn): boolean {
 function isPrimaryKeyDisabled(column: EditableStructureColumn): boolean {
   if (isCreatingForeignTable.value) return true;
   if (column.markedForDrop) return true;
+  if (isSqlServerComputedChecked(column) && !isSqlServerComputedPersisted(column)) return true;
   if (isCreateMode.value || structureCapabilities.value.alterPrimaryKey) return false;
   if (!structureCapabilities.value.addPrimaryKey) return true;
   return columns.value.some((candidate) => candidate.original?.is_primary_key);
@@ -9358,6 +9498,20 @@ watch(
                 <TooltipContent side="bottom" class="font-mono font-medium" data-add-column-shortcut-content>Shift+Enter</TooltipContent>
               </Tooltip>
               <Button
+                v-if="activeTab === 'columns' && structureDialect === 'sqlserver'"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action']"
+                :disabled="!canAddColumn"
+                :title="t('structureEditor.addComputedColumn')"
+                :aria-label="t('structureEditor.addComputedColumn')"
+                data-add-computed-column-button
+                @click="addComputedColumn()"
+              >
+                <SquareFunction :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.addComputedColumn") }}</span>
+              </Button>
+              <Button
                 v-if="activeTab === 'columns' && !isCreateMode && (databaseType === 'starrocks' || databaseType === 'spark')"
                 variant="outline"
                 size="sm"
@@ -9695,6 +9849,9 @@ watch(
                           <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @focus="editingColumnNameId = column.id" @blur="commitColumnNameInput(column)" />
+                              <Badge v-if="isSqlServerComputedChecked(column)" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-medium" data-sqlserver-computed-badge :title="sqlServerComputedSummaryTitle(column)">
+                                {{ t("structureEditor.computedColumnBadge") }}
+                              </Badge>
                               <span
                                 v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
                                 class="inline-flex shrink-0 cursor-help text-warning"
@@ -9731,7 +9888,15 @@ watch(
                                 <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(value)]">{{ value }}</span>
                               </template>
                             </SearchableSelect>
-                            <Input v-else :model-value="gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))" :class="[structureControlClass, 'w-full']" disabled />
+                            <Input
+                              v-else
+                              :model-value="
+                                isSqlServerComputedChecked(column) ? (column.dataType ? gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType)) : t('structureEditor.computedTypeAuto')) : gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))
+                              "
+                              :title="isSqlServerComputedChecked(column) ? t('structureEditor.sqlServerComputedTypeHint') : undefined"
+                              :class="[structureControlClass, 'w-full']"
+                              disabled
+                            />
                           </td>
                           <td v-if="columnEditorControls.length" :class="[structureCellClass, structureColumnSelectionClass('length')]" :title="structureColumnClipboardValue(column, 'length') || undefined">
                             <Popover v-if="isMysqlEnumDataType(databaseType, column.dataType)">
@@ -10093,13 +10258,65 @@ watch(
                                   />
                                 </template>
                               </template>
-                              <!-- SQL Server: IDENTITY -->
+                              <!-- SQL Server: Computed Column + IDENTITY -->
                               <template v-else-if="structureDialect === 'sqlserver'">
-                                <label :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
+                                <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.computedColumn')">
+                                  <input
+                                    :checked="isSqlServerComputedChecked(column)"
+                                    type="checkbox"
+                                    :class="[structureCheckboxClass, 'shrink-0']"
+                                    :disabled="column.markedForDrop"
+                                    data-sqlserver-computed-checkbox
+                                    @change="setSqlServerComputed(column, ($event.target as HTMLInputElement).checked)"
+                                  />
+                                  <span>{{ t("structureEditor.computedColumn") }}</span>
+                                </label>
+                                <Popover v-if="isSqlServerComputedChecked(column)">
+                                  <PopoverTrigger as-child>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      :class="[structureControlClass, 'mr-1 max-w-48 shrink-0 gap-1 px-1.5 font-mono', !isSqlServerComputedActive(column) && !isSqlServerComputedUnloaded(column) ? 'border-destructive/50 text-destructive' : '']"
+                                      :title="sqlServerComputedSummaryTitle(column)"
+                                      :aria-label="t('structureEditor.computedExpression')"
+                                      :disabled="column.markedForDrop"
+                                      data-sqlserver-computed-expression-trigger
+                                    >
+                                      <SquareFunction :class="[structureIconClass, 'shrink-0']" />
+                                      <span class="min-w-0 truncate">{{ sqlServerComputedExpressionPreview(column) }}</span>
+                                      <Badge v-if="isSqlServerComputedPersisted(column)" variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-semibold" data-sqlserver-computed-persisted-badge>PERSISTED</Badge>
+                                    </Button>
+                                  </PopoverTrigger>
+                                  <PopoverContent align="start" class="w-96 space-y-2.5 p-3" data-sqlserver-computed-popover>
+                                    <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.computedExpression") }}</label>
+                                    <Input
+                                      :model-value="column.extra.generated?.expression ?? ''"
+                                      class="w-full font-mono"
+                                      :placeholder="t('structureEditor.computedExpressionPlaceholder')"
+                                      data-sqlserver-computed-expression
+                                      :aria-label="t('structureEditor.computedExpression')"
+                                      @update:model-value="(v) => updateSqlServerComputedExpression(column, String(v ?? ''))"
+                                    />
+                                    <p v-if="!isSqlServerComputedActive(column)" class="text-xs text-destructive" data-sqlserver-computed-empty-hint>
+                                      {{ isSqlServerComputedUnloaded(column) ? t("structureEditor.computedDefinitionUnavailableHint") : t("structureEditor.computedExpressionEmptyHint") }}
+                                    </p>
+                                    <label class="flex items-center gap-2 text-xs text-foreground">
+                                      <input :checked="isSqlServerComputedPersisted(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" data-sqlserver-computed-persisted @change="updateSqlServerComputedPersisted(column, ($event.target as HTMLInputElement).checked)" />
+                                      <span class="font-mono font-medium">PERSISTED</span>
+                                      <span class="text-muted-foreground">{{ t("structureEditor.computedPersistedLabel") }}</span>
+                                    </label>
+                                    <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.computedPersistedHint") }}</p>
+                                    <div v-if="sqlServerComputedColumnNeedsRebuild(column)" data-sqlserver-computed-popover-rebuild-warning class="flex gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                                      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                      <span>{{ t("structureEditor.sqlServerComputedColumnRebuildHint") }}</span>
+                                    </div>
+                                  </PopoverContent>
+                                </Popover>
+                                <label v-if="!isSqlServerComputedChecked(column)" :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
                                   <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
-                                <template v-if="isSqlServerIdentityChecked(column)">
+                                <template v-if="isSqlServerIdentityChecked(column) && !isSqlServerComputedChecked(column)">
                                   <Input
                                     :model-value="column.extra.identity?.seed?.toString() ?? '1'"
                                     type="number"
@@ -11015,6 +11232,14 @@ watch(
           <div v-if="hasSqliteTypeChange" class="mb-2 flex gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
             <Info :class="[structureIconClass, 'mt-0.5 shrink-0']" />
             <span>{{ t("structureEditor.sqliteRebuildNotice") }}</span>
+          </div>
+          <div
+            v-if="sqlServerComputedRebuildColumns.length && !ddlDirty"
+            data-sqlserver-computed-rebuild-notice
+            class="mb-2 flex gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-amber-700 dark:text-amber-300"
+          >
+            <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
+            <span>{{ t("structureEditor.sqlServerComputedRebuildNotice", { columns: sqlServerComputedRebuildColumns.map((column) => column.original?.name || column.name).join(", ") }) }}</span>
           </div>
           <div v-if="warnings.length" class="mb-2 space-y-1">
             <div v-for="warning in warnings" :key="warning" class="flex gap-1.5 rounded-md border border-yellow-300/40 bg-yellow-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-yellow-700 dark:text-yellow-300">

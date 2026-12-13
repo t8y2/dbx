@@ -1363,6 +1363,28 @@ describe("useDataGridEditor appendPastedRowsToNewRow", () => {
     expect(editor.newRows.value.at(-1)).toEqual(["Ada", "hidden", "Lovelace"]);
   });
 
+  it("keeps SQL Server computed and MySQL/PostgreSQL generated columns read-only while leaving identity columns editable", () => {
+    const editor = createEditor(["id", "qty", "total_persisted", "total_bare", "mysql_gen"], true, undefined, undefined, [[1, 3, 30, 30, 60]], undefined, [
+      { name: "id", data_type: "int", extra: "identity(1,1)" },
+      { name: "qty", data_type: "int" },
+      { name: "total_persisted", data_type: "decimal(18,2)", extra: "computed AS ([QTY]*[PRICE]) PERSISTED" },
+      { name: "total_bare", data_type: "int", extra: "computed" },
+      { name: "mysql_gen", data_type: "int", extra: "GENERATED ALWAYS AS (`qty` * 2) STORED" },
+    ]);
+
+    expect(editor.canEditColumn(0)).toBe(true);
+    expect(editor.canEditColumn(1)).toBe(true);
+    expect(editor.canEditColumn(2)).toBe(false);
+    expect(editor.canEditColumn(3)).toBe(false);
+    expect(editor.canEditColumn(4)).toBe(false);
+
+    editor.applyCellValue(0, 2, 999);
+    editor.applyCellValue(0, 3, 999);
+    editor.applyCellValue(0, 4, 999);
+    expect(editor.dirtyRows.value.size).toBe(0);
+    expect(editor.appendPastedRowsToNewRow(-1, [["999"]], [2])).toEqual({ ok: false, reason: "readonly-column" });
+  });
+
   it("keeps case-distinct generated and plain columns apart when cloning", () => {
     const generatedFirst = createEditor(["ID", "id", "payload"], true, undefined, undefined, [[1, 42, "test"]], undefined, [
       { name: "ID", data_type: "integer", extra: "generated always as identity" },

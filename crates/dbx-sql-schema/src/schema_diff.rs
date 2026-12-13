@@ -27,7 +27,11 @@ use crate::types::{
 
 mod mysql_charset;
 mod mysql_defaults;
+mod mysql_version_compat;
 pub use mysql_charset::{MysqlTableCharset, TableCharsetDiff};
+pub use mysql_version_compat::{
+    parse_mysql_server_version, MysqlServerFlavor, MysqlServerVersion, SchemaSyncVersionCompatibilityWarning,
+};
 mod oracle_indexes;
 mod oracle_routines;
 mod sqlserver_dependencies;
@@ -573,6 +577,8 @@ pub struct SchemaDiffPreparationOptions {
     pub field_mappings: Vec<FieldMapping>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_mappings: Vec<SchemaDiffTableMapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_server_version: Option<String>,
 }
 
 const fn default_compare_charset() -> bool {
@@ -634,6 +640,8 @@ pub struct SchemaDiffPreparation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_warnings: Vec<ColumnCompatibilityWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_compatibility_warnings: Vec<SchemaSyncVersionCompatibilityWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_diffs: Vec<PermissionDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_sync_sql: Option<String>,
@@ -649,6 +657,8 @@ pub struct SchemaSyncSqlPlan {
     pub forward_completeness: RollbackCompleteness,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generation_issues: Vec<SchemaSyncGenerationIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_compatibility_warnings: Vec<SchemaSyncVersionCompatibilityWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rollback_sync_sql: Option<String>,
     pub rollback_completeness: RollbackCompleteness,
@@ -2371,6 +2381,7 @@ impl Default for SchemaDiffPreparationOptions {
             resource_constraint: None,
             field_mappings: Vec::new(),
             table_mappings: Vec::new(),
+            target_server_version: None,
         }
     }
 }
@@ -2428,6 +2439,11 @@ impl SchemaDiffPreparationOptions {
 
     pub fn with_table_mappings(mut self, mappings: Vec<SchemaDiffTableMapping>) -> Self {
         self.table_mappings = mappings;
+        self
+    }
+
+    pub fn with_target_server_version(mut self, version: Option<String>) -> Self {
+        self.target_server_version = version;
         self
     }
 }
@@ -2555,7 +2571,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
     let owner_diffs = diff_owners(&options.source_owners, &options.target_owners);
 
     for diff in &mut diffs {
-        let (sync_sql, _) = generate_schema_sync_sql_inner(
+        let (sync_sql, _, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
             std::slice::from_ref(diff),
             &[],
             &[],
@@ -2566,14 +2582,17 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
             options.cascade_delete,
             options.source_dialect,
             &options.field_mappings,
+            None,
+            &[],
             options.compare_charset,
+            options.target_server_version.as_deref(),
         );
         if !sync_sql.is_empty() {
             diff.sync_sql = Some(sync_sql);
         }
     }
 
-    let (mut sync_sql, _) = generate_schema_sync_sql_inner(
+    let (mut sync_sql, _, version_compatibility_warnings) = generate_schema_sync_sql_inner_with_oracle_ddl(
         &diffs,
         if options.oracle_routines.is_some() { &[] } else { &function_diffs },
         &sequence_diffs,
@@ -2584,7 +2603,10 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
         options.cascade_delete,
         options.source_dialect,
         &options.field_mappings,
+        None,
+        &[],
         options.compare_charset,
+        options.target_server_version.as_deref(),
     );
     if let Some(context) = &options.oracle_routines {
         for diff in &function_diffs {
@@ -2652,6 +2674,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
         rename_candidates,
         rollback_graph,
         compatibility_warnings,
+        version_compatibility_warnings,
         permission_diffs,
         permission_sync_sql,
         dependency_graph: Some(dep_graph),
@@ -4724,21 +4747,58 @@ fn column_modifier_tail(
     source_dialect: Option<DialectKind>,
     skip_default: bool,
 ) -> String {
+    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
+    column_modifier_tail_for_version(
+        profile,
+        col,
+        declared_type,
+        db_type,
+        source_dialect,
+        skip_default,
+        None,
+        "",
+        &mut ignored_report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn column_modifier_tail_for_version(
+    profile: &DdlDialectProfile,
+    col: &ColumnInfo,
+    declared_type: &str,
+    db_type: DatabaseType,
+    source_dialect: Option<DialectKind>,
+    skip_default: bool,
+    target_mysql_version: Option<MysqlServerVersion>,
+    table_name: &str,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> String {
     let not_null = if col.is_nullable { String::new() } else { " NOT NULL".to_string() };
     let default = if skip_default {
         String::new()
     } else {
         col.column_default.as_ref().map_or_else(String::new, |value| {
-            format!(
-                " DEFAULT {}",
-                default_literal(
-                    value,
+            let rendered = default_literal(
+                value,
+                declared_type,
+                effective_source_dialect(source_dialect, db_type),
+                col.extra.as_deref(),
+                col.is_nullable,
+            );
+            let adapted = if let Some(version) = target_mysql_version {
+                mysql_version_compat::adapt_rendered_column_default(
+                    &rendered,
                     declared_type,
-                    effective_source_dialect(source_dialect, db_type),
-                    col.extra.as_deref(),
-                    col.is_nullable
+                    col.is_nullable,
+                    version,
+                    table_name,
+                    &col.name,
+                    report,
                 )
-            )
+            } else {
+                Some(rendered)
+            };
+            adapted.map_or_else(String::new, |expr| format!(" DEFAULT {expr}"))
         })
     };
     if profile.column_default_precedes_not_null {
@@ -4772,33 +4832,96 @@ fn column_def_with_charset(
     source_dialect: Option<DialectKind>,
     include_charset: bool,
 ) -> String {
+    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
+    column_def_with_charset_for_version(
+        col,
+        db_type,
+        source_dialect,
+        include_charset,
+        None,
+        None,
+        "",
+        &mut ignored_report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn column_def_with_charset_for_version(
+    col: &ColumnInfo,
+    db_type: DatabaseType,
+    source_dialect: Option<DialectKind>,
+    include_charset: bool,
+    target_mysql_version: Option<MysqlServerVersion>,
+    preferred_collation: Option<&str>,
+    table_name: &str,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> String {
     if db_type == DatabaseType::SqlServer {
         return sqlserver_column_definition(col, &col.data_type, source_dialect, None);
     }
     let profile = profile_for(db_type);
-    let mut definition = format!("{} {}", quote_id(&col.name, db_type), col.data_type);
+    let effective_type = if let Some(version) = target_mysql_version {
+        mysql_version_compat::adapt_column_data_type(&col.data_type, version, table_name, &col.name, report)
+    } else {
+        col.data_type.clone()
+    };
+    let mut definition = format!("{} {}", quote_id(&col.name, db_type), effective_type);
     if include_charset
         && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
-        && mysql_charset::supports_charset(&col.data_type)
+        && mysql_charset::supports_charset(&effective_type)
     {
         if let Some(character_set) = mysql_charset_value(col.character_set.as_deref()) {
-            definition.push_str(&format!(" CHARACTER SET {}", quote_id(character_set, db_type)));
+            let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(character_set, v));
+            let final_charset = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                mysql_version_compat::record_charset_or_collation_adaptation(
+                    "charset",
+                    character_set,
+                    mapped,
+                    v,
+                    table_name,
+                    &col.name,
+                    report,
+                );
+                mapped
+            } else {
+                character_set
+            };
+            definition.push_str(&format!(" CHARACTER SET {}", quote_id(final_charset, db_type)));
         }
         if let Some(collation) = mysql_charset_value(col.collation.as_deref()) {
-            definition.push_str(&format!(" COLLATE {}", quote_id(collation, db_type)));
+            let adapted = target_mysql_version
+                .and_then(|v| mysql_version_compat::adapt_collation_name(collation, v, preferred_collation));
+            let final_collation = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                mysql_version_compat::record_charset_or_collation_adaptation(
+                    "collation",
+                    collation,
+                    mapped,
+                    v,
+                    table_name,
+                    &col.name,
+                    report,
+                );
+                mapped
+            } else {
+                collation
+            };
+            definition.push_str(&format!(" COLLATE {}", quote_id(final_collation, db_type)));
         }
     }
     let generation = kingbase_generation_clause(col, db_type, source_dialect);
     if let Some(clause) = generation {
         definition.push_str(&format!(" {clause}"));
     }
-    definition.push_str(&column_modifier_tail(
+    definition.push_str(&column_modifier_tail_for_version(
         &profile,
         col,
-        &col.data_type,
+        &effective_type,
         db_type,
         source_dialect,
         generation.is_some(),
+        target_mysql_version,
+        table_name,
+        report,
     ));
     // Suffix-style auto-increment is only valid in MySQL-family ALTER clauses
     // (ADD/MODIFY/CHANGE). Other dialects' identity clauses are order-sensitive
@@ -5154,6 +5277,32 @@ fn postgres_index_column_sql(
 }
 
 pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseType, schema: Option<&str>) -> String {
+    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
+    create_index_sql_for_version(table_name, index, db_type, schema, None, &mut ignored_report)
+}
+
+fn create_index_sql_for_version(
+    table_name: &str,
+    index: &IndexInfo,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    target_mysql_version: Option<MysqlServerVersion>,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> String {
+    if let Some(version) = target_mysql_version.filter(|v| !v.supports_functional_indexes()) {
+        if index.columns.iter().enumerate().any(|(i, column)| {
+            mysql_version_compat::is_mysql_functional_index_column(column, index.key_is_expression.get(i).copied())
+        }) {
+            let original = create_index_sql(table_name, index, db_type, schema);
+            return mysql_version_compat::format_skipped_functional_index(
+                table_name,
+                &index.name,
+                &original,
+                version,
+                report,
+            );
+        }
+    }
     use crate::sql_dialect::ddl_profile::IndexTypePlacement;
     let profile = profile_for(db_type);
     let table = qualified_name(table_name, db_type, schema);
@@ -6269,6 +6418,8 @@ fn native_create_routine_sql(definition: &str, qualified_name: &str) -> Option<S
     Some(format!("{} {qualified_name}{};", prefix.as_str(), &definition_after_verb[arguments_start..]))
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn generate_create_table_sql(
     name: &str,
     columns: &[ColumnDiff],
@@ -6281,7 +6432,38 @@ fn generate_create_table_sql(
     field_mappings: &[FieldMapping],
     triggers: &[TriggerInfo],
 ) -> (String, Vec<MissingRollbackObject>) {
+    let (sql, missing, _) = generate_create_table_sql_for_version(
+        name,
+        columns,
+        indexes,
+        foreign_keys,
+        table_comment,
+        db_type,
+        schema,
+        source_dialect,
+        field_mappings,
+        triggers,
+        None,
+    );
+    (sql, missing)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_create_table_sql_for_version(
+    name: &str,
+    columns: &[ColumnDiff],
+    indexes: &[IndexDiff],
+    foreign_keys: &[ForeignKeyDiff],
+    table_comment: Option<&str>,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    source_dialect: Option<DialectKind>,
+    field_mappings: &[FieldMapping],
+    triggers: &[TriggerInfo],
+    target_mysql_version: Option<MysqlServerVersion>,
+) -> (String, Vec<MissingRollbackObject>, mysql_version_compat::VersionCompatReport) {
     let mut lines = Vec::new();
+    let mut report = mysql_version_compat::VersionCompatReport::default();
     let target_dialect = DialectKind::from_database_type(db_type);
     let profile = profile_for(db_type);
     // Type rewrite: user mappings → profile type_map → DialectKind matrix → normalize.
@@ -6295,17 +6477,42 @@ fn generate_create_table_sql(
     };
     let table = qualified_name(name, db_type, schema);
 
-    let charset_clause = |col: &ColumnInfo, data_type: &str| {
+    let charset_clause = |col: &ColumnInfo, data_type: &str, report: &mut mysql_version_compat::VersionCompatReport| {
         let mut clause = String::new();
         if effective_source_dialect(source_dialect, db_type) == DialectKind::Mysql
             && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
             && mysql_charset::supports_charset(data_type)
         {
             if let Some(charset) = mysql_charset_value(col.character_set.as_deref()) {
-                clause.push_str(&format!(" CHARACTER SET {}", quote_id(charset, db_type)));
+                let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(charset, v));
+                let final_charset = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                    mysql_version_compat::record_charset_or_collation_adaptation(
+                        "charset", charset, mapped, v, name, &col.name, report,
+                    );
+                    mapped
+                } else {
+                    charset
+                };
+                clause.push_str(&format!(" CHARACTER SET {}", quote_id(final_charset, db_type)));
             }
             if let Some(collation) = mysql_charset_value(col.collation.as_deref()) {
-                clause.push_str(&format!(" COLLATE {}", quote_id(collation, db_type)));
+                let adapted =
+                    target_mysql_version.and_then(|v| mysql_version_compat::adapt_collation_name(collation, v, None));
+                let final_collation = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                    mysql_version_compat::record_charset_or_collation_adaptation(
+                        "collation",
+                        collation,
+                        mapped,
+                        v,
+                        name,
+                        &col.name,
+                        report,
+                    );
+                    mapped
+                } else {
+                    collation
+                };
+                clause.push_str(&format!(" COLLATE {}", quote_id(final_collation, db_type)));
             }
         }
         clause
@@ -6322,7 +6529,14 @@ fn generate_create_table_sql(
             continue;
         };
         let col_name = quote_id(&col.name, db_type);
-        let mapped_type = map_type(col);
+        let mapped_type = {
+            let base = map_type(col);
+            if let Some(version) = target_mysql_version {
+                mysql_version_compat::adapt_column_data_type(&base, version, name, &col.name, &mut report)
+            } else {
+                base
+            }
+        };
         if db_type == DatabaseType::SqlServer {
             col_defs.push(sqlserver_column_definition(col, &mapped_type, source_dialect, schema));
             if col.is_primary_key {
@@ -6359,8 +6573,18 @@ fn generate_create_table_sql(
                     mapped_type.as_str()
                 };
                 let mut def = format!("{} {}", col_name, effective_type);
-                def.push_str(&charset_clause(col, effective_type));
-                def.push_str(&column_modifier_tail(&profile, col, &mapped_type, db_type, source_dialect, skip_default));
+                def.push_str(&charset_clause(col, effective_type, &mut report));
+                def.push_str(&column_modifier_tail_for_version(
+                    &profile,
+                    col,
+                    &mapped_type,
+                    db_type,
+                    source_dialect,
+                    skip_default,
+                    target_mysql_version,
+                    name,
+                    &mut report,
+                ));
                 if profile.inline_column_comment {
                     if let Some(comment) = col.comment.as_deref().filter(|c| !c.is_empty()) {
                         def.push_str(&format!(" COMMENT {}", quote_string_literal(comment)));
@@ -6386,8 +6610,18 @@ fn generate_create_table_sql(
             }
             AutoIncColumnBuild::Normal { skip_default } => {
                 let mut def = format!("{} {}", col_name, mapped_type);
-                def.push_str(&charset_clause(col, &mapped_type));
-                def.push_str(&column_modifier_tail(&profile, col, &mapped_type, db_type, source_dialect, skip_default));
+                def.push_str(&charset_clause(col, &mapped_type, &mut report));
+                def.push_str(&column_modifier_tail_for_version(
+                    &profile,
+                    col,
+                    &mapped_type,
+                    db_type,
+                    source_dialect,
+                    skip_default,
+                    target_mysql_version,
+                    name,
+                    &mut report,
+                ));
                 if profile.inline_column_comment {
                     if let Some(comment) = col.comment.as_deref().filter(|c| !c.is_empty()) {
                         def.push_str(&format!(" COMMENT {}", quote_string_literal(comment)));
@@ -6457,7 +6691,7 @@ fn generate_create_table_sql(
         if idx.is_primary {
             continue;
         }
-        lines.push(create_index_sql(name, idx, db_type, schema));
+        lines.push(create_index_sql_for_version(name, idx, db_type, schema, target_mysql_version, &mut report));
     }
     if !indexes.is_empty() {
         lines.push(String::new());
@@ -6498,9 +6732,22 @@ fn generate_create_table_sql(
 
     let (trigger_sql, missing) = generate_table_trigger_sql(name, triggers, db_type, schema, source_dialect);
     if !trigger_sql.is_empty() {
+        let trigger_sql = if let Some(version) = target_mysql_version {
+            let (adapted, trig_report) =
+                mysql_version_compat::adapt_mysql_general_ddl(&trigger_sql, name, version, None);
+            report.extend_from(trig_report);
+            adapted
+        } else {
+            trigger_sql
+        };
         lines.push(trigger_sql);
     }
-    (lines.join("\n"), missing)
+    if !report.comments.is_empty() {
+        let mut prefix = report.comments.clone();
+        prefix.extend(lines);
+        lines = prefix;
+    }
+    (lines.join("\n"), missing, report)
 }
 
 fn generate_table_trigger_sql(
@@ -6815,7 +7062,46 @@ pub fn generate_schema_sync_sql_plan_with_charset(
     oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
     compare_charset: bool,
 ) -> SchemaSyncSqlPlan {
-    let (sync_sql, forward_issues) = generate_schema_sync_sql_inner_with_oracle_ddl(
+    generate_schema_sync_sql_plan_with_target_version(
+        diffs,
+        function_diffs,
+        sequence_diffs,
+        rule_diffs,
+        owner_diffs,
+        db_type,
+        schema,
+        cascade_delete,
+        source_dialect,
+        field_mappings,
+        enable_rollback,
+        ignore_foreign_key_checks,
+        oracle_ddl,
+        compare_charset,
+        None,
+    )
+}
+
+/// Apply the comparison charset policy and target server version compatibility to forward SQL;
+/// rollback restores target metadata.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_schema_sync_sql_plan_with_target_version(
+    diffs: &[TableDiff],
+    function_diffs: &[FunctionDiff],
+    sequence_diffs: &[SequenceDiff],
+    rule_diffs: &[RuleDiff],
+    owner_diffs: &[OwnerDiff],
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    cascade_delete: bool,
+    source_dialect: Option<DialectKind>,
+    field_mappings: &[FieldMapping],
+    enable_rollback: bool,
+    ignore_foreign_key_checks: bool,
+    oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
+    compare_charset: bool,
+    target_server_version: Option<&str>,
+) -> SchemaSyncSqlPlan {
+    let (sync_sql, forward_issues, version_compatibility_warnings) = generate_schema_sync_sql_inner_with_oracle_ddl(
         diffs,
         function_diffs,
         sequence_diffs,
@@ -6829,6 +7115,7 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         oracle_ddl.map(|sources| sources.forward.as_slice()),
         oracle_ddl.map_or(&[], |sources| sources.table_mappings.as_slice()),
         compare_charset,
+        target_server_version,
     );
     let sync_sql =
         if ignore_foreign_key_checks { wrap_script_with_foreign_key_checks(&sync_sql, db_type) } else { sync_sql };
@@ -6839,7 +7126,7 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         let (sql, missing) = if let Some(sources) = oracle_ddl {
             let rollback_diffs =
                 rollback_graph.rollback_nodes.iter().map(|node| node.table_diff.clone()).collect::<Vec<_>>();
-            generate_schema_sync_sql_inner_with_oracle_ddl(
+            let (sql, missing, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
                 &rollback_diffs,
                 &[],
                 &[],
@@ -6853,7 +7140,9 @@ pub fn generate_schema_sync_sql_plan_with_charset(
                 Some(&sources.rollback),
                 &[],
                 true,
-            )
+                None,
+            );
+            (sql, missing)
         } else {
             generate_rollback_sync_sql_with_missing(&rollback_graph, db_type, schema, cascade_delete)
         };
@@ -6895,6 +7184,7 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         sync_sql,
         forward_completeness,
         generation_issues,
+        version_compatibility_warnings,
         rollback_sync_sql,
         rollback_completeness,
         missing_rollback_objects,
@@ -7062,7 +7352,7 @@ fn generate_schema_sync_sql_inner(
     field_mappings: &[FieldMapping],
     compare_charset: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
-    generate_schema_sync_sql_inner_with_oracle_ddl(
+    let (sql, missing, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
         diffs,
         function_diffs,
         sequence_diffs,
@@ -7076,7 +7366,9 @@ fn generate_schema_sync_sql_inner(
         None,
         &[],
         compare_charset,
-    )
+        None,
+    );
+    (sql, missing)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7094,11 +7386,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     oracle_ddl: Option<&[OracleSchemaSyncTableDdl]>,
     table_mappings: &[SchemaDiffTableMapping],
     compare_charset: bool,
-) -> (String, Vec<MissingRollbackObject>) {
+    target_server_version: Option<&str>,
+) -> (String, Vec<MissingRollbackObject>, Vec<SchemaSyncVersionCompatibilityWarning>) {
     let mut lines = Vec::new();
     let mut deferred_oracle_foreign_keys = Vec::new();
     let mut deferred_oracle_triggers = Vec::new();
     let mut missing_objects: Vec<MissingRollbackObject> = Vec::new();
+    let mut all_version_warnings: Vec<SchemaSyncVersionCompatibilityWarning> = Vec::new();
+    let target_mysql_version = matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+        .then_some(())
+        .and_then(|()| target_server_version.and_then(parse_mysql_server_version));
     let profile = profile_for(db_type);
     // SQL Server has no DROP ... CASCADE syntax (related constraints are handled explicitly
     // by the comparison plan), and Oracle spells the clause `CASCADE CONSTRAINTS` — which
@@ -7133,6 +7430,15 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
             if let Some(ddl) = &diff.ddl {
                 if is_same_dialect || source_dialect.is_none() {
                     let ddl = rewrite_ddl_header_qualifier(ddl, VIEW_DDL_HEADER_KEYWORDS, schema, &table);
+                    let ddl = if let Some(version) = target_mysql_version {
+                        let (adapted, report) =
+                            mysql_version_compat::adapt_mysql_general_ddl(&ddl, target_name, version, None);
+                        lines.extend(report.comments);
+                        all_version_warnings.extend(report.warnings);
+                        adapted
+                    } else {
+                        ddl
+                    };
                     lines.push(format!("-- Create view: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
@@ -7152,6 +7458,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         if diff.diff_type == "added" && diff.object_type.as_deref() != Some("view") {
             let create_start = lines.len();
+            let mut used_native_ddl = false;
             if let Some(captured) = captured {
                 let trigger_snapshots = diff
                     .triggers
@@ -7198,7 +7505,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         .triggers
                         .as_ref()
                         .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                    let (generated, missing) = generate_create_table_sql(
+                    let (generated, missing, _) = generate_create_table_sql_for_version(
                         target_name,
                         diff.columns.as_ref().map_or(&[] as &[ColumnDiff], |columns| columns.as_slice()),
                         diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |indexes| indexes.as_slice()),
@@ -7211,6 +7518,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         None,
                         field_mappings,
                         &trigger_infos,
+                        None,
                     );
                     if !generated.is_empty() {
                         lines.push(generated);
@@ -7244,12 +7552,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     lines.push(format!("-- Create {}: {}", diff.object_type.as_deref().unwrap_or("table"), diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
+                    used_native_ddl = true;
                 } else if let Some(cols) = &diff.columns {
                     let trigger_infos: Vec<TriggerInfo> = diff
                         .triggers
                         .as_ref()
                         .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                    let (gen, missing) = generate_create_table_sql(
+                    let (gen, missing, report) = generate_create_table_sql_for_version(
                         target_name,
                         cols,
                         diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |v| v.as_slice()),
@@ -7260,11 +7569,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         source_dialect,
                         field_mappings,
                         &trigger_infos,
+                        target_mysql_version,
                     );
                     if !gen.is_empty() {
                         lines.push(gen);
                     }
                     missing_objects.extend(missing);
+                    all_version_warnings.extend(report.warnings);
                 }
             } else if has_structured_snapshot {
                 // Cross-dialect → generate CREATE TABLE from column info
@@ -7276,7 +7587,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     .triggers
                     .as_ref()
                     .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                let (gen, missing) = generate_create_table_sql(
+                let (gen, missing, report) = generate_create_table_sql_for_version(
                     target_name,
                     diff.columns.as_ref().map_or(&[] as &[ColumnDiff], |v| v.as_slice()),
                     diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |v| v.as_slice()),
@@ -7287,11 +7598,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     source_dialect,
                     field_mappings,
                     &trigger_infos,
+                    target_mysql_version,
                 );
                 if !gen.is_empty() {
                     lines.push(gen);
                 }
                 missing_objects.extend(missing);
+                all_version_warnings.extend(report.warnings);
             }
             if !compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb) {
                 for sql in &mut lines[create_start..] {
@@ -7307,6 +7620,24 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             });
                         }
                     }
+                }
+            }
+            if used_native_ddl {
+                if let Some(version) = target_mysql_version {
+                    let mut table_report = mysql_version_compat::VersionCompatReport::default();
+                    for sql in &mut lines[create_start..] {
+                        if sql.trim_start().starts_with("--") || sql.trim().is_empty() {
+                            continue;
+                        }
+                        let (adapted, report) =
+                            mysql_version_compat::adapt_mysql_create_table_ddl(sql, target_name, version, None);
+                        *sql = adapted;
+                        table_report.extend_from(report);
+                    }
+                    if !table_report.comments.is_empty() {
+                        lines.splice(create_start..create_start, table_report.comments);
+                    }
+                    all_version_warnings.extend(table_report.warnings);
                 }
             }
             continue;
@@ -7325,6 +7656,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         let mut parts = Vec::new();
         let mut standalone_statements = Vec::new();
+        let mut alter_compat_report = mysql_version_compat::VersionCompatReport::default();
+        let preferred_table_collation = target_mysql_version.and_then(|_| {
+            diff.table_charset
+                .as_ref()
+                .and_then(|c| c.target.collation.clone())
+                .or_else(|| diff.target_ddl.as_deref().and_then(mysql_charset::table_default_collation))
+        });
         if let Some(foreign_keys) = &diff.foreign_keys {
             for fk in foreign_keys {
                 if fk.diff_type == "removed" || fk.diff_type == "modified" {
@@ -7377,8 +7715,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             // next comparison (#11802).
                             let include_charset = compare_charset
                                 && effective_source_dialect(source_dialect, db_type) == DialectKind::Mysql;
-                            let definition =
-                                column_def_with_charset(&convert_col(source), db_type, source_dialect, include_charset);
+                            let definition = column_def_with_charset_for_version(
+                                &convert_col(source),
+                                db_type,
+                                source_dialect,
+                                include_charset,
+                                target_mysql_version,
+                                preferred_table_collation.as_deref(),
+                                target_name,
+                                &mut alter_compat_report,
+                            );
                             // Oracle has no `COLUMN` keyword here: it parenthesizes the whole
                             // definition (`ADD (AMT NUMBER(12,2))`) instead.
                             parts.push(if profile.add_column_uses_column_keyword {
@@ -7455,9 +7801,23 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                             column.target.as_ref().and_then(|col| col.character_set.clone());
                                         mapped.collation = column.target.as_ref().and_then(|col| col.collation.clone());
                                     }
+                                    let preferred_col_collation = column
+                                        .target
+                                        .as_ref()
+                                        .and_then(|col| col.collation.as_deref())
+                                        .or(preferred_table_collation.as_deref());
                                     parts.push(format!(
                                         "  {modify_keyword} {}",
-                                        column_def_with_charset(&mapped, db_type, source_dialect, true)
+                                        column_def_with_charset_for_version(
+                                            &mapped,
+                                            db_type,
+                                            source_dialect,
+                                            true,
+                                            target_mysql_version,
+                                            preferred_col_collation,
+                                            target_name,
+                                            &mut alter_compat_report,
+                                        )
                                     ));
                                 }
                             } else {
@@ -7504,10 +7864,21 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                         mapped.collation = target_col.collation.clone();
                                     }
                                     let old_name = quote_id(&target_col.name, db_type);
+                                    let preferred_col_collation =
+                                        target_col.collation.as_deref().or(preferred_table_collation.as_deref());
                                     parts.push(format!(
                                         "  CHANGE COLUMN {} {}",
                                         old_name,
-                                        column_def_with_charset(&mapped, db_type, source_dialect, true,)
+                                        column_def_with_charset_for_version(
+                                            &mapped,
+                                            db_type,
+                                            source_dialect,
+                                            true,
+                                            target_mysql_version,
+                                            preferred_col_collation,
+                                            target_name,
+                                            &mut alter_compat_report,
+                                        )
                                     ));
                                 }
                                 RenameColumnSyntax::RenameColumn => {
@@ -7565,6 +7936,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
 
         if !standalone_statements.is_empty() || !parts.is_empty() {
+            lines.extend(alter_compat_report.comments);
+            all_version_warnings.extend(alter_compat_report.warnings);
             lines.push(format!("-- Alter table: {}", diff.name));
             lines.extend(standalone_statements);
             if !parts.is_empty() {
@@ -7615,13 +7988,48 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb) {
             if let Some(charset) = &diff.table_charset {
                 let mut clauses = Vec::new();
+                let mut charset_report = mysql_version_compat::VersionCompatReport::default();
                 if let Some(value) = mysql_charset_value(charset.source.character_set.as_deref()) {
-                    clauses.push(format!("DEFAULT CHARACTER SET {}", quote_id(value, db_type)));
+                    let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(value, v));
+                    let final_value = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                        mysql_version_compat::record_charset_or_collation_adaptation(
+                            "charset",
+                            value,
+                            mapped,
+                            v,
+                            target_name,
+                            "",
+                            &mut charset_report,
+                        );
+                        mapped
+                    } else {
+                        value
+                    };
+                    clauses.push(format!("DEFAULT CHARACTER SET {}", quote_id(final_value, db_type)));
                 }
                 if let Some(value) = mysql_charset_value(charset.source.collation.as_deref()) {
-                    clauses.push(format!("COLLATE {}", quote_id(value, db_type)));
+                    let adapted = target_mysql_version.and_then(|v| {
+                        mysql_version_compat::adapt_collation_name(value, v, preferred_table_collation.as_deref())
+                    });
+                    let final_value = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                        mysql_version_compat::record_charset_or_collation_adaptation(
+                            "collation",
+                            value,
+                            mapped,
+                            v,
+                            target_name,
+                            "",
+                            &mut charset_report,
+                        );
+                        mapped
+                    } else {
+                        value
+                    };
+                    clauses.push(format!("COLLATE {}", quote_id(final_value, db_type)));
                 }
                 if !clauses.is_empty() {
+                    lines.extend(charset_report.comments);
+                    all_version_warnings.extend(charset_report.warnings);
                     lines.push(format!("ALTER TABLE {table} {};", clauses.join(" ")));
                 }
             }
@@ -7669,7 +8077,18 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                 match index.diff_type.as_str() {
                     "added" => {
                         if let Some(source) = &index.source {
-                            lines.push(create_index_sql(target_name, source, db_type, schema));
+                            let mut idx_report = mysql_version_compat::VersionCompatReport::default();
+                            let sql = create_index_sql_for_version(
+                                target_name,
+                                source,
+                                db_type,
+                                schema,
+                                target_mysql_version,
+                                &mut idx_report,
+                            );
+                            lines.extend(idx_report.comments);
+                            all_version_warnings.extend(idx_report.warnings);
+                            lines.push(sql);
                         }
                     }
                     "removed" => {
@@ -7682,7 +8101,18 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             if db_type != DatabaseType::SqlServer {
                                 lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
                             }
-                            lines.push(create_index_sql(target_name, source, db_type, schema));
+                            let mut idx_report = mysql_version_compat::VersionCompatReport::default();
+                            let sql = create_index_sql_for_version(
+                                target_name,
+                                source,
+                                db_type,
+                                schema,
+                                target_mysql_version,
+                                &mut idx_report,
+                            );
+                            lines.extend(idx_report.comments);
+                            all_version_warnings.extend(idx_report.warnings);
+                            lines.push(sql);
                         }
                     }
                     _ => {}
@@ -7770,6 +8200,19 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             if db_type != DatabaseType::SqlServer {
                                 let name = qualified_name(&diff.name, db_type, schema);
                                 if let Some(sql) = native_create_routine_sql(&source.definition, &name) {
+                                    let sql = if let Some(version) = target_mysql_version {
+                                        let (adapted, report) = mysql_version_compat::adapt_mysql_general_ddl(
+                                            &sql, &diff.name, version, None,
+                                        );
+                                        if !report.comments.is_empty() {
+                                            let insert_at = lines.len().saturating_sub(1);
+                                            lines.splice(insert_at..insert_at, report.comments);
+                                        }
+                                        all_version_warnings.extend(report.warnings);
+                                        adapted
+                                    } else {
+                                        sql
+                                    };
                                     lines.push(sql);
                                     continue;
                                 }
@@ -7789,6 +8232,22 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             if db_type == DatabaseType::SqlServer {
                                 lines.push(sqlserver_single_statement_batch(&function_sql));
                             } else {
+                                let function_sql = if let Some(version) = target_mysql_version {
+                                    let (adapted, report) = mysql_version_compat::adapt_mysql_general_ddl(
+                                        &function_sql,
+                                        &diff.name,
+                                        version,
+                                        None,
+                                    );
+                                    if !report.comments.is_empty() {
+                                        let insert_at = lines.len().saturating_sub(1);
+                                        lines.splice(insert_at..insert_at, report.comments);
+                                    }
+                                    all_version_warnings.extend(report.warnings);
+                                    adapted
+                                } else {
+                                    function_sql
+                                };
                                 lines.push(function_sql);
                             }
                         } else {
@@ -7904,7 +8363,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
     lines.extend(deferred_oracle_foreign_keys);
     lines.extend(deferred_oracle_triggers);
-    (lines.join("\n").trim().to_string(), missing_objects)
+    (lines.join("\n").trim().to_string(), missing_objects, all_version_warnings)
 }
 
 #[cfg(test)]
@@ -15500,6 +15959,7 @@ mod tests {
             resource_constraint: None,
             field_mappings: vec![],
             table_mappings: vec![],
+            target_server_version: None,
         };
         let result = prepare_schema_diff(options);
         result.sync_sql
@@ -18508,5 +18968,264 @@ mod dependency_scan_tests {
                 order.len()
             );
         }
+    }
+
+    #[test]
+    fn mysql8_to_mysql57_schema_sync_plan_adapts_alter_create_index_view_and_emits_warnings() {
+        let mut new_col = column("nickname", "varchar(64)");
+        new_col.comment = Some("COLLATE utf8mb4_0900_ai_ci".to_string());
+        new_col.character_set = Some("utf8mb4".to_string());
+        new_col.collation = Some("utf8mb4_0900_ai_ci".to_string());
+        new_col.column_default = Some("uuid()".to_string());
+        new_col.extra = Some("DEFAULT_GENERATED".to_string());
+        new_col.is_nullable = false;
+
+        let mut secret_col = column("token", "varchar(64)");
+        secret_col.character_set = Some("utf8mb4".to_string());
+        secret_col.collation = Some("utf8mb4_0900_as_cs".to_string());
+
+        let mut legacy_col = column("legacy_code", "varchar(32)");
+        legacy_col.character_set = Some("utf8mb3".to_string());
+        legacy_col.collation = Some("utf8mb3_general_ci".to_string());
+
+        let functional_idx = IndexInfo {
+            owner: None,
+            name: "idx_lower_nickname".to_string(),
+            columns: vec!["((lower(`nickname`)))".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("BTREE".to_string()),
+            included_columns: None,
+            comment: None,
+            key_directions: Vec::new(),
+            key_is_expression: vec![true],
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        let diffs = vec![
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("table".to_string()),
+                name: "orders".to_string(),
+                ddl: Some(
+                    "CREATE TABLE `orders` (\n  `id` char(36) COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT (uuid()),\n  `code` varchar(64) COLLATE utf8mb3_general_ci DEFAULT 'COLLATE utf8mb4_0900_ai_ci',\n  PRIMARY KEY (`id`),\n  KEY `idx_code` (`code`) /*!80000 INVISIBLE */,\n  KEY `idx_expr` ((lower(`code`)))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+            TableDiff {
+                diff_type: "modified".to_string(),
+                object_type: Some("table".to_string()),
+                name: "users".to_string(),
+                target_ddl: Some(
+                    "CREATE TABLE `users` (`id` bigint NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+                        .to_string(),
+                ),
+                columns: Some(vec![
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "nickname".to_string(),
+                        source: Some(new_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "token".to_string(),
+                        source: Some(secret_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "legacy_code".to_string(),
+                        source: Some(legacy_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                ]),
+                indexes: Some(vec![IndexDiff {
+                    diff_type: "added".to_string(),
+                    name: "idx_lower_nickname".to_string(),
+                    source: Some(functional_idx),
+                    target: None,
+                    changes: vec![],
+                }]),
+                table_charset: Some(TableCharsetDiff {
+                    source: MysqlTableCharset {
+                        character_set: Some("utf8mb4".to_string()),
+                        collation: Some("utf8mb4_0900_ai_ci".to_string()),
+                    },
+                    target: MysqlTableCharset {
+                        character_set: Some("utf8mb4".to_string()),
+                        collation: Some("utf8mb4_general_ci".to_string()),
+                    },
+                }),
+                ..Default::default()
+            },
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("view".to_string()),
+                name: "v_orders".to_string(),
+                ddl: Some(
+                    "CREATE VIEW `v_orders` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `orders`".to_string(),
+                ),
+                ..Default::default()
+            },
+        ];
+
+        // Target MySQL 5.7.44 -> full compatibility adaptation + warnings, forward remains executable.
+        let plan_57 = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some("5.7.44-log"),
+        );
+        assert_eq!(plan_57.forward_completeness, RollbackCompleteness::Complete);
+        assert!(!plan_57.version_compatibility_warnings.is_empty());
+        assert!(plan_57.sync_sql.contains("-- Compatibility (MySQL 5.7.44):"), "{}", plan_57.sync_sql);
+        // Existing target table collation (utf8mb4_general_ci) is matched for ADD COLUMN & ALTER TABLE!
+        assert!(
+            plan_57.sync_sql.contains("ADD COLUMN `nickname` varchar(64) CHARACTER SET `utf8mb4` COLLATE `utf8mb4_general_ci` NOT NULL COMMENT 'COLLATE utf8mb4_0900_ai_ci'"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // Case-sensitive 0900_as_cs must map to utf8mb4_bin even when target table is general_ci.
+        assert!(
+            plan_57.sync_sql.contains("ADD COLUMN `token` varchar(64) CHARACTER SET `utf8mb4` COLLATE `utf8mb4_bin`"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57
+                .sync_sql
+                .contains("ADD COLUMN `legacy_code` varchar(32) CHARACTER SET `utf8` COLLATE `utf8_general_ci`"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57
+                .sync_sql
+                .contains("ALTER TABLE `users` DEFAULT CHARACTER SET `utf8mb4` COLLATE `utf8mb4_general_ci`;"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // Functional index must be commented out, not emitted as failing SQL.
+        assert!(
+            plan_57.sync_sql.contains("-- Skipped incompatible functional index `idx_lower_nickname`:"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57.sync_sql.contains("SELECT `code` COLLATE utf8mb4_unicode_ci FROM `orders`;"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // String literal inside DEFAULT must stay untouched.
+        assert!(plan_57.sync_sql.contains("DEFAULT 'COLLATE utf8mb4_0900_ai_ci'"), "{}", plan_57.sync_sql);
+
+        // Target MySQL 8.0.36 -> untouched preservation, ZERO warnings!
+        let plan_80 = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some("8.0.36"),
+        );
+        assert!(plan_80.version_compatibility_warnings.is_empty());
+        assert!(!plan_80.sync_sql.contains("-- Compatibility"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("COLLATE=utf8mb4_0900_ai_ci"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("DEFAULT (uuid())"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("CREATE INDEX `idx_lower_nickname`"), "{}", plan_80.sync_sql);
+
+        // Spoofed OceanBase / TiDB / StarRocks banners -> untouched preservation!
+        for spoofed in ["5.7.25-OceanBase_CE-v4.2.1.0", "5.7.25-TiDB-v7.5.1", "5.1.0"] {
+            let plan = generate_schema_sync_sql_plan_with_target_version(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                None,
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                Some(spoofed),
+            );
+            assert_eq!(plan.sync_sql, plan_80.sync_sql, "spoofed banner {spoofed} should remain untouched");
+            assert!(plan.version_compatibility_warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn compare_charset_disabled_still_adapts_non_charset_mysql8_features_without_spurious_collation_warnings() {
+        let diffs = vec![TableDiff {
+            diff_type: "added".to_string(),
+            object_type: Some("table".to_string()),
+            name: "items".to_string(),
+            ddl: Some(
+                "CREATE TABLE `items` (\n  `id` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT (uuid()),\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
+        let plan = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            false,
+            Some("5.7.44"),
+        );
+        let executable_sql: String =
+            plan.sync_sql.lines().filter(|line| !line.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+        assert!(!executable_sql.contains("COLLATE"), "{executable_sql}");
+        assert!(!executable_sql.contains("DEFAULT (uuid())"), "{executable_sql}");
+        assert!(plan.sync_sql.contains("-- Compatibility (MySQL 5.7.44):"), "{}", plan.sync_sql);
+        assert!(!plan.version_compatibility_warnings.iter().any(|w| w.source_type == "utf8mb4_0900_ai_ci"));
+        assert!(plan.version_compatibility_warnings.iter().any(|w| w.source_type == "DEFAULT (uuid())"));
     }
 }

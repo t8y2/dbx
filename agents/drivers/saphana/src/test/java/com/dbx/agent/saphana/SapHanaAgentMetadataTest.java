@@ -1,6 +1,8 @@
 package com.dbx.agent.saphana;
 
+import com.dbx.agent.CompletionAssistantCandidate;
 import com.dbx.agent.CompletionAssistantCandidateKind;
+import com.dbx.agent.CompletionAssistantMatchMode;
 import com.dbx.agent.CompletionAssistantObjectKind;
 import com.dbx.agent.CompletionAssistantRequest;
 import com.dbx.agent.MetadataListConstraints;
@@ -10,8 +12,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,17 +46,133 @@ class SapHanaAgentMetadataTest {
 
     @Test
     void viewCompletionIncludesModeledViewsWithoutTables() throws ReflectiveOperationException {
-        CompletionAssistantRequest request = new CompletionAssistantRequest();
-        var schemaField = CompletionAssistantRequest.class.getDeclaredField("schema");
-        schemaField.setAccessible(true);
-        schemaField.set(request, "_SYS_BIC");
-        var kindsField = CompletionAssistantRequest.class.getDeclaredField("object_kinds");
-        kindsField.setAccessible(true);
-        kindsField.set(request, List.of(CompletionAssistantObjectKind.VIEW));
+        CompletionAssistantRequest request = completionRequest("_SYS_BIC", "", CompletionAssistantMatchMode.PREFIX, List.of(CompletionAssistantObjectKind.VIEW), 100);
         var result = metadataAgent().completionAssistantSearch(request);
 
         assertEquals(5, result.getCandidates().size());
         assertTrue(result.getCandidates().stream().allMatch(candidate -> candidate.getKind() == CompletionAssistantCandidateKind.VIEW));
+    }
+
+    @Test
+    void completionAssistantFindsFuzzySubsequenceTableCaseInsensitivelyFromSystemCatalog() throws ReflectiveOperationException {
+        List<List<Object>> executedParams = new ArrayList<>();
+        SapHanaAgent agent = catalogAgent(executedParams, params -> {
+            if (params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%")) {
+                return List.of(mapOf("SCHEMA_NAME", "SAPHANADB", "OBJECT_NAME", "ZMEST_MESSAGE", "OBJECT_TYPE", "TABLE", "COMMENTS", "Message queue"));
+            }
+            return List.of();
+        });
+
+        CompletionAssistantRequest request = completionRequest("saphanadb", "zmess", CompletionAssistantMatchMode.CONTAINS, List.of(CompletionAssistantObjectKind.TABLE, CompletionAssistantObjectKind.VIEW), 200);
+        var result = agent.completionAssistantSearch(request);
+
+        assertEquals(List.of("ZMEST_MESSAGE"), result.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        assertEquals("SAPHANADB", result.getCandidates().get(0).getSchema());
+        assertEquals("Message queue", result.getCandidates().get(0).getComment());
+        assertTrue(executedParams.stream().anyMatch(params -> params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%")));
+    }
+
+    @Test
+    void completionAssistantMergesContainsAndFuzzySubsequenceMatchesWithoutDuplicates() throws ReflectiveOperationException {
+        List<List<Object>> executedParams = new ArrayList<>();
+        SapHanaAgent agent = catalogAgent(executedParams, params -> {
+            if (params.contains("%ZMESS%")) {
+                return List.of(mapOf("SCHEMA_NAME", "SAPHANADB", "OBJECT_NAME", "APP_ZMESS_LOG", "OBJECT_TYPE", "TABLE", "COMMENTS", null));
+            }
+            if (params.contains("%Z%M%E%S%S%")) {
+                return List.of(
+                    mapOf("SCHEMA_NAME", "SAPHANADB", "OBJECT_NAME", "APP_ZMESS_LOG", "OBJECT_TYPE", "TABLE", "COMMENTS", null),
+                    mapOf("SCHEMA_NAME", "SAPHANADB", "OBJECT_NAME", "ZMEST_MESSAGE", "OBJECT_TYPE", "TABLE", "COMMENTS", null)
+                );
+            }
+            return List.of();
+        });
+
+        CompletionAssistantRequest request = completionRequest("SAPHANADB", "ZMESS", CompletionAssistantMatchMode.CONTAINS, List.of(CompletionAssistantObjectKind.TABLE, CompletionAssistantObjectKind.VIEW), 200);
+        var result = agent.completionAssistantSearch(request);
+
+        assertEquals(List.of("APP_ZMESS_LOG", "ZMEST_MESSAGE"), result.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+    }
+
+    @Test
+    void listTablesPushesDownFuzzyFilterAndCaseInsensitiveSchemaToSystemCatalog() {
+        List<List<Object>> executedParams = new ArrayList<>();
+        SapHanaAgent agent = catalogAgent(executedParams, params -> {
+            if (params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%")) {
+                return List.of(mapOf("OBJECT_NAME", "ZMEST_MESSAGE", "OBJECT_TYPE", "TABLE", "COMMENTS", "Message table"));
+            }
+            return List.of();
+        });
+
+        List<TableInfo> tables = agent.listTables("saphanadb", new MetadataListConstraints("zmess", 50, null, null));
+
+        assertEquals(1, tables.size());
+        assertEquals("ZMEST_MESSAGE", tables.get(0).getName());
+        assertEquals("TABLE", tables.get(0).getTable_type());
+        assertTrue(executedParams.stream().anyMatch(params -> params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%") && params.contains(50)));
+    }
+
+    private static CompletionAssistantRequest completionRequest(
+        String schema,
+        String mask,
+        CompletionAssistantMatchMode matchMode,
+        List<CompletionAssistantObjectKind> kinds,
+        int maxResults
+    ) throws ReflectiveOperationException {
+        CompletionAssistantRequest request = new CompletionAssistantRequest();
+        setField(request, "schema", schema);
+        setField(request, "parent_schema", schema);
+        setField(request, "mask", mask);
+        setField(request, "match_mode", matchMode);
+        setField(request, "object_kinds", kinds);
+        setField(request, "max_results", maxResults);
+        return request;
+    }
+
+    private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private static SapHanaAgent catalogAgent(List<List<Object>> executedParams, CatalogQueryHandler queryHandler) {
+        Connection conn = proxy(Connection.class, (method, args) -> {
+            if ("prepareStatement".equals(method.getName())) {
+                List<Object> params = new ArrayList<>();
+                return proxy(PreparedStatement.class, (stmtMethod, stmtArgs) -> {
+                    if ("setString".equals(stmtMethod.getName()) || "setInt".equals(stmtMethod.getName())) {
+                        int index = (Integer) stmtArgs[0];
+                        while (params.size() < index) {
+                            params.add(null);
+                        }
+                        params.set(index - 1, stmtArgs[1]);
+                        return null;
+                    }
+                    if ("executeQuery".equals(stmtMethod.getName())) {
+                        List<Object> snapshot = new ArrayList<>(params);
+                        executedParams.add(snapshot);
+                        return rows(queryHandler.rowsFor(snapshot));
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            return defaultValue(method.getReturnType());
+        });
+        SapHanaAgent agent = new SapHanaAgent();
+        TestSupport.setPrivateConnection(agent, conn);
+        return agent;
+    }
+
+    private static Map<String, String> mapOf(String... entries) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i < entries.length; i += 2) {
+            map.put(entries[i], entries[i + 1]);
+        }
+        return map;
+    }
+
+    private interface CatalogQueryHandler {
+        List<Map<String, String>> rowsFor(List<Object> params);
     }
 
     private static SapHanaAgent metadataAgent() {

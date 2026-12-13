@@ -4,6 +4,7 @@ import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { formatSqlForDisplay, sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { DEFAULT_SQL_FORMATTER_SETTINGS, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
+import { applyDdlSchemaQualifier, applyDdlSpans, collectDdlQualifierRemoval, ddlStatementNameTargets, supportsDdlSchemaPreference, type DdlSpan } from "@/lib/sql/ddlSchema";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { formatStarRocksDdlForDisplay, formatStarRocksViewForDisplay } from "@/lib/sql/starrocksDdlDisplay";
 import { dropsSchemaQualifier, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
@@ -130,186 +131,6 @@ export function formatGeneratedDdlIdentifierQuotes(sql: string, dialect: SqlForm
   return result;
 }
 
-interface DdlSpan {
-  start: number;
-  end: number;
-}
-
-/** Object keywords that can follow `CREATE` once its modifiers are consumed. */
-const DDL_CREATE_OBJECT_WORDS = new Set(["table", "view", "index"]);
-
-/**
- * Modifiers that may appear between `CREATE` and the object keyword. Anything
- * outside this set (`function`, `procedure`, `sequence`, ...) is treated as an
- * object kind we do not rewrite, which keeps unrelated DDL untouched.
- */
-const DDL_CREATE_MODIFIER_WORDS = new Set(["global", "local", "materialized", "or", "replace", "temporary", "temp", "unlogged", "unique", "clustered", "nonclustered", "columnstore", "fulltext", "spatial", "external"]);
-
-const DDL_ALTER_OBJECT_WORDS = new Set(["table", "view", "index"]);
-const DDL_DROP_OBJECT_WORDS = new Set(["table", "view", "index"]);
-const DDL_COMMENT_OBJECT_WORDS = new Set(["table", "view", "index", "materialized"]);
-
-/** Skips an optional keyword sequence, returning the original index when it does not match. */
-function skipDdlWords(tokens: readonly SqlSemanticToken[], index: number, end: number, words: readonly string[]): number {
-  let cursor = index;
-  for (const word of words) {
-    const token = tokens[cursor];
-    if (cursor >= end || !token || token.kind !== "word" || token.normalized !== word) return index;
-    cursor += 1;
-  }
-  return cursor;
-}
-
-/** Token indexes of every identifier part of the qualified name starting at `start`. */
-function readDdlQualifiedName(tokens: readonly SqlSemanticToken[], start: number, end: number): number[] | undefined {
-  if (start >= end || !tokenIsIdentifier(tokens[start])) return undefined;
-  const parts = [start];
-  let cursor = start + 1;
-  while (cursor + 1 < end && tokens[cursor]!.text === "." && tokenIsIdentifier(tokens[cursor + 1])) {
-    parts.push(cursor + 1);
-    cursor += 2;
-  }
-  return parts;
-}
-
-function findDdlKeyword(tokens: readonly SqlSemanticToken[], start: number, end: number, word: string): number {
-  for (let cursor = start; cursor < end; cursor += 1) {
-    const token = tokens[cursor]!;
-    if (token.depth === 0 && token.kind === "word" && token.normalized === word) return cursor;
-  }
-  return -1;
-}
-
-/**
- * Records the span covering the qualifier chain of a qualified name, keeping
- * only the trailing `keep` parts (`SYSTEM.TEST` with `keep: 1` removes `SYSTEM.`).
- */
-function collectDdlQualifierRemoval(tokens: readonly SqlSemanticToken[], parts: readonly number[], keep: number, out: DdlSpan[]): void {
-  const firstKept = parts.length - keep;
-  if (firstKept <= 0) return;
-  out.push({ start: tokens[parts[0]!]!.span.start, end: tokens[parts[firstKept]!]!.span.start });
-}
-
-interface DdlNameTarget {
-  /** Token indexes of every identifier part of the qualified name. */
-  parts: number[];
-  /**
-   * Trailing parts that must survive a rewrite. `COMMENT ON COLUMN t.c` keeps
-   * two (`t.c`), everything else keeps the bare object name.
-   */
-  keep: number;
-  /**
-   * Whether a leading database segment may be *inserted*. Index names are
-   * scoped to their table (`CREATE INDEX db.idx` is invalid on MySQL and
-   * SQL Server), so they stay untouched when the preference is enabled.
-   */
-  qualifiable: boolean;
-}
-
-/** Every qualified name a DDL statement addresses, in source order. */
-function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlNameTarget[]): void {
-  let index = from;
-  while (index < to && tokens[index]!.kind === "comment") index += 1;
-  const head = tokens[index];
-  if (!head || head.kind !== "word") return;
-
-  if (head.normalized === "create") {
-    let cursor = index + 1;
-    while (cursor < to) {
-      const token = tokens[cursor]!;
-      if (token.kind !== "word") return;
-      if (DDL_CREATE_OBJECT_WORDS.has(token.normalized)) break;
-      if (!DDL_CREATE_MODIFIER_WORDS.has(token.normalized)) return;
-      cursor += 1;
-    }
-    const objectWord = tokens[cursor];
-    if (!objectWord) return;
-    cursor = skipDdlWords(tokens, cursor + 1, to, ["if", "not", "exists"]);
-    const nameParts = readDdlQualifiedName(tokens, cursor, to);
-    if (!nameParts) return;
-    out.push({ parts: nameParts, keep: 1, qualifiable: objectWord.normalized !== "index" });
-    if (objectWord.normalized === "index") {
-      const onIndex = findDdlKeyword(tokens, nameParts[nameParts.length - 1]! + 1, to, "on");
-      if (onIndex < 0) return;
-      const tableParts = readDdlQualifiedName(tokens, onIndex + 1, to);
-      if (tableParts) out.push({ parts: tableParts, keep: 1, qualifiable: true });
-    }
-    return;
-  }
-
-  if (head.normalized === "alter") {
-    const objectWord = tokens[index + 1];
-    if (!objectWord || objectWord.kind !== "word" || !DDL_ALTER_OBJECT_WORDS.has(objectWord.normalized)) return;
-    const nameParts = readDdlQualifiedName(tokens, skipDdlWords(tokens, index + 2, to, ["if", "exists"]), to);
-    if (nameParts) out.push({ parts: nameParts, keep: 1, qualifiable: objectWord.normalized !== "index" });
-    return;
-  }
-
-  if (head.normalized === "drop") {
-    const objectWord = tokens[index + 1];
-    if (!objectWord || objectWord.kind !== "word" || !DDL_DROP_OBJECT_WORDS.has(objectWord.normalized)) return;
-    let cursor = skipDdlWords(tokens, index + 2, to, ["if", "exists"]);
-    for (;;) {
-      const nameParts = readDdlQualifiedName(tokens, cursor, to);
-      if (!nameParts) return;
-      out.push({ parts: nameParts, keep: 1, qualifiable: objectWord.normalized !== "index" });
-      cursor = nameParts[nameParts.length - 1]! + 1;
-      if (tokens[cursor]?.text !== ",") return;
-      cursor += 1;
-    }
-  }
-
-  if (head.normalized === "truncate") {
-    let cursor = index + 1;
-    if (tokens[cursor]?.kind === "word" && ["table", "only"].includes(tokens[cursor]!.normalized)) cursor += 1;
-    const nameParts = readDdlQualifiedName(tokens, cursor, to);
-    if (nameParts) out.push({ parts: nameParts, keep: 1, qualifiable: true });
-    return;
-  }
-
-  if (head.normalized === "comment") {
-    if (tokens[index + 1]?.normalized !== "on") return;
-    const objectWord = tokens[index + 2];
-    if (!objectWord || objectWord.kind !== "word") return;
-    const isColumn = objectWord.normalized === "column";
-    if (!isColumn && !DDL_COMMENT_OBJECT_WORDS.has(objectWord.normalized)) return;
-    const nameParts = readDdlQualifiedName(tokens, index + 3, to);
-    // `COMMENT ON COLUMN t.c` keeps `t.c`, so only the schema qualifier goes.
-    if (nameParts) out.push({ parts: nameParts, keep: isColumn ? 2 : 1, qualifiable: false });
-  }
-}
-
-/** Every qualified name addressed by the DDL statements in `sql`, in source order. */
-function ddlStatementNameTargets(sql: string, dialect: SqlFormatDialect): { targets: DdlNameTarget[]; tokens: readonly SqlSemanticToken[] } | undefined {
-  const tokens = tokenizeSqlSemantic(sql, dialect === "sqlserver" ? "sqlserver" : dialect);
-  if (tokens.some((token) => token.closed === false)) return undefined;
-  const targets: DdlNameTarget[] = [];
-  let statementStart = 0;
-  for (let index = 0; index <= tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token && !(token.kind === "punctuation" && token.text === ";" && token.depth === 0)) continue;
-    collectDdlStatementNameTargets(tokens, statementStart, index, targets);
-    statementStart = index + 1;
-  }
-  return { targets, tokens };
-}
-
-function collectDdlStatementQualifierRemovals(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlSpan[]): void {
-  const targets: DdlNameTarget[] = [];
-  collectDdlStatementNameTargets(tokens, from, to, targets);
-  for (const target of targets) collectDdlQualifierRemoval(tokens, target.parts, target.keep, out);
-}
-
-function applyDdlSpans(sql: string, spans: readonly { start: number; end: number; text?: string }[]): string {
-  const ordered = [...spans].sort((left, right) => left.start - right.start);
-  let result = sql;
-  for (let index = ordered.length - 1; index >= 0; index -= 1) {
-    const span = ordered[index]!;
-    result = `${result.slice(0, span.start)}${span.text ?? ""}${result.slice(span.end)}`;
-  }
-  return result;
-}
-
 /** Engines whose fully qualified table name is `database.table`. */
 const DDL_DATABASE_PREFIXED_TYPES = new Set<DatabaseType>(["mysql", "goldendb", "clickhouse"]);
 /** Engines whose fully qualified table name is `database.schema.table`. */
@@ -336,51 +157,52 @@ function ddlQualifiedPartCount(databaseType: DatabaseType | undefined, catalog?:
 /**
  * Applies the "Include database name in generated SQL" preference to the target
  * object of DDL statements (`CREATE/ALTER/DROP TABLE`, `CREATE INDEX ... ON`,
- * `COMMENT ON ...`, `TRUNCATE TABLE`), the same way generated SELECT and
- * copy-as-INSERT SQL honor it.
+ * `COMMENT ON ...`, `TRUNCATE TABLE`, `USING INDEX`, triggers), the same way
+ * generated SELECT and copy-as-INSERT SQL honor it.
  *
  * With the preference off the schema/database qualifier is dropped (#9421).
  * With it on, engines whose server never returns the database — MySQL's
  * `SHOW CREATE TABLE` cannot include it — and SQL Server, whose generated DDL
  * stops at `schema.table`, get the leading `database` segment inserted, so a
- * SQL Server table reads `[dbx].[dbo].[t]` (#9262). Databases whose objects
- * cannot be addressed without their qualifier keep it, mirroring
+ * SQL Server table reads `[dbx].[dbo].[t]` (#9262). Schema-aware engines also
+ * qualify unqualified targets when `schema` is supplied (#15020). Databases
+ * whose objects cannot be addressed without their qualifier keep it, mirroring
  * `dropsSchemaQualifier`.
  */
-export function applyDdlDatabaseQualifier(sql: string, dialect: SqlFormatDialect, databaseType: DatabaseType | undefined, includeDatabaseName: boolean, database?: string, catalog?: string): string {
+export function applyDdlDatabaseQualifier(sql: string, dialect: SqlFormatDialect, databaseType: DatabaseType | undefined, includeDatabaseName: boolean, database?: string, catalog?: string, schema?: string, quoteIdentifiers?: boolean, identifierQuote?: string): string {
   if (includeDatabaseName) {
     const qualifiedParts = ddlQualifiedPartCount(databaseType, catalog);
-    const databaseName = database?.trim();
-    if (qualifiedParts === undefined || !databaseName) return sql;
-    const parsed = ddlStatementNameTargets(sql, dialect);
-    if (!parsed) return sql;
-    const prefix = `${quoteTableIdentifier(databaseType, databaseName)}.`;
-    const insertions: Array<DdlSpan & { text: string }> = [];
-    for (const target of parsed.targets) {
-      // Only a table-like target can be completed: adding a segment to a bare
-      // or half-qualified name would invent a namespace the DDL never named,
-      // and a `COMMENT ON COLUMN t.c` target is not a database-addressable
-      // object.
-      if (!target.qualifiable || target.keep !== 1 || target.parts.length !== qualifiedParts - 1) continue;
-      const at = parsed.tokens[target.parts[0]!]!.span.start;
-      insertions.push({ start: at, end: at, text: prefix });
+    if (qualifiedParts !== undefined) {
+      const databaseName = database?.trim();
+      if (!databaseName) return sql;
+      const parsed = ddlStatementNameTargets(sql, dialect);
+      if (!parsed) return sql;
+      const prefix = `${quoteTableIdentifier(databaseType, databaseName)}.`;
+      const insertions: Array<DdlSpan & { text: string }> = [];
+      for (const target of parsed.targets) {
+        // Only a table-like target can be completed: adding a segment to a bare
+        // or half-qualified name would invent a namespace the DDL never named,
+        // and a `COMMENT ON COLUMN t.c` target is not a database-addressable
+        // object.
+        if (!target.qualifiable || target.keep !== 1 || target.parts.length !== qualifiedParts - 1) continue;
+        const at = parsed.tokens[target.parts[0]!]!.span.start;
+        insertions.push({ start: at, end: at, text: prefix });
+      }
+      if (insertions.length === 0) return sql;
+      return applyDdlSpans(sql, insertions);
     }
-    if (insertions.length === 0) return sql;
-    return applyDdlSpans(sql, insertions);
+    if (supportsDdlSchemaPreference(databaseType) && schema?.trim()) {
+      return applyDdlSchemaQualifier(sql, { dialect, databaseType, includeSchema: true, schema, quoteIdentifiers, identifierQuote });
+    }
+    return sql;
   }
 
   if (!dropsSchemaQualifier(databaseType, includeDatabaseName, catalog)) return sql;
-  const tokens = tokenizeSqlSemantic(sql, dialect === "sqlserver" ? "sqlserver" : dialect);
-  if (tokens.some((token) => token.closed === false)) return sql;
+  const parsed = ddlStatementNameTargets(sql, dialect);
+  if (!parsed) return sql;
 
   const removals: DdlSpan[] = [];
-  let statementStart = 0;
-  for (let index = 0; index <= tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token && !(token.kind === "punctuation" && token.text === ";" && token.depth === 0)) continue;
-    collectDdlStatementQualifierRemovals(tokens, statementStart, index, removals);
-    statementStart = index + 1;
-  }
+  for (const target of parsed.targets) collectDdlQualifierRemoval(parsed.tokens, target.parts, target.keep, removals);
   if (removals.length === 0) return sql;
 
   return applyDdlSpans(sql, removals);
@@ -578,6 +400,8 @@ export interface DdlDisplayFormatOptions {
   databaseType?: DatabaseType;
   database?: string;
   catalog?: string;
+  schema?: string;
+  identifierQuote?: string;
   includeDatabaseName: boolean;
   quoteIdentifiers: boolean;
   /**
@@ -597,7 +421,7 @@ export interface DdlDisplayFormatOptions {
  * unless the input is formatted separately.
  */
 export function applyDdlDisplayPreferences(sql: string, options: DdlDisplayFormatOptions): string {
-  const qualified = applyDdlDatabaseQualifier(sql, options.dialect, options.databaseType, options.includeDatabaseName, options.database, options.catalog);
+  const qualified = applyDdlDatabaseQualifier(sql, options.dialect, options.databaseType, options.includeDatabaseName, options.database, options.catalog, options.schema, options.quoteIdentifiers, options.identifierQuote);
   const quoted = options.quoteIdentifiers ? qualified : omitDdlIdentifierQuotes(qualified, options.dialect);
   const aligned = options.databaseType === "starrocks" ? formatStarRocksDdlForDisplay(quoted) : alignDdlColumnDefinitions(uppercaseDdlColumnTypes(quoted, options.dialect), options.dialect);
   const filtered = options.excludeDdlStorage ? applyDdlStoragePreference(aligned, options.databaseType) : aligned;

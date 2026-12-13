@@ -117,6 +117,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   includeDdlStorage: "editor",
   compactDdlSql: "editor",
   separateDdlIndexes: "editor",
+  includeDdlSchema: "editor",
   sqlSemanticDiagnosticsEnabled: "editor",
   infiniteScrollMaxRows: "data",
   tableFontSize: "data",

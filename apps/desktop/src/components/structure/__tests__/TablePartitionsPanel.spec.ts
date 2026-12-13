@@ -148,4 +148,64 @@ describe("TablePartitionsPanel", () => {
     expect(root.textContent ?? "").toContain("permission denied");
     expect(root.textContent ?? "").not.toContain("structureEditor.partitionsEmpty");
   });
+
+  it("renders OceanBase Oracle bounds, subpartition keys, tablespaces, and hover hints", async () => {
+    const obPartitioning: PgTablePartitioning = {
+      isPartitioned: true,
+      isPartition: false,
+      strategy: "range",
+      keyDefinition: "RANGE (CREATED_AT) · SUBPARTITION BY LIST (REGION)",
+      keyColumns: ["CREATED_AT"],
+      partitions: [
+        {
+          schema: "APP",
+          name: "P_2025",
+          strategy: "list",
+          keyDefinition: "LIST (REGION)",
+          boundDefinition: "VALUES LESS THAN (TO_DATE(' 2026-01-01 00:00:00', 'SYYYY-MM-DD HH24:MI:SS'))",
+          isLeaf: false,
+          rowEstimate: 150,
+          tablespace: "TBS_2025",
+          children: [
+            {
+              schema: "APP",
+              name: "P_2025_EAST",
+              boundDefinition: "VALUES ('east', 'north')",
+              isLeaf: true,
+              rowEstimate: 120,
+              tablespace: "TBS_EAST",
+              children: [],
+            },
+            {
+              schema: "APP",
+              name: "P_2025_DEF",
+              bound: { kind: "default" },
+              boundDefinition: "DEFAULT",
+              isLeaf: true,
+              rowEstimate: 30,
+              tablespace: "TBS_DEF",
+              children: [],
+            },
+          ],
+        },
+      ],
+    };
+
+    const root = await mount({ partitioning: obPartitioning, loading: false, error: "" });
+    const text = root.textContent ?? "";
+    expect(text).toContain("RANGE (CREATED_AT) · SUBPARTITION BY LIST (REGION)");
+    expect(text).toContain("P_2025");
+    expect(text).toContain("LIST (REGION)");
+    expect(text).toContain("TBS_2025");
+    expect(text).toContain("VALUES LESS THAN (TO_DATE(' 2026-01-01 00:00:00', 'SYYYY-MM-DD HH24:MI:SS'))");
+    expect(text).toContain("P_2025_EAST");
+    expect(text).toContain("TBS_EAST");
+    expect(text).toContain("VALUES ('east', 'north')");
+    expect(text).toContain("P_2025_DEF");
+    expect(text).toContain("structureEditor.partitionBoundDefault");
+
+    const hinted = Array.from(root.querySelectorAll("[title]")).find((element) => element.getAttribute("title")?.includes("TBS_2025"));
+    expect(hinted?.getAttribute("title")).toContain("structureEditor.partitionsTablespace");
+    expect(hinted?.getAttribute("title")).toContain("structureEditor.partitionsRowEstimate");
+  });
 });

@@ -251,6 +251,7 @@ vi.mock("@/lib/backend/api", () => ({
   listObjectStatistics: mocks.listObjectStatistics,
   getColumns: mocks.getColumns,
   getTableComment: mocks.getTableComment,
+  getTablePartitionStatus: vi.fn().mockResolvedValue({ isPartitionedParent: false, isPartition: false, isForeign: false }),
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   getMysqlTableAutoIncrement: mocks.getMysqlTableAutoIncrement,

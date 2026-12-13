@@ -50,15 +50,17 @@ describe("tableMetadataCapabilities", () => {
     expect(getTableMetadataCapabilities(undefined).constraints).toBe(false);
   });
 
-  it("exposes partitions for dialects with declarative or GaussDB catalog metadata", () => {
+  it("exposes partitions for dialects with catalog partition metadata", () => {
     expect(getTableMetadataCapabilities("postgres").partitions).toBe(true);
     expect(getTableMetadataCapabilities("kingbase").partitions).toBe(true);
     expect(getTableMetadataCapabilities("goldendb").partitions).toBe(true);
     // GaussDB/openGauss are read from pg_partition by the driver.
     expect(getTableMetadataCapabilities("opengauss").partitions).toBe(true);
     expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(true);
+    // OceanBase Oracle and Oracle read ALL_PART_* / ALL_TAB_*PARTITIONS views.
+    expect(getTableMetadataCapabilities("oceanbase-oracle").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("oracle").partitions).toBe(true);
     expect(getTableMetadataCapabilities("mysql").partitions).toBe(false);
-    expect(getTableMetadataCapabilities("oracle").partitions).toBe(false);
     expect(getTableMetadataCapabilities("vastbase").partitions).toBe(false);
     expect(getTableMetadataCapabilities(undefined).partitions).toBe(false);
   });

@@ -50,6 +50,8 @@ describe("pgPartitionPresentation", () => {
     const bytes = (value: number) => `${value}B`;
 
     expect(pgPartitionRowHint({ ...node("p"), rowEstimate: 366, totalBytes: 1048576 }, t, bytes)).toBe('structureEditor.partitionsRowEstimate({"count":366}) · structureEditor.partitionsSize({"size":"1048576B"})');
+    expect(pgPartitionRowHint({ ...node("p"), tablespace: "TBS_2025", rowEstimate: 366 }, t, bytes)).toBe('structureEditor.partitionsTablespace({"tablespace":"TBS_2025"}) · structureEditor.partitionsRowEstimate({"count":366})');
+    expect(pgPartitionRowHint({ ...node("p"), tablespace: "USERS" }, t, bytes)).toBe('structureEditor.partitionsTablespace({"tablespace":"USERS"})');
     expect(pgPartitionRowHint({ ...node("p"), rowEstimate: 5 }, t, bytes)).toBe('structureEditor.partitionsRowEstimate({"count":5})');
     expect(pgPartitionRowHint({ ...node("p"), totalBytes: 10 }, t, bytes)).toBe('structureEditor.partitionsSize({"size":"10B"})');
     // No estimates -> no tooltip at all.

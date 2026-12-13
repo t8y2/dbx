@@ -559,6 +559,83 @@ describe("TableStructureEditor partitions tab", () => {
     }
   });
 
+  it.each(["oceanbase-oracle", "oracle"] as const)("renders a read-only Partitions viewer for %s without create/alter buttons", async (dialect) => {
+    const previous = mocks.connection.db_type;
+    mocks.connection.db_type = dialect;
+    mocks.getTablePartitioning.mockResolvedValue({
+      isPartitioned: true,
+      isPartition: false,
+      strategy: "range",
+      keyDefinition: "RANGE (CREATED_AT) · SUBPARTITION BY LIST (REGION)",
+      keyColumns: ["CREATED_AT"],
+      partitions: [
+        {
+          schema: "APP",
+          name: "P_2025",
+          strategy: "list",
+          keyDefinition: "LIST (REGION)",
+          boundDefinition: "VALUES LESS THAN (DATE' 2026-01-01')",
+          isLeaf: false,
+          rowEstimate: 240,
+          tablespace: "TBS_2025",
+          children: [
+            {
+              schema: "APP",
+              name: "P_2025_EAST",
+              boundDefinition: "VALUES ('east')",
+              isLeaf: true,
+              rowEstimate: 240,
+              tablespace: "TBS_EAST",
+              children: [],
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const root = await mountStructureEditor({ schema: "APP", tableName: "ORDERS", initialTab: "partitions", initialTabRequestId: 1 });
+      await settle();
+      expect(root.querySelector('[data-tab-trigger="partitions"]')).not.toBeNull();
+      expect(mocks.getTablePartitioning).toHaveBeenCalled();
+      const text = root.textContent ?? "";
+      expect(text).toContain("RANGE (CREATED_AT) · SUBPARTITION BY LIST (REGION)");
+      expect(text).toContain("P_2025");
+      expect(text).toContain("TBS_2025");
+      expect(text).toContain("VALUES LESS THAN (DATE' 2026-01-01')");
+      expect(text).toContain("P_2025_EAST");
+      // Read-only viewer: no PG/MySQL mutation controls.
+      expect(text).not.toContain("structureEditor.partitionAdd");
+      expect(text).not.toContain("structureEditor.partitionAttach");
+      expect(root.querySelector('button[title="structureEditor.partitionDrop"]')).toBeNull();
+      expect(root.querySelector('button[title="structureEditor.partitionDetach"]')).toBeNull();
+      expect(root.querySelector('button[title="structureEditor.partitionTruncate"]')).toBeNull();
+    } finally {
+      mocks.connection.db_type = previous;
+    }
+  });
+
+  it("hides the Partitions tab in create mode for OceanBase Oracle", async () => {
+    const previous = mocks.connection.db_type;
+    mocks.connection.db_type = "oceanbase-oracle";
+    try {
+      const root = document.createElement("div");
+      document.body.append(root);
+      const app = createApp(TableStructureEditor, {
+        connectionId: mocks.connection.id,
+        database: "ORCL",
+        schema: "APP",
+        tableName: "",
+      });
+      mountedApps.push(app);
+      app.mount(root);
+      await vi.waitFor(() => expect(root.querySelector('[data-tab-trigger="columns"]')).not.toBeNull(), { timeout: 3000 });
+      await settle();
+      expect(root.querySelector('[data-tab-trigger="partitions"]')).toBeNull();
+    } finally {
+      mocks.connection.db_type = previous;
+    }
+  });
+
   it("still resolves the Partitions tab when the editor opens on the DDL tab", async () => {
     // Regression: the DDL entry point skips loadStructure, so the status probe
     // never ran and the tab was missing on a partitioned table.

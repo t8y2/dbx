@@ -12,6 +12,8 @@ import { CONNECTION_PICKER_VIEW_STORAGE_KEY } from "@/lib/connection/connectionP
 
 const visibleTab = vi.hoisted(() => ({ value: "connection" }));
 
+const toastEvents = vi.hoisted(() => ({ showConnectingToast: vi.fn(), dismissConnectingToast: vi.fn() }));
+
 const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
   store: {
     connectionGroupOptions: [],
@@ -87,7 +89,7 @@ vi.mock("@/stores/settingsStore", async (original) => ({ ...(await original<type
 vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => ({ profiles: [], profileById: () => undefined, init: vi.fn() }) }));
 vi.mock("@/lib/backend/api", async (original) => ({ ...(await original<typeof import("@/lib/backend/api")>()), ...backend }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }), ...toastEvents }));
 
 vi.mock("@/components/ui/dialog", async () => {
   const { defineComponent, h } = await import("vue");
@@ -1624,6 +1626,54 @@ describe("ConnectionDialog auto-connect after create", () => {
     await vi.waitFor(() => expect(events.connectStarted).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(events.connectSucceeded).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(events.connectSettled).toHaveBeenCalledOnce());
+  });
+
+  // 回归：save() 保存后立即关闭弹窗，ConnectionDialog 被 v-if 卸载，
+  // Vue 会丢弃之后 emit 的 connectSettled；「正在连接」提示不能依赖该事件收起。
+  it("dismisses the connecting toast even after the dialog unmounts before auto-connect settles", async () => {
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
+    settings.editorSettings.deepLinkConnectionConfirmMode = "all";
+    // 让连接保持 pending，确保弹窗先关闭/卸载，再让连接完成。
+    let resolveConnect!: () => void;
+    store.connect.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveConnect = resolve;
+      }),
+    );
+
+    const props = reactive({ open: true, prefillConfig: parseConnectionDeepLink(deepLinkUrl) });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const app = createApp(
+      defineComponent({
+        setup: () => () =>
+          props.open
+            ? h(ConnectionDialog, {
+                ...props,
+                "onUpdate:open": (value: boolean) => {
+                  props.open = value;
+                },
+              })
+            : null,
+      }),
+    );
+    app.use(i18n);
+    mountedApps.push(app);
+    app.mount(container);
+    await settle();
+
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+    expect(toastEvents.showConnectingToast).toHaveBeenCalledOnce();
+
+    // save() 在连接进行中关闭弹窗，组件随之卸载。
+    props.open = false;
+    await settle();
+
+    resolveConnect();
+    await settle();
+
+    // 即便组件已卸载，也要从全局 toast 状态收起「正在连接」提示。
+    expect(toastEvents.dismissConnectingToast).toHaveBeenCalledOnce();
   });
 
   it("settles the connecting toast even when a concurrent attempt cancels this one", async () => {

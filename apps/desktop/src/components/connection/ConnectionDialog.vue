@@ -67,7 +67,7 @@ import { normalizeRedisKeyTemplates, redisKeyTemplatesToTextarea } from "@/lib/r
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { REDIS_VALUE_PREVIEW_LIMIT_KIB_MAX, REDIS_VALUE_PREVIEW_LIMIT_KIB_MIN, normalizeRedisValuePreviewLimitKiB } from "@/lib/redis/redisValuePreviewLimit";
 import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalIdleDisconnectSecs, normalizeGlobalKeepaliveIntervalSecs, normalizeGlobalQueryTimeoutSecs, normalizeGlobalWriteTimeoutSecs, useSettingsStore } from "@/stores/settingsStore";
-import { useToast } from "@/composables/useToast";
+import { dismissConnectingToast, showConnectingToast, useToast } from "@/composables/useToast";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import PluginConnectionFields from "@/components/plugins/PluginConnectionFields.vue";
 import PluginIcon from "@/components/plugins/PluginIcon.vue";
@@ -7478,6 +7478,10 @@ const autoConnectAfterSave = computed(() => {
 
 function startSavedConnection(config: ConnectionConfig) {
   emit("connectStarted", config.name);
+  // save() closes this dialog immediately, which unmounts it and makes Vue drop
+  // every later emit (including connectSettled). Drive the connecting toast directly
+  // from the global toast state so it is dismissed the moment the connection settles.
+  showConnectingToast(config.name, t("connection.connecting", { name: config.name }));
   void store
     .connect(config)
     .then(() => {
@@ -7504,6 +7508,7 @@ function startSavedConnection(config: ConnectionConfig) {
     // 无论成功 / 失败 / 被并发尝试取消，都要立刻收起「正在连接」提示。
     .finally(() => {
       emit("connectSettled", config.name);
+      dismissConnectingToast(config.name);
     });
 }
 

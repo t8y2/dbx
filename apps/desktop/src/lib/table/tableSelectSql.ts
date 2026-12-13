@@ -473,6 +473,14 @@ export function requiresEagerTableMetadataForDataOpen(databaseType: DatabaseType
   return databaseType === "mysql" || databaseType === "postgres" || databaseType === "oracle" || databaseType === "salesforce" || databaseType === "neo4j" || databaseType === "nebula";
 }
 
+export function buildDamengPartitionSelectSql(options: { schema?: string; database?: string; tableName: string; partitionName: string; isSubpartition?: boolean; quoteIdentifiers?: boolean }): string {
+  const quote = (name: string) => (options.quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("dameng", name) : quoteTableIdentifier("dameng", name));
+  const effectiveSchema = options.schema?.trim() ? options.schema : options.database?.trim() ? options.database : undefined;
+  const tableRef = effectiveSchema ? `${quote(effectiveSchema)}.${quote(options.tableName)}` : quote(options.tableName);
+  const clause = options.isSubpartition ? "SUBPARTITION" : "PARTITION";
+  return `SELECT * FROM ${tableRef} ${clause} (${quote(options.partitionName)});`;
+}
+
 export async function buildTableSelectSql(options: BuildTableSelectSqlOptions): Promise<string> {
   if (options.databaseType === "victoriametrics") return metricRangeQuery(options.tableName);
   return api.buildTableSelectSql(options);

@@ -40,6 +40,13 @@ test("labels with trailing comments consume the available row width when aligned
   assert.equal(treeLabelWidthClass({ fullWidth: false, hasTrailingComment: false }), "min-w-0 truncate");
 });
 
+test("partition and subpartition rows are leaves and do not show an expander", () => {
+  assert.equal(canTreeNodeShowExpander({ type: "partition", childCount: 0 }), false);
+  assert.equal(canTreeNodeShowExpander({ type: "subpartition", childCount: 0 }), false);
+  assert.equal(canSidebarTreeNodeShowExpander({ id: "p1", label: "P2025", type: "partition" }), false);
+  assert.equal(canSidebarTreeNodeShowExpander({ id: "sp1", label: "P2025_EAST", type: "subpartition" }), false);
+});
+
 test("horizontal-scroll labels keep their intrinsic width", () => {
   assert.equal(treeLabelWidthClass({ fullWidth: true, hasTrailingComment: true }), "shrink-0 whitespace-nowrap");
 });

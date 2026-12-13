@@ -67,6 +67,10 @@ const capabilityByType: Partial<Record<DatabaseType, Partial<TableMetadataCapabi
   goldendb: {
     partitions: true,
   },
+  // Dameng DM8 exposes horizontal partition and subpartition metadata via ALL_PART_TABLES / ALL_TAB_PARTITIONS.
+  dameng: {
+    partitions: true,
+  },
   // SQL Server reports PK/UNIQUE/FOREIGN KEY/CHECK/DEFAULT constraints from the
   // sys.* catalog views through list_constraints.
   sqlserver: {

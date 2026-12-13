@@ -130,8 +130,38 @@ describe("connectionStore table child metadata", () => {
     await store.loadTreeNodeChildren(partitions);
     await store.loadTreeNodeChildren(subpartitions);
     expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
-    expect(partitions.children?.[0]).toMatchObject({ label: "P1 (RANGE: 100)", meta: partition });
-    expect(subpartitions.children?.[0]).toMatchObject({ label: "P1_E (LIST: 'east')", meta: subpartition });
+    expect(partitions.children?.[0]).toMatchObject({ label: "P1 (RANGE: 100)", objectName: "P1", meta: partition });
+    expect(subpartitions.children?.[0]).toMatchObject({ label: "P1_E (LIST: 'east')", objectName: "P1_E", meta: subpartition });
+  });
+
+  it("loads Dameng partitions and subpartitions lazily under table nodes", async () => {
+    const partition = { name: "P2025", position: 1, value: "DATETIME'2026-01-01 00:00:00'", partition_type: "RANGE", partition_key: '"SALE_DATE"' };
+    const hashPartition = { name: "DMHASHPART0", position: 2, value: "", partition_type: "", partition_key: '"ID"' };
+    const subpartition = { name: "P2025_EAST", position: 1, value: "'EAST'", partition_type: "LIST", partition_key: '"REGION"' };
+    const { api, config, store, tableId } = await setup("dameng", {
+      listPartitions: vi.fn().mockResolvedValue([partition, hashPartition]),
+      listSubpartitions: vi.fn().mockResolvedValue([subpartition]),
+    });
+
+    const partitions = findNode(store.treeNodes, `${tableId}:__table-partitions`)!;
+    const subpartitions = findNode(store.treeNodes, `${tableId}:__table-subpartitions`)!;
+    expect(partitions).toBeDefined();
+    expect(subpartitions).toBeDefined();
+    expect(api.listPartitions).not.toHaveBeenCalled();
+    expect(api.listSubpartitions).not.toHaveBeenCalled();
+
+    await store.loadTreeNodeChildren(partitions);
+    await store.loadTreeNodeChildren(subpartitions);
+
+    expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
+    expect(api.listSubpartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
+    expect(partitions.objectCount).toBe(2);
+    expect(partitions.children).toEqual([
+      expect.objectContaining({ type: "partition", objectName: "P2025", label: "P2025 (RANGE: DATETIME'2026-01-01 00:00:00')", meta: partition }),
+      expect.objectContaining({ type: "partition", objectName: "DMHASHPART0", label: "DMHASHPART0", meta: hashPartition }),
+    ]);
+    expect(subpartitions.objectCount).toBe(1);
+    expect(subpartitions.children?.[0]).toMatchObject({ type: "subpartition", objectName: "P2025_EAST", label: "P2025_EAST (LIST: 'EAST')", meta: subpartition });
   });
 
   it("loads native MySQL partition boundaries and keeps zero estimates distinct from unknown", async () => {

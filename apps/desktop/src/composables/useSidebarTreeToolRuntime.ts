@@ -226,6 +226,10 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
       const indexName = options.tableChildObjectName(node).trim();
       if (!indexName) return;
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "indexes", { kind: "index", name: indexName }, node.catalog);
+      return;
+    }
+    if ((node.type === "partition" || node.type === "subpartition") && node.tableName) {
+      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "partitions", undefined, node.catalog);
     }
   }
 

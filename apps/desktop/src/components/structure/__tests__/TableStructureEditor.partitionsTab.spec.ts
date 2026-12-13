@@ -711,4 +711,56 @@ describe("TableStructureEditor partitions tab", () => {
     expect(call[2]).toEqual(['CREATE TABLE "public"."sales_2025" PARTITION OF "public"."sales" DEFAULT;']);
     expect(call[5]).toBe(true);
   });
+
+  it("renders read-only Dameng partition and composite subpartition hierarchy without PG DDL controls", async () => {
+    mocks.connection.db_type = "dameng";
+    mocks.getTablePartitionStatus.mockResolvedValue({ isPartitionedParent: true, isPartition: false, isForeign: false });
+    mocks.getTablePartitioning.mockResolvedValue({
+      isPartitioned: true,
+      isPartition: false,
+      strategy: "range",
+      keyDefinition: "RANGE (SALE_DATE)",
+      keyColumns: ["SALE_DATE"],
+      partitions: [
+        {
+          schema: "APP",
+          name: "P2025",
+          strategy: "list",
+          keyDefinition: "LIST (REGION)",
+          boundDefinition: "VALUES LESS THAN (DATETIME'2026-01-01 00:00:00')",
+          isLeaf: false,
+          rowEstimate: 1200,
+          children: [
+            { schema: "APP", name: "P2025_EAST", boundDefinition: "VALUES ('EAST')", isLeaf: true, children: [] },
+            { schema: "APP", name: "P2025_DEF", bound: { kind: "default" }, boundDefinition: "DEFAULT", isLeaf: true, children: [] },
+          ],
+        },
+        {
+          schema: "APP",
+          name: "PMAX",
+          boundDefinition: "VALUES LESS THAN (MAXVALUE)",
+          isLeaf: true,
+          rowEstimate: 0,
+          children: [],
+        },
+      ],
+    });
+
+    const root = await mountStructureEditor({ database: "APP", schema: "APP", tableName: "SALES", initialTab: "partitions", initialTabRequestId: 1 });
+    await settle();
+
+    expect(root.querySelector('[data-tab-trigger="partitions"]')).not.toBeNull();
+    expect(mocks.getTablePartitioning).toHaveBeenCalledWith(mocks.connection.id, "APP", "APP", "SALES");
+    const text = root.textContent ?? "";
+    expect(text).toContain("RANGE (SALE_DATE)");
+    expect(text).toContain("P2025");
+    expect(text).toContain("P2025_EAST");
+    expect(text).toContain("P2025_DEF");
+    expect(text).toContain("PMAX");
+    expect(text).toContain("structureEditor.partitionChildCount");
+    expect(text).not.toContain("structureEditor.partitionAdd");
+    expect(text).not.toContain("structureEditor.partitionAttach");
+    expect(root.querySelector('button[title="structureEditor.partitionDetach"]')).toBeNull();
+    expect(root.querySelector('button[title="structureEditor.partitionDrop"]')).toBeNull();
+  });
 });

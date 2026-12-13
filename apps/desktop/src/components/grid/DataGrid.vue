@@ -15247,13 +15247,13 @@ async function probeTablePartitionStatus() {
   const schema = props.tableMeta?.schema || props.schema || (isSchemaAware(resolvedDatabaseType.value) ? "" : props.database) || "";
   const tableName = props.tableMeta?.tableName;
   const identity = currentIndexTableIdentity.value;
-  if (!tableMetadataCapabilities.value.partitions || !connectionId || !database || !tableName || !identity) {
+  if (!tableMetadataCapabilities.value.partitions || !connectionId || (!database && !schema) || !tableName || !identity) {
     isPartitionedTable.value = false;
     partitionStatusResolved.value = true;
     return;
   }
   try {
-    const status = await api.getTablePartitionStatus(connectionId, database, schema, tableName);
+    const status = await api.getTablePartitionStatus(connectionId, database || "", schema, tableName);
     if (identity !== currentIndexTableIdentity.value) return;
     isPartitionedTable.value = status.isPartitionedParent || status.isPartition;
   } catch {

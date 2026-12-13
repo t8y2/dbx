@@ -311,6 +311,11 @@ export function copyNameForTreeNode(node: TreeNode): string {
     if (node.meta && "name" in node.meta) return node.meta.name;
     return node.label.replace(/\s+\(.+\)$/, "");
   }
+  if (node.type === "partition" || node.type === "subpartition") {
+    if (node.objectName) return node.objectName;
+    if (node.meta && "name" in node.meta) return node.meta.name;
+    return node.label.replace(/\s+\(.+\)$/, "");
+  }
   return node.label;
 }
 

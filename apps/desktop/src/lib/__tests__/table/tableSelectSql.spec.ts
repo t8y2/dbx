@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
-import { qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
+import { buildDamengPartitionSelectSql, qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
 
 describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
   it("prefixes external catalog for Doris (no schema)", () => {
@@ -464,5 +464,13 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableDataIdentifier("kingbase", "AUTHORIZATION", '"')).toBe('"AUTHORIZATION"');
     expect(quoteTableDataIdentifier("kingbase", "COLLATE", "`")).toBe("`COLLATE`");
     expect(quoteTableDataIdentifier("kingbase", "a`b", "`")).toBe("`a``b`");
+  });
+});
+
+describe("buildDamengPartitionSelectSql", () => {
+  it("builds Dameng PARTITION and SUBPARTITION SELECT queries with safe identifier quoting", () => {
+    expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025" })).toBe('SELECT * FROM "APP"."SALES_ORDERS" PARTITION ("P2025");');
+    expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025_EAST", isSubpartition: true })).toBe('SELECT * FROM "APP"."SALES_ORDERS" SUBPARTITION ("P2025_EAST");');
+    expect(buildDamengPartitionSelectSql({ tableName: 'T"1', partitionName: 'P"1' })).toBe('SELECT * FROM "T""1" PARTITION ("P""1");');
   });
 });

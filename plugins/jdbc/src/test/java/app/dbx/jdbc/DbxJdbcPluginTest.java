@@ -7609,6 +7609,64 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void getObjectSourceEmitsExecutableTableAndColumnCommentsForPlainJdbcDrivers() throws Exception {
+        String sourceDb = "jdbc:h2:mem:dbx_ddl_comments_src;DB_CLOSE_DELAY=-1";
+        try (Statement st = DriverManager.getConnection(sourceDb, "sa", "").createStatement()) {
+            st.execute("CREATE TABLE \"dbx_comment_items\"("
+                + "id BIGINT NOT NULL, title VARCHAR(50) NOT NULL, note VARCHAR(100), "
+                + "CONSTRAINT pk_comment_items PRIMARY KEY(id))");
+            st.execute("COMMENT ON TABLE \"dbx_comment_items\" IS 'owner''s 商品表'");
+            st.execute("COMMENT ON COLUMN \"dbx_comment_items\".id IS '主键''ID'");
+            st.execute("COMMENT ON COLUMN \"dbx_comment_items\".title IS '商品标题'");
+        }
+
+        JsonNode response = request("getObjectSource", """
+            {
+              "connection": { "connection_string": "%s", "username": "sa", "connect_timeout_secs": 30 },
+              "name": "dbx_comment_items",
+              "object_type": "TABLE"
+            }
+            """.formatted(sourceDb));
+
+        assertFalse(response.has("error"), response.toString());
+        String source = response.path("result").path("source").asText();
+        assertTrue(source.contains("COMMENT ON TABLE \"dbx_comment_items\" IS 'owner''s 商品表';"), source);
+        assertTrue(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"ID\" IS '主键''ID';"), source);
+        assertTrue(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"TITLE\" IS '商品标题';"), source);
+        assertFalse(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"NOTE\""), source);
+
+        String targetUrl = "jdbc:h2:mem:dbx_ddl_comments_tgt;DB_CLOSE_DELAY=-1";
+        try (Statement st = DriverManager.getConnection(targetUrl, "sa", "").createStatement()) {
+            for (String statement : source.split(";")) {
+                if (!statement.isBlank()) {
+                    st.execute(statement);
+                }
+            }
+        }
+        try (Statement st = DriverManager.getConnection(targetUrl, "sa", "").createStatement();
+             ResultSet rs = st.executeQuery("""
+                SELECT
+                  (SELECT REMARKS FROM information_schema.tables WHERE table_name = 'dbx_comment_items') AS table_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'ID') AS id_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'TITLE') AS title_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'NOTE') AS note_comment
+                """)) {
+            assertTrue(rs.next());
+            assertEquals("owner's 商品表", rs.getString("table_comment"));
+            assertEquals("主键'ID", rs.getString("id_comment"));
+            assertEquals("商品标题", rs.getString("title_comment"));
+            assertNull(rs.getString("note_comment"));
+        }
+
+        request("close", """
+            { "connection": { "connection_string": "%s", "username": "sa" } }
+            """.formatted(sourceDb));
+        request("close", """
+            { "connection": { "connection_string": "%s", "username": "sa" } }
+            """.formatted(targetUrl));
+    }
+
+    @Test
     void getObjectSourceReturnsSortedProcedureMetadataWithoutInventingSource() throws Exception {
         List<String> calls = new ArrayList<>();
         String url = "jdbc:dbx-routine-columns-procedure:";

@@ -6226,6 +6226,7 @@ public final class DbxJdbcPlugin {
         JsonNode indexes = listIndexes(connection, database, schema, table);
 
         JsonNode foreignKeys;
+        String tableComment;
         try (Connection conn = openConnection(connection)) {
             DatabaseMetaData meta = conn.getMetaData();
             JdbcDriverQuirks quirks = driverQuirks(connection);
@@ -6235,6 +6236,16 @@ public final class DbxJdbcPlugin {
             if (foreignKeys.isEmpty() && isSybaseConnection(connection) && schemaPattern != null) {
                 foreignKeys = listGenericForeignKeys(meta, catalog, null, table);
             }
+            tableComment = findGenericTableComment(meta, catalog, schemaPattern, table);
+            if (tableComment == null && isSybaseConnection(connection) && schemaPattern != null) {
+                tableComment = findGenericTableComment(meta, catalog, null, table);
+            }
+            if (tableComment == null && catalog != null) {
+                tableComment = findGenericTableComment(meta, null, schemaPattern, table);
+                if (tableComment == null && isSybaseConnection(connection) && schemaPattern != null) {
+                    tableComment = findGenericTableComment(meta, null, null, table);
+                }
+            }
         }
 
         String source = GenericJdbcDdlBuilder.buildTableDdl(
@@ -6242,7 +6253,8 @@ public final class DbxJdbcPlugin {
             table,
             columns,
             indexes,
-            foreignKeys
+            foreignKeys,
+            tableComment
         );
         ObjectNode item = MAPPER.createObjectNode();
         item.put("name", table);
@@ -6250,6 +6262,52 @@ public final class DbxJdbcPlugin {
         putNullable(item, "schema", emptyToNull(schema));
         item.put("source", source);
         return item;
+    }
+
+    private static String findGenericTableComment(
+        DatabaseMetaData meta,
+        String catalog,
+        String schemaPattern,
+        String table
+    ) {
+        if (table == null || table.isBlank()) {
+            return null;
+        }
+        String escapedTable = escapeJdbcMetadataPattern(meta, table);
+        String comment = readGenericTableComment(meta, catalog, schemaPattern, escapedTable, table);
+        if (comment == null && !escapedTable.equals(table)) {
+            comment = readGenericTableComment(meta, catalog, schemaPattern, table, table);
+        }
+        return comment;
+    }
+
+    private static String readGenericTableComment(
+        DatabaseMetaData meta,
+        String catalog,
+        String schemaPattern,
+        String tablePattern,
+        String expectedTable
+    ) {
+        try (ResultSet rs = meta.getTables(catalog, schemaPattern, tablePattern, null)) {
+            String caseInsensitiveComment = null;
+            int caseInsensitiveMatches = 0;
+            while (rs != null && rs.next()) {
+                String candidateName = rs.getString("TABLE_NAME");
+                if (candidateName == null || !candidateName.equalsIgnoreCase(expectedTable)) {
+                    continue;
+                }
+                String remarks = emptyToNull(rs.getString("REMARKS"));
+                if (candidateName.equals(expectedTable)) {
+                    return remarks;
+                }
+                caseInsensitiveMatches++;
+                caseInsensitiveComment = remarks;
+            }
+            return caseInsensitiveMatches == 1 ? caseInsensitiveComment : null;
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            // Table comments are optional detail; generic DDL must still succeed.
+            return null;
+        }
     }
 
     private static JsonNode listGenericForeignKeys(DatabaseMetaData meta, String catalog, String schemaPattern, String table) {

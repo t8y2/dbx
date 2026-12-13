@@ -1114,7 +1114,8 @@ fn format_data_grid_context_filter_literal(
             return value.to_string();
         }
     }
-    format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote)
+    let literal = format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
 }
 
 fn is_decimal_i64(value: &str) -> bool {
@@ -1236,7 +1237,13 @@ pub fn build_data_grid_column_value_filter_condition(
         return Some(format!("{column} IS NULL"));
     }
     let value = parse_typed_filter_value(text, options.database_type, options.column_info.as_ref());
-    Some(format!("{column} = {}", format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())))
+    let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+    let literal = clickhouse_float_predicate_literal(
+        literal,
+        options.database_type,
+        options.column_info.as_ref().map(|column| column.data_type.as_str()),
+    );
+    Some(format!("{column} = {literal}"))
 }
 
 pub fn build_data_grid_column_values_filter_condition(
@@ -1256,6 +1263,11 @@ pub fn build_data_grid_column_values_filter_condition(
             continue;
         }
         let literal = format_grid_sql_literal(value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
         if seen_literals.insert(literal.clone()) {
             literals.push(literal);
         }
@@ -1465,10 +1477,13 @@ fn data_grid_column_distinct_values_search_predicate(
         let column =
             column_filter_ref(options.database_type, &options.column_name, options.identifier_quote.as_deref());
         let value = parse_typed_filter_value(search, options.database_type, options.column_info.as_ref());
-        return Some(format!(
-            "{column} = {}",
-            format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref())
-        ));
+        let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+        let literal = clickhouse_float_predicate_literal(
+            literal,
+            options.database_type,
+            options.column_info.as_ref().map(|column| column.data_type.as_str()),
+        );
+        return Some(format!("{column} = {literal}"));
     }
     let column = column_like_filter_ref(
         options.database_type,
@@ -4250,7 +4265,7 @@ fn build_column_predicate_with_plain(
             return (predicate, None);
         }
     }
-    let sql = format!("{ident} = {}", mysql_json_predicate_literal(literal.clone(), database_type, column_info));
+    let sql = format!("{ident} = {}", comparison_predicate_literal(literal.clone(), database_type, column_info));
     (sql, Some(MysqlPlainEquality { column: ident, literal }))
 }
 
@@ -4279,7 +4294,7 @@ fn build_save_column_predicate(
                 return predicate;
             }
         }
-        format!("{ident} = {}", mysql_json_predicate_literal(literal, database_type, column_info))
+        format!("{ident} = {}", comparison_predicate_literal(literal, database_type, column_info))
     }
 }
 
@@ -4432,6 +4447,15 @@ fn postgres_keyless_json_predicate(
     }
 }
 
+fn comparison_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> String {
+    let literal = mysql_json_predicate_literal(literal, database_type, column_info);
+    clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
+}
+
 fn mysql_json_predicate_literal(
     literal: String,
     database_type: Option<DatabaseType>,
@@ -4444,6 +4468,65 @@ fn mysql_json_predicate_literal(
     } else {
         literal
     }
+}
+
+fn unwrap_clickhouse_scalar_type(data_type: &str) -> &str {
+    let mut current = data_type.trim();
+    while let Some(open) = current.find('(') {
+        if !current.ends_with(')') {
+            break;
+        }
+        let wrapper = current[..open].trim();
+        let inner = current[open + 1..current.len() - 1].trim();
+        if wrapper.eq_ignore_ascii_case("nullable") || wrapper.eq_ignore_ascii_case("lowcardinality") {
+            current = inner;
+        } else if wrapper.eq_ignore_ascii_case("simpleaggregatefunction") {
+            let Some((_, value_type)) = inner.split_once(',') else {
+                break;
+            };
+            current = value_type.trim();
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn clickhouse_float_cast_function(
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> Option<&'static str> {
+    if database_type != Some(DatabaseType::ClickHouse) {
+        return None;
+    }
+    let scalar = unwrap_clickhouse_scalar_type(data_type?);
+    if scalar.eq_ignore_ascii_case("float32") {
+        Some("toFloat32")
+    } else if scalar.eq_ignore_ascii_case("bfloat16") {
+        Some("toBFloat16")
+    } else {
+        None
+    }
+}
+
+/// ClickHouse types decimal SQL literals (e.g. `0.000001`) as `Float64`, so
+/// comparing a `Float32`/`BFloat16` column directly promotes the column up to
+/// `Float64` and misses exact matches. Wrapping numeric predicate literals
+/// keeps comparisons in the column's native precision while preserving index
+/// pruning on the unwrapped column (#16744).
+pub(crate) fn clickhouse_float_predicate_literal(
+    literal: String,
+    database_type: Option<DatabaseType>,
+    data_type: Option<&str>,
+) -> String {
+    let Some(cast_fn) = clickhouse_float_cast_function(database_type, data_type) else {
+        return literal;
+    };
+    if !is_numeric_literal(&literal) {
+        return literal;
+    }
+    let operand = literal.strip_prefix('+').unwrap_or(&literal);
+    format!("{cast_fn}({operand})")
 }
 
 pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: String) -> String {
@@ -5268,7 +5351,12 @@ fn parse_typed_filter_value(
     if is_boolean_type(&data_type, database_type) && unquoted.eq_ignore_ascii_case("false") {
         return Value::Bool(false);
     }
-    if (is_numeric_type(&data_type) || data_type.is_empty()) && is_numeric_literal(&unquoted) {
+    if is_numeric_type(&data_type) && is_numeric_literal(&unquoted) {
+        // Keep the user's exact numeric spelling (e.g. `0.000001`) so `format_grid_sql_literal`
+        // emits it verbatim instead of reformatting or rounding through `f64`.
+        return Value::String(unquoted);
+    }
+    if data_type.is_empty() && is_numeric_literal(&unquoted) {
         if let Ok(number) = unquoted.parse::<serde_json::Number>() {
             return Value::Number(number);
         }
@@ -5321,7 +5409,7 @@ fn is_numeric_type(data_type: &str) -> bool {
 // which strongly typed engines reject (INT64 = STRING has no matching operator).
 // `interval` and similar names stay excluded because they are not `int`+digits.
 fn is_sized_numeric_token(token: &str) -> bool {
-    for prefix in ["int", "uint", "float"] {
+    for prefix in ["int", "uint", "float", "bfloat"] {
         if let Some(width) = token.strip_prefix(prefix) {
             if !width.is_empty() && width.bytes().all(|b| b.is_ascii_digit()) {
                 return true;
@@ -15486,5 +15574,375 @@ mod tests {
             spatial_values: None,
         })
         .is_empty());
+    }
+
+    /// Regression test for #16744: ClickHouse types bare decimal literals like
+    /// `0.000001` as `Float64`, which promotes a `Float32` (or `BFloat16`) column
+    /// up to `Float64` and misses exact matches. Numeric comparison literals must
+    /// be wrapped in `toFloat32(...)` / `toBFloat16(...)` across every filter mode.
+    #[test]
+    fn clickhouse_float32_and_bfloat16_context_filters_cast_numeric_literals() {
+        let build = |database_type: DatabaseType,
+                     data_type: &str,
+                     mode: DataGridContextFilterMode,
+                     value: Value,
+                     values: Vec<Value>,
+                     end_value: Option<Value>| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                mode,
+                value,
+                values,
+                end_value,
+                column_info: Some(column("code", data_type, true, None)),
+            })
+        };
+
+        for data_type in [
+            "Float32",
+            "Nullable(Float32)",
+            "LowCardinality(Float32)",
+            "LowCardinality(Nullable(Float32))",
+            "SimpleAggregateFunction(anyLast, Float32)",
+            "SimpleAggregateFunction(max, Nullable(Float32))",
+        ] {
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    data_type,
+                    DataGridContextFilterMode::Equals,
+                    json!("0.000001"),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = toFloat32(0.000001)"),
+                "{data_type}"
+            );
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    data_type,
+                    DataGridContextFilterMode::Equals,
+                    json!(0.1),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = toFloat32(0.1)"),
+                "{data_type}"
+            );
+        }
+
+        let operator_cases = [
+            (DataGridContextFilterMode::NotEquals, json!("0.000001"), "`code` <> toFloat32(0.000001)"),
+            (DataGridContextFilterMode::LessThan, json!("-0.000001"), "`code` < toFloat32(-0.000001)"),
+            (DataGridContextFilterMode::LessThanOrEqual, json!("1e-6"), "`code` <= toFloat32(1e-6)"),
+            (DataGridContextFilterMode::GreaterThan, json!("+0.000001"), "`code` > toFloat32(0.000001)"),
+            (DataGridContextFilterMode::GreaterThanOrEqual, json!("0.000001"), "`code` >= toFloat32(0.000001)"),
+        ];
+        for (mode, value, expected) in operator_cases {
+            assert_eq!(
+                build(DatabaseType::ClickHouse, "Float32", mode, value, vec![], None).as_deref(),
+                Some(expected)
+            );
+        }
+
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(Float32)",
+                DataGridContextFilterMode::In,
+                Value::Null,
+                vec![json!("0.000001"), json!("0.2"), Value::Null],
+                None,
+            )
+            .as_deref(),
+            Some("(`code` IS NULL OR `code` IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::NotIn,
+                Value::Null,
+                vec![json!("0.000001"), json!("0.2")],
+                None,
+            )
+            .as_deref(),
+            Some("(`code` IS NOT NULL AND `code` NOT IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::Between,
+                json!("0.000001"),
+                vec![],
+                Some(json!("0.2")),
+            )
+            .as_deref(),
+            Some("`code` BETWEEN toFloat32(0.000001) AND toFloat32(0.2)")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float32",
+                DataGridContextFilterMode::NotBetween,
+                json!("0.000001"),
+                vec![],
+                Some(json!("0.2")),
+            )
+            .as_deref(),
+            Some("`code` NOT BETWEEN toFloat32(0.000001) AND toFloat32(0.2)")
+        );
+
+        // BFloat16 shares the same Float64 literal promotion trap in ClickHouse.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(BFloat16)",
+                DataGridContextFilterMode::Equals,
+                json!("0.1"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = toBFloat16(0.1)")
+        );
+
+        // Non-numeric input and NULL must never be wrapped in toFloat32(...).
+        assert_eq!(
+            build(DatabaseType::ClickHouse, "Float32", DataGridContextFilterMode::Equals, json!("abc"), vec![], None,)
+                .as_deref(),
+            Some("`code` = 'abc'")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Nullable(Float32)",
+                DataGridContextFilterMode::Equals,
+                Value::Null,
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` IS NULL")
+        );
+
+        // Float64 and containers holding Float32 stay unwrapped, as do non-ClickHouse engines.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Float64",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = 0.000001")
+        );
+        // `Decimal32(6)` is not a sized numeric token, so its literal stays a quoted
+        // string constant: ClickHouse converts that exactly to the column scale instead
+        // of typing a bare literal as Float64.
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Decimal32(6)",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = '0.000001'")
+        );
+        assert_eq!(
+            build(
+                DatabaseType::ClickHouse,
+                "Array(Float32)",
+                DataGridContextFilterMode::Equals,
+                json!([0.1, 0.2]),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = [0.1,0.2]")
+        );
+        for container in ["Map(String, Float32)", "Tuple(String, Float32)", "AggregateFunction(avg, Float32)"] {
+            assert_eq!(
+                build(
+                    DatabaseType::ClickHouse,
+                    container,
+                    DataGridContextFilterMode::Equals,
+                    json!(0.1),
+                    vec![],
+                    None,
+                )
+                .as_deref(),
+                Some("`code` = 0.1"),
+                "{container}"
+            );
+        }
+        assert_eq!(
+            build(
+                DatabaseType::Spanner,
+                "FLOAT32",
+                DataGridContextFilterMode::Equals,
+                json!("0.000001"),
+                vec![],
+                None,
+            )
+            .as_deref(),
+            Some("`code` = 0.000001")
+        );
+    }
+
+    #[test]
+    fn clickhouse_float32_column_value_values_and_distinct_search_filters_cast_literals() {
+        // Typed column filter preserves exact decimal spelling instead of quoting or reformatting.
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Float32", false, None)),
+                raw_value: "0.000001".to_string(),
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Nullable(Float32)", true, None)),
+                raw_value: "'0.000001'".to_string(),
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "weight".to_string(),
+                column_info: Some(column("weight", "BFloat16", false, None)),
+                raw_value: "0.1".to_string(),
+            })
+            .as_deref(),
+            Some("`weight` = toBFloat16(0.1)")
+        );
+
+        assert_eq!(
+            build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Float32", false, None)),
+                values: vec![json!("0.000001")],
+            })
+            .as_deref(),
+            Some("`code` = toFloat32(0.000001)")
+        );
+        assert_eq!(
+            build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
+                database_type: Some(DatabaseType::ClickHouse),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "Nullable(Float32)", true, None)),
+                values: vec![json!("0.000001"), json!("0.2"), Value::Null],
+            })
+            .as_deref(),
+            Some("(`code` IS NULL OR `code` IN (toFloat32(0.000001), toFloat32(0.2)))")
+        );
+
+        let distinct_sql = build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            driver_profile: None,
+            identifier_quote: None,
+            catalog: None,
+            database: Some("analytics".to_string()),
+            schema: None,
+            table_name: "metrics".to_string(),
+            column_name: "code".to_string(),
+            column_info: Some(column("code", "Float32", false, None)),
+            where_input: None,
+            search_value: Some("0.000001".to_string()),
+            limit: Some(100),
+            include_counts: true,
+            exclude_nulls: false,
+        });
+        assert!(distinct_sql.contains("WHERE `code` = toFloat32(0.000001)"), "{distinct_sql}");
+    }
+
+    #[test]
+    fn clickhouse_float32_save_and_copy_update_cast_where_predicates_without_wrapping_assignments() {
+        let save = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("default".to_string()),
+                table_name: "metrics".to_string(),
+                primary_keys: vec![],
+                columns: Some(vec![
+                    column("id", "UInt64", false, None),
+                    column("code", "Float32", false, None),
+                    column("label", "String", true, None),
+                ]),
+            },
+            columns: vec!["id".to_string(), "code".to_string(), "label".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0.000001"), json!("before")]],
+            dirty_rows: vec![(0, vec![(1, json!("0.000002")), (2, json!("after"))])],
+            deleted_rows: vec![0],
+            new_rows: vec![vec![json!(2), json!("0.000003"), json!("inserted")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(save.validation_error, None);
+        assert_eq!(
+            save.statements,
+            vec![
+                "ALTER TABLE `metrics` UPDATE `code` = 0.000002, `label` = 'after' WHERE `id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before';",
+                "ALTER TABLE `metrics` DELETE WHERE `id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before';",
+                "INSERT INTO `metrics` (`id`, `code`, `label`) VALUES (2, 0.000003, 'inserted');",
+            ]
+        );
+        assert_eq!(save.keyless_guards.len(), 1);
+        assert_eq!(
+            save.keyless_guards[0].sql,
+            "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `metrics` WHERE (`id` = 1 AND `code` = toFloat32(0.000001) AND `label` = 'before')"
+        );
+
+        let copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            identifier_quote: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("default".to_string()),
+                table_name: "metrics".to_string(),
+                primary_keys: vec!["code".to_string()],
+                columns: Some(vec![column("code", "Float32", false, None), column("label", "String", true, None)]),
+            },
+            columns: vec!["code".to_string(), "label".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!("0.000001"), json!("after")]],
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(
+            copy_updates,
+            vec!["ALTER TABLE `metrics` UPDATE `label` = 'after' WHERE `code` = toFloat32(0.000001);"]
+        );
     }
 }

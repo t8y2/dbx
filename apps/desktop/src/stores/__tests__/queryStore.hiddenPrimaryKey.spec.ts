@@ -1,10 +1,11 @@
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 
 const apiMocks = vi.hoisted(() => ({
   localStorageValues: new Map<string, string>(),
   executeMulti: vi.fn(),
+  executeMultiWithProgress: vi.fn(),
   executeQuery: vi.fn(),
   beginManualTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
@@ -38,6 +39,7 @@ const apiMocks = vi.hoisted(() => ({
 const {
   localStorageValues,
   executeMulti,
+  executeMultiWithProgress,
   executeQuery,
   beginManualTransaction,
   executeInManualTransaction,
@@ -80,6 +82,7 @@ vi.mock("@/lib/backend/api", () => ({
   cancelQuery: apiMocks.cancelQuery,
   executeInManualTransaction: apiMocks.executeInManualTransaction,
   executeMulti: apiMocks.executeMulti,
+  executeMultiWithProgress: apiMocks.executeMultiWithProgress,
   executeQuery: apiMocks.executeQuery,
   getColumns: apiMocks.getColumns,
   listIndexes: apiMocks.listIndexes,
@@ -120,6 +123,11 @@ function queryAnalysis(sql: string) {
 }
 
 describe("queryStore hidden primary key editing", () => {
+  beforeAll(async () => {
+    // Cold module loading on a busy CI worker should not count toward the first test's timeout.
+    await import("@/stores/queryStore");
+  }, 30_000);
+
   beforeEach(async () => {
     vi.clearAllMocks();
     closeQuerySession.mockResolvedValue(false);
@@ -3446,5 +3454,284 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.result?.truncated).toBe(true);
     expect(tab.result?.has_more).toBe(false);
     expect(tab.resultTotalRowCount).toBe(50);
+  });
+
+  it.each([
+    { label: "native Oracle", config: { id: "oracle-11g", name: "Oracle 11g", db_type: "oracle" as const, database: "ORCL", query_timeout_secs: 30 } },
+    { label: "JDBC Oracle 11g", config: { id: "oracle-jdbc-11g", name: "Oracle 11g JDBC", db_type: "jdbc" as const, jdbc_dialect: "oracle" as const, connection_string: "jdbc:oracle:thin:@127.0.0.1:1521:orcl", database: "ORCL", query_timeout_secs: 30 } },
+    { label: "OceanBase Oracle", config: { id: "ob-oracle-1", name: "OceanBase Oracle", db_type: "oceanbase-oracle" as const, database: "ORCL", query_timeout_secs: 30 } },
+    { label: "Dameng", config: { id: "dameng-case-1", name: "Dameng", db_type: "dameng" as const, database: "SYSDBA", query_timeout_secs: 30 } },
+  ])("keeps select column1,table_name.* from table_name editable on $label (#16690)", async ({ config }) => {
+    const { analyzeEditableQueryEditability: analyzeSql } = await import("@/lib/sql/sqlAnalysis");
+    getConnectionConfig.mockReturnValue(config);
+    getColumns.mockResolvedValue([
+      { name: "ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "COLUMN1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "COLUMN2", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ]);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSql(sql));
+    executeMulti.mockResolvedValue([
+      {
+        columns: ["COLUMN1", "ID", "COLUMN1", "COLUMN2"],
+        rows: [["alpha", 1, "alpha", "beta"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    for (const sql of ["select column1,table_name.* from table_name", "select COLUMN1,table_name.* from table_name"]) {
+      const tabId = store.createTab(config.id, config.database, "Query", "query", "APP");
+      store.setAutoCommit(tabId, true);
+      await store.executeTabSql(tabId, sql);
+      const tab = store.tabs.find((item) => item.id === tabId)!;
+      await vi.waitFor(() => expect(tab.querySourceColumns).toEqual(["COLUMN1", "ID", "COLUMN1", "COLUMN2"]));
+      expect(tab.queryAnalysis).toBeDefined();
+      expect(tab.queryEditabilityReason).toBeUndefined();
+    }
+  });
+
+  it("keeps keyless Oracle JDBC select column1,table_name.* editable with hidden ROWID and preserves quoted column distinction (#16690)", async () => {
+    const { analyzeEditableQueryEditability: analyzeSql } = await import("@/lib/sql/sqlAnalysis");
+    getConnectionConfig.mockReturnValue({
+      id: "oracle-jdbc-keyless",
+      name: "Oracle 11g JDBC",
+      db_type: "jdbc",
+      jdbc_dialect: "oracle",
+      connection_string: "jdbc:oracle:thin:@127.0.0.1:1521:orcl",
+      database: "ORCL",
+      query_timeout_secs: 30,
+    });
+    lookupLocalCompletionTables.mockReturnValue([{ name: "TABLE_NAME", schema: "APP", type: "table" }]);
+    getColumns.mockResolvedValue([
+      { name: "COLUMN1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "column1", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "COLUMN2", data_type: "VARCHAR2(100)", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ]);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSql(sql));
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+
+    // Unquoted lowercase column1 resolves to uppercase COLUMN1 alongside table_name.*.
+    executeMulti.mockResolvedValueOnce([
+      {
+        columns: ["COLUMN1", "COLUMN1", "column1", "COLUMN2", "__DBX_PK_0"],
+        rows: [["upper", "upper", "lower", "beta", "AAABBB"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const unquotedTabId = store.createTab("oracle-jdbc-keyless", "ORCL", "Query", "query", "APP");
+    store.setAutoCommit(unquotedTabId, true);
+    await store.executeTabSql(unquotedTabId, "select column1,table_name.* from table_name");
+    const unquotedTab = store.tabs.find((item) => item.id === unquotedTabId)!;
+    await vi.waitFor(() => expect(unquotedTab.querySourceColumns).toEqual(["COLUMN1", "COLUMN1", "column1", "COLUMN2", "__DBX_ROWID"]));
+    expect(unquotedTab.queryAnalysis).toBeDefined();
+    expect(unquotedTab.queryEditabilityReason).toBeUndefined();
+
+    // Quoted lowercase "column1" stays bound to the distinct quoted column "column1".
+    executeMulti.mockResolvedValueOnce([
+      {
+        columns: ["column1", "COLUMN1", "column1", "COLUMN2", "__DBX_PK_0"],
+        rows: [["lower", "upper", "lower", "beta", "AAABBB"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const quotedTabId = store.createTab("oracle-jdbc-keyless", "ORCL", "Query", "query", "APP");
+    store.setAutoCommit(quotedTabId, true);
+    await store.executeTabSql(quotedTabId, 'select "column1",table_name.* from table_name');
+    const quotedTab = store.tabs.find((item) => item.id === quotedTabId)!;
+    await vi.waitFor(() => expect(quotedTab.querySourceColumns).toEqual(["column1", "COLUMN1", "column1", "COLUMN2", "__DBX_ROWID"]));
+    expect(quotedTab.queryAnalysis).toBeDefined();
+    expect(quotedTab.queryEditabilityReason).toBeUndefined();
+  });
+
+  it.each([true, false])("enforces a lower user queryResultMaxRows on regular Agent cursor queries even when pageSize is larger (autoCommit=%s, #16273)", async (autoCommit) => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 500;
+    editorSettings.pageSize = 1_000;
+    getConnectionConfig.mockReturnValue({ id: "kb-1", name: "KingbaseES", db_type: "kingbase", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => ({
+      sqlToExecute: options.sql,
+      pageSql: undefined,
+      pageLimit: options.pagination.limit,
+      pageOffset: options.pagination.offset,
+      countSql: undefined,
+      useAgentResultSession: true,
+    }));
+    const returnedRows = Array.from({ length: 500 }, (_, index) => [index + 1]);
+    if (autoCommit) {
+      executeMulti.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: true, has_more: false }]);
+    } else {
+      beginManualTransaction.mockResolvedValue("txn-kb-low");
+      executeInManualTransaction.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: true, has_more: false }]);
+    }
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("kb-1", "app", "Query");
+    store.setAutoCommit(tabId, autoCommit);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    await store.executeTabSql(tabId, "SELECT * FROM large_table");
+
+    if (autoCommit) {
+      expect(executeMulti).toHaveBeenLastCalledWith("kb-1", "app", "SELECT * FROM large_table", undefined, expect.any(String), expect.objectContaining({ maxRows: 500, pageSize: 500, fetchSize: 500 }));
+    } else {
+      expect(executeInManualTransaction).toHaveBeenLastCalledWith("txn-kb-low", "SELECT * FROM large_table", "app", undefined, 500, false, 500, undefined, "SELECT * FROM large_table");
+    }
+    expect(tab.result?.rows).toHaveLength(500);
+    expect(tab.resultPageLimit).toBe(1_000);
+    expect(tab.resultExecutedPageLimit).toBe(500);
+    expect(tab.resultQueryResultMaxRowsOverride).toBeUndefined();
+    expect(tab.resultTotalRowCount).toBe(500);
+  });
+
+  it("enforces a lower user queryResultMaxRows on regular batchPagination statements when pageSize is larger (#16273)", async () => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 500;
+    editorSettings.pageSize = 1_000;
+    getConnectionConfig.mockReturnValue({ id: "pg-1", name: "Postgres", db_type: "postgres", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => {
+      if (options.sql.includes(";")) {
+        return {
+          sqlToExecute: options.sql,
+          pageSql: undefined,
+          pageLimit: undefined,
+          pageOffset: undefined,
+          countSql: undefined,
+          useAgentResultSession: false,
+        };
+      }
+      const pageSql = `${options.sql} LIMIT ${options.pagination.limit} OFFSET ${options.pagination.offset}`;
+      return {
+        sqlToExecute: pageSql,
+        pageSql,
+        pageLimit: options.pagination.limit,
+        pageOffset: options.pagination.offset,
+        countSql: undefined,
+        useAgentResultSession: false,
+      };
+    });
+    executeMultiWithProgress.mockResolvedValue([
+      { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("pg-1", "app", "Query");
+
+    await store.executeTabSql(tabId, "SELECT id FROM a; SELECT id FROM b");
+
+    expect(executeMultiWithProgress).toHaveBeenLastCalledWith("pg-1", "app", expect.stringContaining("LIMIT 500"), expect.any(Function), undefined, expect.objectContaining({ maxRows: 500, fetchSize: 500 }));
+  });
+
+  it.each([true, false])("honors an explicit per-query 200,000-row override on KingbaseES Agent cursors without mutating persisted queryResultMaxRows (autoCommit=%s, #16273)", async (autoCommit) => {
+    editorSettings.queryResultMaxRowsEnabled = true;
+    editorSettings.queryResultMaxRows = 100_000;
+    editorSettings.pageSize = 100;
+    getConnectionConfig.mockReturnValue({ id: "kb-1", name: "KingbaseES", db_type: "kingbase", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => ({
+      sqlToExecute: options.sql,
+      pageSql: undefined,
+      pageLimit: options.pagination.limit,
+      pageOffset: options.pagination.offset,
+      countSql: undefined,
+      useAgentResultSession: true,
+    }));
+    const returnedRows = Array.from({ length: 150_000 }, (_, index) => [index + 1]);
+    if (autoCommit) {
+      executeMulti.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: false, has_more: false }]);
+    } else {
+      beginManualTransaction.mockResolvedValue("txn-kb-1");
+      executeInManualTransaction.mockResolvedValue([{ columns: ["id"], rows: returnedRows, affected_rows: 0, execution_time_ms: 5, truncated: false, has_more: false }]);
+    }
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("kb-1", "app", "Query");
+    store.setAutoCommit(tabId, autoCommit);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    await store.executeTabSql(tabId, "SELECT * FROM large_table", {
+      pagination: { limit: 200_000, offset: 0 },
+      queryResultMaxRowsOverride: 200_000,
+    });
+
+    if (autoCommit) {
+      expect(executeMulti).toHaveBeenLastCalledWith("kb-1", "app", "SELECT * FROM large_table", undefined, expect.any(String), expect.objectContaining({ maxRows: 200_000, pageSize: 200_000, fetchSize: 200_000 }));
+    } else {
+      expect(executeInManualTransaction).toHaveBeenLastCalledWith("txn-kb-1", "SELECT * FROM large_table", "app", undefined, 200_000, false, 200_000, undefined, "SELECT * FROM large_table");
+    }
+    expect(editorSettings.queryResultMaxRows).toBe(100_000);
+    expect(tab.result?.rows).toHaveLength(150_000);
+    expect(tab.result?.truncated).toBe(false);
+    expect(tab.resultPageLimit).toBe(200_000);
+    expect(tab.resultQueryResultMaxRowsOverride).toBe(200_000);
+    expect(tab.resultTotalRowCount).toBe(150_000);
+
+    // A subsequent regular query without override immediately reverts to the saved 100,000 cap.
+    editorSettings.pageSize = 200_000;
+    if (autoCommit) {
+      executeMulti.mockResolvedValue([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 2, truncated: false, has_more: false }]);
+    } else {
+      executeInManualTransaction.mockResolvedValue([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 2, truncated: false, has_more: false }]);
+    }
+    await store.executeTabSql(tabId, "SELECT * FROM large_table");
+
+    if (autoCommit) {
+      expect(executeMulti).toHaveBeenLastCalledWith("kb-1", "app", "SELECT * FROM large_table", undefined, expect.any(String), expect.objectContaining({ maxRows: 100_000, pageSize: 100_000, fetchSize: 100_000 }));
+    } else {
+      expect(executeInManualTransaction).toHaveBeenLastCalledWith("txn-kb-1", "SELECT * FROM large_table", "app", undefined, 100_000, false, 100_000, undefined, "SELECT * FROM large_table");
+    }
+    expect(tab.resultQueryResultMaxRowsOverride).toBeUndefined();
+  });
+
+  it("allows a 200,000-row page seamlessly when queryResultMaxRows is disabled (unlimited, #16273)", async () => {
+    editorSettings.queryResultMaxRowsEnabled = false;
+    editorSettings.queryResultMaxRows = 100_000;
+    editorSettings.pageSize = 200_000;
+    getConnectionConfig.mockReturnValue({ id: "pg-1", name: "Postgres", db_type: "postgres", database: "app", query_timeout_secs: 30 });
+    analyzeEditableQueryEditability.mockResolvedValue({ editable: false });
+    prepareQueryPaginationExecutionPlan.mockImplementation(async (options) => {
+      if (options.sql.includes(";")) {
+        return {
+          sqlToExecute: options.sql,
+          pageSql: undefined,
+          pageLimit: undefined,
+          pageOffset: undefined,
+          countSql: undefined,
+          useAgentResultSession: false,
+        };
+      }
+      const pageSql = `${options.sql} LIMIT ${options.pagination.limit} OFFSET ${options.pagination.offset}`;
+      return {
+        sqlToExecute: pageSql,
+        pageSql,
+        pageLimit: options.pagination.limit,
+        pageOffset: options.pagination.offset,
+        countSql: undefined,
+        useAgentResultSession: false,
+      };
+    });
+    executeMultiWithProgress.mockResolvedValue([
+      { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("pg-1", "app", "Query");
+
+    await store.executeTabSql(tabId, "SELECT id FROM a; SELECT id FROM b");
+
+    expect(executeMultiWithProgress).toHaveBeenLastCalledWith("pg-1", "app", expect.stringContaining("LIMIT 200000"), expect.any(Function), undefined, expect.objectContaining({ maxRows: 2_147_483_647, fetchSize: 200_000 }));
   });
 });

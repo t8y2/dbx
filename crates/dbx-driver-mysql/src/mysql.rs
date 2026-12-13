@@ -866,6 +866,14 @@ pub(super) fn quote_value(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+fn quote_value_for_sql_mode(s: &str, no_backslash_escapes: bool) -> String {
+    if no_backslash_escapes {
+        format!("'{}'", s.replace('\'', "''"))
+    } else {
+        quote_value(s)
+    }
+}
+
 pub(super) fn quote_identifier(s: &str) -> String {
     format!("`{}`", s.replace('`', "``"))
 }
@@ -2343,6 +2351,15 @@ async fn disconnect_conn_best_effort(conn: mysql_async::Conn) {
     let _ = tokio::time::timeout(MYSQL_DISCARD_POOL_DISCONNECT_TIMEOUT, conn.disconnect()).await;
 }
 
+fn mysql_connection_error_message(error: mysql_async::Error) -> String {
+    match error {
+        // Format the server error directly so the driver's outer quote pair
+        // cannot be confused with quotes in the server message (e.g. 'user'@'host').
+        mysql_async::Error::Server(server_error) => format!("MySQL connection failed: Server error: {server_error}"),
+        error => format!("MySQL connection failed: {error}"),
+    }
+}
+
 enum MySqlVerifyError {
     TransportConnect(String),
     Connect(String),
@@ -2747,10 +2764,8 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
     probe_reset: bool,
 ) -> Result<Option<u64>, MySqlVerifyError> {
     match tokio::time::timeout(timeout, async {
-        let mut conn = pool
-            .get_conn()
-            .await
-            .map_err(|error| MySqlVerifyError::Connect(format!("MySQL connection failed: {error}")))?;
+        let mut conn =
+            pool.get_conn().await.map_err(|error| MySqlVerifyError::Connect(mysql_connection_error_message(error)))?;
         if let Err(error) = conn.ping().await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {error}")));
@@ -3692,8 +3707,9 @@ async fn verify_pool_connection_for_mode_with_display(
     let mut connected = false;
     match tokio::time::timeout(timeout, async {
         let mut conn = pool.get_conn().await.map_err(|e| {
-            let message = format!("MySQL connection failed: {e}");
-            if mysql_error_is_transport_connect(&e) {
+            let is_transport = mysql_error_is_transport_connect(&e);
+            let message = mysql_connection_error_message(e);
+            if is_transport {
                 MySqlVerifyError::TransportConnect(message)
             } else {
                 MySqlVerifyError::Connect(message)
@@ -3895,9 +3911,9 @@ async fn connect_expired_password_sandbox_attempt(
     let first_err = match tokio::time::timeout(remaining, mysql_async::Conn::new(builder)).await {
         Ok(Ok(conn)) => return Ok((conn, url_password)),
         Ok(Err(error)) if !mysql_error_is_transport_connect(&error) => {
-            return Err(format!("MySQL connection failed: {error}"));
+            return Err(mysql_connection_error_message(error));
         }
-        Ok(Err(error)) => format!("MySQL connection failed: {error}"),
+        Ok(Err(error)) => mysql_connection_error_message(error),
         Err(_) => format!("MySQL connection timed out after {} seconds", timeout.as_secs()),
     };
 
@@ -3935,7 +3951,7 @@ async fn connect_expired_password_sandbox_attempt(
             if mysql_error_is_transport_connect(&error) {
                 cache.invalidate_if_matches(&fresh.host, &fresh.ips);
             }
-            Err(format!("MySQL connection failed: {error}"))
+            Err(mysql_connection_error_message(error))
         }
         Err(_) => {
             cache.invalidate_if_matches(&fresh.host, &fresh.ips);
@@ -9673,41 +9689,75 @@ pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str
         .ok_or_else(|| "Failed to read DDL".to_string())
 }
 
-pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+fn get_opt_str_at(row: &mysql_async::Row, idx: usize) -> Option<String> {
+    row_get::<String, _>(row, idx).or_else(|| row_get::<Vec<u8>, _>(row, idx).map(bytes_to_string_lossy))
+}
+
+fn get_opt_i32_at(row: &mysql_async::Row, idx: usize) -> Option<i32> {
+    row_get::<i32, _>(row, idx)
+        .or_else(|| numeric_metadata_i64_to_i32(row_get::<i64, _>(row, idx)))
+        .or_else(|| numeric_metadata_u64_to_i32(row_get::<u64, _>(row, idx)))
+        .or_else(|| numeric_metadata_str_to_i32(row_get::<String, _>(row, idx)))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|v| numeric_metadata_str_to_i32(Some(v)))
+        })
+}
+
+fn get_opt_u64_at(row: &mysql_async::Row, idx: usize) -> Option<u64> {
+    row_get::<u64, _>(row, idx)
+        .or_else(|| row_get::<i64, _>(row, idx).and_then(|value| u64::try_from(value).ok()))
+        .or_else(|| row_get::<String, _>(row, idx).and_then(|value| value.trim().parse::<u64>().ok()))
+        .or_else(|| {
+            row_get::<Vec<u8>, _>(row, idx)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        })
+}
+
+fn mysql_list_partitions_sql(database: &str, table: &str, no_backslash_escapes: bool) -> String {
     // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
     // partition and report an estimate only when every contributing row has one.
-    conn.exec_map(
+    format!(
         "SELECT PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                 PARTITION_METHOD, PARTITION_EXPRESSION, \
-                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END \
+                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END AS ESTIMATED_ROWS \
          FROM information_schema.PARTITIONS \
-         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL \
+         WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} AND PARTITION_NAME IS NOT NULL \
          GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
                   PARTITION_METHOD, PARTITION_EXPRESSION \
          ORDER BY PARTITION_ORDINAL_POSITION",
-        (database, table),
-        |(name, position, value, partition_type, partition_key, estimated_rows): (
-            String,
-            i32,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<u64>,
-        )| PartitionInfo {
-            name,
-            position,
-            value: value.unwrap_or_default(),
-            partition_type,
-            partition_key: partition_key.unwrap_or_default(),
-            estimated_rows,
-            online: None,
-            auto_partition_type: None,
-            auto_partition_span: None,
-        },
+        quote_value_for_sql_mode(database, no_backslash_escapes),
+        quote_value_for_sql_mode(table, no_backslash_escapes),
     )
-    .await
-    .map_err(|error| error.to_string())
+}
+
+fn partition_info_from_row(row: &mysql_async::Row) -> Option<PartitionInfo> {
+    let name = get_opt_str_at(row, 0).filter(|value| !value.is_empty())?;
+    Some(PartitionInfo {
+        name,
+        position: get_opt_i32_at(row, 1).unwrap_or_default(),
+        value: get_opt_str_at(row, 2).unwrap_or_default(),
+        partition_type: get_opt_str_at(row, 3).unwrap_or_default(),
+        partition_key: get_opt_str_at(row, 4).unwrap_or_default(),
+        estimated_rows: get_opt_u64_at(row, 5),
+        online: None,
+        auto_partition_type: None,
+        auto_partition_span: None,
+    })
+}
+
+pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    // Use the text protocol like every other metadata query in this driver.
+    // TDSQL documents COM_STMT_PREPARE as supported, but proxy behaviour on
+    // information_schema varies by version; keep the one path all metadata
+    // reads share instead of relying on server-side prepare.
+    let sql = mysql_list_partitions_sql(database, table, conn_uses_no_backslash_escapes(&conn));
+    let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|error| error.to_string())?;
+    Ok(rows.iter().filter_map(partition_info_from_row).collect())
 }
 
 pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
@@ -12645,6 +12695,59 @@ mod tests {
         let length = (payload.len() as u32).to_le_bytes();
         socket.write_all(&[length[0], length[1], length[2], seq]).await.unwrap();
         socket.write_all(payload).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oceanbase_username_reaches_mysql_handshake_intact() {
+        use dbx_types::models::connection::ConnectionConfig;
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let username = "dbx_user9@tenant_2#demo_cluster_v4:12345";
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oceanbase-test",
+            "name": "OceanBase test",
+            "db_type": "mysql",
+            "driver_profile": "oceanbase",
+            "host": "127.0.0.1",
+            "port": listener.local_addr().unwrap().port(),
+            "username": username,
+            "password": "test-password",
+        }))
+        .unwrap();
+        assert!(config.needs_bare_mysql());
+        let server_message = format!("Access denied for user '{username}'@'localhost' (using password: YES)");
+        let expected_error = format!("MySQL connection failed: Server error: ERROR 1045 (42000): {server_message}");
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.25"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41 | Caps::CLIENT_SECURE_CONNECTION | Caps::CLIENT_PLUGIN_AUTH,
+                45,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+            let auth = mysql_tls_test_packet(&mut socket).await;
+            // In HandshakeResponse41 the NUL-terminated username follows the 32-byte fixed header.
+            let wire_username = auth[32..].split(|byte| *byte == 0).next().unwrap().to_vec();
+            let denied = mysql_test_err_packet(1045, "42000", &server_message);
+            mysql_tls_test_write(&mut socket, 2, &denied).await;
+            wire_username
+        });
+
+        let error = connect_bare(&config.connection_url(), Duration::from_secs(2)).await.err().unwrap();
+        assert_eq!(error, expected_error);
+        let wire_username = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+        assert_eq!(wire_username, username.as_bytes());
     }
 
     async fn mysql_tls_test_server(
@@ -16464,6 +16567,57 @@ mod tests {
                 assert_eq!(queries[0], r"ALTER USER USER() IDENTIFIED BY 'New\Pass''2!'");
             }
         }
+    }
+
+    #[test]
+    fn list_partitions_sql_escapes_identifiers_for_standard_and_no_backslash_modes() {
+        let standard = mysql_list_partitions_sql(r"app\db", "order's", false);
+        assert!(standard.contains(r"WHERE TABLE_SCHEMA = 'app\\db' AND TABLE_NAME = 'order\'s'"));
+        assert!(standard.contains("FROM information_schema.PARTITIONS"));
+        assert!(standard.contains("GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, PARTITION_METHOD, PARTITION_EXPRESSION"));
+        assert!(standard.contains("ORDER BY PARTITION_ORDINAL_POSITION"));
+
+        let no_backslash = mysql_list_partitions_sql(r"app\db", "order's", true);
+        assert!(no_backslash.contains(r"WHERE TABLE_SCHEMA = 'app\db' AND TABLE_NAME = 'order''s'"));
+    }
+
+    #[test]
+    fn partition_info_from_row_decodes_text_protocol_values_and_nullable_estimates() {
+        let row = mysql_test_row(vec![
+            Value::Bytes(b"p2026".to_vec()),
+            Value::Bytes(b"1".to_vec()),
+            Value::Bytes(b"'2027-01-01'".to_vec()),
+            Value::Bytes(b"RANGE COLUMNS".to_vec()),
+            Value::Bytes(b"`occurred_on`".to_vec()),
+            Value::Bytes(b"0".to_vec()),
+        ]);
+        let parsed = partition_info_from_row(&row).expect("valid partition row");
+        assert_eq!(parsed.name, "p2026");
+        assert_eq!(parsed.position, 1);
+        assert_eq!(parsed.value, "'2027-01-01'");
+        assert_eq!(parsed.partition_type, "RANGE COLUMNS");
+        assert_eq!(parsed.partition_key, "`occurred_on`");
+        assert_eq!(parsed.estimated_rows, Some(0));
+
+        let nullable = mysql_test_row(vec![
+            Value::Bytes(b"p_hash_0".to_vec()),
+            Value::UInt(2),
+            Value::NULL,
+            Value::Bytes(b"HASH".to_vec()),
+            Value::NULL,
+            Value::NULL,
+        ]);
+        let parsed_nullable = partition_info_from_row(&nullable).expect("nullable partition row");
+        assert_eq!(parsed_nullable.name, "p_hash_0");
+        assert_eq!(parsed_nullable.position, 2);
+        assert_eq!(parsed_nullable.value, "");
+        assert_eq!(parsed_nullable.partition_type, "HASH");
+        assert_eq!(parsed_nullable.partition_key, "");
+        assert_eq!(parsed_nullable.estimated_rows, None);
+
+        let empty_name =
+            mysql_test_row(vec![Value::NULL, Value::Int(1), Value::NULL, Value::NULL, Value::NULL, Value::NULL]);
+        assert!(partition_info_from_row(&empty_name).is_none());
     }
 
     #[test]

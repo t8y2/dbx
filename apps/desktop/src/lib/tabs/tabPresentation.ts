@@ -774,6 +774,11 @@ export function resultGridInstanceKey(tab: Pick<QueryTab, "id" | "activeResultRu
   return `${resultGridCacheKey(tab)}-${tab.resultGridRevision ?? "initial"}`;
 }
 
+export function resultGroupGridInstanceKeys(tab: Pick<QueryTab, "id" | "activeResultRunId" | "activeResultIndex" | "resultGridRevision" | "results">): string[] {
+  if (!tab.results?.length) return [resultGridInstanceKey(tab)];
+  return Array.from({ length: tab.results.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }));
+}
+
 export function nextExecutionSummaryView(currentView: OutputView, canShowResult: boolean): OutputView {
   if (currentView === "summary" && canShowResult) return "result";
   return "summary";

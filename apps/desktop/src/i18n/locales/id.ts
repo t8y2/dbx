@@ -7544,6 +7544,10 @@ export default withEnglishFallback({
     createTable: "Buat tabel jika belum ada",
     transferMode: "Mode transfer",
     modeAppend: "Tambahkan (INSERT)",
+    skipTargetForeignKeyChecks: "Nonaktifkan sementara pemeriksaan kunci asing di target",
+    skipTargetForeignKeyChecksHint: "Hanya berlaku untuk transfer ini dan dipulihkan secara otomatis. Basis data target tidak memeriksa ulang baris yang sudah ada saat pemeriksaan diaktifkan kembali.",
+    skipTargetForeignKeyChecksRisk:
+      "Basis data target tidak memeriksa ulang baris yang sudah ada saat pemeriksaan kunci asing diaktifkan kembali. Menimpa tabel induk atau melewatkan kunci yang direferensikan dapat meninggalkan baris yatim meskipun transfer berhasil. DBX tidak memvalidasi kunci asing setelah transfer atau memperingatkan referensi yang hilang.",
     modeOverwrite: "Timpa (TRUNCATE + INSERT)",
     modeUpsert: "Upsert (INSERT atau UPDATE berdasarkan PK)",
     targetTableNameCase: "Kapitalisasi nama tabel target",

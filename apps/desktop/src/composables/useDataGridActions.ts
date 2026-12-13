@@ -196,7 +196,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     return queryStore.tabs.find((entry) => entry.id === tab.id)?.result;
   }
 
-  async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
+  async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; passive?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
     if (tab.mode !== "data" || !tab.connectionId || !tab.database) return false;
     const tableMeta = tableMetaForDataTab(tab);
     if (!tableMeta?.tableName) return false;
@@ -217,7 +217,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const trace = options.trace;
 
     console.info("[DBX][reloadData:metadata:ensure-connected:start]", { traceId: trace?.traceId, elapsed: trace?.elapsed() });
-    await connectionStore.ensureConnected(target.connectionId, { skipIfClosedByUser: true });
+    await connectionStore.ensureConnected(target.connectionId, { skipIfClosedByUser: true, ...(options.passive ? { passive: true } : {}) });
     console.info("[DBX][reloadData:metadata:ensure-connected:done]", { traceId: trace?.traceId, elapsed: trace?.elapsed() });
     if (metadataRequests.get(tab) !== requestToken || connectionStore.metadataGenerationFor(target.connectionId, target.database) !== metadataGenerationAtStart) {
       console.info("[DBX][reloadData:metadata:superseded-by-connection-generation]", { traceId: trace?.traceId, elapsed: trace?.elapsed(), table: target.tableName });
@@ -394,11 +394,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         // 判断元数据是否真实存在必须用原始 tab.tableMeta：tableMetaForDataTab 会在
         // 真实列缺失时用查询结果列合成 columns（包括失败结果的 ["Error"] 列），
         // 不能据此跳过刷新，否则恢复/失败后的重试会被 TTL 卡住
+        const passiveReconnect = intent === "auto-refresh";
         const hasRealTableMetaColumns = !!tab.tableMeta?.columns.length;
         if (hasRealTableMetaColumns) {
           try {
             console.info("[DBX][reloadData:ensure-connected:start]", { traceId, elapsed: elapsed() });
-            await connectionStore.ensureConnected(tab.connectionId);
+            await connectionStore.ensureConnected(tab.connectionId, passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined);
             console.info("[DBX][reloadData:ensure-connected:done]", { traceId, elapsed: elapsed() });
           } catch (e: any) {
             console.warn("[DBX][reloadData:ensure-connected:error]", { traceId, elapsed: elapsed(), error: e });
@@ -421,7 +422,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         const deferMetadataRefresh = intent !== "refresh" && !lifecycleStale && effectiveDbType === "dameng";
         const startMetadataRefresh = () => {
           console.info("[DBX][reloadData:metadata:background:start]", { traceId, elapsed: elapsed(), reason: hasRealTableMetaColumns ? "stale" : "missing", metadataAgeMs });
-          void refreshDataTabTableMeta(tab, { force: lifecycleStale, trace: { traceId, elapsed } })
+          void refreshDataTabTableMeta(tab, { force: lifecycleStale, passive: passiveReconnect, trace: { traceId, elapsed } })
             .then(() => {
               console.info("[DBX][reloadData:metadata:background:done]", { traceId, elapsed: elapsed() });
             })
@@ -459,7 +460,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             // 手动刷新等待段只拉列（getColumns），不等 listIndexes：列投影决定
             // 本次 SELECT 的正确性；主键/索引用旧值与新列求交，PK 名不进 SQL
             // 文本（仅作大值预览保护集合），查询本身不受索引元数据延迟影响。
-            const rebuilt = await refreshDataTabTableMeta(tab, { force: intent === "refresh" || lifecycleStale, columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns, trace: { traceId, elapsed } });
+            const rebuilt = await refreshDataTabTableMeta(tab, { force: intent === "refresh" || lifecycleStale, columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns, passive: passiveReconnect, trace: { traceId, elapsed } });
             console.info("[DBX][reloadData:metadata:await:done]", { traceId, elapsed: elapsed(), rebuilt });
             if (!rebuilt) {
               stopPreparing();
@@ -573,6 +574,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const refreshOptions = {
       ...refreshActiveResultRunOptions(tab),
       ...(tab.mode === "query" && (intent === "refresh" || intent === "auto-refresh") ? { publicationOrigin: "refresh" as const } : {}),
+      ...(intent === "auto-refresh" ? { passiveReconnect: true } : {}),
     };
     if ((intent === "refresh" || intent === "auto-refresh" || intent === "row-identifier-change") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
       const resultGroupSql = tab.resultBaseSql || tab.lastExecutedSql || tab.sql;

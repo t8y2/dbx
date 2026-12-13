@@ -140,4 +140,82 @@ describe("connectionStore: passive reconnect backoff", () => {
       nowSpy.mockRestore();
     }
   }, 20_000);
+
+  it.each([
+    "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+    "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+    "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors",
+    "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+    "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
+    "MySQL connection failed: invalid peer certificate: UnknownIssuer",
+  ])(
+    "trips circuit breaker immediately with zero automatic retries on non-retryable error: %s",
+    async (authError) => {
+      const { store, connectDb } = await setup();
+      connectDb.mockReset();
+      connectDb.mockRejectedValue(new Error(authError));
+
+      const start = Date.now();
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => start);
+      try {
+        // Explicit connect failure (yellow exclamation in sidebar) must also trip the passive circuit breaker.
+        await expect(store.connect(pgConnection("conn-a"))).rejects.toThrow();
+        expect(connectDb).toHaveBeenCalledTimes(1);
+
+        // Even hours later, passive reconnects (polling, completion tables/schemas/databases) must NOT retry.
+        nowSpy.mockImplementation(() => start + 24 * 3_600_000);
+        await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow();
+        await expect(store.listCompletionTables("conn-a", "app")).rejects.toThrow();
+        await expect(store.listCompletionSchemas("conn-a", "app")).rejects.toThrow();
+        await expect(store.listCompletionDatabases("conn-a")).rejects.toThrow();
+        expect(connectDb).toHaveBeenCalledTimes(1);
+
+        // Manual user reconnect resets cooldown and tries immediately.
+        connectDb.mockResolvedValueOnce("conn-a");
+        await expect(store.connect(pgConnection("conn-a"))).resolves.toBe("conn-a");
+        expect(connectDb).toHaveBeenCalledTimes(2);
+        expect(store.connectedIds.has("conn-a")).toBe(true);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+    20_000,
+  );
+
+  it("deduplicates concurrent connect() and ensureConnected() into a single handshake", async () => {
+    const { store, connectDb } = await setup();
+    let releaseConnect!: (value: string) => void;
+    connectDb.mockReset();
+    connectDb.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseConnect = resolve;
+        }),
+    );
+
+    const explicit = store.connect(pgConnection("conn-a"));
+    const passiveA = store.ensureConnected("conn-a", { passive: true });
+    const passiveB = store.ensureConnected("conn-a", { passive: true });
+    await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
+
+    releaseConnect("conn-a");
+    await Promise.all([explicit, passiveA, passiveB]);
+    expect(connectDb).toHaveBeenCalledTimes(1);
+    expect(store.connectedIds.has("conn-a")).toBe(true);
+  }, 20_000);
+
+  it("clears the auth circuit breaker when the user updates connection credentials", async () => {
+    const { store, connectDb } = await setup();
+    connectDb.mockReset();
+    connectDb.mockRejectedValueOnce(new Error("MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'127.0.0.1'")).mockResolvedValue("conn-a");
+
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("1045");
+    expect(connectDb).toHaveBeenCalledTimes(1);
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("1045");
+    expect(connectDb).toHaveBeenCalledTimes(1);
+
+    await store.updateConnection({ ...pgConnection("conn-a"), password: "fixed-password" });
+    await expect(store.ensureConnected("conn-a", { passive: true })).resolves.toBeUndefined();
+    expect(connectDb).toHaveBeenCalledTimes(2);
+  }, 20_000);
 });

@@ -2884,6 +2884,7 @@ export default {
       copyCurrentStatement: "Copy current statement",
       expandSelectStar: "Expand * to columns",
       expandSelectStarUnavailable: "Unable to load columns for this table",
+      renameAlias: "Rename alias",
       findReplace: "Find/Replace",
       deleteEmptyLines: "Delete empty lines",
       selectAll: "Select all",
@@ -2922,6 +2923,16 @@ export default {
     snippetQuickAdd: {
       prefixUnique: "Prefix must be unique.",
       saved: 'Snippet "{label}" added',
+    },
+    renameAlias: {
+      placeholder: "New alias",
+      occurrences: "{count} occurrences",
+      hint: "Enter to apply · Esc to cancel",
+      empty: "Enter a new alias",
+      invalid: "Invalid alias identifier",
+      reserved: "Cannot use an unquoted SQL keyword",
+      conflict: 'Alias "{name}" already exists in this scope',
+      unavailable: "Place the cursor on a table alias or alias reference",
     },
     gotoLine: {
       placeholder: "Line number",
@@ -12020,6 +12031,7 @@ export default {
     shortcutNextCompletion: "Next completion item",
     shortcutFormatSql: "Format SQL",
     shortcutExpandSelectStar: "Expand * to columns",
+    shortcutRenameSqlAlias: "Rename SQL alias",
     shortcutToggleLineComment: "Toggle line comment",
     shortcutToggleLineCommentAndAdvance: "Toggle line comment and advance",
     shortcutToggleBlockComment: "Toggle block comment",

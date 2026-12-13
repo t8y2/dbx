@@ -2812,6 +2812,7 @@ export default withEnglishFallback({
       copyCurrentStatement: "复制当前语句",
       expandSelectStar: "将 * 展开为字段",
       expandSelectStarUnavailable: "无法读取该表的字段信息",
+      renameAlias: "重命名别名",
       findReplace: "查找/替换",
       deleteEmptyLines: "删除空行",
       selectAll: "全选",
@@ -2850,6 +2851,16 @@ export default withEnglishFallback({
     snippetQuickAdd: {
       prefixUnique: "触发键必须唯一。",
       saved: "已添加片段 {label}",
+    },
+    renameAlias: {
+      placeholder: "新别名",
+      occurrences: "{count} 处",
+      hint: "Enter 确认 · Esc 取消",
+      empty: "请输入新别名",
+      invalid: "别名标识符格式无效",
+      reserved: "不能使用未加引号的 SQL 保留字",
+      conflict: '别名 "{name}" 在当前作用域中已存在',
+      unavailable: "请将光标放在表别名或别名引用处",
     },
     gotoLine: {
       placeholder: "行号",
@@ -11973,6 +11984,7 @@ export default withEnglishFallback({
     shortcutNextCompletion: "下一条补全项",
     shortcutFormatSql: "格式化 SQL",
     shortcutExpandSelectStar: "将 * 展开为字段",
+    shortcutRenameSqlAlias: "重命名 SQL 别名",
     shortcutToggleLineComment: "切换行注释",
     shortcutToggleLineCommentAndAdvance: "切换行注释并移到下一行",
     shortcutToggleBlockComment: "切换块注释",

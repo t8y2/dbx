@@ -6,8 +6,12 @@ import { mqGetTopicStats } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { extractKafkaPartitionRows } from "@/lib/mq/kafkaTopicStats";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
+import KafkaCacheSettingsPanel from "./KafkaCacheSettingsPanel.vue";
+import KafkaMessageScanner from "./KafkaMessageScanner.vue";
 import MessageBrowser from "./MessageBrowser.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
+
+type KafkaMessagesTab = "search" | "send" | "cache";
 
 interface Props {
   connectionId: string;
@@ -31,11 +35,9 @@ const stats = ref<TopicStats>();
 const statsLoading = ref(false);
 const statsError = ref<string>();
 let statsRequestVersion = 0;
-const openSection = ref<"partitions" | "send">();
-
-function toggleSection(section: "partitions" | "send") {
-  openSection.value = openSection.value === section ? undefined : section;
-}
+const activeTab = ref<KafkaMessagesTab>("search");
+const partitionsExpanded = ref(false);
+const useLegacyBrowser = ref(false);
 
 const selectedTopic = computed(() => topics.value.find((item) => item.shortName === topicName.value));
 const selectedTopicRef = computed<TopicRef | null>(() => {
@@ -99,73 +101,82 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 <template>
   <div class="kafka-messages-panel">
     <div v-if="tenant && namespace" class="panel-toolbar">
-      <div class="topic-selector" role="group" :aria-label="t('mqMessages.queryTopicLabel')">
+      <div class="kafka-subtabs" role="tablist" :aria-label="t('mqMessages.title')">
+        <button type="button" role="tab" class="subtab-btn" :class="{ 'is-active': activeTab === 'search' }" :aria-selected="activeTab === 'search'" data-testid="kafka-tab-search" @click="activeTab = 'search'">
+          {{ t("mqMessages.kafkaTabSearch") }}
+        </button>
+        <button v-if="canSendMessage" type="button" role="tab" class="subtab-btn" :class="{ 'is-active': activeTab === 'send' }" :aria-selected="activeTab === 'send'" data-testid="kafka-tab-send" @click="activeTab = 'send'">
+          {{ t("mqMessages.kafkaTabSend") }}
+        </button>
+        <button type="button" role="tab" class="subtab-btn" :class="{ 'is-active': activeTab === 'cache' }" :aria-selected="activeTab === 'cache'" data-testid="kafka-tab-cache" @click="activeTab = 'cache'">
+          {{ t("mqMessages.kafkaTabCache") }}
+        </button>
+      </div>
+      <div v-show="activeTab !== 'cache'" class="topic-selector" role="group" :aria-label="t('mqMessages.queryTopicLabel')">
         <RocketMqTopicSelect ref="topicSelector" v-model="topicName" :connection-id="connectionId" :tenant="tenant" :namespace="namespace" :show-type-filter="false" @loaded="handleTopicsLoaded" />
       </div>
-      <div class="topic-actions">
-        <button v-if="selectedTopicRef" type="button" class="btn-secondary" :aria-expanded="openSection === 'partitions'" @click="toggleSection('partitions')">
+      <div v-if="activeTab === 'search' && selectedTopicRef" class="topic-actions">
+        <button type="button" class="btn-secondary" :aria-expanded="partitionsExpanded" data-testid="kafka-toggle-partitions" @click="partitionsExpanded = !partitionsExpanded">
           {{ t("mqMonitoring.kafkaPartitionDetails") }}
-        </button>
-        <button v-if="canSendMessage && selectedTopic" type="button" class="btn-secondary" :aria-expanded="openSection === 'send'" @click="toggleSection('send')">
-          {{ t("mqMessages.sendMessage") }}
         </button>
       </div>
     </div>
 
     <div v-if="!tenant || !namespace" class="panel-placeholder">{{ t("mqMessages.selectNamespaceOrTopicFirst") }}</div>
-    <div v-else class="kafka-messages-content">
-      <section v-if="selectedTopicRef" v-show="openSection === 'partitions'" class="partition-overview" data-testid="kafka-partition-overview">
-        <div class="section-heading">
-          <h4>{{ t("mqMonitoring.kafkaPartitionDetails") }}</h4>
-          <button type="button" class="btn-sm" :disabled="statsLoading" @click="loadStats">{{ t("common.refresh") }}</button>
-        </div>
-        <div v-if="statsError" class="panel-error">{{ statsError }}</div>
-        <div v-else-if="statsLoading" class="section-empty">{{ t("common.loading") }}</div>
-        <div v-else-if="!partitionRows.length" class="section-empty">{{ t("mqMonitoring.noKafkaPartitionMetrics") }}</div>
-        <div v-else class="partition-table-wrap">
-          <table class="partition-table">
-            <thead>
-              <tr>
-                <th>{{ t("mqMonitoring.tablePartition") }}</th>
-                <th>{{ t("mqMonitoring.tableBeginOffset") }}</th>
-                <th>{{ t("mqMonitoring.tableLogEndOffset") }}</th>
-                <th>{{ t("mqMonitoring.tableMessageCount") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in partitionRows" :key="row.partition">
-                <td>{{ row.partition }}</td>
-                <td>{{ row.beginOffset.toLocaleString() }}</td>
-                <td>{{ row.endOffset.toLocaleString() }}</td>
-                <td>{{ row.messageCount.toLocaleString() }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <SendMessagePanel
-        v-if="canSendMessage && selectedTopic"
-        v-show="openSection === 'send'"
-        :connection-id="connectionId"
-        :tenant="tenant"
-        :namespace="namespace"
-        :topic="selectedTopic"
-        :read-only="readOnly"
-        mq-system-kind="kafka"
-        is-flat-mq-cluster
-        :supports-peek-messages="false"
-        fixed-topic
-        embedded
-      />
-      <div v-if="!selectedTopicRef && topicSelector?.loading" class="topic-empty-state" role="status">
-        {{ t("mqMessages.topicLoading") }}
+    <template v-else>
+      <div v-show="activeTab === 'cache'" class="kafka-messages-content">
+        <KafkaCacheSettingsPanel :active="activeTab === 'cache'" />
       </div>
-      <button v-else-if="!selectedTopicRef" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
-        {{ t("mqMessages.selectTopicBeforeLoad") }}
-      </button>
-      <MessageBrowser :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
-    </div>
+      <div v-show="activeTab === 'send'" class="kafka-messages-content">
+        <div v-if="!selectedTopic && topicSelector?.loading" class="topic-empty-state" role="status">
+          {{ t("mqMessages.topicLoading") }}
+        </div>
+        <button v-else-if="!selectedTopic" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
+          {{ t("mqMessages.selectTopicBeforeLoad") }}
+        </button>
+        <SendMessagePanel v-else-if="canSendMessage" :connection-id="connectionId" :tenant="tenant" :namespace="namespace" :topic="selectedTopic" :read-only="readOnly" mq-system-kind="kafka" is-flat-mq-cluster :supports-peek-messages="false" fixed-topic embedded />
+      </div>
+      <div v-show="activeTab === 'search'" class="kafka-messages-content">
+        <section v-if="selectedTopicRef" v-show="partitionsExpanded" class="partition-overview" data-testid="kafka-partition-overview">
+          <div class="section-heading">
+            <h4>{{ t("mqMonitoring.kafkaPartitionDetails") }}</h4>
+            <button type="button" class="btn-sm" :disabled="statsLoading" @click="loadStats">{{ t("common.refresh") }}</button>
+          </div>
+          <div v-if="statsError" class="panel-error">{{ statsError }}</div>
+          <div v-else-if="statsLoading" class="section-empty">{{ t("common.loading") }}</div>
+          <div v-else-if="!partitionRows.length" class="section-empty">{{ t("mqMonitoring.noKafkaPartitionMetrics") }}</div>
+          <div v-else class="partition-table-wrap">
+            <table class="partition-table">
+              <thead>
+                <tr>
+                  <th>{{ t("mqMonitoring.tablePartition") }}</th>
+                  <th>{{ t("mqMonitoring.tableBeginOffset") }}</th>
+                  <th>{{ t("mqMonitoring.tableLogEndOffset") }}</th>
+                  <th>{{ t("mqMonitoring.tableMessageCount") }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in partitionRows" :key="row.partition">
+                  <td>{{ row.partition }}</td>
+                  <td>{{ row.beginOffset.toLocaleString() }}</td>
+                  <td>{{ row.endOffset.toLocaleString() }}</td>
+                  <td>{{ row.messageCount.toLocaleString() }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <div v-if="!selectedTopicRef && topicSelector?.loading" class="topic-empty-state" role="status">
+          {{ t("mqMessages.topicLoading") }}
+        </div>
+        <button v-else-if="!selectedTopicRef" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
+          {{ t("mqMessages.selectTopicBeforeLoad") }}
+        </button>
+        <MessageBrowser v-if="useLegacyBrowser" :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
+        <KafkaMessageScanner v-else :connection-id="connectionId" :topic="selectedTopicRef" :partition-rows="partitionRows" :active="activeTab === 'search'" @fallback-to-legacy="useLegacyBrowser = true" />
+      </div>
+    </template>
   </div>
 </template>
 
@@ -193,8 +204,39 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
   flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-start;
-  gap: 6px;
+  gap: 8px;
   margin-bottom: 0;
+}
+
+.kafka-subtabs {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--dbx-radius-fixed-6);
+  background: var(--color-background-secondary);
+  padding: 2px;
+  gap: 2px;
+}
+
+.subtab-btn {
+  padding: 5px 12px;
+  border-radius: calc(var(--dbx-radius-fixed-6) - 2px);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.subtab-btn:hover {
+  color: var(--color-text);
+}
+
+.subtab-btn.is-active {
+  background: var(--color-background);
+  color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
 }
 
 .topic-selector {

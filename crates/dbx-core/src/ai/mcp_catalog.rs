@@ -205,6 +205,7 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     ),
     classified("dbx_execute_redis_command", "redis", McpCoverage::Types(&[DatabaseType::Redis])),
     classified("dbx_peek_messages", "mq", McpCoverage::Types(&[DatabaseType::MessageQueue])),
+    tool("dbx_scan_kafka_messages", "mq", Read, McpCoverage::Types(&[DatabaseType::MessageQueue])),
     tool("dbx_send_message", "mq", Write, McpCoverage::Types(&[DatabaseType::MessageQueue])),
     tool("dbx_salesforce_current_user", "salesforce", Read, McpCoverage::Types(&[DatabaseType::Salesforce])),
     // Preparing a write does not send it yet, but it is part of the DML

@@ -36,6 +36,12 @@ import type {
   RocketMqConsumerGroupConfig,
   PeekMessagesResult,
   PeekMessagesOptions,
+  KafkaScanRequest,
+  KafkaScanResult,
+  KafkaKeyPartitionResult,
+  KafkaCacheConfig,
+  KafkaCacheStats,
+  KafkaCacheClearResult,
   MqRawRequest,
   MqRawResponse,
   SendMessageRequest,
@@ -257,6 +263,30 @@ export async function mqClearBacklog(connectionId: string, topic: TopicRef, sub:
 
 export async function mqPeekMessages(connectionId: string, topic: TopicRef, sub: string, count: number, options?: PeekMessagesOptions): Promise<PeekMessagesResult> {
   return invoke("mq_peek_messages", { connectionId, topic, sub, count, options });
+}
+
+export async function mqScanKafkaMessages(connectionId: string, request: KafkaScanRequest): Promise<KafkaScanResult> {
+  return invoke("mq_scan_kafka_messages", { connectionId, request });
+}
+
+export async function mqCancelKafkaScan(connectionId: string, scanId?: string): Promise<boolean> {
+  return invoke("mq_cancel_kafka_scan", { connectionId, scanId });
+}
+
+export async function mqKafkaKeyPartition(connectionId: string, topic: string, key: string): Promise<KafkaKeyPartitionResult> {
+  return invoke("mq_kafka_key_partition", { connectionId, topic, key });
+}
+
+export async function mqKafkaCacheStats(): Promise<KafkaCacheStats> {
+  return invoke("mq_kafka_cache_stats");
+}
+
+export async function mqKafkaCacheUpdateConfig(config: KafkaCacheConfig): Promise<KafkaCacheStats> {
+  return invoke("mq_kafka_cache_update_config", { config });
+}
+
+export async function mqKafkaCacheClear(): Promise<KafkaCacheClearResult> {
+  return invoke("mq_kafka_cache_clear");
 }
 
 export async function mqExpireMessages(connectionId: string, topic: TopicRef, sub: string, expireSeconds: number): Promise<void> {

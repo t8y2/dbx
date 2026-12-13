@@ -202,6 +202,38 @@ pub trait MessageQueueAdmin: Send + Sync {
         count: u32,
         options: PeekMessagesOptions,
     ) -> Result<PeekMessagesResult, String>;
+
+    /// Whether the underlying Kafka agent supports batched message scanning (`kafka_message_scan`).
+    fn supports_kafka_message_scan(&self) -> bool {
+        false
+    }
+
+    async fn kafka_scan_open(
+        &self,
+        _topic: &str,
+        _partitions: Option<&[i32]>,
+        _since_ms: Option<i64>,
+        _until_ms: Option<i64>,
+        _timeout_ms: u64,
+        _replace_existing: bool,
+    ) -> Result<crate::mq::kafka_scan::scanner::KafkaScanOpenResponse, String> {
+        Err("Kafka message scanning is not supported by this MQ system".to_string())
+    }
+
+    async fn kafka_scan_fetch(
+        &self,
+        _scan_id: &str,
+        _ranges: &[crate::mq::kafka_scan::scanner::FetchPartitionRange],
+        _max_records: u32,
+        _max_bytes: u32,
+        _batch_timeout_ms: u64,
+    ) -> Result<crate::mq::kafka_scan::scanner::KafkaScanFetchResponse, String> {
+        Err("Kafka message scanning is not supported by this MQ system".to_string())
+    }
+
+    async fn kafka_scan_close(&self, _scan_id: &str) -> Result<(), String> {
+        Err("Kafka message scanning is not supported by this MQ system".to_string())
+    }
     async fn expire_messages(&self, topic: &TopicRef, sub: &str, expire_seconds: i64) -> Result<(), String>;
 
     /// RocketMQ: read subscription group config from broker metadata.

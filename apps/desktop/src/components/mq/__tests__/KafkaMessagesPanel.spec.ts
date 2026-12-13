@@ -8,6 +8,12 @@ const backend = vi.hoisted(() => ({
   mqGetTopicStats: vi.fn(),
   mqPeekMessages: vi.fn(),
   mqSendMessage: vi.fn(),
+  mqScanKafkaMessages: vi.fn(),
+  mqCancelKafkaScan: vi.fn(),
+  mqKafkaKeyPartition: vi.fn(),
+  mqKafkaCacheStats: vi.fn(),
+  mqKafkaCacheUpdateConfig: vi.fn(),
+  mqKafkaCacheClear: vi.fn(),
 }));
 
 vi.mock("vue-i18n", () => ({
@@ -21,7 +27,7 @@ vi.mock("@/components/ui/select", async () => (await import("./selectStub")).cre
 vi.mock("@lucide/vue", async () => {
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("i") });
-  return { Copy: Icon, RefreshCw: Icon, Search: Icon };
+  return { Copy: Icon, RefreshCw: Icon, Search: Icon, Trash2: Icon };
 });
 
 import KafkaMessagesPanel from "@/components/mq/KafkaMessagesPanel.vue";
@@ -45,6 +51,23 @@ const STATS = {
     ],
   },
 };
+
+function emptyScanResult(topic = "events") {
+  return {
+    scanId: "scan_empty",
+    topic,
+    totalScanned: 0,
+    matched: 0,
+    truncated: false,
+    cancelled: false,
+    warnings: [],
+    elapsedMs: 5,
+    messages: [],
+    partitionRanges: [],
+    skippedNonUtf8Key: 0,
+    servedFromCache: false,
+  };
+}
 
 let app: App<Element> | null = null;
 let root: HTMLDivElement | null = null;
@@ -87,6 +110,29 @@ beforeEach(() => {
   backend.mqGetTopicStats.mockReset().mockResolvedValue(STATS);
   backend.mqPeekMessages.mockReset().mockResolvedValue([]);
   backend.mqSendMessage.mockReset().mockResolvedValue({ topic: TOPIC.shortName, partition: 0, offset: 1 });
+  backend.mqScanKafkaMessages.mockReset().mockResolvedValue(emptyScanResult());
+  backend.mqCancelKafkaScan.mockReset().mockResolvedValue(true);
+  backend.mqKafkaKeyPartition.mockReset().mockResolvedValue({ topic: "events", key: "k", partition: 0, partitionCount: 2, algorithm: "murmur2" });
+  backend.mqKafkaCacheStats.mockReset().mockResolvedValue({
+    enabled: true,
+    totalEntries: 0,
+    totalBytes: 0,
+    physicalBytes: 4096,
+    maxEntries: 200_000,
+    maxBytes: 52_428_800,
+    totalHits: 0,
+    totalFetches: 0,
+    totalEvicted: 0,
+    topicCount: 0,
+    corruptFiles: 0,
+  });
+  backend.mqKafkaCacheUpdateConfig.mockReset();
+  backend.mqKafkaCacheClear.mockReset().mockResolvedValue({
+    freedBytes: 4096,
+    physicalBytesBefore: 4096,
+    physicalBytesAfter: 0,
+    removedCorruptFiles: 0,
+  });
 });
 
 afterEach(() => {
@@ -97,34 +143,114 @@ afterEach(() => {
 });
 
 describe("KafkaMessagesPanel", () => {
-  it("keeps topic selection, partition offsets, and newest-message browsing together", async () => {
+  it("keeps topic selection, partition offsets, and enhanced Kafka scanning together", async () => {
     const panel = await mountPanel();
     await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(1);
     await expect.poll(() => backend.mqGetTopicStats.mock.calls.length).toBeGreaterThan(0);
     await flushUi();
 
+    const searchTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-search"]');
+    const sendTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]');
+    const cacheTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-cache"]');
+    expect(searchTab).not.toBeNull();
+    expect(sendTab).not.toBeNull();
+    expect(cacheTab).not.toBeNull();
+
     const overview = panel.querySelector('[data-testid="kafka-partition-overview"]');
     expect((overview as HTMLElement).style.display).toBe("none");
-    const partitionButton = panel.querySelector<HTMLButtonElement>(".topic-actions button");
+    const partitionButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-toggle-partitions"]');
     partitionButton?.click();
     await flushUi();
     expect(partitionButton?.getAttribute("aria-expanded")).toBe("true");
     expect((overview as HTMLElement).style.display).not.toBe("none");
     expect(overview?.textContent).toContain("mqMonitoring.tableBeginOffset");
     expect(overview?.textContent).toContain("mqMonitoring.tableLogEndOffset");
-    expect(overview?.querySelector("button.btn-sm")?.textContent?.trim()).toBe("common.refresh");
     expect(overview?.textContent).toContain("10");
-    expect(panel.querySelector('[data-testid="message-browser"]')).not.toBeNull();
-    expect(panel.querySelector<HTMLElement>(".send-message-panel")?.style.display).toBe("none");
-    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("events");
-    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+    expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).not.toBeNull();
+    const contentPanes = Array.from(panel.querySelectorAll<HTMLElement>(".kafka-messages-content"));
+    const searchPane = contentPanes.find((el) => el.contains(panel.querySelector('[data-testid="kafka-message-scanner"]')));
+    const sendPane = contentPanes.find((el) => el.contains(panel.querySelector(".send-message-panel")));
+    const cachePane = contentPanes.find((el) => el.contains(panel.querySelector('[data-testid="kafka-cache-settings"]')));
+    expect(searchPane?.style.display).not.toBe("none");
+    expect(sendPane?.style.display).toBe("none");
+    expect(cachePane?.style.display).toBe("none");
 
-    const loadButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-messages"]');
-    if (!loadButton) throw new Error("Load messages button not found");
-    loadButton.click();
+    expect(backend.mqKafkaCacheStats).not.toHaveBeenCalled();
+
+    const scanButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]');
+    if (!scanButton) throw new Error("Scan messages button not found");
+    scanButton.click();
     await flushUi();
 
-    expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", expect.objectContaining({ topic: "events" }), "__dbx_kafka_viewer__", 20, { startPosition: "latest" });
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledWith("mq-1", expect.objectContaining({ topic: "events", mode: "last", lastPerPartition: 100, maxResultMessages: 10_000 }));
+
+    sendTab?.click();
+    await flushUi();
+    expect(sendPane?.style.display).not.toBe("none");
+    expect(searchPane?.style.display).toBe("none");
+    expect(cachePane?.style.display).toBe("none");
+    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("events");
+    expect(panel.querySelector(".send-message-panel .browse-btn")).toBeNull();
+
+    cacheTab?.click();
+    await flushUi();
+    expect(backend.mqKafkaCacheStats).toHaveBeenCalledTimes(1);
+    const cacheSettings = panel.querySelector<HTMLElement>('[data-testid="kafka-cache-settings"]');
+    expect(cachePane?.style.display).not.toBe("none");
+    expect(searchPane?.style.display).toBe("none");
+    const numberInputs = Array.from(cacheSettings?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []);
+    expect(numberInputs.map((input) => input.value)).toEqual(["200000", "50"]);
+
+    // Switching back to search keeps topic list and scanner state without re-fetching topics.
+    searchTab?.click();
+    await flushUi();
+    expect(searchPane?.style.display).not.toBe("none");
+    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles the Mod+R scan shortcut only in the active search tab and ignores repeats and unrelated controls", async () => {
+    const panel = await mountPanel();
+    await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(1);
+    await flushUi();
+
+    const emptyTrigger = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-empty-trigger"]')!;
+    const modifier = emptyTrigger.getAttribute("aria-keyshortcuts") === "Meta+R" ? { metaKey: true } : { ctrlKey: true };
+    const shortcut = (repeat = false) => new KeyboardEvent("keydown", { ...modifier, key: "r", bubbles: true, cancelable: true, repeat });
+
+    // Unrelated control outside scanner does not trigger scan
+    const unrelated = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-toggle-partitions"]')!;
+    const outsideEvent = shortcut();
+    unrelated.dispatchEvent(outsideEvent);
+    expect(outsideEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).not.toHaveBeenCalled();
+
+    // Key repeat is ignored while still preventing default browser reload
+    const repeatedEvent = shortcut(true);
+    emptyTrigger.dispatchEvent(repeatedEvent);
+    expect(repeatedEvent.defaultPrevented).toBe(true);
+    expect(backend.mqScanKafkaMessages).not.toHaveBeenCalled();
+
+    // Active search tab triggers scan
+    const loadEvent = shortcut();
+    emptyTrigger.dispatchEvent(loadEvent);
+    expect(loadEvent.defaultPrevented).toBe(true);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
+    await flushUi();
+
+    // Switching to send or cache tab disables the search shortcut
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]')?.click();
+    await flushUi();
+    const sendTabEvent = shortcut();
+    panel.querySelector(".send-message-panel")?.dispatchEvent(sendTabEvent);
+    expect(sendTabEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
+
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-cache"]')?.click();
+    await flushUi();
+    const cacheTabEvent = shortcut();
+    panel.querySelector('[data-testid="kafka-cache-settings"]')?.dispatchEvent(cacheTabEvent);
+    expect(cacheTabEvent.defaultPrevented).toBe(false);
+    expect(backend.mqScanKafkaMessages).toHaveBeenCalledTimes(1);
   });
 
   it("opens the topic picker from the empty message pane before any topic is selected", async () => {
@@ -139,75 +265,50 @@ describe("KafkaMessagesPanel", () => {
     option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     await flushUi();
     expect(panel.querySelector('[data-testid="kafka-select-topic"]')).toBeNull();
-    expect(panel.querySelector('[data-testid="kafka-load-empty"]')).not.toBeNull();
+    expect(panel.querySelector('[data-testid="kafka-scan-empty-trigger"]')).not.toBeNull();
   });
 
-  it("loads from the initial empty area and distinguishes a successful empty read", async () => {
-    const panel = await mountPanel();
-    const empty = () => panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-empty"]');
-    expect(empty()?.textContent).not.toContain("mqMessages.noMessages");
-    empty()?.click();
-    await flushUi();
-
-    expect(backend.mqPeekMessages).toHaveBeenCalledTimes(1);
-    expect(empty()?.textContent).toContain("mqMessages.noMessages");
-    expect(empty()?.textContent).toContain("mqMessages.loadMessages");
-  });
-
-  it("handles the Kafka load shortcut locally and ignores key repeats and unrelated controls", async () => {
-    const panel = await mountPanel();
-    const empty = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-empty"]')!;
-    const modifier = empty.getAttribute("aria-keyshortcuts") === "Meta+R" ? { metaKey: true } : { ctrlKey: true };
-    const shortcut = (repeat = false) => new KeyboardEvent("keydown", { ...modifier, key: "r", bubbles: true, cancelable: true, repeat });
-    const unrelated = panel.querySelector<HTMLButtonElement>(".topic-actions button")!;
-    const outsideEvent = shortcut();
-    unrelated.dispatchEvent(outsideEvent);
-    expect(outsideEvent.defaultPrevented).toBe(false);
-    expect(backend.mqPeekMessages).not.toHaveBeenCalled();
-
-    const repeatedEvent = shortcut(true);
-    empty.dispatchEvent(repeatedEvent);
-    expect(repeatedEvent.defaultPrevented).toBe(true);
-    expect(backend.mqPeekMessages).not.toHaveBeenCalled();
-
-    const loadEvent = shortcut();
-    empty.dispatchEvent(loadEvent);
-    expect(loadEvent.defaultPrevented).toBe(true);
-    expect(backend.mqPeekMessages).toHaveBeenCalledTimes(1);
-    await flushUi();
-  });
-
-  it("keeps the first message load when the topic list fills in partition metadata", async () => {
-    let finishTopics!: (topics: (typeof TOPIC)[]) => void;
-    backend.mqListTopics.mockReturnValueOnce(new Promise<(typeof TOPIC)[]>((resolve) => (finishTopics = resolve)));
-    let finishPeek!: (messages: unknown[]) => void;
-    backend.mqPeekMessages.mockReturnValueOnce(new Promise<unknown[]>((resolve) => (finishPeek = resolve)));
-    const panel = await mountPanel();
-    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-empty"]')?.click();
-    finishTopics([TOPIC]);
-    await flushUi();
-    finishPeek([{ position: 1, messageId: "0", properties: { partition: "0" }, headers: {}, payloadText: "first message", payloadBase64: "" }]);
-    await flushUi();
-
-    expect(panel.querySelector('[data-testid="kafka-message-value"]')?.textContent).toBe("first message");
-  });
-
-  it("selects Kafka records by partition and offset and preserves the original JSON text", async () => {
+  it("selects Kafka records by partition and offset, preserves original JSON text, and filters locally", async () => {
     const json = '{"id":9223372036854775807,"id":2,"label":"demo"}';
-    backend.mqPeekMessages.mockResolvedValue([
-      { position: 1, messageId: "8", key: "json-key", properties: { partition: "0" }, headers: { source: "demo" }, publishTime: "20", payloadBase64: "", payloadText: json },
-      { position: 2, messageId: "8", key: "text-key", properties: { partition: "1" }, headers: {}, publishTime: "10", payloadBase64: "", payloadText: "plain text" },
-    ]);
+    backend.mqScanKafkaMessages.mockResolvedValue({
+      ...emptyScanResult(),
+      totalScanned: 2,
+      matched: 2,
+      messages: [
+        {
+          partition: 0,
+          offset: 8,
+          timestamp: 20,
+          key: "json-key",
+          keyIsBinary: false,
+          headers: { source: "demo" },
+          headerEntries: [{ key: "source", value: "demo", isBinary: false }],
+          payloadBase64: "",
+          payloadText: json,
+          size: json.length,
+          valueTruncated: false,
+        },
+        {
+          partition: 1,
+          offset: 8,
+          timestamp: 10,
+          key: "text-key",
+          keyIsBinary: false,
+          headers: {},
+          headerEntries: [],
+          payloadBase64: "",
+          payloadText: "plain text",
+          size: 10,
+          valueTruncated: false,
+        },
+      ],
+    });
     const panel = await mountPanel();
-    const loadButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-messages"]');
-    loadButton?.click();
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]')?.click();
     await flushUi();
 
     const results = panel.querySelector('[data-testid="kafka-message-results"]')!;
     const value = () => results.querySelector('[data-testid="kafka-message-value"]')?.textContent;
-    const detailTabs = Array.from(results.querySelectorAll('[role="tab"]'));
-    expect(detailTabs.map((tab) => tab.textContent?.trim())).toEqual(["mqMessages.tableKey", "mqMessages.kafkaValue", "mqMessages.messageHeaders 1"]);
-    expect(detailTabs[1]?.getAttribute("aria-selected")).toBe("true");
     const rows = results.querySelectorAll<HTMLTableRowElement>("tbody tr");
     expect(rows).toHaveLength(2);
     expect(rows[0].dataset.selected).toBe("true");
@@ -215,20 +316,13 @@ describe("KafkaMessagesPanel", () => {
     results.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')?.click();
     await flushUi();
     expect(value()).toBe(json);
-    const payload = results.querySelector<HTMLElement>('[data-testid="kafka-message-value"]')!;
-    expect(payload.tabIndex).toBe(0);
-    const selectAll = new KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true, cancelable: true });
-    payload.dispatchEvent(selectAll);
-    expect(selectAll.defaultPrevented).toBe(true);
-    expect(window.getSelection()?.toString()).toBe(json);
-    window.getSelection()?.removeAllRanges();
 
     rows[1].click();
     await flushUi();
     expect(rows[1].dataset.selected).toBe("true");
     expect(value()).toBe("plain text");
 
-    const filter = panel.querySelector<HTMLInputElement>('[data-testid="kafka-message-filter-input"]')!;
+    const filter = panel.querySelector<HTMLInputElement>('[data-testid="kafka-local-filter-input"]')!;
     filter.value = "json-key";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await flushUi();
@@ -236,12 +330,12 @@ describe("KafkaMessagesPanel", () => {
     expect(value()).toBe(json);
   });
 
-  it("keeps message browsing available when partition stats fail", async () => {
+  it("keeps message scanning available when partition stats fail", async () => {
     backend.mqGetTopicStats.mockRejectedValueOnce(new Error("stats unavailable"));
     const panel = await mountPanel();
     await expect.poll(() => panel.textContent).toContain("stats unavailable");
 
-    expect(panel.querySelector('[data-testid="message-browser"]')).not.toBeNull();
+    expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).not.toBeNull();
   });
 
   it("keeps the user's selected topic across list refreshes and refresh failures", async () => {
@@ -251,22 +345,21 @@ describe("KafkaMessagesPanel", () => {
     await selectTopic(panel, "payments");
     await expect.poll(() => backend.mqGetTopicStats.mock.calls.some((call) => call[1]?.topic === "payments")).toBe(true);
     await expect.poll(() => onTopicSelected.mock.calls.some((call) => call[0]?.shortName === "payments")).toBe(true);
-    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("payments");
-    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+    expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
 
     const refreshButton = panel.querySelector<HTMLButtonElement>(".topic-selector .mq-btn-icon");
-    if (!refreshButton) throw new Error("Topic refresh button not found");
-    refreshButton.click();
+    refreshButton?.click();
     await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(2);
     expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
 
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    backend.mqListTopics.mockRejectedValueOnce(new Error("list unavailable"));
-    refreshButton.click();
+    backend.mqListTopics.mockRejectedValueOnce(new Error("refresh failed"));
+    refreshButton?.click();
     await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(3);
     expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
-    expect(panel.querySelector('[data-testid="message-browser"]')).not.toBeNull();
-    warning.mockRestore();
+
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]')?.click();
+    await flushUi();
+    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("payments");
   });
 
   it("keeps the topic toolbar outside the scrolling content area (issue #6267)", async () => {
@@ -278,8 +371,6 @@ describe("KafkaMessagesPanel", () => {
     expect(panelRoot).not.toBeNull();
     expect(toolbar).not.toBeNull();
     expect(content).not.toBeNull();
-    // The toolbar must not live inside the scroll container so topic refresh
-    // stays reachable after scrolling; it must also precede it in layout order.
     expect(content!.contains(toolbar!)).toBe(false);
     const children = [...panelRoot!.children].map((child) => child.className);
     expect(children.indexOf("panel-toolbar")).toBeLessThan(children.indexOf("kafka-messages-content"));

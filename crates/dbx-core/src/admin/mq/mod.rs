@@ -13,6 +13,7 @@
 pub mod adapters;
 pub mod auth;
 pub mod config;
+pub mod kafka_scan;
 pub mod port;
 pub mod service;
 pub mod token;
@@ -24,6 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::db::agent_driver::AgentLaunchSpec;
 use crate::models::connection::ConnectionConfig;
@@ -50,6 +52,13 @@ pub use crate::mq::types::*;
 pub struct MqAdminRegistry {
     instances: Arc<RwLock<HashMap<String, CachedMqAdmin>>>,
     build_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    active_kafka_scans: Arc<RwLock<HashMap<String, ActiveKafkaScan>>>,
+}
+
+#[derive(Clone)]
+struct ActiveKafkaScan {
+    scan_id: String,
+    cancel: CancellationToken,
 }
 
 struct CachedMqAdmin {
@@ -66,7 +75,45 @@ pub struct MqBuildResult {
 
 impl MqAdminRegistry {
     pub fn new() -> Self {
-        Self { instances: Arc::new(RwLock::new(HashMap::new())), build_locks: Arc::new(RwLock::new(HashMap::new())) }
+        Self {
+            instances: Arc::new(RwLock::new(HashMap::new())),
+            build_locks: Arc::new(RwLock::new(HashMap::new())),
+            active_kafka_scans: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Registers a single active Kafka scan for `connection_id` (no concurrent scans per connection).
+    pub async fn begin_kafka_scan(&self, connection_id: &str, scan_id: String) -> Result<CancellationToken, String> {
+        let mut active = self.active_kafka_scans.write().await;
+        if let Some(existing) = active.get(connection_id) {
+            if !existing.cancel.is_cancelled() {
+                return Err("Another Kafka scan is already running on this connection. Cancel it first.".to_string());
+            }
+        }
+        let token = CancellationToken::new();
+        active.insert(connection_id.to_string(), ActiveKafkaScan { scan_id, cancel: token.clone() });
+        Ok(token)
+    }
+
+    /// Cooperatively cancels the active Kafka scan for `connection_id`.
+    /// When `scan_id` is `Some`, only cancels if it matches the currently registered scan id.
+    pub async fn cancel_kafka_scan(&self, connection_id: &str, scan_id: Option<&str>) -> bool {
+        let active = self.active_kafka_scans.read().await;
+        if let Some(entry) = active.get(connection_id) {
+            if scan_id.is_none_or(|id| id.is_empty() || entry.scan_id == id) {
+                entry.cancel.cancel();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Releases the active scan slot when `scan_id` finishes.
+    pub async fn finish_kafka_scan(&self, connection_id: &str, scan_id: &str) {
+        let mut active = self.active_kafka_scans.write().await;
+        if active.get(connection_id).is_some_and(|e| e.scan_id == scan_id) {
+            active.remove(connection_id);
+        }
     }
 
     /// Return the cached adapter for this connection, building it from the
@@ -130,6 +177,9 @@ impl MqAdminRegistry {
 
     /// Drop the cached adapter for a connection (called on disconnect).
     pub async fn drop_connection(&self, connection_id: &str) {
+        if let Some(scan) = self.active_kafka_scans.write().await.remove(connection_id) {
+            scan.cancel.cancel();
+        }
         self.instances.write().await.remove(connection_id);
         self.build_locks.write().await.remove(connection_id);
     }

@@ -259,6 +259,35 @@ pub(crate) struct PeekMessagesReq {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ScanKafkaMessagesReq {
+    connection_id: String,
+    request: dbx_core::mq::KafkaScanRequest,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CancelKafkaScanReq {
+    connection_id: String,
+    #[serde(default)]
+    scan_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KafkaKeyPartitionReq {
+    connection_id: String,
+    topic: String,
+    key: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KafkaCacheConfigReq {
+    config: dbx_core::mq::KafkaCacheConfig,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ExpireMessagesReq {
     connection_id: String,
     topic: dbx_core::mq::TopicRef,
@@ -954,6 +983,66 @@ pub async fn peek_messages(
     )
     .await
     .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn scan_kafka_messages(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<ScanKafkaMessagesReq>,
+) -> Result<Json<dbx_core::mq::KafkaScanResult>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let result = dbx_core::mq::service::mq_scan_kafka_messages_core(&state.app, &req.connection_id, req.request)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn cancel_kafka_scan(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<CancelKafkaScanReq>,
+) -> Result<Json<bool>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let cancelled = dbx_core::mq::service::mq_cancel_kafka_scan_core(&state.app, &req.connection_id, req.scan_id)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(cancelled))
+}
+
+pub async fn kafka_key_partition(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<KafkaKeyPartitionReq>,
+) -> Result<Json<dbx_core::mq::KafkaKeyPartitionResult>, AppError> {
+    super::mcp_policy::ensure_scope(&state, &headers, &req.connection_id).await?;
+    let result = dbx_core::mq::service::mq_kafka_key_partition_core(&state.app, &req.connection_id, req.topic, req.key)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn kafka_cache_stats(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<dbx_core::mq::KafkaCacheStats>, AppError> {
+    let result = dbx_core::mq::service::mq_kafka_cache_stats_core(&state.app).await.map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn kafka_cache_update_config(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<KafkaCacheConfigReq>,
+) -> Result<Json<dbx_core::mq::KafkaCacheStats>, AppError> {
+    let result = dbx_core::mq::service::mq_kafka_cache_update_config_core(&state.app, req.config)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn kafka_cache_clear(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<dbx_core::mq::KafkaCacheClearResult>, AppError> {
+    let result = dbx_core::mq::service::mq_kafka_cache_clear_core(&state.app).await.map_err(AppError::from)?;
     Ok(Json(result))
 }
 

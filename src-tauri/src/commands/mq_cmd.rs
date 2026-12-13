@@ -406,6 +406,54 @@ pub async fn mq_peek_messages(
 }
 
 #[tauri::command]
+pub async fn mq_scan_kafka_messages(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    request: dbx_core::mq::KafkaScanRequest,
+) -> Result<dbx_core::mq::KafkaScanResult, String> {
+    dbx_core::mq::service::mq_scan_kafka_messages_core(&state, &connection_id, request).await
+}
+
+#[tauri::command]
+pub async fn mq_cancel_kafka_scan(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    scan_id: Option<String>,
+) -> Result<bool, String> {
+    dbx_core::mq::service::mq_cancel_kafka_scan_core(&state, &connection_id, scan_id).await
+}
+
+#[tauri::command]
+pub async fn mq_kafka_key_partition(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    topic: String,
+    key: String,
+) -> Result<dbx_core::mq::KafkaKeyPartitionResult, String> {
+    dbx_core::mq::service::mq_kafka_key_partition_core(&state, &connection_id, topic, key).await
+}
+
+#[tauri::command]
+pub async fn mq_kafka_cache_stats(state: State<'_, Arc<AppState>>) -> Result<dbx_core::mq::KafkaCacheStats, String> {
+    dbx_core::mq::service::mq_kafka_cache_stats_core(&state).await
+}
+
+#[tauri::command]
+pub async fn mq_kafka_cache_update_config(
+    state: State<'_, Arc<AppState>>,
+    config: dbx_core::mq::KafkaCacheConfig,
+) -> Result<dbx_core::mq::KafkaCacheStats, String> {
+    dbx_core::mq::service::mq_kafka_cache_update_config_core(&state, config).await
+}
+
+#[tauri::command]
+pub async fn mq_kafka_cache_clear(
+    state: State<'_, Arc<AppState>>,
+) -> Result<dbx_core::mq::KafkaCacheClearResult, String> {
+    dbx_core::mq::service::mq_kafka_cache_clear_core(&state).await
+}
+
+#[tauri::command]
 pub async fn mq_expire_messages(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

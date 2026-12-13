@@ -67,6 +67,7 @@ export const MCP_TOOL_OPTIONS = [
   { name: "dbx_consul_service_health", labelKey: "settings.mcpToolConsulServiceHealth" },
   { name: "dbx_consul_set_maintenance", labelKey: "settings.mcpToolConsulSetMaintenance" },
   { name: "dbx_peek_messages", labelKey: "settings.mcpToolPeekMessages" },
+  { name: "dbx_scan_kafka_messages", labelKey: "settings.mcpToolScanKafkaMessages" },
   { name: "dbx_send_message", labelKey: "settings.mcpToolSendMessage" },
   { name: "dbx_add_connection", labelKey: "settings.mcpToolAddConnection" },
   { name: "dbx_update_connection", labelKey: "settings.mcpToolUpdateConnection" },

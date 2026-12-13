@@ -398,6 +398,7 @@ describe("settingsTransfer", () => {
       expect(transferCategoryForKey(key), key).toBeDefined();
     }
     expect(transferCategoryForKey("ddlOpenMode")).toBe("editor");
+    expect(transferCategoryForKey("ddlDisplayMode")).toBe("editor");
     expect(transferCategoryForKey("notARealSetting")).toBeUndefined();
   });
 
@@ -705,6 +706,13 @@ describe("settingsTransfer", () => {
 
   it("preserves tabularRightFirstKeyword indent style in application backups", () => {
     const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("preserves clauseNewline layout style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "clauseNewline" as const };
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);

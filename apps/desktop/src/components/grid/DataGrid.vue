@@ -337,6 +337,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/editor/editorThemes";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import {
+  appendColumnValueFilterCondition,
   buildColumnValueFilterCondition,
   buildColumnValuesFilterCondition,
   combineWhereInputs,
@@ -1554,17 +1555,11 @@ const allFilterModeOptions: Array<{ value: FilterMode; labelKey: string }> = [
   { value: "is-not-blank", labelKey: "grid.filterBuilderIsNotBlank" },
 ];
 const supportedFilterModeOptions = computed(() => allFilterModeOptions.filter((option) => filterModeIsSupportedForDatabase(option.value, resolvedDatabaseType.value)));
-const filterModeOrderVersion = ref(0);
-const filterModeOptions = computed(() => {
-  void filterModeOrderVersion.value;
-  return orderDataGridFilterModeOptions(resolvedDatabaseType.value, supportedFilterModeOptions.value);
-});
+const filterModeOptions = computed(() => orderDataGridFilterModeOptions(resolvedDatabaseType.value, supportedFilterModeOptions.value));
+const defaultFilterMode = computed(() => filterModeOptions.value[0]?.value);
 const filterModeOrderDialogOpen = ref(false);
 function openFilterModeOrderDialog() {
   filterModeOrderDialogOpen.value = true;
-}
-function onFilterModeOrderSaved() {
-  filterModeOrderVersion.value += 1;
 }
 const filterBuilderColumnOptions = computed(() => filterBuilderColumns.value.map((column) => column.name));
 const structuredFilterCacheKey = computed(() => props.cacheKey || [props.connectionId ?? "", props.database ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? ""].join("\u0001"));
@@ -1605,6 +1600,7 @@ function structuredImportColumnTypes(columns: readonly string[]): Array<string |
 }
 const filterBuilder = useDataGridFilterBuilder({
   columns: filterBuilderColumnOptions,
+  defaultMode: defaultFilterMode,
   commentByColumn: columnCommentMap,
   createId: uuid,
   isComplete: isStructuredFilterRuleComplete,
@@ -1656,6 +1652,14 @@ function invalidateConditionalBulkEditMatchCountPreview() {
 watch([conditionalBulkEditConditionSource, conditionalBulkEditCurrentWhereInput, conditionalBulkEditWhereInput, conditionalBulkEditRules], invalidateConditionalBulkEditMatchCountPreview, { deep: true });
 
 const structuredFilterRules = filterBuilder.rules;
+// Keep the selected column out of group drafts, SQL previews and storage until the user accepts it.
+const quickFilterSuggestion = shallowRef<{ ruleId: string; columnName: string }>();
+const filterEditorRules = computed(() => {
+  const suggestion = quickFilterSuggestion.value;
+  const rules = structuredFilterRules.value;
+  if (!suggestion?.columnName) return rules;
+  return rules.map((rule) => (rule.id === suggestion.ruleId ? { ...rule, columnName: suggestion.columnName } : rule));
+});
 // Group drafts belong to this filter scope. The applied SQL stays independent
 // so inspecting or editing another group does not silently change the result.
 const activeFilterGroupNumber = ref(1);
@@ -1665,7 +1669,7 @@ const allFilterRulesDisabled = computed(() => structuredFilterRules.value.every(
 const filterGroupControlBindings = computed(() => ({
   groupNumbers: filterGroupNumbers.value,
   activeGroup: activeFilterGroupNumber.value,
-  hasRules: structuredFilterRules.value.some((rule) => !!rule.columnName),
+  hasRules: filterEditorRules.value.some((rule) => !!rule.columnName),
   allDisabled: allFilterRulesDisabled.value,
   disabled: applyingOnlyStructuredFilter.value || isApplyingWhere.value,
   onAddGroup: addStructuredFilterGroup,
@@ -2044,7 +2048,7 @@ function closeFilterValueSuggestions() {
 }
 
 function filterValueSuggestionRule(): StructuredFilterRule | undefined {
-  return structuredFilterRules.value.find((rule) => rule.id === filterValueSuggestionRuleId.value);
+  return filterEditorRules.value.find((rule) => rule.id === filterValueSuggestionRuleId.value);
 }
 
 function filterValueSuggestionColumnIndex(columnName: string): number {
@@ -2069,7 +2073,7 @@ function filterValueSuggestionRequest(searchValue = filterValueSuggestionSearch.
 }
 
 async function openFilterValueSuggestions(ruleId: string, target: DataGridDistinctValueSuggestionTarget) {
-  const rule = structuredFilterRules.value.find((item) => item.id === ruleId);
+  const rule = filterEditorRules.value.find((item) => item.id === ruleId);
   if (!rule || rule.disabled || !rule.columnName || !filterModeNeedsValue(rule.mode)) return;
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
   const currentValues = filterModeUsesList(rule.mode) ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : [];
@@ -2111,11 +2115,10 @@ function selectFilterValueSuggestion(option: DataGridLocalFilterOption) {
   const target = filterValueSuggestionTarget.value;
   if (!rule || !target) return;
   if (option.value === null) {
-    filterBuilder.updateRule(rule.id, { mode: dataGridNullSuggestionFilterMode(rule.mode), rawValue: "", rawEndValue: "" });
+    updateStructuredFilterRule(rule.id, { mode: dataGridNullSuggestionFilterMode(rule.mode) });
   } else {
-    filterBuilder.updateRule(rule.id, target === "end" ? { rawEndValue: formatFilterRawValue(option.value) } : { rawValue: formatFilterRawValue(option.value) });
+    updateStructuredFilterRule(rule.id, target === "end" ? { rawEndValue: formatFilterRawValue(option.value) } : { rawValue: formatFilterRawValue(option.value) });
   }
-  closeFilterValueSuggestions();
 }
 
 function toggleFilterValueSuggestion(option: DataGridLocalFilterOption) {
@@ -2157,7 +2160,12 @@ function rulesRepresentCurrentWhere(): boolean {
   return filterBuilder.importedWhereInput.value !== undefined && filterBuilder.importedWhereInput.value === whereFilterInput.value.trim();
 }
 
+function rulesReplaceWhere(): boolean {
+  return rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "";
+}
+
 function loadStructuredFilterStateForScope() {
+  quickFilterSuggestion.value = undefined;
   typedWhereDraft.value = undefined;
   structuredWhereDraft.value = undefined;
   filterBuilder.importedWhereInput.value = undefined;
@@ -2175,6 +2183,7 @@ function loadStructuredFilterStateForScope() {
     // Restore the applied SQL before the manual input so the whereInput watcher
     // emits the combined condition instead of a brief empty WHERE (#8831).
     whereFilterInput.value = cached.manualWhereInput;
+    refreshEmptyFilterMode();
     if (cached.rulesRepresentManualWhere) filterBuilder.importedWhereInput.value = cached.manualWhereInput.trim();
     nextTick(() => {
       if (structuredFilterCacheKey.value !== cacheKey || structuredFilterScopeKey.value !== scopeKey) return;
@@ -2221,18 +2230,56 @@ function toggleAllStructuredFilterRules() {
   startStructuredWhereDraft();
   closeFilterValueSuggestions();
   const disabled = !allFilterRulesDisabled.value;
-  structuredFilterRules.value = structuredFilterRules.value.map((rule) => ({ ...rule, disabled }));
+  structuredFilterRules.value = filterEditorRules.value.map((rule) => ({ ...rule, disabled }));
+  quickFilterSuggestion.value = undefined;
 }
+
+// Choosing just an operator creates a draft even if the value and column are empty.
+const filterRulesPristine = computed(() => !typedWhereDraft.value && !structuredWhereDraft.value && structuredFilterRules.value.length <= 1 && filterBuilder.rulesArePristine());
+// A separate WHERE or column filter prevents prefilling a field, but the empty rule still uses the default operator.
+const hasFilterConditions = computed(() => !filterRulesPristine.value || !!whereFilterInput.value.trim() || filterButtonActive.value);
+
+function refreshEmptyFilterMode() {
+  const rule = structuredFilterRules.value[0];
+  if (filterRulesPristine.value && rule && defaultFilterMode.value) rule.mode = defaultFilterMode.value;
+}
+
+watch(defaultFilterMode, refreshEmptyFilterMode);
+
+const quickFilterOpen = computed(() => filterBuilderOpen.value && filterEditorView.value === "quick");
+watch(quickFilterOpen, (open) => {
+  if (!open) {
+    // Removing a sibling or returning from another group can leave just the original empty row.
+    const rules = structuredFilterRules.value;
+    if (rules.length === 1 && rules[0].id === quickFilterSuggestion.value?.ruleId && !structuredWhereDraft.value?.appliedWhere) {
+      structuredWhereDraft.value = undefined;
+    }
+    quickFilterSuggestion.value = undefined;
+    return;
+  }
+  const rule = structuredFilterRules.value[0];
+  if (hasFilterConditions.value || !rule || !defaultFilterMode.value) return;
+  refreshEmptyFilterMode();
+  const index = selection.singleSelectedColumnIndex();
+  const column = index === undefined ? "" : visibleColumns.value[index];
+  quickFilterSuggestion.value = { ruleId: rule.id, columnName: filterBuilderColumnOptions.value.includes(column) ? column : "" };
+});
 
 function ensureStructuredFilterRule() {
   filterBuilder.ensureRule();
 }
 
 function addStructuredFilterRule() {
+  if (quickFilterSuggestion.value) startStructuredWhereDraft();
   filterBuilder.addRule();
 }
 
-function startStructuredWhereDraft() {
+function startStructuredWhereDraft({ clearingRules = false } = {}) {
+  // Keep a pending deletion only when there is a WHERE to remove or replace.
+  if (clearingRules && !currentWhereInput() && !whereFilterInput.value.trim()) {
+    structuredWhereDraft.value = undefined;
+    return;
+  }
   if (structuredWhereDraft.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
   structuredWhereDraft.value = {
     appliedWhere: currentWhereInput(),
@@ -2243,7 +2290,7 @@ function startStructuredWhereDraft() {
 }
 
 function removeStructuredFilterRule(ruleId: string) {
-  startStructuredWhereDraft();
+  startStructuredWhereDraft({ clearingRules: structuredFilterRules.value.length === 1 });
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
   filterBuilder.removeRule(ruleId);
 }
@@ -2251,6 +2298,11 @@ function removeStructuredFilterRule(ruleId: string) {
 function updateStructuredFilterRule(ruleId: string, patch: Partial<StructuredFilterRule>) {
   startStructuredWhereDraft();
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
+  const suggestion = quickFilterSuggestion.value;
+  if (suggestion?.ruleId === ruleId) {
+    patch = { columnName: suggestion.columnName, ...patch };
+    quickFilterSuggestion.value = undefined;
+  }
   filterBuilder.updateRule(ruleId, patch);
 }
 
@@ -2269,7 +2321,7 @@ function resetStructuredFilters() {
 }
 
 function resetStructuredFilterDraft() {
-  startStructuredWhereDraft();
+  startStructuredWhereDraft({ clearingRules: true });
   resetStructuredFilters();
 }
 
@@ -2330,7 +2382,7 @@ function buildGroupedWhere(conditions: string[], rules: StructuredFilterRule[]):
 
 async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]) {
   appliedStructuredRules.value = where ? rules : undefined;
-  if (rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "") {
+  if (rulesReplaceWhere()) {
     typedWhereDraft.value = undefined;
     // Rules imported from WHERE update the same predicate shown in the editor.
     filterBuilder.importedWhereInput.value = where.trim();
@@ -2345,8 +2397,18 @@ async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]
   await applyWhereFilter();
 }
 
+function acceptQuickFilterSuggestionForApply(ruleId?: string) {
+  const suggestion = quickFilterSuggestion.value;
+  if (!suggestion?.columnName || (ruleId && ruleId !== suggestion.ruleId)) return;
+  const rule = filterEditorRules.value.find((item) => item.id === suggestion.ruleId);
+  if (!rule || !isStructuredFilterRuleComplete(rule)) return;
+  structuredFilterRules.value = filterEditorRules.value;
+  quickFilterSuggestion.value = undefined;
+}
+
 async function applyStructuredFilters() {
   if (!canUseWhereSearch.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  acceptQuickFilterSuggestionForApply();
   const scopeKey = structuredFilterScopeKey.value;
   const cacheKey = structuredFilterCacheKey.value;
   const revision = conditionInputRevision.value;
@@ -2367,6 +2429,7 @@ async function applyStructuredFilters() {
 const applyingOnlyStructuredFilter = ref(false);
 async function applyOnlyStructuredFilter(ruleId: string) {
   if (!canUseWhereSearch.value || applyingOnlyStructuredFilter.value || isApplyingWhere.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  acceptQuickFilterSuggestionForApply(ruleId);
   const rule = structuredFilterRules.value.find((item) => item.id === ruleId);
   if (!rule) return;
   if (!rule.columnName || !isStructuredFilterRuleComplete(rule)) {
@@ -9075,6 +9138,28 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   return props.result === sourceResult ? (condition ?? null) : null;
 }
 
+function appendContextFilter(condition: string) {
+  if (rulesReplaceWhere()) {
+    // The editor owns the previous predicate. Keep it separate so a later
+    // rule edit replaces it without dropping the cell filter or applying both versions.
+    const applied = currentWhereInput() ?? "";
+    if (applied !== appliedStructuredWhereInput.value) appliedStructuredRules.value = undefined;
+    appliedStructuredWhereInput.value = applied;
+    whereFilterInput.value = condition;
+  } else if (typedWhereDraft.value) {
+    whereFilterInput.value = appendColumnValueFilterCondition(typedWhereDraft.value.appliedWhere, condition);
+    commitTypedWhereDraft();
+    return;
+  } else {
+    whereFilterInput.value = appendColumnValueFilterCondition(whereFilterInput.value, condition);
+  }
+
+  // End the preview without replacing the user's editable rows.
+  typedWhereDraft.value = undefined;
+  structuredWhereDraft.value = undefined;
+  filterBuilder.importedWhereInput.value = undefined;
+}
+
 async function applyContextFilter(mode: FilterMode) {
   if (!canUseWhereSearch.value) {
     if (!canClientFilterResult.value) return;
@@ -9102,12 +9187,12 @@ async function applyContextFilter(mode: FilterMode) {
   }
   const target = contextFilterTarget.value;
   if (!target) return;
+  const isLatestApply = beginStructuredFilterApply();
   activeContextFilterActions.add(target.id);
   try {
     const condition = await contextFilterCondition(target, mode);
-    if (!condition || props.result !== target.sourceResult) return;
-    const existing = whereFilterInput.value.trim();
-    whereFilterInput.value = existing ? `(${existing}) AND (${condition})` : condition;
+    if (!condition || props.result !== target.sourceResult || !isLatestApply()) return;
+    appendContextFilter(condition);
     await applyWhereFilter();
   } finally {
     activeContextFilterActions.delete(target.id);
@@ -9121,6 +9206,7 @@ async function openContextCustomFilter() {
   if (!target) return;
   const rule = filterBuilder.addRule({
     columnName: target.columnName,
+    mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
@@ -9232,7 +9318,7 @@ function updateTypedWhereInput(value: string) {
   beginStructuredFilterApply();
   const appliedWhere = currentWhereInput();
   structuredWhereDraft.value = undefined;
-  typedWhereDraft.value = { appliedWhere };
+  typedWhereDraft.value = appliedWhere || value.trim() ? { appliedWhere } : undefined;
   whereFilterInput.value = value;
   if (filterBuilder.importTypedWhere(true)) {
     typedWhereDraft.value = { appliedWhere, importedRules: structuredFilterRules.value };
@@ -9246,8 +9332,9 @@ function updateTypedWhereInput(value: string) {
 }
 
 function commitTypedWhereDraft() {
+  // Re-running the displayed WHERE must not overwrite unrelated edits in the builder.
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(!!typedWhereDraft.value);
   typedWhereDraft.value = undefined;
-  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
   // The committed WHERE fully replaces the executed filter. When it cannot be
   // imported as rules, a previously applied structured WHERE is dropped from
   // execution too, so its rules must not stay active in the editor (#15694).
@@ -17303,6 +17390,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :compact="compactDataGridToolbar"
                   :leading-border="!!(useTransaction && effectiveEditable && hasDataGridSaveTarget)"
                   :filter-button-active="filterButtonActive"
+                  :has-filter-conditions="hasFilterConditions"
                   :filter-button-count="filterButtonCount"
                   :sort-button-active="sortButtonActive"
                   :sort-button-count="sortButtonCount"
@@ -17312,7 +17400,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :has-local-column-filters="hasLocalColumnFilters"
                   :local-filter-count="localFilterCount"
                   :local-filter-summaries="localFilterSummaries"
-                  :rules="structuredFilterRules"
+                  :rules="filterEditorRules"
                   :filtered-columns="filteredFilterBuilderColumnOptions"
                   :mode-options="filterModeOptions"
                   :column-search="filterBuilderColumnSearch"
@@ -19676,7 +19764,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     />
     <DataGridCopyColumnNamesDialog v-if="copyColumnNamesDialogMounted" v-model:open="copyColumnNamesDialogOpen" :column-names="copyColumnNamesDialogColumns" :database-type="resolvedDatabaseType" :column-comments="columnCommentMap" @copy="copyText" />
     <GridSnapshotDialog v-model:open="gridSnapshotOpen" :source="gridSnapshotSource" />
-    <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" @saved="onFilterModeOrderSaved" />
+    <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" />
 
     <Dialog v-model:open="confirmColumnOrderOpen">
       <DialogContent class="sm:max-w-[420px]">

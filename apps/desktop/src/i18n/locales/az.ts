@@ -6885,6 +6885,10 @@ export default withEnglishFallback({
     createTable: "Mövcud deyilsə, cədvəl yarat",
     transferMode: "Köçürmə rejimi",
     modeAppend: "Əlavə et (INSERT)",
+    skipTargetForeignKeyChecks: "Hədəfdə xarici açar yoxlamalarını müvəqqəti söndür",
+    skipTargetForeignKeyChecksHint: "Yalnız bu köçürməyə şamil olunur və bitdikdə avtomatik bərpa edilir. Yoxlamalar yenidən aktivləşdirildikdə hədəf verilənlər bazası mövcud sətirləri yenidən yoxlamır.",
+    skipTargetForeignKeyChecksRisk:
+      "Xarici açar yoxlamaları yenidən aktivləşdirildikdə hədəf verilənlər bazası mövcud sətirləri yenidən yoxlamır. Valideyn cədvəlin üzərinə yazmaq və ya istinad olunan açarları buraxmaq, köçürmə uğurlu olsa belə, istinadsız sətirlər qoya bilər. DBX köçürmədən sonra xarici açarları yoxlamır və çatışmayan istinadlar barədə xəbərdarlıq etmir.",
     modeOverwrite: "Üzərinə yaz (TRUNCATE + INSERT)",
     modeUpsert: "Əlavə et və ya yenilə (PK üzrə INSERT və ya UPDATE)",
     targetTableNameCase: "Hədəf cədvəl adının hərf registri",

@@ -9552,9 +9552,9 @@ export default {
     transferMode: "Transfer mode",
     modeAppend: "Append (INSERT)",
     skipTargetForeignKeyChecks: "Temporarily disable foreign key checks on the target",
-    skipTargetForeignKeyChecksHint: "Applies to this transfer. MySQL does not recheck existing rows when checks resume.",
+    skipTargetForeignKeyChecksHint: "Applies only to this transfer and is restored automatically. The target database does not recheck existing rows when checks resume.",
     skipTargetForeignKeyChecksRisk:
-      "MySQL does not recheck existing rows when foreign key checks resume. Overwriting a parent table or omitting referenced keys can leave orphaned rows even if the transfer succeeds. DBX does not validate foreign keys after the transfer or warn about missing references.",
+      "The target database does not recheck existing rows when foreign key checks resume. Overwriting a parent table or omitting referenced keys can leave orphaned rows even if the transfer succeeds. DBX does not validate foreign keys after the transfer or warn about missing references.",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "Replace existing objects",
     modeUpsert: "Upsert (INSERT or UPDATE by PK)",

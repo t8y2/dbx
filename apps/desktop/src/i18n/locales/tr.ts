@@ -6781,6 +6781,10 @@ export default withEnglishFallback({
     createTable: "Tablo yoksa oluştur",
     transferMode: "Aktarım modu",
     modeAppend: "Ekle (INSERT)",
+    skipTargetForeignKeyChecks: "Hedefte yabancı anahtar denetimlerini geçici olarak devre dışı bırak",
+    skipTargetForeignKeyChecksHint: "Yalnızca bu aktarım için geçerlidir ve tamamlandığında otomatik olarak geri yüklenir. Denetimler yeniden etkinleştirildiğinde hedef veritabanı mevcut satırları yeniden kontrol etmez.",
+    skipTargetForeignKeyChecksRisk:
+      "Yabancı anahtar denetimleri yeniden etkinleştirildiğinde hedef veritabanı mevcut satırları yeniden kontrol etmez. Üst tablonun üzerine yazmak veya başvurulan anahtarları atlamak, aktarım başarılı olsa bile sahipsiz satırlar bırakabilir. DBX aktarım sonrasında yabancı anahtarları doğrulamaz veya eksik başvurular için uyarı vermez.",
     modeOverwrite: "Üzerine yaz (TRUNCATE + INSERT)",
     modeUpsert: "Upsert (PK'ye göre INSERT veya UPDATE)",
     targetTableNameCase: "Hedef tablo adı harf durumu",

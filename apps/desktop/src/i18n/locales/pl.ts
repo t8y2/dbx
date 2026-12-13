@@ -7580,6 +7580,10 @@ export default withEnglishFallback({
     createTable: "Utwórz tabelę, jeśli nie istnieje",
     transferMode: "Tryb transferu",
     modeAppend: "Dołącz (INSERT)",
+    skipTargetForeignKeyChecks: "Tymczasowo wyłącz sprawdzanie kluczy obcych w bazie docelowej",
+    skipTargetForeignKeyChecksHint: "Dotyczy tylko tego transferu i jest automatycznie przywracane. Docelowa baza danych nie sprawdza ponownie istniejących wierszy po wznowieniu kontroli.",
+    skipTargetForeignKeyChecksRisk:
+      "Docelowa baza danych nie sprawdza ponownie istniejących wierszy po ponownym włączeniu kontroli kluczy obcych. Nadpisanie tabeli nadrzędnej lub pominięcie przywoływanych kluczy może pozostawić osierocone wiersze mimo pomyślnego transferu. DBX nie weryfikuje kluczy obcych po transferze ani nie ostrzega o brakujących odwołaniach.",
     modeOverwrite: "Nadpisz (TRUNCATE + INSERT)",
     modeUpsert: "Wstaw lub zaktualizuj (INSERT lub UPDATE wg PK)",
     targetTableNameCase: "Wielkość liter nazwy tabeli docelowej",

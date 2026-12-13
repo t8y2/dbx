@@ -345,11 +345,14 @@ public final class JsonRpcServer {
             String schema = params.get("schema").getAsString();
             String name = params.get("name").getAsString();
             String objectType = params.get("object_type").getAsString();
+            String signature = stringOrNull(params, "signature");
             ObjectSource source = options.exact()
                 ? agent.getObjectSource(schema, name, objectType, options)
                 : includeOrigin
                     ? agent.getObjectSourceWithOrigin(schema, name, objectType)
-                    : agent.getObjectSource(schema, name, objectType);
+                    : signature != null
+                        ? agent.getObjectSource(schema, name, objectType, signature)
+                        : agent.getObjectSource(schema, name, objectType);
             if (includeOrigin) {
                 JsonObject result = gson.toJsonTree(source).getAsJsonObject();
                 if (source.getSourceOrigin() != null) {

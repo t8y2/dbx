@@ -8,6 +8,7 @@ public final class ObjectInfo {
     private String schema;
     private String comment;
     private Boolean valid;
+    private String signature;
     private String parent_name;
     private String parent_schema;
     private TriggerInfo trigger;
@@ -52,6 +53,10 @@ public final class ObjectInfo {
         return valid;
     }
 
+    public String getSignature() {
+        return signature;
+    }
+
     public void setName(String name) {
         this.name = name;
     }
@@ -70,6 +75,10 @@ public final class ObjectInfo {
 
     public void setValid(Boolean valid) {
         this.valid = valid;
+    }
+
+    public void setSignature(String signature) {
+        this.signature = signature;
     }
 
     public String getParent_schema() {
@@ -107,13 +116,14 @@ public final class ObjectInfo {
             && Objects.equals(comment, that.comment)
             && Objects.equals(parent_name, that.parent_name)
             && Objects.equals(valid, that.valid)
+            && Objects.equals(signature, that.signature)
             && Objects.equals(parent_schema, that.parent_schema)
             && Objects.equals(trigger, that.trigger);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, object_type, schema, comment, valid, parent_name, parent_schema, trigger);
+        return Objects.hash(name, object_type, schema, comment, valid, signature, parent_name, parent_schema, trigger);
     }
 
     @Override
@@ -123,6 +133,7 @@ public final class ObjectInfo {
             + ", schema=" + schema
             + ", comment=" + comment
             + ", valid=" + valid
+            + (signature == null ? "" : ", signature=" + signature)
             + ")";
     }
 }

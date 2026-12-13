@@ -55,14 +55,20 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import {
   externalSqlFileConnectionIds,
   forgetExternalSqlFileTarget,
+  forgetExternalSqlFolderTarget,
   forgetExternalSqlFolderTargets,
+  formatExternalSqlTargetLabel,
+  listExternalSqlFolderTargets,
   MAX_EXTERNAL_SQL_FILE_TARGETS,
   moveExternalSqlFileTarget,
   moveExternalSqlFolderTargets,
   rememberExternalSqlFileTargets,
+  rememberExternalSqlFolderTarget,
   resolveExternalSqlFileTarget,
   resolveExternalSqlFileTargetForActiveTab,
+  resolveExternalSqlFolderTarget,
   unassociatedExternalSqlFileTarget,
+  type ExternalSqlFileTarget,
 } from "@/lib/sql/externalSqlFileTarget";
 import { externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, formatSqlFileSize, isExternalSqlFileTooLargeError, isSqlFilePath, isSqlOrScriptFilePath, isSpreadsheetFilePath, normalizeExternalSqlPath, queryTabExternalFilePath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 
@@ -79,6 +85,7 @@ import { getSqlFileOrder, saveSqlFileOrder, reorderSqlFiles, remapSqlFileOrder, 
 import { useSqlFileReorder } from "@/composables/useSqlFileReorder";
 import { useSqlFileWatch } from "@/composables/useSqlFileWatch";
 import SqlFileInteractionSettingsDialog from "@/components/layout/SqlFileInteractionSettingsDialog.vue";
+import SqlFolderTargetDialog from "@/components/layout/SqlFolderTargetDialog.vue";
 
 const props = defineProps<{ locateRequest?: { id: number; path: string } | null }>();
 
@@ -244,6 +251,8 @@ const showRenameDialog = ref(false);
 const showRenameFolderDialog = ref(false);
 const showDeleteDialog = ref(false);
 const showDeleteFolderDialog = ref(false);
+const showChangeFileConnection = ref(false);
+const showFolderTargetDialog = ref(false);
 
 const selectedKeys = ref<Set<string>>(new Set());
 const activeKey = ref<string | null>(null);
@@ -887,6 +896,35 @@ function collectFileEntries(entries: SqlFileEntry[], folder: FolderState, rows: 
 }
 
 const fileTargetsRevision = ref(0);
+const folderTargetsMap = computed<Record<string, ExternalSqlFileTarget>>(() => {
+  void fileTargetsRevision.value;
+  return listExternalSqlFolderTargets();
+});
+
+function directFolderTarget(path: string): ExternalSqlFileTarget | undefined {
+  const normalized = normalizeExternalSqlPath(path);
+  return normalized ? folderTargetsMap.value[normalized] : undefined;
+}
+
+const folderTargetBadges = computed<Record<string, { label: string; tooltip: string; color?: string }>>(() => {
+  const badges: Record<string, { label: string; tooltip: string; color?: string }> = Object.create(null);
+  for (const [path, target] of Object.entries(folderTargetsMap.value)) {
+    const connection = connectionStore.getConfig(target.connectionId);
+    if (!connection) continue;
+    const label = formatExternalSqlTargetLabel(connection.name, target);
+    badges[path] = {
+      label,
+      tooltip: t("sqlFileTree.folderDefaultTargetBadgeTooltip", { target: label }),
+      color: connection.color || undefined,
+    };
+  }
+  return badges;
+});
+
+function directFolderTargetBadge(path: string): { label: string; tooltip: string; color?: string } | null {
+  const normalized = normalizeExternalSqlPath(path);
+  return normalized ? (folderTargetBadges.value[normalized] ?? null) : null;
+}
 const connectionFileGroups = computed<ConnectionFileGroup[]>(() => {
   void fileTargetsRevision.value;
   const rows: ConnectionFileRow[] = [];
@@ -964,7 +1002,9 @@ const {
     !showRenameDialog.value &&
     !showRenameFolderDialog.value &&
     !showDeleteDialog.value &&
-    !showDeleteFolderDialog.value,
+    !showDeleteFolderDialog.value &&
+    !showChangeFileConnection.value &&
+    !showFolderTargetDialog.value,
   files: () => visibleItems.value.filter((item) => item.type === "file").map((item) => ({ root: item.folder.path, path: item.path, name: item.entry!.name })),
   directories: () => visibleItems.value.filter((item) => item.type !== "file").map((item) => ({ root: item.folder.path, path: item.path, name: item.entry?.name ?? folderName(item.path) })),
   drop: (source, target) => {
@@ -1008,6 +1048,7 @@ async function moveSqlFile(source: { root: string; path: string }, target: { roo
     const nextPath = await api.moveSqlFileInFolder(source.root, source.path, target.root, target.path);
     queryStore.relocateExternalSqlFilePath(source.path, nextPath);
     moveExternalSqlFileTarget(source.path, nextPath);
+    fileTargetsRevision.value++;
     remapManualOrder(source.path, nextPath);
     const folder = folders.value.find((item) => item.path === target.root);
     if (folder) {
@@ -1084,7 +1125,8 @@ function activateItem(item: VisibleItem) {
 
 function handleTreeKeydown(event: KeyboardEvent) {
   if (event.target !== fileTree.value || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-  if (contextTarget.value || filterSettingsOpen.value || showCreateDialog.value || showCreateFolderDialog.value || showRenameDialog.value || showRenameFolderDialog.value || showDeleteDialog.value || showDeleteFolderDialog.value) return;
+  if (contextTarget.value || filterSettingsOpen.value || showCreateDialog.value || showCreateFolderDialog.value || showRenameDialog.value || showRenameFolderDialog.value || showDeleteDialog.value || showDeleteFolderDialog.value || showChangeFileConnection.value || showFolderTargetDialog.value)
+    return;
   if (displayMode.value === "connection") {
     const items = expandedConnectionRows.value;
     if (!items.length) return;
@@ -1358,6 +1400,7 @@ async function renameSqlFolder() {
     const nextPath = await api.renameSqlFolderInFolder(target.folderPath, target.entry.path, fileNameInput.value.trim());
     queryStore.relocateExternalSqlFolderPath(target.entry.path, nextPath);
     moveExternalSqlFolderTargets(target.entry.path, nextPath);
+    fileTargetsRevision.value++;
     remapManualOrder(target.entry.path, nextPath, true);
     updateFolderPaths(target.entry.path, nextPath);
     showRenameFolderDialog.value = false;
@@ -1379,6 +1422,7 @@ async function renameSqlFile() {
     // successful rename appear to fail for files too large for the editor.
     queryStore.relocateExternalSqlFilePath(target.entry.path, nextPath);
     moveExternalSqlFileTarget(target.entry.path, nextPath);
+    fileTargetsRevision.value++;
     remapManualOrder(target.entry.path, nextPath);
     remapSelectionPaths((path) => (normalizeExternalSqlPath(path) === normalizeExternalSqlPath(target.entry.path) ? nextPath : path));
     showRenameDialog.value = false;
@@ -1408,6 +1452,7 @@ async function deleteSqlFolder() {
     await api.deleteSqlFolderInFolder(target.folderPath, target.entry.path);
     queryStore.markExternalSqlFolderMissingForPath(target.entry.path);
     forgetExternalSqlFolderTargets(target.entry.path);
+    fileTargetsRevision.value++;
     remapManualOrder(target.entry.path, undefined, true);
     updateFolderPaths(target.entry.path);
     showDeleteFolderDialog.value = false;
@@ -1419,6 +1464,7 @@ async function deleteSqlFolder() {
     // Closed files can also have persisted targets, so the entire subtree is
     // untrusted after a non-atomic delete attempt.
     forgetExternalSqlFolderTargets(target.entry.path);
+    fileTargetsRevision.value++;
     await Promise.all(
       queryStore.tabs
         .filter((tab) => tab.externalSqlPath && isWithinFolder(tab.externalSqlPath, target.entry.path))
@@ -1449,6 +1495,7 @@ async function deleteSqlFile() {
     remapManualOrder(target.entry.path);
     queryStore.markExternalSqlFileMissingForPath(target.entry.path);
     forgetExternalSqlFileTarget(target.entry.path);
+    fileTargetsRevision.value++;
     showDeleteDialog.value = false;
     await reloadFolderAfterMutation(target.folderPath);
     toast(t("sqlFileTree.fileDeleted"), 1500);
@@ -1457,10 +1504,9 @@ async function deleteSqlFile() {
   }
 }
 
-const showChangeFileConnection = ref(false);
 const changeConnectionPaths = ref<string[]>([]);
 const newFileConnectionId = ref("");
-const fileTargetConnections = computed(() => connectionStore.connections.filter((connection) => supportsSqlFileExecution(connection.db_type)));
+const fileTargetConnections = computed(() => (connectionStore.connections ?? []).filter((connection) => supportsSqlFileExecution(connection.db_type)));
 const newFileConnection = computed(() => fileTargetConnections.value.find((connection) => connection.id === newFileConnectionId.value));
 const hasOpenTargetFiles = computed(() => {
   const paths = new Set(changeConnectionPaths.value);
@@ -1503,6 +1549,59 @@ function changeFileConnection() {
   toast(t("sqlLibrary.changeTargetSuccess", { count: paths.length }), 2500);
 }
 
+const folderTargetPath = ref("");
+const folderTargetHasDirectBinding = computed(() => !!directFolderTarget(folderTargetPath.value));
+const folderTargetInherited = computed(() => {
+  void fileTargetsRevision.value;
+  if (!folderTargetPath.value) return null;
+  const inherited = resolveExternalSqlFolderTarget(folderTargetPath.value, (connectionId) => !!connectionStore.getConfig(connectionId));
+  if (!inherited) return null;
+  const connection = connectionStore.getConfig(inherited.target.connectionId);
+  if (!connection) return null;
+  return {
+    folderLabel: folderName(inherited.folderPath),
+    label: formatExternalSqlTargetLabel(connection.name, inherited.target),
+    target: inherited.target,
+  };
+});
+const folderTargetInitial = computed(() => {
+  const direct = directFolderTarget(folderTargetPath.value);
+  if (direct && connectionStore.getConfig(direct.connectionId)) return direct;
+  return folderTargetInherited.value?.target;
+});
+
+function openFolderTargetDialog(path: string) {
+  folderTargetPath.value = path;
+  showFolderTargetDialog.value = true;
+}
+
+function saveFolderTarget(target: ExternalSqlFileTarget) {
+  if (!folderTargetPath.value) return;
+  if (!rememberExternalSqlFolderTarget(folderTargetPath.value, target)) {
+    toast(t("sqlFileTree.folderDefaultTargetSaveFailed"), 5000);
+    return;
+  }
+  fileTargetsRevision.value++;
+  if (displayMode.value === "connection") {
+    expandedConnections.value = new Set([...expandedConnections.value, target.connectionId]);
+    saveExpandedConnectionsState();
+  }
+  showFolderTargetDialog.value = false;
+  toast(t("sqlFileTree.folderDefaultTargetSaved"), 2000);
+}
+
+function clearFolderTarget(path: string) {
+  if (!forgetExternalSqlFolderTarget(path)) {
+    toast(t("sqlFileTree.folderDefaultTargetSaveFailed"), 5000);
+    return;
+  }
+  fileTargetsRevision.value++;
+  if (showFolderTargetDialog.value && normalizeExternalSqlPath(folderTargetPath.value) === normalizeExternalSqlPath(path)) {
+    showFolderTargetDialog.value = false;
+  }
+  toast(t("sqlFileTree.folderDefaultTargetCleared"), 2000);
+}
+
 // ---- context menu ----
 const contextMenuItems = computed<ContextMenuItem[]>(() => {
   const target = contextTarget.value;
@@ -1530,9 +1629,13 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   if (target.kind === "folderHeader") {
     const folderIdx = folders.value.findIndex((f) => f.path === target.folderPath);
     const folder = folderIdx !== -1 ? folders.value[folderIdx] : undefined;
+    const hasDirectTarget = !!directFolderTarget(target.folderPath);
     return [
       { label: t("sqlFileTree.newSqlFile"), action: () => openCreateDialog(target.folderPath, target.folderPath), icon: FilePlus },
       { label: t("sqlFileTree.newFolder"), action: () => openCreateFolderDialog(target.folderPath, target.folderPath), icon: FolderPlus },
+      { label: "", separator: true },
+      { label: `${t("sqlFileTree.setFolderDefaultTarget")}…`, action: () => openFolderTargetDialog(target.folderPath), icon: Database },
+      ...(hasDirectTarget ? [{ label: t("sqlFileTree.clearFolderDefaultTarget"), action: () => clearFolderTarget(target.folderPath), icon: X }] : []),
       { label: "", separator: true },
       { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.folderPath), icon: FolderSearch },
       { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.folderPath), icon: Copy },
@@ -1557,9 +1660,13 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   }
 
   if (target.kind === "dir") {
+    const hasDirectTarget = !!directFolderTarget(target.entry.path);
     return [
       { label: t("sqlFileTree.newSqlFile"), action: () => openCreateDialog(target.folderPath, target.entry.path), icon: FilePlus },
       { label: t("sqlFileTree.newFolder"), action: () => openCreateFolderDialog(target.folderPath, target.entry.path), icon: FolderPlus },
+      { label: "", separator: true },
+      { label: `${t("sqlFileTree.setFolderDefaultTarget")}…`, action: () => openFolderTargetDialog(target.entry.path), icon: Database },
+      ...(hasDirectTarget ? [{ label: t("sqlFileTree.clearFolderDefaultTarget"), action: () => clearFolderTarget(target.entry.path), icon: X }] : []),
       { label: "", separator: true },
       { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.entry.path), icon: FolderSearch },
       { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.entry.path), icon: Copy },
@@ -1839,7 +1946,21 @@ function clearContextTarget() {
                 <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <FolderOpen class="h-3.5 w-3.5 shrink-0 text-amber-500" />
                 <span class="truncate shrink-0" :title="folder.path">{{ folderName(folder.path) }}</span>
-                <span class="truncate flex-1 text-[10px] text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
+                <span class="min-w-0 truncate flex-1 text-[10px] text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
+                <LightTooltip v-if="directFolderTargetBadge(folder.path)" :text="directFolderTargetBadge(folder.path)!.tooltip" side="bottom" :delay="0" :close-delay="0" nowrap>
+                  <button
+                    type="button"
+                    data-sql-folder-target-badge
+                    class="inline-flex min-w-0 max-w-[130px] shrink items-center gap-1 rounded bg-muted/80 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+                    :aria-label="directFolderTargetBadge(folder.path)!.tooltip"
+                    @mousedown.stop
+                    @click.stop="openFolderTargetDialog(folder.path)"
+                  >
+                    <span v-if="directFolderTargetBadge(folder.path)!.color" class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: directFolderTargetBadge(folder.path)!.color }" aria-hidden="true" />
+                    <Database v-else class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span class="truncate">{{ directFolderTargetBadge(folder.path)!.label }}</span>
+                  </button>
+                </LightTooltip>
                 <LightTooltip :text="t('sqlFileTree.refreshFolder')" side="bottom" :delay="0" :close-delay="0" nowrap>
                   <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="refreshFolder(folder.path)">
                     <RefreshCw class="h-3 w-3" :class="folder.loading || folder.refreshing ? 'animate-spin' : ''" />
@@ -1927,8 +2048,22 @@ function clearContextTarget() {
                         <FileCode v-else-if="isSqlOrScriptFilePath(entry.name)" class="h-4 w-4 shrink-0 text-blue-500" />
                         <FileText v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
                       </template>
-                      <span class="truncate ml-1 flex-1">{{ entry.name }}</span>
+                      <span class="min-w-0 truncate ml-1 flex-1">{{ entry.name }}</span>
                       <template v-if="entry.is_dir">
+                        <LightTooltip v-if="directFolderTargetBadge(entry.path)" :text="directFolderTargetBadge(entry.path)!.tooltip" side="bottom" :delay="0" :close-delay="0" nowrap>
+                          <button
+                            type="button"
+                            data-sql-folder-target-badge
+                            class="inline-flex min-w-0 max-w-[130px] shrink items-center gap-1 rounded bg-muted/80 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+                            :aria-label="directFolderTargetBadge(entry.path)!.tooltip"
+                            @mousedown.stop
+                            @click.stop="openFolderTargetDialog(entry.path)"
+                          >
+                            <span v-if="directFolderTargetBadge(entry.path)!.color" class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: directFolderTargetBadge(entry.path)!.color }" aria-hidden="true" />
+                            <Database v-else class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                            <span class="truncate">{{ directFolderTargetBadge(entry.path)!.label }}</span>
+                          </button>
+                        </LightTooltip>
                         <LightTooltip :text="t('sqlFileTree.newSqlFile')" side="bottom" :delay="0" :close-delay="0" nowrap>
                           <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="openCreateDialog(folder.path, entry.path)">
                             <FilePlus class="h-3 w-3" />
@@ -2022,6 +2157,19 @@ function clearContextTarget() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <SqlFolderTargetDialog
+      v-model:open="showFolderTargetDialog"
+      :folder-path="folderTargetPath"
+      :folder-label="folderName(folderTargetPath)"
+      :connections="fileTargetConnections"
+      :initial-target="folderTargetInitial"
+      :inherited-from="folderTargetInherited"
+      :has-direct-binding="folderTargetHasDirectBinding"
+      @save="saveFolderTarget"
+      @clear="clearFolderTarget(folderTargetPath)"
+      @close-auto-focus="restoreTreeFocus"
+    />
 
     <Dialog :open="showCreateDialog" @update:open="(open) => (showCreateDialog = open)">
       <DialogContent class="sm:max-w-[380px]">

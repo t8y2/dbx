@@ -176,3 +176,29 @@ it("keeps Enter inert on table-level trigger groups", async () => {
   await nextTick();
   expect(objectsTab(queries)).toBeUndefined();
 });
+
+it("opens a regular closable tab instead of pinning it", async () => {
+  const node: TreeNode = { id: "group-tables:app", label: "表", type: "group-tables", connectionId: "object-browser-entry", database: "app" };
+  const { host, queries } = await mountHost(node);
+
+  host.handleRowKeydown(node, enterEvent());
+
+  await vi.waitFor(() => expect(objectsTab(queries)).toBeDefined());
+  const tab = objectsTab(queries)!;
+  expect(tab.pinned).toBeFalsy();
+  queries.closeTab(tab.id);
+  expect(objectsTab(queries)).toBeUndefined();
+});
+
+it("opens the database browser as a regular closable tab", async () => {
+  const node: TreeNode = { id: "conn:object-browser-entry", label: "Entry", type: "connection", connectionId: "object-browser-entry" };
+  const { host, queries } = await mountHost(node);
+
+  host.handleRowKeydown(node, enterEvent());
+
+  await vi.waitFor(() => expect(queries.tabs.find((tab) => tab.mode === "databases")).toBeDefined());
+  const tab = queries.tabs.find((candidate) => candidate.mode === "databases")!;
+  expect(tab.pinned).toBeFalsy();
+  queries.closeTab(tab.id);
+  expect(queries.tabs.some((candidate) => candidate.mode === "databases")).toBe(false);
+});

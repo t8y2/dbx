@@ -2020,6 +2020,7 @@ function onDoubleClick(event: MouseEvent) {
     settingsStore.editorSettings.sidebarActivation,
     canExpand.value,
     currentDatabaseType(),
+    canOpenConnectionDatabaseBrowser.value,
     settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation,
     settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation,
   );

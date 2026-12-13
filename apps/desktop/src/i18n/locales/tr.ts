@@ -3495,6 +3495,9 @@ export default withEnglishFallback({
     packyapiSponsored: "1 $ ücretsiz kredi",
     packyapiDescription:
       "⚡ PackyCode, önde gelen yapay zekâ modelleri için kararlı bir API aktarım hizmetidir: tek uç nokta, tek anahtar, otomatik yük devretme ve Codex/Claude Code'a özel hızlı rotalar.\n🎁 Yeni kullanıcılara 1 $ ücretsiz kredi ve ilk yükleme indirimi; RMB ile 1:1 ödeme, ek kur ücreti yok, grup indirimleri %80'e kadar.",
+    shengsuanyunSponsored: "7 ¥ deneme kredisi",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun, kurumsal ağ geçidi 300+ popüler modele tek noktadan erişim sunan ve OpenAI, Anthropic ve Gemini protokolleriyle uyumlu, ölçeklenebilir bir yapay zekâ yürütme platformudur.\n🎁 DBX kanalı üzerinden kaydolun ve yeni kullanıcılar için 7 ¥ deneme kredisi kazanın.",
     visitPartner: "İş ortağının web sitesini ziyaret et",
     getApiKey: "API anahtarı al",
     defaultModel: "Varsayılan Model",

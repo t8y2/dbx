@@ -4660,6 +4660,9 @@ export default withEnglishFallback({
     packyapiSponsored: "$1 бесплатного кредита",
     packyapiDescription:
       "⚡ PackyCode — стабильный API-релей для ведущих AI-моделей: один эндпоинт, один ключ, автоматический фейловер и выделенные быстрые маршруты для Codex и Claude Code.\n🎁 Новым пользователям — $1 бесплатного кредита и скидка на первое пополнение; оплата в юанях 1:1 без наценок, групповые скидки до 80%.",
+    shengsuanyunSponsored: "7 ¥ пробного кредита",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun — платформа масштабного выполнения ИИ, корпоративный шлюз которой обеспечивает единый доступ к более чем 300 популярным моделям и совместим с протоколами OpenAI, Anthropic и Gemini.\n🎁 Зарегистрируйтесь по каналу DBX и получите 7 ¥ пробного кредита для новых пользователей.",
     ccSwitchProvider: "Импорт конфигураций ИИ",
     ccSwitchProviderDescription: "Импортируйте конфигурации ИИ из CC-SWITCH или Magpie в DBX.",
     ccSwitchImport: "Импортировать из CC-SWITCH",

@@ -4534,6 +4534,8 @@ export default withEnglishFallback({
     astraflowSponsored: "25 元免費額度",
     packyapiSponsored: "$1 免費額度",
     packyapiDescription: "⚡ PackyCode 是穩定高效的 API 中轉服務商：一句話接入主流大模型，統一網域與密鑰、智慧容災，並提供 Codex/Claude Code 高速通道。\n🎁 新用戶領 $1 免費額度 + 首儲折扣；人民幣 1:1 儲值無匯率無手續費，分組折扣最低 2 折。",
+    shengsuanyunSponsored: "7 元體驗額度",
+    shengsuanyunDescription: "⚡ 勝算雲是 AI 規模化執行平台，企業級閘道統一接入全球 300+ 主流大模型，相容 OpenAI / Anthropic / Gemini 協議。\n🎁 透過 DBX 渠道註冊，即享 7 元新人體驗額度。",
     visitPartner: "前往合作夥伴網站",
     getApiKey: "取得 API Key",
     defaultModel: "預設模型",

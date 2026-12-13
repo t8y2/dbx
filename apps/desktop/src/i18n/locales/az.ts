@@ -3517,6 +3517,9 @@ export default withEnglishFallback({
     packyapiSponsored: "$1 pulsuz kredit",
     packyapiDescription:
       "⚡ PackyCode — aparıcı AI modelləri üçün stabil API releyidir: bir uç nöqtə, bir açar, avtomatik faylover və Codex/Claude Code üçün xüsusi sürətli marşrutlar.\n🎁 Yeni istifadəçilər $1 pulsuz kredit və ilk dolduruş endirimi alır; RMB ilə 1:1 ödəniş, qrup endirimləri 80%-ə qədər.",
+    shengsuanyunSponsored: "7 ¥ sınaq krediti",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun, korporativ şlüzə 300+ populyar modelə vahid çıxış təqdim edən və OpenAI, Anthropic və Gemini protokolları ilə uyğun olan miqyaslı AI icra platformasıdır.\n🎁 DBX kanalı vasitəsilə qeydiyyatdan keçin və yeni istifadəçilər üçün 7 ¥ sınaq krediti əldə edin.",
     visitPartner: "Tərəfdaşın saytına keç",
     getApiKey: "API açarı əldə et",
     defaultModel: "Standart model",

@@ -4886,6 +4886,9 @@ export default withEnglishFallback({
     packyapiSponsored: "$1相当の無料クレジット",
     packyapiDescription:
       "⚡ PackyCode は主要 AI モデルを中継する安定的な API サービスです。単一エンドポイント・単一キー、自動フェイルオーバー、Codex / Claude Code 専用の高速ルートを提供します。\n🎁 新規ユーザーには $1 の無料クレジットと初回チャージ割引。人民元 1:1 チャージで為替手数料なし、グループ割引は最大 80% オフ。",
+    shengsuanyunSponsored: "7元分の体験クレジット",
+    shengsuanyunDescription:
+      "⚡ 勝算雲（Shengsuanyun）は AI の規模化実行プラットフォームです。エンタープライズゲートウェイで世界 300+ の人気モデルに一括接続でき、OpenAI / Anthropic / Gemini プロトコルに対応します。\n🎁 DBX チャネルから登録すると、新規ユーザー向け 7 元分の体験クレジットがもらえます。",
     visitPartner: "パートナーサイトを開く",
     getApiKey: "APIキーを取得",
     defaultModel: "既定のモデル",

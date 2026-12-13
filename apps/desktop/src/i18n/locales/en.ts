@@ -5014,6 +5014,8 @@ export default {
     packyapiSponsored: "$1 free credit",
     packyapiDescription:
       "⚡ PackyCode is a stable API relay for mainstream AI models — one endpoint, one key, automatic failover, and dedicated high-speed routes for Codex and Claude Code.\n🎁 New users get $1 in free credits plus a first top-up discount; pay in RMB at 1:1 with no conversion markups, with group discounts up to 80% off.",
+    shengsuanyunSponsored: "¥7 free credit",
+    shengsuanyunDescription: "⚡ Shengsuanyun is an AI-scale execution platform with an enterprise gateway that unifies access to 300+ mainstream models, compatible with the OpenAI, Anthropic, and Gemini protocols.\n🎁 Sign up through the DBX channel to get a ¥7 new-user trial credit.",
     visitPartner: "Visit partner website",
     getApiKey: "Get API key",
     defaultModel: "Default Model",

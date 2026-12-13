@@ -4843,6 +4843,8 @@ export default withEnglishFallback({
     astraflowSponsored: "เครดิตฟรี ¥25",
     packyapiSponsored: "เครดิตฟรี $1",
     packyapiDescription: "⚡ PackyCode คือ API Relay ที่เสถียรสำหรับโมเดล AI กระแสหลัก — Endpoint เดียว Key เดียว Failover อัตโนมัติ และ Route ความเร็วสูงเฉพาะสำหรับ Codex และ Claude Code\n🎁ผู้ใช้ใหม่รับเครดิตฟรี $1 พร้อมส่วนลดเติมเงินครั้งแรก จ่ายเป็น RMB ในอัตรา 1:1 โดยไม่มีส่วนเพิ่มจากการแปลง และส่วนลดกลุ่มสูงสุด 80%",
+    shengsuanyunSponsored: "เครดิตทดลอง ¥7",
+    shengsuanyunDescription: "⚡ Shengsuanyun เป็นแพลตฟอร์มการทำงาน AI ขนาดใหญ่ที่มีเกตเวย์องค์กรเชื่อมต่อโมเดลยอดนิยม 300+ รายการในที่เดียว รองรับโปรโตคอล OpenAI, Anthropic และ Gemini\n🎁 สมัครผ่านช่องทาง DBX รับเครดิตทดลอง ¥7 สำหรับผู้ใช้ใหม่",
     visitPartner: "เยี่ยมชมเว็บไซต์พาร์ตเนอร์",
     getApiKey: "รับ API Key",
     defaultModel: "โมเดลเริ่มต้น",

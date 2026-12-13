@@ -4934,6 +4934,8 @@ export default withEnglishFallback({
     astraflowSponsored: "25 元免费额度",
     packyapiSponsored: "$1 免费额度",
     packyapiDescription: "⚡ PackyCode 是稳定高效的 API 中转服务商：一句话接入主流大模型，统一域名与密钥、智能容灾，并提供 Codex/Claude Code 高速通道。\n🎁 新用户领 $1 免费额度 + 首充折扣；人民币 1:1 充值无汇率无手续费，分组折扣低至 2 折。",
+    shengsuanyunSponsored: "7 元体验额度",
+    shengsuanyunDescription: "⚡ 胜算云是 AI 规模化执行平台，企业级网关统一接入全球 300+ 主流大模型，兼容 OpenAI / Anthropic / Gemini 协议。\n🎁 通过 DBX 渠道注册，即享 7 元新人体验额度。",
     visitPartner: "访问合作伙伴网站",
     getApiKey: "获取 API Key",
     defaultModel: "默认模型",

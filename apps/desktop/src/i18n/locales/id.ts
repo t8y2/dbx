@@ -3839,6 +3839,8 @@ export default withEnglishFallback({
     packyapiSponsored: "Kredit gratis $1",
     packyapiDescription:
       "⚡ PackyCode adalah relay API yang stabil untuk model AI utama: satu endpoint, satu kunci, failover otomatis, dan rute cepat khusus untuk Codex dan Claude Code.\n🎁 Pengguna baru mendapat kredit gratis $1 dan diskon top-up pertama; bayar dalam RMB 1:1 tanpa markup konversi, dengan diskon grup hingga 80%.",
+    shengsuanyunSponsored: "Kredit uji ¥7",
+    shengsuanyunDescription: "⚡ Shengsuanyun adalah platform eksekusi AI berskala besar dengan gateway perusahaan yang menyatukan akses ke 300+ model populer, kompatibel dengan protokol OpenAI, Anthropic, dan Gemini.\n🎁 Daftar melalui kanal DBX untuk mendapatkan kredit uji ¥7 bagi pengguna baru.",
     visitPartner: "Kunjungi situs web mitra",
     getApiKey: "Dapatkan API key",
     defaultModel: "Model Default",

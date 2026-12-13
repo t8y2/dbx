@@ -650,6 +650,22 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     descriptionKey: "ai.packyapiDescription",
     badgeKey: "ai.packyapiSponsored",
   },
+  {
+    id: "shengsuanyun",
+    label: "胜算云",
+    iconPath: "/icons/ai/shengsuanyun.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://router.shengsuanyun.com/api/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+    apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+    descriptionKey: "ai.shengsuanyunDescription",
+    badgeKey: "ai.shengsuanyunSponsored",
+  },
 ];
 
 /**

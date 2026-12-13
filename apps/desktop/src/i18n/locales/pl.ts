@@ -3885,6 +3885,9 @@ export default withEnglishFallback({
     x6aiSponsored: "kupon -20%",
     x6aiDescription:
       "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%. Napisz „dbx” prywatnie do obsługi klienta, aby odebrać 1 USD.",
+    shengsuanyunSponsored: "7 ¥ kredytu próbnego",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun to platforma masowego wykonywania AI, której brama korporacyjna zapewnia jednolity dostęp do ponad 300 popularnych modeli i jest zgodna z protokołami OpenAI, Anthropic i Gemini.\n🎁 Zarejestruj się przez kanał DBX i otrzymaj 7 ¥ kredytu próbnego dla nowych użytkowników.",
     astraflowDescription: "AstraFlow firmy UCloud udostępnia ponad 200 popularnych modeli AI za pomocą jednego klucza API zgodnego z OpenAI API.",
     astraflowSponsored: "¥25 bezpłatnych środków",
     visitPartner: "Odwiedź stronę partnera",

@@ -4717,6 +4717,9 @@ export default withEnglishFallback({
     packyapiSponsored: "$1 de crédito grátis",
     packyapiDescription:
       "⚡ O PackyCode é um relay de API estável para os principais modelos de IA: um endpoint, uma chave, failover automático e rotas rápidas dedicadas para Codex e Claude Code.\n🎁 Novos usuários recebem $1 de crédito grátis e desconto na primeira recarga; pague em RMB 1:1 sem taxas de câmbio, com descontos em grupo de até 80%.",
+    shengsuanyunSponsored: "7 ¥ de crédito de teste",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun é uma plataforma de execução de IA em larga escala cujo gateway empresarial unifica o acesso a mais de 300 modelos populares, compatível com os protocolos OpenAI, Anthropic e Gemini.\n🎁 Cadastre-se pelo canal da DBX e ganhe 7 ¥ de crédito de teste para novos usuários.",
     visitPartner: "Visitar site do parceiro",
     getApiKey: "Obter chave de API",
     defaultModel: "Modelo padrão",

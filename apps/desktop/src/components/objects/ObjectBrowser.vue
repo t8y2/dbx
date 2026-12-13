@@ -18,6 +18,9 @@ import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import { useRoutineBackup, type RoutineBackupSource } from "@/composables/useRoutineBackup";
+import { supportsRoutineBackup } from "@/lib/routine/routineBackup";
+import RoutineBackupDialog from "@/components/objects/RoutineBackupDialog.vue";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
@@ -350,6 +353,7 @@ const { t } = useI18n();
 const cloneDialog = useOceanbaseCloneDialog(t);
 const { state: cloneDialogState, open: cloneDialogOpen } = cloneDialog;
 const { toast, dismissToast } = useToast();
+const routineBackup = useRoutineBackup();
 const { highlight } = useSqlHighlighter();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -1118,6 +1122,9 @@ const viewMode = computed<ObjectBrowserViewMode>(() => settingsStore.editorSetti
 const isListView = computed(() => viewMode.value === "list");
 const isGridView = computed(() => viewMode.value === "grid");
 const isCompactView = computed(() => viewMode.value === "compact");
+// Clipboard-driven toolbar action: visible as soon as a MySQL procedure/function
+// was copied, whether from this tab or another one.
+const canPasteRoutineBackup = computed(() => routineBackupClipboardToTarget() !== null);
 const compactCardWidth = computed(() => normalizeObjectBrowserCompactWidth(settingsStore.editorSettings.objectBrowserCompactWidth));
 const objectToolbarOverflowRef = ref<HTMLElement>();
 let openObjectColumnConfigAfterOverflow = false;
@@ -7236,8 +7243,53 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   ];
 }
 
+function routineBackupSourceForRow(item: ObjectBrowserRow): RoutineBackupSource | null {
+  if (item.type !== "PROCEDURE" && item.type !== "FUNCTION") return null;
+  if (!supportsRoutineBackup(effectiveDatabaseType.value)) return null;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: item.schema || selectedSchema.value || props.database,
+    name: item.name,
+    objectType: item.type,
+  };
+}
+
+function routineNameExistsInRows(source: RoutineBackupSource, name: string): boolean {
+  if (source.connectionId !== props.connection.id || source.database !== props.database) return false;
+  return rows.value.some((row) => row.type === source.objectType && row.name === name && (!source.schema || !row.schema || row.schema === source.schema));
+}
+
+async function refreshRoutineBackupList(source: RoutineBackupSource) {
+  const schema = source.schema || selectedSchema.value || props.database;
+  const scope = { connectionId: props.connection.id, database: props.database, schema, tableName: source.name };
+  await Promise.all([invalidateObjectMetadataCache(scope), invalidateObjectDdl(scope)]);
+  invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema });
+  objectBrowserRowsLoadGuard.invalidate();
+  await loadObjects({ allowCached: false });
+}
+
+function pasteRoutineFromToolbar() {
+  const source = routineBackupClipboardToTarget();
+  if (!source) return;
+  routineBackup.openBackup(source, { nameExists: (name) => routineNameExistsInRows(source, name), onSaved: () => void refreshRoutineBackupList(source) });
+}
+
+function routineBackupClipboardToTarget(): RoutineBackupSource | null {
+  const clipboard = connectionStore.treeClipboard;
+  if (clipboard?.kind !== "routine-copy" || !supportsRoutineBackup(effectiveDatabaseType.value)) return null;
+  return {
+    connectionId: clipboard.connectionId,
+    database: clipboard.database,
+    schema: clipboard.schema,
+    name: clipboard.objectName,
+    objectType: clipboard.objectType,
+    signature: clipboard.signature,
+  };
+}
+
 function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
-  return [
+  const items: ContextMenuItem[] = [
     ...oracleObjectCompileMenuItem(item),
     ...(supportsPlDebugRoutine(effectiveDatabaseType.value)
       ? [
@@ -7254,6 +7306,45 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+  ];
+  const routineSource = routineBackupSourceForRow(item);
+  if (routineSource) {
+    const typeLabel = t(routineSource.objectType === "PROCEDURE" ? "objects.procedure" : "objects.function");
+    items.push(
+      {
+        sidebarActionId: "contextMenu.copyRoutine",
+        label: t("contextMenu.copyRoutine", { type: typeLabel }),
+        icon: Copy,
+        action: () => {
+          connectionStore.treeClipboard = {
+            kind: "routine-copy",
+            connectionId: routineSource.connectionId,
+            database: routineSource.database,
+            schema: routineSource.schema,
+            objectName: routineSource.name,
+            objectType: routineSource.objectType,
+          };
+          toast(t("connection.copied"), 2000);
+        },
+      },
+      {
+        sidebarActionId: "contextMenu.createRoutineBackup",
+        label: t("contextMenu.createRoutineBackup"),
+        icon: CopyPlus,
+        action: () => routineBackup.openBackup(routineSource, { nameExists: (name) => routineNameExistsInRows(routineSource, name), onSaved: () => void refreshRoutineBackupList(routineSource) }),
+      },
+    );
+  }
+  const pasteSource = routineBackupClipboardToTarget();
+  if (pasteSource) {
+    items.push({
+      sidebarActionId: "contextMenu.pasteRoutine",
+      label: t("contextMenu.pasteRoutine"),
+      icon: Clipboard,
+      action: () => routineBackup.openBackup(pasteSource, { nameExists: (name) => routineNameExistsInRows(pasteSource, name), onSaved: () => void refreshRoutineBackupList(pasteSource) }),
+    });
+  }
+  items.push(
     ...(canRename(item) ? [{ label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { label: "", separator: true },
     {
@@ -7264,7 +7355,8 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     },
     { label: "", separator: true },
     { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
-  ];
+  );
+  return items;
 }
 
 function getTriggerMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
@@ -7423,6 +7515,16 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 </script>
 
 <template>
+  <RoutineBackupDialog
+    :open="routineBackup.state.open"
+    :initial-name="routineBackup.state.initialName"
+    :source-label="routineBackup.state.sourceLabel"
+    :object-type="routineBackup.state.objectType"
+    :busy="routineBackup.state.busy"
+    :error="routineBackup.state.error"
+    @update:open="routineBackup.state.open = $event"
+    @confirm="(name: string) => void routineBackup.confirm(name)"
+  />
   <DangerConfirmDialog
     v-model:open="cloneDialogOpen"
     :title="t(cloneDialogState?.failure ? 'oceanbaseCloneDialog.failed' : 'oceanbaseCloneDialog.title')"
@@ -7643,6 +7745,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingObjects || refreshingObjects }" />
       </Button>
       <Button v-if="canPasteTableClipboard()" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openPasteTableDialog">
+        <Clipboard class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("objects.pasteTableSelected") }}
+      </Button>
+      <Button v-if="canPasteRoutineBackup" data-object-paste-routine variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" :title="t('contextMenu.pasteRoutine')" @click="pasteRoutineFromToolbar">
         <Clipboard class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.pasteTableSelected") }}
       </Button>

@@ -52,8 +52,65 @@ function normalizedOrderBy(value: string | undefined): string {
   return value?.trim() ?? "";
 }
 
+function splitTopLevelOrderByTerms(clause: string): string[] {
+  const terms: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: "'" | '"' | "`" | "[" | null = null;
+  for (let i = 0; i < clause.length; i += 1) {
+    const ch = clause[i]!;
+    if (quote) {
+      if (quote === "[") {
+        if (ch === "]") {
+          if (clause[i + 1] === "]") i += 1;
+          else quote = null;
+        }
+      } else if (ch === quote) {
+        if (clause[i + 1] === quote) i += 1;
+        else quote = null;
+      } else if (ch === "\\" && (quote === "'" || (quote === "`" && clause[i + 1] === "`")) && i + 1 < clause.length) {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`" || ch === "[") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")" && depth > 0) {
+      depth -= 1;
+    } else if (ch === "," && depth === 0) {
+      const term = clause.slice(start, i).trim();
+      if (term) terms.push(term);
+      start = i + 1;
+    }
+  }
+  const tail = clause.slice(start).trim();
+  if (tail) terms.push(tail);
+  return terms;
+}
+
+function orderByTermKey(term: string): string {
+  const expr = term
+    .trim()
+    .replace(/\s+NULLS\s+(?:FIRST|LAST)$/i, "")
+    .replace(/\s+(?:ASC|DESC)$/i, "")
+    .trim();
+  if (/^(?:n\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])+\])$/i.test(expr)) {
+    return expr.replace(/^n\./i, "n.");
+  }
+  return expr.replace(/\s+/g, " ").toLowerCase();
+}
+
 export function combineDataGridOrderByInputs(manualOrderBy: string | undefined, structuredOrderBy: string | undefined): string | undefined {
-  return [normalizedOrderBy(manualOrderBy), normalizedOrderBy(structuredOrderBy)].filter(Boolean).join(", ") || undefined;
+  const manual = normalizedOrderBy(manualOrderBy);
+  const structured = normalizedOrderBy(structuredOrderBy);
+  if (!manual) return structured || undefined;
+  if (!structured) return manual;
+  const manualTerms = splitTopLevelOrderByTerms(manual);
+  const manualKeys = new Set(manualTerms.map(orderByTermKey));
+  const uniqueStructuredTerms = splitTopLevelOrderByTerms(structured).filter((term) => !manualKeys.has(orderByTermKey(term)));
+  return [...manualTerms, ...uniqueStructuredTerms].join(", ") || undefined;
 }
 
 export function buildDataGridStructuredOrderBy(rules: readonly DataGridStructuredSortRule[], quoteColumn: (columnName: string) => string): string | undefined {

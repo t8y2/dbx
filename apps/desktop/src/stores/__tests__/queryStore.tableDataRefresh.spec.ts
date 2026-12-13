@@ -878,6 +878,34 @@ describe("queryStore table data refresh", () => {
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"status" ASC, "created_at" DESC' }));
   });
 
+  it("deduplicates identical orderByInput and structuredOrderByInput when refreshing a persisted data tab (#16814)", async () => {
+    mocks.getConnectionConfig.mockReturnValue({
+      id: "pg-1",
+      name: "Postgres",
+      db_type: "postgres",
+      database: "app",
+      query_timeout_secs: 30,
+    });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("pg-1", "app", "users", "data");
+    store.setTableMeta(tabId, {
+      schema: "public",
+      tableName: "users",
+      tableType: "TABLE",
+      columns: [{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }],
+      primaryKeys: ["id"],
+    });
+    const tab = store.tabs.find((tab) => tab.id === tabId)!;
+    tab.orderByInput = '"id" DESC';
+    tab.structuredOrderByInput = '"id" DESC';
+
+    const refreshed = await store.refreshDataTab(tabId);
+
+    expect(refreshed).toBe(true);
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ orderBy: '"id" DESC' }));
+  });
+
   it("keeps the configured MySQL page size when results contain large-value previews", async () => {
     mocks.getConnectionConfig.mockReturnValue({
       id: "mysql-1",

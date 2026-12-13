@@ -271,7 +271,7 @@ describe("SQL formatter settings panel rules and preview", () => {
     vi.useFakeTimers();
     const { root, update } = mountPanel();
     const layoutStyle = selectForLabel(root, "settings.sqlFormatterLayoutStyle");
-    expect(Array.from(layoutStyle.querySelectorAll('[data-stub="SelectItem"]')).map((option) => option.getAttribute("value"))).toEqual(["classic", "dbx", "clauseNewline"]);
+    expect(Array.from(layoutStyle.querySelectorAll('[data-stub="SelectItem"]')).map((option) => option.getAttribute("value"))).toEqual(["classic", "dbx", "clauseNewline", "datagrip"]);
 
     pick(layoutStyle, "clauseNewline");
     await nextTick();

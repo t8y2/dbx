@@ -1404,3 +1404,353 @@ async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
     client.cancel().await.expect("close client");
     server_task.abort();
 }
+
+#[tokio::test]
+async fn execute_query_server_cursor_pagination_is_deterministic_under_concurrent_sqlite_writes() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_a_path = directory.path().join("events_a.sqlite");
+    let sqlite_b_path = directory.path().join("events_b.sqlite");
+
+    // Seed live SQLite database A with 25 rows (deliberately no ORDER BY during reads)
+    // and a separate SQLite database B for cross-connection cursor isolation checks.
+    let writer_a = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_a_path.to_string_lossy())
+        .await
+        .expect("create sqlite A");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, label TEXT NOT NULL, version INTEGER NOT NULL)",
+    )
+    .await
+    .expect("create events table");
+    let values = (1..=25).map(|i| format!("({i}, 'initial-{i}', 1)")).collect::<Vec<_>>().join(", ");
+    dbx_core::db::sqlite::execute_query(&writer_a, &format!("INSERT INTO events (id, label, version) VALUES {values}"))
+        .await
+        .expect("seed 25 rows");
+
+    let writer_b = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_b_path.to_string_lossy())
+        .await
+        .expect("create sqlite B");
+    dbx_core::db::sqlite::execute_query(&writer_b, "CREATE TABLE dummy (x INTEGER)").await.expect("create dummy table");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let conn_a: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cursor-a",
+        "name": "events-a",
+        "db_type": "sqlite",
+        "host": sqlite_a_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection A");
+    let conn_b: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cursor-b",
+        "name": "events-b",
+        "db_type": "sqlite",
+        "host": sqlite_b_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection B");
+    storage.save_connections(&[conn_a, conn_b]).await.expect("save connections");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1. Verify MCP tool JSON schema publishes optional `cursor` and `sql` as concrete strings.
+    let tools = client.peer().list_all_tools().await.expect("list MCP tools");
+    let execute_query_tool =
+        tools.iter().find(|tool| tool.name == "dbx_execute_query").expect("dbx_execute_query registered");
+    let properties = execute_query_tool.input_schema["properties"].as_object().expect("properties object");
+    assert_eq!(properties["cursor"]["type"], json!("string"));
+    assert_eq!(properties["sql"]["type"], json!("string"));
+    let required =
+        execute_query_tool.input_schema.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
+    assert!(!required.iter().any(|field| field == "cursor"), "cursor must be optional");
+    assert!(!required.iter().any(|field| field == "sql"), "sql must be optional for cursor resume calls");
+
+    let call = |args: Value| {
+        let peer = client.peer().clone();
+        async move {
+            peer.call_tool(
+                CallToolRequestParams::new("dbx_execute_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_execute_query")
+        }
+    };
+
+    // 2. Page 1 WITHOUT `ORDER BY`: fetch 10 rows of 25.
+    let page1 = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT id, label, version FROM events",
+        "max_rows": 10
+    }))
+    .await;
+    assert_ne!(page1.is_error, Some(true), "page 1 failed: {:?}", page1.content);
+    let s1 = page1.structured_content.as_ref().expect("page 1 structuredContent");
+    assert_eq!(s1["has_more"], json!(true));
+    assert_eq!(s1["result"]["has_more"], json!(true));
+    assert_eq!(s1["rows_scanned"], json!(25));
+    assert!(s1.get("max_rows_clamped_to").is_none(), "unclamped max_rows must omit max_rows_clamped_to");
+    assert!(s1.get("cursor_unsupported").is_none());
+    let cursor1 = s1["next_cursor"].as_str().expect("page 1 next_cursor").to_string();
+    assert!(page1.content[0].as_text().unwrap().text.contains(&format!("next_cursor: {cursor1}")));
+
+    let mut collected: Vec<(i64, String, i64)> = Vec::new();
+    let push_rows = |structured: &Value, dst: &mut Vec<(i64, String, i64)>| {
+        for row in structured["result"]["rows"].as_array().expect("rows array") {
+            let id = row[0].as_i64().expect("integer id");
+            let label = row[1].as_str().expect("text label").to_string();
+            let version = row[2].as_i64().expect("integer version");
+            dst.push((id, label, version));
+        }
+    };
+    push_rows(s1, &mut collected);
+    assert_eq!(collected.len(), 10);
+
+    // 3. Perform concurrent INSERT, UPDATE, and DELETE mutations on the live SQLite table
+    //    between Page 1 and Page 2!
+    dbx_core::db::sqlite::execute_query(&writer_a, "DELETE FROM events WHERE id IN (1, 5, 11, 15, 22)")
+        .await
+        .expect("concurrent delete");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "UPDATE events SET label = 'mutated', version = 99 WHERE id IN (2, 12, 18, 25)",
+    )
+    .await
+    .expect("concurrent update");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "INSERT INTO events (id, label, version) VALUES (101, 'new-101', 2), (102, 'new-102', 2)",
+    )
+    .await
+    .expect("concurrent insert");
+
+    // 4. Reject cursor reuse with wrong connection_name without destroying cursor1.
+    let wrong_conn = call(json!({
+        "connection_name": "events-b",
+        "cursor": cursor1
+    }))
+    .await;
+    assert_eq!(wrong_conn.is_error, Some(true));
+    assert!(wrong_conn.content[0].as_text().unwrap().text.contains("CURSOR_CONNECTION_MISMATCH"));
+
+    // 5. Reject ambiguous cursor + sql call cleanly.
+    let conflict = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT 1",
+        "cursor": cursor1
+    }))
+    .await;
+    assert_eq!(conflict.is_error, Some(true));
+    assert!(conflict.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+
+    // 6. Page 2: pass cursor WITHOUT sql and override page size to 8.
+    let page2 = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor1,
+        "max_rows": 8
+    }))
+    .await;
+    assert_ne!(page2.is_error, Some(true), "page 2 failed: {:?}", page2.content);
+    let s2 = page2.structured_content.as_ref().expect("page 2 structuredContent");
+    assert_eq!(s2["has_more"], json!(true));
+    assert_eq!(s2["rows_scanned"], json!(25));
+    let cursor2 = s2["next_cursor"].as_str().expect("page 2 next_cursor").to_string();
+    assert_ne!(cursor1, cursor2);
+    push_rows(s2, &mut collected);
+    assert_eq!(collected.len(), 18);
+
+    // 7. Page 3 (final page): fetch remaining 7 rows -> has_more=false, next_cursor omitted.
+    let page3 = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor2,
+        "max_rows": 10
+    }))
+    .await;
+    assert_ne!(page3.is_error, Some(true), "page 3 failed: {:?}", page3.content);
+    let s3 = page3.structured_content.as_ref().expect("page 3 structuredContent");
+    assert_eq!(s3["has_more"], json!(false));
+    assert_eq!(s3["result"]["has_more"], json!(false));
+    assert_eq!(s3["result"]["truncated"], json!(false));
+    assert!(s3.get("next_cursor").is_none(), "final page must omit next_cursor");
+    assert!(s3.get("cursor_unsupported").is_none());
+    assert_eq!(s3["rows_scanned"], json!(25));
+    push_rows(s3, &mut collected);
+
+    // Assert ZERO duplicate rows, ZERO missing rows, and ZERO post-snapshot mutations leaked!
+    assert_eq!(collected.len(), 25, "must read all 25 snapshot rows");
+    let mut ids: Vec<i64> = collected.iter().map(|(id, _, _)| *id).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        (1..=25).collect::<Vec<i64>>(),
+        "snapshot must contain exact IDs 1..=25 without duplicates or gaps"
+    );
+    for (id, label, version) in &collected {
+        assert_eq!(label, &format!("initial-{id}"), "row {id} must reflect initial snapshot, not concurrent update");
+        assert_eq!(*version, 1);
+    }
+
+    // 8. Reusing the consumed final cursor returns CURSOR_NOT_FOUND (cleaned up immediately).
+    let consumed = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor2
+    }))
+    .await;
+    assert_eq!(consumed.is_error, Some(true));
+    assert!(consumed.content[0].as_text().unwrap().text.contains("CURSOR_NOT_FOUND"));
+
+    // 9. Verify max_rows_clamped_to is reported ONLY when clamped (5000 -> 1000).
+    let clamped = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT id FROM events",
+        "max_rows": 5000
+    }))
+    .await;
+    assert_ne!(clamped.is_error, Some(true), "clamped call failed: {:?}", clamped.content);
+    let sc = clamped.structured_content.as_ref().expect("clamped structuredContent");
+    assert_eq!(sc["max_rows_clamped_to"], json!(1000));
+    assert!(clamped.content[0].as_text().unwrap().text.contains("max_rows_clamped_to: 1000"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_server_cursor_reports_cursor_unsupported_at_snapshot_cap_and_enforces_expiry_and_eviction() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_path = directory.path().join("capped.sqlite");
+
+    let writer = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_path.to_string_lossy())
+        .await
+        .expect("create sqlite");
+    dbx_core::db::sqlite::execute_query(&writer, "CREATE TABLE nums (n INTEGER PRIMARY KEY)")
+        .await
+        .expect("create nums");
+    let values = (1..=12).map(|i| format!("({i})")).collect::<Vec<_>>().join(", ");
+    dbx_core::db::sqlite::execute_query(&writer, &format!("INSERT INTO nums (n) VALUES {values}"))
+        .await
+        .expect("seed 12 rows");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let conn: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cap",
+        "name": "capped-db",
+        "db_type": "sqlite",
+        "host": sqlite_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection");
+    storage.save_connections(&[conn]).await.expect("save connection");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    // Snapshot row cap = 6 (smaller than table's 12 rows), cursor cap = 2, short TTL = 80ms for real expiry test.
+    let cursors = dbx_mcp::QueryCursorStore::with_limits(
+        std::time::Duration::from_millis(80),
+        2,
+        6,
+        1024 * 1024,
+        4 * 1024 * 1024,
+    );
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false).with_cursor_store(cursors);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    let call = |args: Value| {
+        let peer = client.peer().clone();
+        async move {
+            peer.call_tool(
+                CallToolRequestParams::new("dbx_execute_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_execute_query")
+        }
+    };
+
+    // 1. Snapshot row cap hit (6 of 12 rows buffered): Page 1 yields cursor, Page 2 exhausts buffer and reports cursor_unsupported=true.
+    let p1 = call(json!({
+        "connection_name": "capped-db",
+        "sql": "SELECT n FROM nums ORDER BY n",
+        "max_rows": 4
+    }))
+    .await;
+    let s1 = p1.structured_content.as_ref().unwrap();
+    assert_eq!(s1["rows_scanned"], json!(6));
+    assert_eq!(s1["has_more"], json!(true));
+    assert!(s1.get("cursor_unsupported").is_none());
+    let c1 = s1["next_cursor"].as_str().unwrap().to_string();
+
+    let p2 = call(json!({
+        "connection_name": "capped-db",
+        "cursor": c1,
+        "max_rows": 4
+    }))
+    .await;
+    let s2 = p2.structured_content.as_ref().unwrap();
+    assert_eq!(s2["result"]["rows"], json!([[5], [6]]));
+    assert_eq!(s2["has_more"], json!(true));
+    assert_eq!(s2["cursor_unsupported"], json!(true));
+    assert!(s2.get("next_cursor").is_none());
+
+    // 2. Cursor-count cap (max=2) evicts oldest cleanly on live SQLite.
+    let cur_a = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _cur_b = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cur_c = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evicted = call(json!({ "connection_name": "capped-db", "cursor": cur_a })).await;
+    assert_eq!(evicted.is_error, Some(true));
+    assert!(evicted.content[0].as_text().unwrap().text.contains("CURSOR_NOT_FOUND"));
+
+    // 3. Real TTL expiry returns CURSOR_EXPIRED.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let expired_res = call(json!({
+        "connection_name": "capped-db",
+        "cursor": cur_c
+    }))
+    .await;
+    assert_eq!(expired_res.is_error, Some(true));
+    assert!(expired_res.content[0].as_text().unwrap().text.contains("CURSOR_EXPIRED"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}

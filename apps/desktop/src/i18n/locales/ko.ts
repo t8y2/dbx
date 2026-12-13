@@ -5312,6 +5312,7 @@ export default withEnglishFallback({
     compactDdlSql: "간결한 SQL",
     includeDdlStorage: "스토리지 속성",
     separateDdlIndexes: "별도 인덱스",
+    includeDdlSchema: "스키마 포함",
     dropObject: "객체 삭제",
     dropView: "뷰 삭제",
     dropColumn: "컬럼 삭제",

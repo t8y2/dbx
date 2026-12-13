@@ -5896,6 +5896,7 @@ export default {
     compactDdlSql: "Compact SQL",
     includeDdlStorage: "Storage attributes",
     separateDdlIndexes: "Separate indexes",
+    includeDdlSchema: "Include schema",
     refreshDdlOnOpen: "Refresh each time it opens",
     refreshDdlOnOpenHint: "When enabled, DDL is reloaded from the database each time it opens; when disabled, cached data is preferred",
     ddlRefreshFailed: "Failed to refresh DDL: {message}",

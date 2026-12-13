@@ -5924,6 +5924,7 @@ export default withEnglishFallback({
     compactDdlSql: "SQL をコンパクト化",
     includeDdlStorage: "ストレージ属性",
     separateDdlIndexes: "独立したインデックス",
+    includeDdlSchema: "スキーマを含める",
     refreshDdlOnOpen: "開くたびに更新",
     refreshDdlOnOpenHint: "有効にすると開くたびにデータベースから DDL を再取得し、無効にするとキャッシュを優先して使用します",
     ddlRefreshFailed: "DDL の更新に失敗しました: {message}",

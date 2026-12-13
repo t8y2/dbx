@@ -5333,6 +5333,7 @@ export default withEnglishFallback({
     compactDdlSql: "緊湊 SQL",
     includeDdlStorage: "儲存屬性",
     separateDdlIndexes: "獨立索引",
+    includeDdlSchema: "包含 Schema",
     refreshDdlOnOpen: "每次開啟時重新整理",
     refreshDdlOnOpenHint: "開啟後每次開啟都會從資料庫重新讀取；關閉時優先使用快取",
     ddlRefreshFailed: "重新整理 DDL 失敗：{message}",

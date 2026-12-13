@@ -4600,6 +4600,7 @@ export default withEnglishFallback({
     compactDdlSql: "SQL ringkas",
     includeDdlStorage: "Atribut penyimpanan",
     separateDdlIndexes: "Indeks terpisah",
+    includeDdlSchema: "Sertakan skema",
     refreshDdlOnOpen: "Segarkan setiap kali dibuka",
     refreshDdlOnOpenHint: "Jika diaktifkan, DDL dimuat ulang dari database setiap kali dibuka; jika dinonaktifkan, data cache lebih diutamakan",
     ddlRefreshFailed: "Gagal menyegarkan DDL: {message}",

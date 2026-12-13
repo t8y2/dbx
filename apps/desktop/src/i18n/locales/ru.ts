@@ -5504,6 +5504,7 @@ export default withEnglishFallback({
     compactDdlSql: "Компактный SQL",
     includeDdlStorage: "Атрибуты хранения",
     separateDdlIndexes: "Отдельные индексы",
+    includeDdlSchema: "Включать схему",
     refreshDdlOnOpen: "Обновлять при каждом открытии",
     refreshDdlOnOpenHint: "Если включено, DDL перезагружается из базы данных при каждом открытии; если выключено, предпочтение отдаётся кэшированным данным",
     dropObject: "Удалить объект",

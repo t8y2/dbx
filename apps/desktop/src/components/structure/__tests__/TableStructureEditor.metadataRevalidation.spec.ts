@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   invalidateObjectMetadataCache: vi.fn(),
   invalidateTableMetadataCache: vi.fn(),
   refreshStructure: vi.fn(),
+  triggerForceSync: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -220,10 +221,14 @@ vi.mock("@/stores/connectionStore", async () => {
 });
 vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: vi.fn() }) }));
 vi.mock("@/stores/queryStore", async () => {
-  const { ref } = await import("vue");
+  const { reactive, ref } = await import("vue");
   const refreshVersion = ref(0);
+  const forceSyncTab = reactive({ id: "structure-force-sync-tab", structureForceSyncVersion: 0 });
   mocks.refreshStructure.mockImplementation(() => refreshVersion.value++);
-  return { useQueryStore: () => ({ tableStructureRefreshVersion: () => refreshVersion.value }) };
+  mocks.triggerForceSync.mockImplementation(() => {
+    forceSyncTab.structureForceSyncVersion += 1;
+  });
+  return { useQueryStore: () => ({ tableStructureRefreshVersion: () => refreshVersion.value, tabs: [forceSyncTab] }) };
 });
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 vi.mock("@/stores/settingsStore", () => ({
@@ -1770,5 +1775,48 @@ describe("restored structure snapshots after external DDL", () => {
     await settle();
     expect(columnsFacetCalls()[0][0]).toMatchObject({ database: "", schema: "SYSDBA", tableName: "SYS_USER" });
     expect(Array.from(root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")).map((input) => input.value)).toContain("email");
+  });
+
+  it("reloads a clean TableStructureEditor on batch force-sync while protecting unsaved edits (#16103)", async () => {
+    const initialColumns = [{ name: "id", data_type: "bigint", is_nullable: false, is_primary_key: true }];
+    let currentColumns = initialColumns;
+    mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({
+      value: facet === "columns" ? currentColumns : facet === "comment" ? "" : [],
+      cacheStatus: "remote",
+    }));
+
+    const root = document.createElement("div");
+    document.body.append(root);
+    const app = createApp({
+      setup: () => () =>
+        h(TableStructureEditor, {
+          connectionId: mocks.connection.id,
+          database: "app",
+          schema: "app",
+          tableName: "users",
+          originTabId: "structure-force-sync-tab",
+        }),
+    });
+    mountedApps.push(app);
+    app.mount(root);
+    await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("id"));
+
+    // Clean editor: batch force-sync reloads the refreshed columns.
+    currentColumns = rebuiltColumns;
+    mocks.triggerForceSync();
+    await vi.waitFor(() => expect(Array.from(root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")).map((input) => input.value)).toContain("email"));
+
+    // User makes a local unsaved edit: subsequent batch force-sync MUST NOT overwrite it.
+    const firstInput = root.querySelector<HTMLInputElement>("[data-column-name-input]")!;
+    firstInput.value = "unsaved_id";
+    firstInput.dispatchEvent(new Event("input"));
+    await settle();
+
+    const callsBefore = columnsFacetCalls().length;
+    currentColumns = initialColumns;
+    mocks.triggerForceSync();
+    await settle();
+    expect(columnsFacetCalls().length).toBe(callsBefore);
+    expect(root.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("unsaved_id");
   });
 });

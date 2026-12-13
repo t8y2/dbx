@@ -1,0 +1,359 @@
+// @vitest-environment happy-dom
+import { computed, ref } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
+import { clearAllDataGridSavedRevertHistory } from "@/lib/dataGrid/dataGridSavedRevertHistory";
+import type { CellValue } from "@/lib/dataGrid/cellValue";
+import type { ColumnInfo, DatabaseType } from "@/types/database";
+
+const mocks = vi.hoisted(() => ({
+  getConfig: vi.fn(),
+  prepareDataGridSave: vi.fn(),
+  executeBatch: vi.fn(),
+  executeInTransaction: vi.fn(),
+  executeInManualTransaction: vi.fn(),
+  executeQuery: vi.fn(),
+  addHistory: vi.fn(),
+  requestProductionConfirmation: vi.fn(),
+  ensureReadOnlyWriteAccess: vi.fn(),
+}));
+
+vi.mock("@/lib/backend/api", () => ({
+  prepareDataGridSave: mocks.prepareDataGridSave,
+  executeBatch: mocks.executeBatch,
+  executeInTransaction: mocks.executeInTransaction,
+  executeInManualTransaction: mocks.executeInManualTransaction,
+  executeQuery: mocks.executeQuery,
+  unlockConnectionWrites: vi.fn(),
+  lockConnectionWrites: vi.fn(),
+  connectionWriteUnlockState: vi.fn().mockResolvedValue(0),
+}));
+vi.mock("@/stores/connectionStore", () => ({
+  useConnectionStore: () => ({ getConfig: mocks.getConfig }),
+}));
+vi.mock("@/stores/historyStore", () => ({
+  useHistoryStore: () => ({ add: mocks.addHistory }),
+}));
+vi.mock("@/stores/productionSafetyStore", () => ({
+  useProductionSafetyStore: () => ({ requestConfirmation: mocks.requestProductionConfirmation }),
+}));
+vi.mock("@/lib/database/readOnlyWriteAccess", () => ({
+  ensureReadOnlyWriteAccess: mocks.ensureReadOnlyWriteAccess,
+  isWriteUnlockActive: () => false,
+}));
+
+interface TestEditorConfig {
+  databaseType?: DatabaseType;
+  tabId?: string;
+  cacheKey?: string;
+  resultViewGeneration?: string;
+  primaryKeys?: string[];
+  columns?: ColumnInfo[];
+  rows?: CellValue[][];
+  tableName?: string;
+  confirmRevertSavedChange?: (request: DataGridRevertConfirmationRequest) => Promise<boolean>;
+  onSaveConflict?: (message: string) => void;
+}
+
+function createTestEditor(config: TestEditorConfig = {}) {
+  const columns = config.columns ?? [
+    { name: "id", data_type: "BIGINT", is_nullable: false, is_primary_key: true },
+    { name: "note", data_type: "VARCHAR(64)", is_nullable: true, is_primary_key: false },
+    { name: "amount", data_type: "DECIMAL(18,6)", is_nullable: true, is_primary_key: false },
+    { name: "created_at", data_type: "DATETIME(6)", is_nullable: true, is_primary_key: false },
+    { name: "payload", data_type: "BLOB", is_nullable: true, is_primary_key: false },
+  ];
+  const result = ref<{ columns: string[]; rows: CellValue[][] }>({
+    columns: columns.map((column) => column.name),
+    rows: config.rows ?? [["9007199254740993", null, "123456789012.345678", "2026-05-01 12:34:56.123456", "0x00ff0102"]],
+  });
+  const emit = vi.fn();
+  const onSaveConflict = config.onSaveConflict ?? vi.fn();
+  const tabId = ref(config.tabId ?? "tab-saved-revert");
+  const cacheKey = ref(config.cacheKey ?? `${tabId.value}-result-0`);
+  const generation = ref(config.resultViewGeneration ?? "gen-1");
+  const tableName = ref(config.tableName ?? "ledger");
+
+  let editor!: ReturnType<typeof useDataGridEditor>;
+  editor = useDataGridEditor({
+    result: computed(() => result.value),
+    editable: computed(() => true),
+    databaseType: computed(() => config.databaseType ?? "mysql"),
+    connectionId: computed(() => "conn-1"),
+    database: computed(() => "app"),
+    tableMeta: computed(() => ({
+      schema: "app",
+      tableName: tableName.value,
+      columns,
+      primaryKeys: config.primaryKeys ?? ["id"],
+    })),
+    onExecuteSql: computed(() => undefined),
+    onSaveConflict,
+    confirmRevertSavedChange: computed(() => config.confirmRevertSavedChange),
+    sql: computed(() => `SELECT * FROM ${tableName.value}`),
+    searchText: ref(""),
+    whereFilterInput: ref(""),
+    currentWhereInput: computed(() => undefined),
+    orderByInput: ref(""),
+    rowStatusFilter: ref("all"),
+    pageSize: ref(100),
+    currentPage: ref(1),
+    tabId: computed(() => tabId.value),
+    cacheKey: computed(() => cacheKey.value),
+    resultViewGeneration: computed(() => generation.value),
+    getRowItem: (rowId) => {
+      if (rowId < 0) {
+        const newIndex = editor.newRowMeta.value.findIndex((meta) => -meta.token === rowId);
+        if (newIndex < 0) return undefined;
+        return {
+          id: rowId,
+          newIndex,
+          data: editor.newRows.value[newIndex] ?? [],
+          isNew: true,
+          isDeleted: false,
+          isDirtyCol: columns.map(() => false),
+          status: "new",
+        };
+      }
+      return {
+        id: rowId,
+        sourceIndex: rowId,
+        data: result.value.rows[rowId] ?? [],
+        isNew: false,
+        isDeleted: editor.deletedRows.value.has(rowId),
+        isDirtyCol: columns.map((_, col) => editor.dirtyRows.value.get(rowId)?.has(col) ?? false),
+        status: "clean",
+      };
+    },
+    emit,
+  });
+
+  return { editor, result, emit, onSaveConflict, tabId, cacheKey, generation, tableName };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  clearAllDataGridSavedRevertHistory();
+  mocks.getConfig.mockReturnValue({ id: "conn-1", name: "Local MySQL", db_type: "mysql", read_only: false, is_production: false });
+  mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+  mocks.executeInTransaction.mockResolvedValue({ affected_rows: 1 });
+  mocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
+  mocks.addHistory.mockResolvedValue(undefined);
+  mocks.requestProductionConfirmation.mockResolvedValue(true);
+  mocks.ensureReadOnlyWriteAccess.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  clearAllDataGridSavedRevertHistory();
+  clearDataGridPendingSnapshotsForTab("tab-saved-revert");
+  clearDataGridPendingSnapshotsForTab("tab-other");
+});
+
+describe("useDataGridEditor saved-change revert (#15818)", () => {
+  it("records exact pre-commit inverse SQL after save and reverts UPDATE (NULL/whitespace/DECIMAL/DATETIME/BLOB) cleanly", async () => {
+    const rollbackSql =
+      "UPDATE `app`.`ledger` SET `note` = NULL, `amount` = 123456789012.345678, `created_at` = '2026-05-01 12:34:56.123456', `payload` = 0x00ff0102 WHERE `id` = 9007199254740993 AND BINARY `note` = '' AND `amount` = 0.000001 AND `created_at` = '2026-05-02 00:00:00.000000' AND `payload` = X'';";
+    const guardSql = "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `app`.`ledger` WHERE (`id` = 9007199254740993 AND BINARY `note` = '' AND `amount` = 0.000001 AND `created_at` = '2026-05-02 00:00:00.000000' AND `payload` = X'')";
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`ledger` SET `note` = '', `amount` = 0.000001, `created_at` = '2026-05-02 00:00:00.000000', `payload` = X'' WHERE `id` = 9007199254740993;"],
+      rollbackStatements: [rollbackSql],
+      rollbackGuards: [{ sql: guardSql, minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "concurrent conflict" }],
+      rollbackExpectedAffectedRows: 1,
+    });
+    const confirmRevert = vi.fn().mockResolvedValue(true);
+    const { editor, emit } = createTestEditor({ confirmRevertSavedChange: confirmRevert });
+
+    editor.applyCellValue(0, 1, "");
+    editor.applyCellValue(0, 2, "0.000001");
+    editor.applyCellValue(0, 3, "2026-05-02 00:00:00.000000");
+    editor.applyCellValue(0, 4, "0x");
+    await editor.saveChanges();
+
+    // Pending undo stack cleared as before, but saved-change revert is available in tab history.
+    expect(editor.canUndoPendingChange.value).toBe(false);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.canRevertSavedChange.value).toBe(true);
+    expect(editor.latestSavedBatch.value?.rollbackStatements).toEqual([rollbackSql]);
+
+    const outcome = await editor.revertSavedChange();
+
+    expect(outcome.status).toBe("reverted");
+    expect(confirmRevert).toHaveBeenCalledOnce();
+    expect(mocks.executeQuery).toHaveBeenCalledWith("conn-1", "app", guardSql, undefined);
+    expect(mocks.executeBatch).toHaveBeenLastCalledWith("conn-1", "app", [rollbackSql], undefined);
+    expect(mocks.addHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        operation: "ROLLBACK",
+        sql: rollbackSql,
+        success: true,
+        affected_rows: 1,
+      }),
+    );
+    expect(editor.savedRevertHistory.value).toHaveLength(0);
+    expect(emit).toHaveBeenCalledWith("reload", "SELECT * FROM ledger", "", undefined, undefined, 100, 0);
+  });
+
+  it("reverts saved INSERT via DELETE and saved DELETE via INSERT", async () => {
+    mocks.prepareDataGridSave.mockResolvedValueOnce({
+      statements: ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740993;", "INSERT INTO `app`.`ledger` (`id`, `note`) VALUES (9007199254740994, '  padded  ');"],
+      rollbackStatements: ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994;", "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);"],
+      rollbackGuards: [
+        { sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740994 AND BINARY `note` = '  padded  ')", minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "conflict" },
+        { sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740993)", minMatchedRows: 0, maxMatchedRows: 0, message: "already exists" },
+      ],
+      rollbackExpectedAffectedRows: 2,
+    });
+    mocks.executeInTransaction.mockResolvedValue({ affected_rows: 2 });
+    mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[1]] }).mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[0]] });
+
+    const { editor } = createTestEditor();
+    editor.applyDeleteRow(0);
+    editor.addRow();
+    const insertedRowId = -editor.newRowMeta.value[0]!.token;
+    editor.applyCellValue(insertedRowId, 0, "9007199254740994");
+    editor.applyCellValue(insertedRowId, 1, "  padded  ");
+    await editor.saveChanges();
+
+    expect(editor.canRevertSavedChange.value).toBe(true);
+    const outcome = await editor.revertSavedChange();
+    expect(outcome.status).toBe("reverted");
+    expect(mocks.executeInTransaction).toHaveBeenLastCalledWith(
+      "conn-1",
+      "app",
+      ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994;", "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);"],
+      undefined,
+    );
+  });
+
+  it("explicitly disables revert for keyless tables with clear missing-primary-key reason", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `logs` SET `note` = 'after' WHERE BINARY `note` = 'before';"],
+      rollbackStatements: ["UPDATE `logs` SET `note` = 'before' WHERE BINARY `note` = 'after';"],
+      rollbackGuards: [],
+      rollbackUnavailableReason: "missing_primary_key",
+    });
+    const { editor } = createTestEditor({
+      primaryKeys: [],
+      columns: [{ name: "note", data_type: "VARCHAR(64)", is_nullable: true, is_primary_key: false }],
+      rows: [["before"]],
+      tableName: "logs",
+    });
+
+    editor.applyCellValue(0, 0, "after");
+    await editor.saveChanges();
+
+    expect(editor.latestSavedBatch.value?.unavailableReason).toBe("missing_primary_key");
+    expect(editor.canRevertSavedChange.value).toBe(false);
+    expect(editor.revertSavedDisabledReason.value).toBeTruthy();
+
+    mocks.executeBatch.mockClear();
+    mocks.executeQuery.mockClear();
+    const blocked = await editor.revertSavedChange();
+    expect(blocked.status).toBe("blocked");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("executes nothing when confirmation, read-only unlock, or production protection is cancelled", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`ledger` SET `note` = 'new' WHERE `id` = 9007199254740993;"],
+      rollbackStatements: ["UPDATE `app`.`ledger` SET `note` = NULL WHERE `id` = 9007199254740993 AND BINARY `note` = 'new';"],
+      rollbackGuards: [{ sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740993)", minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "conflict" }],
+      rollbackExpectedAffectedRows: 1,
+    });
+    const confirmRevert = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const { editor, emit } = createTestEditor({ confirmRevertSavedChange: confirmRevert });
+
+    editor.applyCellValue(0, 1, "new");
+    await editor.saveChanges();
+    mocks.executeBatch.mockClear();
+    mocks.executeQuery.mockClear();
+    mocks.addHistory.mockClear();
+    emit.mockClear();
+
+    // 1. Dangerous revert confirmation cancelled
+    expect((await editor.revertSavedChange()).status).toBe("cancelled");
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.addHistory).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+
+    // 2. Read-only unlock cancelled
+    mocks.getConfig.mockReturnValue({ id: "conn-1", name: "ReadOnly Prod", db_type: "mysql", read_only: true, is_production: true });
+    mocks.ensureReadOnlyWriteAccess.mockResolvedValueOnce(false);
+    expect((await editor.revertSavedChange()).status).toBe("cancelled");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+
+    // 3. Production safety confirmation cancelled
+    mocks.ensureReadOnlyWriteAccess.mockResolvedValueOnce(true);
+    mocks.requestProductionConfirmation.mockResolvedValueOnce(false);
+    expect((await editor.revertSavedChange()).status).toBe("cancelled");
+    expect(mocks.requestProductionConfirmation).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
+  it("stops and surfaces conflict on concurrent modification via pre-flight guard and affected-rows check", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`ledger` SET `note` = 'v2' WHERE `id` = 9007199254740993;"],
+      rollbackStatements: ["UPDATE `app`.`ledger` SET `note` = NULL WHERE `id` = 9007199254740993 AND BINARY `note` = 'v2';"],
+      rollbackGuards: [{ sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740993 AND BINARY `note` = 'v2')", minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "Row was concurrently modified" }],
+      rollbackExpectedAffectedRows: 1,
+    });
+    const onSaveConflict = vi.fn();
+    const { editor } = createTestEditor({ onSaveConflict });
+
+    editor.applyCellValue(0, 1, "v2");
+    await editor.saveChanges();
+    mocks.executeBatch.mockClear();
+
+    // Case 1: Pre-flight guard finds 0 matching rows -> abort before executing UPDATE
+    mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[0]] });
+    const preflightConflict = await editor.revertSavedChange();
+    expect(preflightConflict).toEqual({ status: "conflict", message: "Row was concurrently modified" });
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(onSaveConflict).toHaveBeenCalledWith("Row was concurrently modified");
+    expect(editor.saveError.value).toBe("Row was concurrently modified");
+
+    // Case 2: Race window — pre-flight passes, then UPDATE affects 0 rows -> conflict reported
+    mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
+    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: 0 });
+    const raceConflict = await editor.revertSavedChange();
+    expect(raceConflict.status).toBe("conflict");
+    expect(onSaveConflict).toHaveBeenCalledTimes(2);
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
+  it("isolates saved revert history from #13226 pending-edits cache and clears cleanly on tab close", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`ledger` SET `note` = 'saved' WHERE `id` = 9007199254740993;"],
+      rollbackStatements: ["UPDATE `app`.`ledger` SET `note` = NULL WHERE `id` = 9007199254740993 AND BINARY `note` = 'saved';"],
+      rollbackGuards: [],
+      rollbackExpectedAffectedRows: 1,
+    });
+    const first = createTestEditor({ tabId: "tab-saved-revert", cacheKey: "tab-saved-revert-result-0", resultViewGeneration: "gen-1" });
+    first.editor.applyCellValue(0, 1, "saved");
+    await first.editor.saveChanges();
+
+    // #13226: saved changes must NEVER look pending or saving
+    expect(dataGridPendingChangesState("tab-saved-revert-result-0", "tab-saved-revert", "gen-1")).toBeUndefined();
+
+    // Remounting a new editor on the same tab preserves saved revert history without resurrecting pending edits
+    const remounted = createTestEditor({ tabId: "tab-saved-revert", cacheKey: "tab-saved-revert-result-0", resultViewGeneration: "gen-2" });
+    expect(remounted.editor.hasPendingChanges.value).toBe(false);
+    expect(remounted.editor.dirtyRows.value.size).toBe(0);
+    expect(remounted.editor.canRevertSavedChange.value).toBe(true);
+    expect(remounted.editor.savedRevertHistory.value).toHaveLength(1);
+
+    // Another tab is completely isolated
+    const otherTab = createTestEditor({ tabId: "tab-other", cacheKey: "tab-other-result-0" });
+    expect(otherTab.editor.savedRevertHistory.value).toHaveLength(0);
+
+    // Closing the tab clears its saved revert history
+    clearDataGridPendingSnapshotsForTab("tab-saved-revert");
+    expect(remounted.editor.savedRevertHistory.value).toHaveLength(0);
+    expect(remounted.editor.canRevertSavedChange.value).toBe(false);
+  });
+});

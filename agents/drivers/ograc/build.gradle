@@ -1,0 +1,11 @@
+tasks.named('shadowJar') {
+    manifest {
+        attributes(
+            // oGRAC 的 JDBC jar 由 oGRAC 源码构建脚本或官网 JDBC 发布包提供，
+            // Maven Central 没有独立的 ograc-jdbc 坐标，因此标记为用户自备驱动。
+            'Agent-Label': 'oGRAC',
+            'Agent-External-Driver': 'true',
+            'Main-Class': 'com.dbx.agent.ograc.OgracAgent'
+        )
+    }
+}

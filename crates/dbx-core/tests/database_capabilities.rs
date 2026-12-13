@@ -120,6 +120,7 @@ fn maps_agent_database_types_to_driver_keys() {
     assert_eq!(agent_key(&DatabaseType::InfluxDb, None), Some("influxdb"));
     assert_eq!(agent_key(&DatabaseType::Uxdb, None), Some("uxdb"));
     assert_eq!(agent_key(&DatabaseType::Gbase8c, None), Some("gbase8c"));
+    assert_eq!(agent_key(&DatabaseType::Ograc, None), Some("ograc"));
     assert_eq!(agent_key(&DatabaseType::ZooKeeper, None), Some("zookeeper"));
     assert_eq!(agent_key(&DatabaseType::Spanner, None), Some("spanner"));
     assert_eq!(agent_key(&DatabaseType::Oracle, Some("oracle-legacy")), Some("oracle"));
@@ -162,6 +163,7 @@ fn classifies_agent_database_types() {
     assert!(is_agent_type(&DatabaseType::OceanbaseOracle));
     assert!(is_agent_type(&DatabaseType::Gbase));
     assert!(is_agent_type(&DatabaseType::Gbase8c));
+    assert!(is_agent_type(&DatabaseType::Ograc));
     assert!(is_agent_type(&DatabaseType::Access));
     assert!(is_agent_type(&DatabaseType::Databend));
     assert!(is_agent_type(&DatabaseType::InfluxDb));
@@ -226,6 +228,7 @@ fn skips_tcp_probe_for_local_file_plugin_and_agent_types() {
     assert!(skips_tcp_probe(&DatabaseType::VictoriaMetrics));
     assert!(skips_tcp_probe(&DatabaseType::MessageQueue));
     assert!(skips_tcp_probe(&DatabaseType::ZooKeeper));
+    assert!(skips_tcp_probe(&DatabaseType::Ograc));
     // Real Cloud Spanner connections have no host to probe.
     assert!(skips_tcp_probe(&DatabaseType::Spanner));
     assert!(!skips_tcp_probe(&DatabaseType::Postgres));
@@ -386,6 +389,20 @@ fn driver_manifest_declares_expected_product_capabilities() {
     // ConfiguredJdbcAgent (the base this agent uses) throws for object source.
     assert!(!gbase8c.capabilities.object_source);
     assert!(!gbase8c.capabilities.user_admin);
+
+    let ograc = find_driver(DatabaseType::Ograc);
+    assert_eq!(ograc.label, "oGRAC");
+    assert_eq!(ograc.runtime_mode, "agent");
+    assert_eq!(ograc.agent_key.as_deref(), Some("ograc"));
+    assert_eq!(ograc.support_level, "operate");
+    assert_eq!(ograc.capabilities.driver_management, true);
+    assert!(ograc.capabilities.query_execution);
+    assert!(ograc.capabilities.metadata_browse);
+    assert!(ograc.capabilities.table_data_edit);
+    // ConfiguredJdbcAgent does not implement object source or structure edit.
+    assert!(!ograc.capabilities.object_source);
+    assert!(!ograc.capabilities.table_structure_edit);
+    assert!(!ograc.capabilities.data_transfer);
 
     let salesforce = find_driver(DatabaseType::Salesforce);
     assert_eq!(salesforce.label, "Salesforce");

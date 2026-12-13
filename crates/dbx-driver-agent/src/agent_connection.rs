@@ -1252,6 +1252,21 @@ mod tests {
     }
 
     #[test]
+    fn ograc_agent_connect_params_preserve_external_driver_config() {
+        let mut cfg = config(DatabaseType::Ograc, Some("postgres"));
+        cfg.host = "ograc.example.com".to_string();
+        cfg.port = 1611;
+        cfg.jdbc_driver_class = Some("org.opengauss.Driver".to_string());
+        cfg.jdbc_driver_paths = vec!["/drivers/ograc-jdbc.jar".to_string()];
+
+        let params = agent_connect_params(&cfg, "127.0.0.1", 19000, "postgres").unwrap();
+
+        assert_eq!(params["database_type"], "ograc");
+        assert_eq!(params["jdbc_driver_class"], "org.opengauss.Driver");
+        assert_eq!(params["jdbc_driver_paths"], serde_json::json!(["/drivers/ograc-jdbc.jar"]));
+    }
+
+    #[test]
     fn vastbase_agent_url_defaults_to_postgres_database_when_empty() {
         let cfg = config(DatabaseType::Vastbase, Some(""));
 

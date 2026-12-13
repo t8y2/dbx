@@ -37,7 +37,7 @@ pub fn build_database_search_columns_sql(options: DatabaseSearchColumnsSqlOption
         | DatabaseType::Kingbase
         | DatabaseType::Highgo
         | DatabaseType::Uxdb
-        | DatabaseType::Gbase8c
+        | DatabaseType::Gbase8c | DatabaseType::Ograc
         | DatabaseType::Vastbase
         | DatabaseType::OpenGauss
         | DatabaseType::Gaussdb

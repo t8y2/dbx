@@ -61,6 +61,7 @@ export const DATABASE_NAMESPACE_CREATION_MATRIX = {
   firebird: { deferred: "database files are created through connection provisioning" },
   exasol: { database: "schema" },
   opengauss: { connection: "database", database: "schema" },
+  ograc: { connection: "database", database: "schema" },
   "oceanbase-oracle": { deferred: "Oracle-mode schemas are users; use a dedicated user workflow" },
   questdb: { deferred: "single database model in DBX" },
   gbase: { database: "schema" },

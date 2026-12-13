@@ -4751,6 +4751,51 @@ mod agent_registry_install_tests {
         AgentRegistry { jre: None, jres: std::collections::HashMap::new(), drivers }
     }
 
+    #[tokio::test]
+    async fn registry_missing_ograc_installs_from_local_agent_jar() {
+        let _guard = ENSURE_AGENT_TEST_LOCK.lock().await;
+        let manager = test_manager("ograc-local-agent-fallback");
+        manager
+            .mutate_state(|state| state.java_runtime.mode = JavaRuntimeMode::System)
+            .unwrap();
+
+        let jar_path = local_agent_jar_candidates("ograc")
+            .into_iter()
+            .find(|path| path.is_absolute())
+            .expect("workspace-local ograc agent jar candidate");
+        let created_jar = !jar_path.exists();
+        if created_jar {
+            std::fs::create_dir_all(jar_path.parent().unwrap()).unwrap();
+            write_test_agent_jar(&jar_path);
+        }
+
+        let registry = AgentRegistry {
+            jre: None,
+            jres: std::collections::HashMap::new(),
+            drivers: std::collections::HashMap::new(),
+        };
+        let events = std::sync::Mutex::new(Vec::new());
+        let progress = |event| events.lock().unwrap().push(event);
+        let result = install_agent_driver_from_registry(
+            &manager,
+            &registry,
+            DownloadSource::Official,
+            "ograc",
+            &progress,
+            None,
+            None,
+            &[],
+        )
+        .await;
+
+        if created_jar {
+            std::fs::remove_file(&jar_path).ok();
+        }
+        result.unwrap();
+        assert!(manager.is_driver_installed("ograc"));
+        assert_eq!(manager.load_state().installed_drivers["ograc"].version, "0.1.0-local");
+    }
+
     fn registry_with_jre_version(version: &str) -> AgentRegistry {
         AgentRegistry {
             jre: None,

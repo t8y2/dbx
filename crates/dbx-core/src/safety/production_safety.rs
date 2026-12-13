@@ -868,7 +868,7 @@ fn schema_first_qualifier_type(db_type: &DatabaseType) -> bool {
             | DatabaseType::Highgo
             | DatabaseType::Uxdb
             | DatabaseType::Vastbase
-            | DatabaseType::Gbase8c
+            | DatabaseType::Gbase8c | DatabaseType::Ograc
             | DatabaseType::Yashandb
             | DatabaseType::Oracle
             | DatabaseType::OceanbaseOracle
@@ -965,6 +965,7 @@ impl SqlScanLexerRules {
                 | DatabaseType::Highgo
                 | DatabaseType::Uxdb
                 | DatabaseType::Gbase8c
+                | DatabaseType::Ograc
                 | DatabaseType::Kwdb
         );
         let oracle_family = matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle);

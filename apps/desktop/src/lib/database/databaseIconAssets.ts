@@ -32,6 +32,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   oceanbase: "oceanbase",
   oceanbase_oracle: "oceanbase",
   opengauss: "opengauss",
+  ograc: "ograc",
   gaussdb: "gaussdb",
   questdb: "questdb",
   kwdb: "kwdb",

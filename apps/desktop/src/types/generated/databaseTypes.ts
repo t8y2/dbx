@@ -49,6 +49,7 @@ export const DATABASE_TYPES = [
   "gbase",
   "gbase8s",
   "gbase8c",
+  "ograc",
   "access",
   "h2",
   "snowflake",

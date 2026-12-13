@@ -188,7 +188,7 @@ export function filterModeUsesLikePattern(mode: DataGridContextFilterMode): bool
 }
 
 // Mirrors `is_postgres_like_pattern_database` in the Rust SQL builder.
-const ILIKE_DATABASE_TYPES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "opengauss"]);
+const ILIKE_DATABASE_TYPES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "opengauss", "ograc"]);
 
 export function filterModeIsSupportedForDatabase(mode: DataGridContextFilterMode, databaseType?: DatabaseType): boolean {
   if (databaseType === "victoriametrics") return false;

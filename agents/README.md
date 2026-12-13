@@ -27,6 +27,7 @@ Each agent runs as a standalone process and communicates with DBX via stdin/stdo
 | gbase8a | GBase 8a | External GBase 8a JDBC |
 | gbase8c | GBase 8c | Bundled GBase 8c JDBC |
 | gbase8s | GBase 8s | External GBase 8s JDBC |
+| ograc | oGRAC | External oGRAC JDBC (`org.opengauss.Driver`) |
 | oracle | Oracle 10g+ | go-ora native agent |
 | oracle-oci | Oracle OCI (thick driver) | godror native agent (Windows x64, CGO; shares `drivers/oracle-go`, built with `-tags oci`) |
 | h2 | H2 | H2 JDBC |

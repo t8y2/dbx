@@ -14,6 +14,7 @@ const SQL_STRUCTURE_SEARCH_TYPES = new Set<DatabaseType>([
   "uxdb",
   "vastbase",
   "opengauss",
+  "ograc",
   "gaussdb",
   "kwdb",
   "yashandb",

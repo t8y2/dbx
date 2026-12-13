@@ -81,6 +81,7 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["gaussdb", POSTGRES_OBJECTS],
   ["kwdb", POSTGRES_NO_TYPE_OBJECTS],
   ["opengauss", POSTGRES_OBJECTS],
+  ["ograc", POSTGRES_OBJECTS],
   // postgres like
   ["kingbase", KINGBASE_OBJECTS],
   ["highgo", POSTGRES_LIKE_OBJECTS],
@@ -176,6 +177,7 @@ const SCHEMA_DIFF_ROUTINE_KINDS = ["PROCEDURE", "FUNCTION"] as const;
 const SCHEMA_DIFF_ROUTINE_FAMILY = new Map<DatabaseType, "postgres" | "mysql" | "sqlserver" | "oracle" | "oceanbase-oracle">([
   ["postgres", "postgres"],
   ["opengauss", "postgres"],
+  ["ograc", "postgres"],
   ["gaussdb", "postgres"],
   ["kwdb", "postgres"],
   ["kingbase", "postgres"],

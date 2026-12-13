@@ -1,0 +1,38 @@
+schemaVersion: 1
+order: 456
+dbType: ograc
+compareModes: [schema, data]
+rustVariant: Ograc
+label: oGRAC
+dialect: openGauss
+runtimeMode: agent
+mcpMode: bridge
+agentKey: ograc
+driverStoreVisible: true
+driverStoreOrder: 57
+singleConnectionPool: true
+metadataConnectionScoped: false
+skipTcpProbe: true
+defaultPort: 1611
+traits:
+  schemaAware: true
+  treeSchema: true
+  pgVacuum: true
+supportLevel: operate
+capabilities:
+  queryExecution: true
+  metadataBrowse: true
+  objectBrowser: true
+  objectSource: false
+  schemaSearch: true
+  diagram: true
+  tableDataEdit: true
+  tableStructureEdit: false
+  tableImport: false
+  dataTransfer: false
+  sqlFileExecution: true
+  databaseCreate: false
+  fieldLineage: false
+  sqlExplain: false
+  userAdmin: false
+  driverManagement: true

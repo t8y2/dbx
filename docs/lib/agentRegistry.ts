@@ -123,6 +123,7 @@ const driverLabels: Record<string, string> = {
   gbase8a: "GBase 8a",
   gbase8c: "GBase 8c",
   gbase8s: "GBase 8s",
+  ograc: "oGRAC",
   goldendb: "GoldenDB",
   h2: "H2",
   highgo: "HighGo",

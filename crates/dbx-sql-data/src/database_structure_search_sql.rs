@@ -61,7 +61,7 @@ pub fn build_database_structure_search_sql(
         | DatabaseType::Kingbase
         | DatabaseType::Highgo
         | DatabaseType::Uxdb
-        | DatabaseType::Gbase8c
+        | DatabaseType::Gbase8c | DatabaseType::Ograc
         | DatabaseType::Vastbase
         | DatabaseType::OpenGauss
         | DatabaseType::Gaussdb

@@ -56,6 +56,7 @@ export const databaseIconColors: Readonly<Record<string, string>> = {
   neo4j: "#1d67a5",
   oceanbase: "#1d62a5",
   opengauss: "#1d6da5",
+  ograc: "#1d6da5",
   opentenbase: "#1d58a5",
   oracle: "#9a3628",
   "oscar.png": "#16487a",

@@ -38,6 +38,22 @@ describe("openGauss URL round trips", () => {
   });
 });
 
+describe("oGRAC URL round trips", () => {
+  it("keeps the oGRAC JDBC prefix and multi-node authority", () => {
+    const connection = config({ db_type: "ograc", host: "node0.example.test:1611,node1.example.test:1611", port: 1611, url_params: "autoBalance=roundrobin" });
+    const url = buildConnectionUrlCopy(connection, "jdbcUrl")!;
+    expect(url).toBe("jdbc:oGRAC://node0.example.test:1611,node1.example.test:1611?database=appdb&autoBalance=roundrobin");
+    expect(parseConnectionUrl(url)).toMatchObject({
+      dbType: "ograc",
+      driverProfile: "ograc",
+      host: connection.host,
+      port: 1611,
+      database: "appdb",
+      urlParams: "autoBalance=roundrobin",
+    });
+  });
+});
+
 describe("OceanBase copy readability and compatibility", () => {
   const oceanbase = (overrides: Partial<ConnectionUrlCopyConfig> = {}) => config({ db_type: "mysql", driver_profile: "oceanbase", port: 2881, username: "admin@tenant@cluster", ...overrides });
 

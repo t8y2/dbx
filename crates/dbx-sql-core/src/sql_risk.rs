@@ -834,7 +834,7 @@ fn supports_select_into_table_creation(database_type: DatabaseType) -> bool {
             | DatabaseType::Highgo
             | DatabaseType::Uxdb
             | DatabaseType::Vastbase
-            | DatabaseType::Gbase8c
+            | DatabaseType::Gbase8c | DatabaseType::Ograc
             | DatabaseType::Kwdb
             | DatabaseType::SqlServer
     )

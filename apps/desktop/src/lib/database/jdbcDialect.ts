@@ -36,6 +36,7 @@ const JDBC_DIALECT_MATCHERS: Array<{ type: DatabaseType; patterns: RegExp[] }> =
   { type: "mysql", patterns: [/jdbc:mysql:/i, /mysql/i, /mariadb/i, /hive2/i] },
   { type: "gaussdb", patterns: [/jdbc:gaussdb:/i, /com\.huawei\.gaussdb/i, /gaussdb/i] },
   { type: "dameng", patterns: [/jdbc:dm\d*:/i, /dm\d*\.jdbc\.driver/i, /dameng/i] },
+  { type: "ograc", patterns: [/jdbc:oGRAC:/i, /\boGRAC\b/i] },
   { type: "opengauss", patterns: [/jdbc:opengauss:/i, /org\.opengauss/i, /opengauss/i] },
   { type: "postgres", patterns: [/jdbc:postgresql:/i, /postgres/i] },
   { type: "sqlserver", patterns: [/jdbc:sqlserver:/i, /sqlserver/i, /mssql/i] },
@@ -164,9 +165,10 @@ export function connectionShouldLoadIdentifierQuote(connection: JdbcDialectConne
   // double quotes. The backend probes `pg_database.datcompatibility`, so fetch
   // the reported quote instead of assuming the PostgreSQL default.
   if (connection.db_type === "opengauss") return true;
+  if (connection.db_type === "ograc") return true;
   if (connection.db_type !== "jdbc") return false;
   const dialect = inferJdbcDialect(connection);
-  return dialect === "jdbc" || ["gaussdb", "opengauss", "postgres"].includes(dialect ?? "");
+  return dialect === "jdbc" || ["gaussdb", "opengauss", "ograc", "postgres"].includes(dialect ?? "");
 }
 
 export function supportsGaussdbIdentifierQuoteStyle(connection: JdbcDialectConnection | undefined): boolean {
@@ -414,7 +416,7 @@ export function connectionTableSqlSchema(connection: JdbcDialectConnection | und
 
 /** Maps a database type to the corresponding CodeMirror SQL dialect name used by QueryEditor and DdlViewDialog. */
 export function codeMirrorSqlDialect(dbType: DatabaseType | undefined): "mysql" | "postgres" | "sqlserver" {
-  if (dbType === "postgres" || dbType === "gaussdb" || dbType === "kwdb" || dbType === "opengauss" || dbType === "kingbase") return "postgres";
+  if (dbType === "postgres" || dbType === "gaussdb" || dbType === "kwdb" || dbType === "opengauss" || dbType === "ograc" || dbType === "kingbase") return "postgres";
   if (dbType === "sqlserver") return "sqlserver";
   return "mysql";
 }

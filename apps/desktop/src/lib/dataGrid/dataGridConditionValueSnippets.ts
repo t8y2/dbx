@@ -42,6 +42,7 @@ function temporalValueSnippets(databaseType?: DatabaseType): string[] {
     case "vastbase":
     case "gaussdb":
     case "opengauss":
+    case "ograc":
     case "gbase8c":
     case "questdb":
     case "vertica":

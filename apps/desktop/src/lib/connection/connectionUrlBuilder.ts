@@ -58,6 +58,7 @@ const STANDARD_URL_SCHEMES: Partial<Record<DatabaseType, string>> = {
   vastbase: "postgresql",
   sundb: "postgresql",
   gaussdb: "postgresql",
+  ograc: "ograc",
   kingbase: "kingbase8",
   sqlserver: "mssql",
   oracle: "oracle",
@@ -96,6 +97,7 @@ const JDBC_URL_PREFIXES: Partial<Record<DatabaseType, string>> = {
   questdb: "jdbc:postgresql",
   gaussdb: "jdbc:postgresql",
   opengauss: "jdbc:opengauss",
+  ograc: "jdbc:oGRAC",
   kingbase: "jdbc:kingbase8",
   highgo: "jdbc:highgo",
   clickhouse: "jdbc:clickhouse",
@@ -125,7 +127,7 @@ const JDBC_URL_PREFIXES: Partial<Record<DatabaseType, string>> = {
 const POSTGRES_WIRE_DB_TYPES = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "questdb", "kwdb", "yashandb", "kingbase", "highgo", "uxdb", "vastbase", "sundb"]);
 
 /** PG-wire families whose JDBC driver accepts the `ssl`/`sslmode` properties. */
-const PG_JDBC_PREFIXES = new Set(["jdbc:postgresql", "jdbc:redshift", "jdbc:gaussdb", "jdbc:opengauss", "jdbc:kingbase8", "jdbc:highgo"]);
+const PG_JDBC_PREFIXES = new Set(["jdbc:postgresql", "jdbc:redshift", "jdbc:gaussdb", "jdbc:opengauss", "jdbc:oGRAC", "jdbc:kingbase8", "jdbc:highgo"]);
 
 /** MySQL-family prefixes that share Connector/J's `?key=value&...` query grammar. */
 const MYSQL_QUERY_JDBC_PREFIXES = new Set(["jdbc:mysql", "jdbc:mariadb", "jdbc:oceanbase"]);
@@ -457,6 +459,15 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
       const props = rawParams.replace(/^[?&;]+/, "").replace(/&/g, ";");
       const ssl = config.ssl && !queryHasParam(props, ["ssl"]) ? ";ssl=true" : "";
       return `jdbc:inceptor2://${formatHostForUrl(host)}${portPart}/${database || "default"}${props ? `;${props}` : ""}${ssl}`;
+    }
+    case "ograc": {
+      // oGRAC's JDBC driver rejects a database path segment; it reads the
+      // database from a URL property instead.
+      const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
+      const extraParams = jdbcQuery(config, "jdbc:oGRAC", withCredentials);
+      const databaseParam = database && !queryHasParam(extraParams, ["database"]) ? `database=${encodeURIComponent(database)}` : "";
+      const query = joinNonEmpty("&", [databaseParam, extraParams]);
+      return `jdbc:oGRAC://${formatHostForUrl(host)}${portPart}${query ? `?${query}` : ""}`;
     }
     case "informix":
     case "gbase8s":

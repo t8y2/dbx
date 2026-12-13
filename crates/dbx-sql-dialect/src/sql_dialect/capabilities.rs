@@ -39,7 +39,7 @@ pub fn is_schema_aware(database_type: DatabaseType) -> bool {
             | DatabaseType::Kingbase
             | DatabaseType::Highgo
             | DatabaseType::Uxdb
-            | DatabaseType::Gbase8c
+            | DatabaseType::Gbase8c | DatabaseType::Ograc
             | DatabaseType::Vastbase
             | DatabaseType::Yashandb
             | DatabaseType::Oscar

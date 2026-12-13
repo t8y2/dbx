@@ -793,7 +793,7 @@ fn supports_vacuum_table(database_type: Option<DatabaseType>) -> bool {
                 | DatabaseType::Highgo
                 | DatabaseType::Uxdb
                 | DatabaseType::Vastbase
-                | DatabaseType::Gbase8c
+                | DatabaseType::Gbase8c | DatabaseType::Ograc
                 | DatabaseType::OpenGauss
         )
     )
@@ -843,7 +843,7 @@ fn supports_truncate_table_cascade(database_type: Option<DatabaseType>) -> bool 
                 | DatabaseType::Highgo
                 | DatabaseType::Uxdb
                 | DatabaseType::Vastbase
-                | DatabaseType::Gbase8c
+                | DatabaseType::Gbase8c | DatabaseType::Ograc
                 | DatabaseType::OpenGauss
         )
     )

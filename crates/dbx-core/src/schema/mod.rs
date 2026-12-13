@@ -13058,6 +13058,7 @@ pub(crate) fn jdbc_common_external_driver_database_type(config: &ConnectionConfi
                 | "gbase"
                 | "gbase8s"
                 | "gbase8c"
+                | "ograc"
                 | "goldendb"
                 | "hive"
                 | "kyuubi"

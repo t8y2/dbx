@@ -825,7 +825,7 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss" || form.value.db_type === "ograc");
 const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
 const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
@@ -3642,6 +3642,7 @@ const databasePlaceholder = computed(() => {
   if (form.value.db_type === "xugu") return t("connection.databasePlaceholderRequired");
   if (form.value.db_type === "kingbase") return t("connection.databasePlaceholderRequired");
   if (form.value.db_type === "gbase8c") return t("connection.databasePlaceholderRequired");
+  if (form.value.db_type === "ograc") return t("connection.databasePlaceholderRequired");
   const fallback = defaultDatabaseForProfile();
   if (!fallback) return t("connection.databasePlaceholder");
   return t("connection.databasePlaceholderWithDefault", { database: fallback });
@@ -4168,7 +4169,7 @@ function dbCategoryForOption(value: string): DbCategoryKey | undefined {
 
 const selectedDbIcon = computed(() => (isPluginConnection.value ? "plugin" : iconTypeMap[selectedType.value] || selectedProfile().icon || selectedType.value));
 function supportsNativeAgentJdbcDriverConfigType(dbType: DatabaseType): boolean {
-  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "sundb" || dbType === "gbase8c";
+  return dbType === "prestosql" || dbType === "bigquery" || dbType === "dameng" || dbType === "sundb" || dbType === "gbase8c" || dbType === "ograc";
 }
 
 const jdbcBackedDatabaseTypes = new Set<DatabaseType>(["jdbc", "prestosql", "bigquery"]);
@@ -4188,6 +4189,7 @@ const nativeAgentJdbcDriverHint = computed(() => {
   if (form.value.db_type === "dameng") return t("connection.damengCustomDriverHint");
   if (form.value.db_type === "sundb") return t("connection.sundbCustomDriverHint");
   if (form.value.db_type === "gbase8c") return t("connection.gbase8cCustomDriverHint");
+  if (form.value.db_type === "ograc") return t("connection.ogracCustomDriverHint");
   return t("connection.jdbcPluginHint");
 });
 const isH2FileMode = computed(() => form.value.db_type === "h2" && h2ConnectionMode.value === "file");
@@ -5446,6 +5448,17 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.database = config.database?.trim() || undefined;
     if (!hasGbase8cConnectionDatabase(config.database, config.connection_string)) {
       throw new Error(t("connection.gbase8cDatabaseRequired"));
+    }
+  }
+  if (config.db_type === "ograc") {
+    config.database = config.database?.trim() || undefined;
+    if (!config.database && !config.connection_string?.trim()) {
+      throw new Error(t("connection.ogracDatabaseRequired"));
+    }
+    config.jdbc_driver_class = config.jdbc_driver_class?.trim() || "org.opengauss.Driver";
+    config.jdbc_driver_paths = parsedJdbcDriverPaths();
+    if (config.jdbc_driver_paths.length === 0) {
+      throw new Error(t("connection.ogracCustomDriverRequired"));
     }
   }
   if (config.db_type === "dynamodb") {

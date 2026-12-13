@@ -4,20 +4,7 @@ import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSu
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
 
 export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "locate-column" | "toggle" | "none";
-export type TreeNodeRowDoubleClickAction =
-  | "open-data"
-  | "activate-data"
-  | "open-database-browser"
-  | "open-object-browser"
-  | "open-object-browser-and-expand"
-  | "open-source"
-  | "open-extension-details"
-  | "open-event-trigger-details"
-  | "open-saved-sql"
-  | "locate-column"
-  | "open-structure-editor"
-  | "toggle"
-  | "none";
+export type TreeNodeRowDoubleClickAction = "open-data" | "activate-data" | "open-object-browser" | "open-object-browser-and-expand" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "locate-column" | "open-structure-editor" | "toggle" | "none";
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
 
@@ -160,6 +147,13 @@ export function objectBrowserFilterForGroupNode(type: TreeNodeType, tableName?: 
   return groupNodeObjectBrowserFilters[type];
 }
 
+/** 该行是否提供行内「浏览」入口：连接行按该连接打开数据库浏览器，模式行按行定位库，
+ *  对象分组行额外定位分类。数据库行不提供入口（库级只负责展开/连接）。
+ *  行内按钮与行上的 Enter 共用这一个判断，保证鼠标与键盘的行为一致。 */
+export function rowOpensObjectBrowser(type: TreeNodeType, tableName?: string | null): boolean {
+  return type === "connection" || type === "schema" || objectBrowserFilterForGroupNode(type, tableName) !== undefined;
+}
+
 export function objectSourceKindForTreeNode(type: TreeNodeType): ObjectSourceKind | null {
   if (type === "view") return "VIEW";
   if (type === "materialized_view") return "MATERIALIZED_VIEW";
@@ -267,7 +261,9 @@ export function treeNodeRowDoubleClickAction(
   activation: SidebarActivation = "single",
   canExpand = false,
   dbType?: DatabaseType,
-  canOpenDatabaseBrowser = false,
+  // 连接行的浏览入口已移到行内按钮/行尾 Enter，双击不再打开数据库浏览器；
+  // 占位参数保留原有调用位置，避免调用方按位置传参时语义漂移。
+  _canOpenDatabaseBrowser = false,
   browseObjectsOnDatabaseActivation = false,
   autoExpandOnDatabaseActivation = true,
 ): TreeNodeRowDoubleClickAction {
@@ -275,9 +271,8 @@ export function treeNodeRowDoubleClickAction(
   // sequence. Most rows have no trailing action, while field/index rows have
   // an explicit structure-editor action in either activation mode.
   if (type === "table") return activation === "double" ? "activate-data" : "none";
-  // 双击激活模式下，双击连接节点应当展开树（与单击模式下单击展开一致），
-  // “打开数据库浏览”只保留给单击激活模式下的双击手势。
-  if (type === "connection" && canOpenDatabaseBrowser && activation !== "double") return "open-database-browser";
+  // 连接节点不再由双击打开数据库浏览器：该入口改由行内按钮/行尾 Enter 触发，
+  // 双击只保留通用的展开/折叠行为。
   // Field and index rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.

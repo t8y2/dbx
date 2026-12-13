@@ -15,6 +15,7 @@ import {
   shouldRunTreeNodeRowAction,
   sidebarTablePointerClickPolicy,
   sidebarTablePointerDoubleClickPolicy,
+  rowOpensObjectBrowser,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -133,9 +134,20 @@ describe("treeNodeClick", () => {
     expect(shouldRunTreeNodeRowAction("toggle", 2, false)).toBe(false);
   });
 
-  it("opens the connection database browser only when the capability is enabled", () => {
-    expect(treeNodeRowDoubleClickAction("connection", false, "single", true, "postgres", true)).toBe("open-database-browser");
-    expect(treeNodeRowDoubleClickAction("connection", false, "double", true, "postgres", false)).toBe("toggle");
+  it("keeps the connection row's double-click on expansion instead of the database browser", () => {
+    // 浏览入口移到行内按钮/行尾 Enter：双击激活模式只展开，单击模式尾随双击保持惰性。
+    expect(treeNodeRowDoubleClickAction("connection", false, "single", true, "postgres", true)).toBe("none");
+    expect(treeNodeRowDoubleClickAction("connection", false, "double", true, "postgres", true)).toBe("toggle");
+    expect(treeNodeRowDoubleClickAction("connection", false, "double", false, "postgres", true)).toBe("none");
+  });
+
+  it("offers the inline browser entry on connection, schema and object group rows only", () => {
+    expect(rowOpensObjectBrowser("connection")).toBe(true);
+    expect(rowOpensObjectBrowser("schema")).toBe(true);
+    expect(rowOpensObjectBrowser("group-tables")).toBe(true);
+    expect(rowOpensObjectBrowser("database")).toBe(false);
+    expect(rowOpensObjectBrowser("table")).toBe(false);
+    expect(rowOpensObjectBrowser("group-triggers", "orders")).toBe(false);
   });
 
   it("expands the connection node on double-click activation even when the database browser is available", () => {

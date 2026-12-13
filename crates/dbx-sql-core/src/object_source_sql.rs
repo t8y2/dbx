@@ -1320,9 +1320,120 @@ pub fn build_oracle_object_export_sql(input: EditableObjectSourceSqlInput) -> Re
             }
             result
         }
+        ObjectSourceKind::Type | ObjectSourceKind::TypeBody => {
+            let owner = input.schema.as_deref().filter(|owner| !owner.is_empty());
+            let render = |kind: &ObjectSourceKind, unit: &str| {
+                let definition = prepare_oracle_type_transfer_ddl(input.database_type, kind, owner, unit)?;
+                Ok::<_, String>(oracle_plsql_script_unit(&definition))
+            };
+            if input.object_type == ObjectSourceKind::Type {
+                let (spec, body) = split_type_spec_and_body(source);
+                if let Some(body) = body {
+                    return Ok(format!(
+                        "{}\n\n{}",
+                        render(&ObjectSourceKind::Type, spec)?,
+                        render(&ObjectSourceKind::TypeBody, body)?
+                    ));
+                }
+            }
+            render(&input.object_type, source)
+        }
         ObjectSourceKind::Sequence | ObjectSourceKind::Synonym => Ok(ensure_oracle_ddl_terminated(source)),
         _ => Err("Unsupported object kind for Oracle source export".into()),
     }
+}
+
+/// Normalize an Oracle / OceanBase Oracle `TYPE` or `TYPE BODY` definition for
+/// direct execution against `target_owner` (or single-object DDL export).
+///
+/// Handles raw `ALL_SOURCE` units without `CREATE OR REPLACE`, `CREATE TYPE`
+/// without `OR REPLACE`, `DBMS_METADATA.GET_DDL('TYPE', ...)` output that
+/// bundles a trailing `TYPE BODY` or `/` delimiter, and `EDITIONABLE` /
+/// `NONEDITIONABLE` modifiers that OceanBase Oracle targets reject.
+pub fn prepare_oracle_type_transfer_ddl(
+    target_database_type: DatabaseType,
+    object_type: &ObjectSourceKind,
+    target_owner: Option<&str>,
+    source: &str,
+) -> Result<String, String> {
+    if !matches!(target_database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        return Err("Oracle type DDL preparation requires Oracle or OceanBase Oracle".into());
+    }
+    if !matches!(object_type, ObjectSourceKind::Type | ObjectSourceKind::TypeBody) {
+        return Err("Oracle type DDL preparation requires TYPE or TYPE_BODY".into());
+    }
+    let unit = if *object_type == ObjectSourceKind::Type { split_type_spec_and_body(source).0 } else { source };
+    let mut sql = strip_standalone_trailing_slash(unit).to_string();
+    if sql.trim().is_empty() {
+        return Err("Object source not found".into());
+    }
+    let tokenize = |text: &str| {
+        Tokenizer::new(&OracleDialect {}, text)
+            .tokenize_with_location()
+            .map(|tokens| {
+                tokens
+                    .into_iter()
+                    .filter(|token| !matches!(token.token, Token::Whitespace(_) | Token::EOF))
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|error| error.to_string())
+    };
+    let tokens = tokenize(&sql)?;
+    let first = tokens.first().ok_or_else(|| "Object source not found".to_string())?;
+    if unquoted_keyword_is(&first.token, "CREATE") {
+        if !tokens.get(1).is_some_and(|token| unquoted_keyword_is(&token.token, "OR")) {
+            let offset =
+                routine_location_to_byte_offset(&sql, first.span.end).ok_or("Cannot locate TYPE CREATE prefix")?;
+            sql.insert_str(offset, " OR REPLACE");
+        }
+    } else {
+        let offset = routine_location_to_byte_offset(&sql, first.span.start).ok_or("Cannot locate TYPE declaration")?;
+        sql.insert_str(offset, "CREATE OR REPLACE ");
+    }
+
+    let tokens = tokenize(&sql)?;
+    let type_index = tokens
+        .iter()
+        .position(|token| unquoted_keyword_is(&token.token, "TYPE"))
+        .ok_or_else(|| "Cannot locate TYPE declaration keyword".to_string())?;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    if target_database_type == DatabaseType::OceanbaseOracle
+        && type_index > 0
+        && tokens.get(type_index - 1).is_some_and(|token| {
+            unquoted_keyword_is(&token.token, "EDITIONABLE") || unquoted_keyword_is(&token.token, "NONEDITIONABLE")
+        })
+    {
+        let start = routine_location_to_byte_offset(&sql, tokens[type_index - 1].span.start)
+            .ok_or("Cannot locate EDITIONABLE modifier")?;
+        let end =
+            routine_location_to_byte_offset(&sql, tokens[type_index].span.start).ok_or("Cannot locate TYPE keyword")?;
+        edits.push((start, end, String::new()));
+    }
+    if let Some(owner) = target_owner.filter(|owner| !owner.is_empty()) {
+        if *object_type == ObjectSourceKind::TypeBody
+            && !tokens.get(type_index + 1).is_some_and(|token| unquoted_keyword_is(&token.token, "BODY"))
+        {
+            return Err("Cannot locate TYPE BODY declaration keyword".to_string());
+        }
+        let name_index = type_index + if *object_type == ObjectSourceKind::TypeBody { 2 } else { 1 };
+        let name_token = tokens.get(name_index).ok_or_else(|| "TYPE declaration has no name".to_string())?;
+        let quoted_owner = quote_postgres_identifier(owner);
+        if tokens.get(name_index + 1).is_some_and(|token| token.token == Token::Period) {
+            let start =
+                routine_location_to_byte_offset(&sql, name_token.span.start).ok_or("Cannot locate TYPE owner")?;
+            let end = routine_location_to_byte_offset(&sql, name_token.span.end).ok_or("Cannot locate TYPE owner")?;
+            edits.push((start, end, quoted_owner));
+        } else {
+            let start =
+                routine_location_to_byte_offset(&sql, name_token.span.start).ok_or("Cannot locate TYPE name")?;
+            edits.push((start, start, format!("{quoted_owner}.")));
+        }
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    for (start, end, replacement) in edits.into_iter().rev() {
+        sql.replace_range(start..end, &replacement);
+    }
+    Ok(ensure_oracle_ddl_terminated(&sql))
 }
 
 pub fn build_export_object_source_sql(
@@ -1346,6 +1457,8 @@ pub fn build_export_object_source_sql(
                 | ObjectSourceKind::Function
                 | ObjectSourceKind::Package
                 | ObjectSourceKind::PackageBody
+                | ObjectSourceKind::Type
+                | ObjectSourceKind::TypeBody
         )
     {
         return oracle_plsql_script_unit(source);
@@ -1703,7 +1816,7 @@ fn is_oracle_plsql_script_target(database_type: DatabaseType) -> bool {
 }
 
 static STORED_PLSQL_UNIT_START: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE)\b").unwrap());
+    std::sync::LazyLock::new(|| Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE|TYPE)\b").unwrap());
 static CREATE_PLSQL_UNIT_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(
         r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PACKAGE|PROCEDURE|FUNCTION|TYPE|TRIGGER)\b",
@@ -1712,6 +1825,9 @@ static CREATE_PLSQL_UNIT_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock:
 });
 static CREATE_PACKAGE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?PACKAGE\s+BODY\b").unwrap()
+});
+static CREATE_TYPE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?TYPE\s+BODY\b").unwrap()
 });
 
 /// Split package DDL into the spec and the body it may carry.
@@ -1722,6 +1838,22 @@ static CREATE_PACKAGE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLoc
 pub fn split_package_spec_and_body(source: &str) -> (&str, Option<&str>) {
     let statement_start = leading_sql_statement_start(source);
     match CREATE_PACKAGE_BODY_LINE.find_iter(source).map(|found| found.start()).find(|&start| start > statement_start) {
+        Some(body_start) => {
+            let spec = strip_standalone_trailing_slash(&source[..body_start]);
+            (spec, Some(source[body_start..].trim()))
+        }
+        None => (source, None),
+    }
+}
+
+/// Split type DDL into the spec and the body it may carry.
+///
+/// Oracle's `DBMS_METADATA.GET_DDL('TYPE', ...)` returns the spec followed by
+/// `CREATE OR REPLACE ... TYPE BODY`; other sources return the spec alone. An
+/// export writes the body later than the spec, after the tables and routines it may reference.
+pub fn split_type_spec_and_body(source: &str) -> (&str, Option<&str>) {
+    let statement_start = leading_sql_statement_start(source);
+    match CREATE_TYPE_BODY_LINE.find_iter(source).map(|found| found.start()).find(|&start| start > statement_start) {
         Some(body_start) => {
             let spec = strip_standalone_trailing_slash(&source[..body_start]);
             (spec, Some(source[body_start..].trim()))
@@ -5827,5 +5959,131 @@ END "F_REC_2";"#
             });
             assert!(multiple_relations.is_err());
         }
+    }
+
+    #[test]
+    fn oracle_and_oceanbase_type_export_sql_uses_slash_separator_and_create_or_replace() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            assert_eq!(
+                build_export_object_source_sql(
+                    database_type,
+                    ObjectSourceKind::Type,
+                    "TYPE t_tags AS TABLE OF VARCHAR2(50)"
+                ),
+                "CREATE OR REPLACE TYPE t_tags AS TABLE OF VARCHAR2(50)\n/"
+            );
+            assert_eq!(
+                build_export_object_source_sql(
+                    database_type,
+                    ObjectSourceKind::TypeBody,
+                    "TYPE BODY t_addr AS\nMEMBER FUNCTION label RETURN VARCHAR2 IS BEGIN RETURN 'ok'; END;\nEND;"
+                ),
+                "CREATE OR REPLACE TYPE BODY t_addr AS\nMEMBER FUNCTION label RETURN VARCHAR2 IS BEGIN RETURN 'ok'; END;\nEND;\n/"
+            );
+            assert_eq!(
+                build_export_object_source_sql(
+                    database_type,
+                    ObjectSourceKind::Type,
+                    "CREATE OR REPLACE TYPE \"APP\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50));\n/"
+                ),
+                "CREATE OR REPLACE TYPE \"APP\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50));\n/"
+            );
+        }
+    }
+
+    #[test]
+    fn split_type_spec_and_body_separates_combined_dbms_metadata_ddl() {
+        let combined = "\
+CREATE OR REPLACE EDITIONABLE TYPE \"APP\".\"T_ADDR\" AS OBJECT (
+  city VARCHAR2(50),
+  MEMBER FUNCTION label RETURN VARCHAR2
+)
+/
+CREATE OR REPLACE EDITIONABLE TYPE BODY \"APP\".\"T_ADDR\" AS
+  MEMBER FUNCTION label RETURN VARCHAR2 IS
+  BEGIN
+    RETURN city;
+  END;
+END;
+/";
+        let (spec, body) = split_type_spec_and_body(combined);
+        assert_eq!(
+            spec,
+            "CREATE OR REPLACE EDITIONABLE TYPE \"APP\".\"T_ADDR\" AS OBJECT (\n  city VARCHAR2(50),\n  MEMBER FUNCTION label RETURN VARCHAR2\n)"
+        );
+        assert!(body.unwrap().starts_with("CREATE OR REPLACE EDITIONABLE TYPE BODY"));
+        assert_eq!(
+            split_type_spec_and_body("TYPE t_list AS VARRAY(10) OF NUMBER"),
+            ("TYPE t_list AS VARRAY(10) OF NUMBER", None)
+        );
+    }
+
+    #[test]
+    fn build_oracle_object_export_sql_handles_type_and_type_body() {
+        let single_spec = build_oracle_object_export_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::Type,
+            schema: Some("APP".into()),
+            name: "T_LIST".into(),
+            source: "TYPE T_LIST AS TABLE OF VARCHAR2(100)".into(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(single_spec, "CREATE OR REPLACE TYPE \"APP\".T_LIST AS TABLE OF VARCHAR2(100);\n/");
+
+        let combined_ob = build_oracle_object_export_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::OceanbaseOracle,
+            object_type: ObjectSourceKind::Type,
+            schema: Some("APP".into()),
+            name: "T_ADDR".into(),
+            source: "CREATE OR REPLACE EDITIONABLE TYPE \"APP\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50))\n/\nCREATE OR REPLACE EDITIONABLE TYPE BODY \"APP\".\"T_ADDR\" AS END;\n/".into(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(
+            combined_ob,
+            "CREATE OR REPLACE TYPE \"APP\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50));\n/\n\nCREATE OR REPLACE TYPE BODY \"APP\".\"T_ADDR\" AS END;\n/"
+        );
+
+        let body_only = build_oracle_object_export_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::TypeBody,
+            schema: Some("APP".into()),
+            name: "T_ADDR".into(),
+            source: "TYPE BODY \"Mixed Type\" AS END;".into(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(body_only, "CREATE OR REPLACE TYPE BODY \"APP\".\"Mixed Type\" AS END;\n/");
+    }
+
+    #[test]
+    fn prepare_oracle_type_transfer_ddl_rewrites_owner_and_strips_oceanbase_editionable() {
+        let bare = prepare_oracle_type_transfer_ddl(
+            DatabaseType::Oracle,
+            &ObjectSourceKind::Type,
+            Some("DST"),
+            "TYPE t_tags AS VARRAY(5) OF NUMBER",
+        )
+        .unwrap();
+        assert_eq!(bare, "CREATE OR REPLACE TYPE \"DST\".t_tags AS VARRAY(5) OF NUMBER;");
+
+        let cross_engine = prepare_oracle_type_transfer_ddl(
+            DatabaseType::OceanbaseOracle,
+            &ObjectSourceKind::Type,
+            Some("DST"),
+            "CREATE OR REPLACE EDITIONABLE TYPE \"SRC\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50))\n/\nCREATE OR REPLACE EDITIONABLE TYPE BODY \"SRC\".\"T_ADDR\" AS END;\n/",
+        )
+        .unwrap();
+        assert_eq!(cross_engine, "CREATE OR REPLACE TYPE \"DST\".\"T_ADDR\" AS OBJECT (city VARCHAR2(50));");
+
+        let body = prepare_oracle_type_transfer_ddl(
+            DatabaseType::OceanbaseOracle,
+            &ObjectSourceKind::TypeBody,
+            Some("DST"),
+            "CREATE NONEDITIONABLE TYPE BODY SRC.T_ADDR AS END;\n/",
+        )
+        .unwrap();
+        assert_eq!(body, "CREATE OR REPLACE TYPE BODY \"DST\".T_ADDR AS END;");
     }
 }

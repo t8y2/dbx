@@ -358,15 +358,230 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
     void routineObjectSourceStillReadsSyscatRoutines() {
         Db2Agent agent = new Db2Agent();
         AtomicReference<String> executedSql = new AtomicReference<>();
-        TestSupport.setPrivateConnection(agent, preparedConnection(
+        List<Object> boundParams = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, preparedConnectionCapturingParams(
             executedSql,
+            boundParams,
             row("TEXT", "BEGIN SELECT 1 FROM SYSIBM.SYSDUMMY1; END")
         ));
 
         ObjectSource source = agent.getObjectSource("APP", "MY_PROC", "PROCEDURE");
 
         assertEquals("BEGIN SELECT 1 FROM SYSIBM.SYSDUMMY1; END", source.getSource());
-        assertEquals("SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?", executedSql.get());
+        assertEquals(
+            "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ? AND ROUTINETYPE = ? AND ROUTINEMODULENAME IS NULL ORDER BY SPECIFICNAME",
+            executedSql.get()
+        );
+        assertEquals(Arrays.asList("APP", "MY_PROC", "P"), boundParams);
+    }
+
+    @Test
+    void functionObjectSourceFiltersRoutineTypeFunction() {
+        Db2Agent agent = new Db2Agent();
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        List<Object> boundParams = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, preparedConnectionCapturingParams(
+            executedSql,
+            boundParams,
+            row("TEXT", "CREATE FUNCTION APP.CALC_TAX(AMOUNT DECIMAL(10,2)) RETURNS DECIMAL(10,2) RETURN AMOUNT * 0.1")
+        ));
+
+        ObjectSource source = agent.getObjectSource("APP", "CALC_TAX", "FUNCTION");
+
+        assertEquals(
+            "CREATE FUNCTION APP.CALC_TAX(AMOUNT DECIMAL(10,2)) RETURNS DECIMAL(10,2) RETURN AMOUNT * 0.1",
+            source.getSource()
+        );
+        assertEquals(
+            "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ? AND ROUTINETYPE = ? AND ROUTINEMODULENAME IS NULL ORDER BY SPECIFICNAME",
+            executedSql.get()
+        );
+        assertEquals(Arrays.asList("APP", "CALC_TAX", "F"), boundParams);
+    }
+
+    @Test
+    void externalFunctionWithNullTextReturnsEmptySource() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(row("TEXT", null)));
+
+        ObjectSource source = agent.getObjectSource("APP", "EXT_HASH", "FUNCTION");
+
+        assertEquals("", source.getSource());
+    }
+
+    @Test
+    void overloadedFunctionObjectSourceSelectsMatchingParameterSignature() {
+        Db2Agent agent = new Db2Agent();
+        List<String> executedSqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            executedSqls,
+            rows(
+                row("SPECIFICNAME", "CALC_TAX_0", "TEXT", "CREATE FUNCTION APP.CALC_TAX() RETURNS INTEGER RETURN 0"),
+                row("SPECIFICNAME", "CALC_TAX_INT", "TEXT", "CREATE FUNCTION APP.CALC_TAX(X INTEGER) RETURNS INTEGER RETURN X"),
+                row("SPECIFICNAME", "CALC_TAX_DEC", "TEXT", "CREATE FUNCTION APP.CALC_TAX(X DECIMAL(10,2)) RETURNS DECIMAL(10,2) RETURN X")
+            ),
+            rows(
+                row("SPECIFICNAME", "CALC_TAX_INT", "TYPESCHEMA", "SYSIBM", "TYPENAME", "INTEGER"),
+                row("SPECIFICNAME", "CALC_TAX_DEC", "TYPESCHEMA", "SYSIBM", "TYPENAME", "DECIMAL")
+            )
+        ));
+
+        ObjectSource source = agent.getObjectSource("APP", "CALC_TAX", "FUNCTION", "DECIMAL");
+
+        assertEquals(
+            "CREATE FUNCTION APP.CALC_TAX(X DECIMAL(10,2)) RETURNS DECIMAL(10,2) RETURN X",
+            source.getSource()
+        );
+        assertTrue(executedSqls.get(0).contains("SELECT SPECIFICNAME, TEXT FROM SYSCAT.ROUTINES"));
+        assertTrue(executedSqls.get(1).contains("FROM SYSCAT.ROUTINEPARMS"));
+    }
+
+    @Test
+    void overloadedFunctionObjectSourceSelectsZeroArgSignature() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            new ArrayList<>(),
+            rows(
+                row("SPECIFICNAME", "CALC_TAX_0", "TEXT", "CREATE FUNCTION APP.CALC_TAX() RETURNS INTEGER RETURN 0"),
+                row("SPECIFICNAME", "CALC_TAX_INT", "TEXT", "CREATE FUNCTION APP.CALC_TAX(X INTEGER) RETURNS INTEGER RETURN X")
+            ),
+            rows(
+                row("SPECIFICNAME", "CALC_TAX_INT", "TYPESCHEMA", "SYSIBM", "TYPENAME", "INTEGER")
+            )
+        ));
+
+        ObjectSource source = agent.getObjectSource("APP", "CALC_TAX", "FUNCTION", "");
+
+        assertEquals("CREATE FUNCTION APP.CALC_TAX() RETURNS INTEGER RETURN 0", source.getSource());
+    }
+
+    @Test
+    void unconstrainedListObjectsIncludesUserDefinedFunctionsAndRemarks() {
+        Db2Agent agent = new Db2Agent();
+        List<String> executedSqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            executedSqls,
+            rows(row("TABNAME", "ORDERS", "TYPE", "T", "REMARKS", "Order table")),
+            rows(row("PROCNAME", "SYNC_ORDERS", "OBJECT_TYPE", "PROCEDURE")),
+            rows(row("ROUTINENAME", "CALC_BONUS", "SPECIFICNAME", "CALC_BONUS_1", "REMARKS", "Calculate bonus"))
+        ));
+
+        List<ObjectInfo> objects = agent.listObjects("APP");
+
+        assertEquals(3, objects.size());
+        assertEquals("ORDERS", objects.get(0).getName());
+        assertEquals("TABLE", objects.get(0).getObject_type());
+        assertEquals("SYNC_ORDERS", objects.get(1).getName());
+        assertEquals("PROCEDURE", objects.get(1).getObject_type());
+        assertEquals("CALC_BONUS", objects.get(2).getName());
+        assertEquals("FUNCTION", objects.get(2).getObject_type());
+        assertEquals("APP", objects.get(2).getSchema());
+        assertEquals("Calculate bonus", objects.get(2).getComment());
+        assertNull(objects.get(2).getSignature());
+        assertEquals(3, executedSqls.size());
+        String functionSql = executedSqls.get(2);
+        assertTrue(functionSql.contains("FROM SYSCAT.ROUTINES"));
+        assertTrue(functionSql.contains("ROUTINETYPE = 'F'"));
+        assertTrue(functionSql.contains("ROUTINEMODULENAME IS NULL"));
+        assertTrue(functionSql.contains("ORIGIN NOT IN ('B', 'R', 'S', 'T')"));
+    }
+
+    @Test
+    void constrainedFunctionMetadataUsesDb2CatalogPushdown() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());
+
+        agent.listObjects("APP", new MetadataListConstraints("calc", 20, 5, List.of("FUNCTION")));
+
+        String sql = JdbcMetadataSqlFake.statements.get(0);
+        assertTrue(sql.contains("FROM SYSCAT.ROUTINES"));
+        assertTrue(sql.contains("ROUTINETYPE = 'F'"));
+        assertTrue(sql.contains("ROUTINEMODULENAME IS NULL"));
+        assertTrue(sql.contains("ORIGIN NOT IN ('B', 'R', 'S', 'T')"));
+        assertTrue(sql.contains("UPPER(ROUTINENAME) LIKE ? ESCAPE '\\\\'"));
+        assertTrue(sql.contains("WHEN 'FUNCTION' THEN 3"));
+        assertTrue(sql.endsWith("OFFSET 5 ROWS FETCH NEXT 20 ROWS ONLY"));
+        assertEquals(Arrays.asList("param:1=APP", "param:2=%C%A%L%C%"), JdbcMetadataSqlFake.statements.subList(1, 3));
+    }
+
+    @Test
+    void constrainedMultiTypeMetadataUnionsTablesProceduresAndFunctions() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());
+
+        agent.listObjects("APP", new MetadataListConstraints(null, 50, null, List.of("TABLE", "VIEW", "PROCEDURE", "FUNCTION")));
+
+        String sql = JdbcMetadataSqlFake.statements.get(0);
+        assertTrue(sql.contains("FROM SYSCAT.TABLES"));
+        assertTrue(sql.contains("FROM SYSCAT.PROCEDURES"));
+        assertTrue(sql.contains("FROM SYSCAT.ROUTINES"));
+        assertTrue(sql.contains("UNION ALL"));
+        assertTrue(sql.contains("WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3"));
+    }
+
+    @Test
+    void constrainedFunctionListingAttachesOverloadedSignaturesOnlyForDuplicateNames() {
+        Db2Agent agent = new Db2Agent();
+        List<String> executedSqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            executedSqls,
+            rows(
+                row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", "Default tax", "SPECIFIC_NAME", "CALC_TAX_0"),
+                row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", "Tax by amount", "SPECIFIC_NAME", "CALC_TAX_1"),
+                row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", "Tax with custom type", "SPECIFIC_NAME", "CALC_TAX_2"),
+                row("OBJECT_NAME", "UNIQUE_FN", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", null, "SPECIFIC_NAME", "UNIQUE_FN_1")
+            ),
+            rows(
+                row("SPECIFICNAME", "CALC_TAX_1", "TYPESCHEMA", "SYSIBM", "TYPENAME", "INTEGER"),
+                row("SPECIFICNAME", "CALC_TAX_2", "TYPESCHEMA", "APP", "TYPENAME", "MONEY_AMT"),
+                row("SPECIFICNAME", "CALC_TAX_2", "TYPESCHEMA", "SYSIBM", "TYPENAME", "VARCHAR")
+            )
+        ));
+
+        List<ObjectInfo> objects = agent.listObjects("APP", new MetadataListConstraints(null, null, null, List.of("FUNCTION")));
+
+        assertEquals(4, objects.size());
+        assertEquals("", objects.get(0).getSignature());
+        assertEquals("INTEGER", objects.get(1).getSignature());
+        assertEquals("APP.MONEY_AMT, VARCHAR", objects.get(2).getSignature());
+        assertNull(objects.get(3).getSignature());
+        assertEquals(2, executedSqls.size());
+        assertTrue(executedSqls.get(1).contains("FROM SYSCAT.ROUTINEPARMS"));
+    }
+
+    @Test
+    void overloadedFunctionListingFallsBackToSpecificNameWhenRoutineParmsFails() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnectionWithFailureOnSecond(
+            rows(
+                row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", null, "SPECIFIC_NAME", "CALC_TAX_INT"),
+                row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", null, "SPECIFIC_NAME", "CALC_TAX_DEC")
+            ),
+            new SQLException("Privilege denied on SYSCAT.ROUTINEPARMS", "42501", -551)
+        ));
+
+        List<ObjectInfo> objects = agent.listObjects("APP", new MetadataListConstraints(null, null, null, List.of("FUNCTION")));
+
+        assertEquals(2, objects.size());
+        assertEquals("CALC_TAX_INT", objects.get(0).getSignature());
+        assertEquals("CALC_TAX_DEC", objects.get(1).getSignature());
+    }
+
+    @Test
+    void functionListingKeepsRowsWhenCatalogCommentCannotBeDecoded() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            rows(),
+            rows(),
+            singleRowWithUndecodableColumn(3, row("ROUTINENAME", "CALC_BONUS", "SPECIFICNAME", "CALC_BONUS_1", "REMARKS", "ignored"))
+        ));
+
+        List<ObjectInfo> objects = agent.listObjects("NRCBREPORT_WT");
+
+        assertEquals(1, objects.size());
+        assertEquals("CALC_BONUS", objects.get(0).getName());
+        assertEquals("FUNCTION", objects.get(0).getObject_type());
+        assertNull(objects.get(0).getComment());
     }
 
     private static Connection preparedConnectionReturning(ResultSet resultSet) {
@@ -385,15 +600,77 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     private static Connection sequentialPreparedConnection(ResultSet... resultSets) {
+        return sequentialPreparedConnection(new ArrayList<>(), resultSets);
+    }
+
+    private static Connection sequentialPreparedConnection(List<String> executedSqls, ResultSet... resultSets) {
         AtomicInteger nextStatement = new AtomicInteger();
         return proxy(Connection.class, new MethodHandler() {
             @Override
             public Object handle(Method method, Object[] args) {
                 if ("prepareStatement".equals(method.getName())) {
+                    executedSqls.add(String.valueOf(args[0]));
                     int index = Math.min(nextStatement.getAndIncrement(), resultSets.length - 1);
                     return preparedStatementReturning(resultSets[index]);
                 }
                 if ("isClosed".equals(method.getName())) {
+                    return false;
+                }
+                return defaultValue(method.getReturnType());
+            }
+        });
+    }
+
+    private static Connection sequentialPreparedConnectionWithFailureOnSecond(ResultSet firstResultSet, SQLException secondFailure) {
+        AtomicInteger nextStatement = new AtomicInteger();
+        return proxy(Connection.class, new MethodHandler() {
+            @Override
+            public Object handle(Method method, Object[] args) throws Exception {
+                if ("prepareStatement".equals(method.getName())) {
+                    if (nextStatement.getAndIncrement() == 0) {
+                        return preparedStatementReturning(firstResultSet);
+                    }
+                    throw secondFailure;
+                }
+                if ("isClosed".equals(method.getName())) {
+                    return false;
+                }
+                return defaultValue(method.getReturnType());
+            }
+        });
+    }
+
+    private static Connection preparedConnectionCapturingParams(
+        AtomicReference<String> executedSql,
+        List<Object> boundParams,
+        Map<String, Object>... rows
+    ) {
+        final ResultSet resultSet = rows(rows);
+        return proxy(Connection.class, new MethodHandler() {
+            @Override
+            public Object handle(Method method, Object[] args) {
+                String name = method.getName();
+                if ("prepareStatement".equals(name)) {
+                    executedSql.set(String.valueOf(args[0]));
+                    return proxy(PreparedStatement.class, new MethodHandler() {
+                        @Override
+                        public Object handle(Method stmtMethod, Object[] stmtArgs) {
+                            String m = stmtMethod.getName();
+                            if ("setString".equals(m) || "setObject".equals(m) || "setInt".equals(m)) {
+                                boundParams.add(stmtArgs[1]);
+                                return null;
+                            }
+                            if ("executeQuery".equals(m)) {
+                                return resultSet;
+                            }
+                            if ("close".equals(m)) {
+                                return null;
+                            }
+                            return defaultValue(stmtMethod.getReturnType());
+                        }
+                    });
+                }
+                if ("isClosed".equals(name)) {
                     return false;
                 }
                 return defaultValue(method.getReturnType());

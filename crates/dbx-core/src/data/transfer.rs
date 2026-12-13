@@ -19,6 +19,10 @@ use futures::{SinkExt, StreamExt};
 mod rebuild_tests;
 
 #[cfg(test)]
+#[path = "transfer/foreign_key_checks_tests.rs"]
+mod foreign_key_checks_tests;
+
+#[cfg(test)]
 #[path = "transfer/iris_tests.rs"]
 mod iris_tests;
 

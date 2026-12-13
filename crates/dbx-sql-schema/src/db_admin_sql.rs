@@ -540,13 +540,14 @@ pub fn build_create_user_sql(username: &str, password: &str, tablespace: &str) -
 }
 
 pub fn build_drop_object_sql(options: DropObjectSqlOptions) -> String {
-    let signature = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
-        && matches!(options.object_type, DatabaseObjectType::Function | DatabaseObjectType::Procedure)
-    {
-        options.signature.as_deref().map(|value| format!("({value})")).unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let signature =
+        if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::Db2))
+            && matches!(options.object_type, DatabaseObjectType::Function | DatabaseObjectType::Procedure)
+        {
+            options.signature.as_deref().map(|value| format!("({value})")).unwrap_or_default()
+        } else {
+            String::new()
+        };
     let restrict = if options.database_type == Some(DatabaseType::Dameng)
         && matches!(options.object_type, DatabaseObjectType::Type | DatabaseObjectType::TypeBody)
     {
@@ -2830,6 +2831,37 @@ mod tests {
                     format!("DROP {keyword} \"app\".\"run\"({signature});")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn db2_drop_function_sql_preserves_overload_signature_when_present() {
+        assert_eq!(
+            build_drop_object_sql(DropObjectSqlOptions {
+                database_type: Some(DatabaseType::Db2),
+                object_type: DatabaseObjectType::Function,
+                schema: Some("APP".to_string()),
+                name: "CALC_BONUS".to_string(),
+                signature: None,
+                identifier_quote: None,
+            }),
+            "DROP FUNCTION \"APP\".\"CALC_BONUS\";"
+        );
+        for (signature, expected) in [
+            ("", "DROP FUNCTION \"APP\".\"CALC_TAX\"();"),
+            ("INTEGER, VARCHAR", "DROP FUNCTION \"APP\".\"CALC_TAX\"(INTEGER, VARCHAR);"),
+        ] {
+            assert_eq!(
+                build_drop_object_sql(DropObjectSqlOptions {
+                    database_type: Some(DatabaseType::Db2),
+                    object_type: DatabaseObjectType::Function,
+                    schema: Some("APP".to_string()),
+                    name: "CALC_TAX".to_string(),
+                    signature: Some(signature.to_string()),
+                    identifier_quote: None,
+                }),
+                expected
+            );
         }
     }
 

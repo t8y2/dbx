@@ -12,6 +12,7 @@ const LAYOUT_STYLE_VALUES = ["dbx", "classic", "clauseNewline"] as const;
 const LOGICAL_OPERATOR_NEWLINE_VALUES = ["before", "after", "none"] as const;
 const COMMA_POSITION_VALUES = ["after", "before"] as const;
 const FROM_CLAUSE_LAYOUT_VALUES = ["newLine", "sameLine"] as const;
+const CASE_WHEN_LAYOUT_VALUES = ["auto", "inline", "newLine"] as const;
 const TAB_WIDTH_VALUES = [2, 4] as const;
 const LINES_BETWEEN_QUERIES_VALUES = [0, 1, 2] as const;
 const LIST_LAYOUT_VALUES = ["singleLine", "fit", "vertical", "wrap"] as const;
@@ -30,6 +31,7 @@ export type SqlFormatterLayoutStyle = (typeof LAYOUT_STYLE_VALUES)[number];
 export type SqlFormatterLogicalOperatorNewline = (typeof LOGICAL_OPERATOR_NEWLINE_VALUES)[number];
 export type SqlFormatterCommaPosition = (typeof COMMA_POSITION_VALUES)[number];
 export type SqlFormatterFromClauseLayout = (typeof FROM_CLAUSE_LAYOUT_VALUES)[number];
+export type SqlFormatterCaseWhenLayout = (typeof CASE_WHEN_LAYOUT_VALUES)[number];
 export type SqlFormatterTabWidth = (typeof TAB_WIDTH_VALUES)[number];
 export type SqlFormatterExpressionWidth = number;
 export type SqlFormatterLinesBetweenQueries = (typeof LINES_BETWEEN_QUERIES_VALUES)[number];
@@ -114,6 +116,7 @@ export interface SqlFormatterOptionSettings extends SqlFormatterRuleSettings {
   logicalOperatorNewline: SqlFormatterLogicalOperatorNewline;
   commaPosition: SqlFormatterCommaPosition;
   fromClauseLayout: SqlFormatterFromClauseLayout;
+  caseWhenLayout: SqlFormatterCaseWhenLayout;
   expressionWidth: SqlFormatterExpressionWidth;
   linesBetweenQueries: SqlFormatterLinesBetweenQueries;
   preserveEmptyLines: boolean;
@@ -146,6 +149,7 @@ export const DEFAULT_SQL_FORMATTER_SETTINGS: SqlFormatterSettings = {
   logicalOperatorNewline: "before",
   commaPosition: "after",
   fromClauseLayout: "sameLine",
+  caseWhenLayout: "auto",
   expressionWidth: 120,
   linesBetweenQueries: 1,
   preserveEmptyLines: false,
@@ -174,6 +178,7 @@ const SQL_FORMATTER_OPTION_KEYS = new Set<keyof SqlFormatterOptionSettings>([
   "logicalOperatorNewline",
   "commaPosition",
   "fromClauseLayout",
+  "caseWhenLayout",
   "expressionWidth",
   "linesBetweenQueries",
   "preserveEmptyLines",
@@ -212,6 +217,7 @@ const SQL_FORMATTER_OPTION_VALIDATORS: Record<keyof SqlFormatterOptionSettings, 
   logicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OPERATOR_NEWLINE_VALUES),
   commaPosition: (value) => isStringChoice(value, COMMA_POSITION_VALUES),
   fromClauseLayout: (value) => isStringChoice(value, FROM_CLAUSE_LAYOUT_VALUES),
+  caseWhenLayout: (value) => isStringChoice(value, CASE_WHEN_LAYOUT_VALUES),
   expressionWidth: isExpressionWidth,
   linesBetweenQueries: (value) => isNumberChoice(value, LINES_BETWEEN_QUERIES_VALUES),
   preserveEmptyLines: (value) => typeof value === "boolean",
@@ -318,6 +324,7 @@ export function sqlFormatterOptionSettings(settings: unknown): SqlFormatterOptio
     logicalOperatorNewline: normalizeChoice(input.logicalOperatorNewline, LOGICAL_OPERATOR_NEWLINE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.logicalOperatorNewline),
     commaPosition: normalizeChoice(input.commaPosition, COMMA_POSITION_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.commaPosition),
     fromClauseLayout: normalizeChoice(input.fromClauseLayout, FROM_CLAUSE_LAYOUT_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.fromClauseLayout),
+    caseWhenLayout: normalizeChoice(input.caseWhenLayout, CASE_WHEN_LAYOUT_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.caseWhenLayout),
     expressionWidth: isExpressionWidth(input.expressionWidth) ? input.expressionWidth : DEFAULT_SQL_FORMATTER_SETTINGS.expressionWidth,
     linesBetweenQueries: normalizeNumberChoice(input.linesBetweenQueries, LINES_BETWEEN_QUERIES_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.linesBetweenQueries),
     preserveEmptyLines: normalizeBoolean(input.preserveEmptyLines, DEFAULT_SQL_FORMATTER_SETTINGS.preserveEmptyLines),

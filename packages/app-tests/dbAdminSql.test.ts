@@ -1,7 +1,16 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
 
-import { buildGetSchemaCommentSql, buildSetSchemaCommentSql, supportsDropDatabaseCloseConnections, supportsSchemaComment } from "../../apps/desktop/src/lib/database/dbAdminSql.ts";
+import {
+  buildGetSchemaCommentSql,
+  buildRenamePostgresSchemaSql,
+  buildSetSchemaCommentSql,
+  isProtectedPostgresSchemaForRename,
+  isValidPostgresSchemaRenameName,
+  supportsDropDatabaseCloseConnections,
+  supportsPostgresSchemaRename,
+  supportsSchemaComment,
+} from "../../apps/desktop/src/lib/database/dbAdminSql.ts";
 
 test("postgres schema comment SQL quotes identifiers and literals", () => {
   assert.equal(supportsSchemaComment("postgres"), true);
@@ -30,4 +39,35 @@ test("drop-database session eviction is offered for SQL Server only", () => {
     assert.equal(supportsDropDatabaseCloseConnections(databaseType), false, databaseType);
   }
   assert.equal(supportsDropDatabaseCloseConnections(undefined), false);
+});
+
+test("PG-family schema rename gates dialects, protects system schemas, and honors identifier quotes", () => {
+  for (const connection of [
+    { db_type: "postgres" as const },
+    { db_type: "postgres" as const, driver_profile: "cloudberry" },
+    { db_type: "postgres" as const, driver_profile: "cockroachdb" },
+    { db_type: "kingbase" as const },
+    { db_type: "highgo" as const },
+    { db_type: "opengauss" as const },
+    { db_type: "gaussdb" as const },
+    { db_type: "vastbase" as const },
+    { db_type: "uxdb" as const },
+    { db_type: "redshift" as const },
+    { db_type: "kwdb" as const },
+    { db_type: "gbase8c" as const },
+  ]) {
+    assert.equal(supportsPostgresSchemaRename(connection), true, JSON.stringify(connection));
+  }
+  for (const connection of [{ db_type: "mysql" as const }, { db_type: "oracle" as const }, { db_type: "dameng" as const }, { db_type: "sqlserver" as const }]) {
+    assert.equal(supportsPostgresSchemaRename(connection), false, JSON.stringify(connection));
+  }
+  assert.equal(isProtectedPostgresSchemaForRename({ db_type: "kingbase" }, "sys_catalog"), true);
+  assert.equal(isProtectedPostgresSchemaForRename({ db_type: "opengauss" }, "dbe_perf"), true);
+  assert.equal(isProtectedPostgresSchemaForRename({ db_type: "redshift" }, "pg_internal"), true);
+  assert.equal(isProtectedPostgresSchemaForRename({ db_type: "postgres", driver_profile: "cockroachdb" }, "public"), true);
+  assert.equal(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "public"), false);
+  assert.equal(isValidPostgresSchemaRenameName("pg_bad"), false);
+  assert.equal(isValidPostgresSchemaRenameName("app_v2"), true);
+  assert.equal(buildRenamePostgresSchemaSql("old_s", "new_s"), 'ALTER SCHEMA "old_s" RENAME TO "new_s";');
+  assert.equal(buildRenamePostgresSchemaSql("old_s", "new_s", "`"), "ALTER SCHEMA `old_s` RENAME TO `new_s`;");
 });

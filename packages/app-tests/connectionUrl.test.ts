@@ -861,6 +861,14 @@ test("uses the selected Rqlite profile for HTTP and HTTPS URLs", () => {
   assert.equal(scheme.ssl, false);
 });
 
+test("uses the URL protocol default port for public Rqlite endpoints", () => {
+  assert.equal(parseConnectionUrl("https://rqlite.example.com", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com:443", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("http://rqlite.example.com", "rqlite").port, 80);
+  assert.equal(parseConnectionUrl("rqlite://rqlite.example.com").port, 4001);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com?insecure=true", "rqlite").urlParams, "insecure=true");
+});
+
 test("parses MongoDB multi-host replica set URL", () => {
   const source = "mongodb://test:test@1.1.1.1:27017,1.1.1.2:27017,1.1.1.3:27017/admin?authMechanism=SCRAM-SHA-256&authSource=admin&replicaSet=testRS0";
   const parsed = parseConnectionUrl(source);

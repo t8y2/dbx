@@ -1977,11 +1977,23 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     // If qualifier didn't match any table names, try it as a schema name
     let qualifierIsSchema = false;
     if (completionContext.qualifier && !schemaLookupDatabase && !tableLookupTarget.qualifierDatabase && !isReferencedTableQualifier(completionContext) && tables.length === 0 && (completionContext.suggestTables || completionContext.exclusiveColumnSuggestions)) {
-      let schemaTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, completionContext.qualifier, props.catalog);
+      const schemaFallbackTarget = resolveSqlCompletionTableLookupTarget({
+        databaseType: props.databaseType,
+        currentDatabase: scope.database,
+        currentSchema: scope.schema,
+        supportsDatabaseQualifier: false,
+        supportsDatabaseSchemaQualifier: supportsDatabaseSchemaQualifierCompletion(),
+        completionContext: { ...completionContext, suggestTables: true },
+        knownDatabases: databaseNames,
+      });
+      const alreadyQueriedTarget = shouldLoadTables && !globalTableSearch && tableLookupTarget.database === schemaFallbackTarget.database && tableLookupTarget.schema === schemaFallbackTarget.schema && tableLookupTarget.filter === schemaFallbackTarget.filter;
+      let schemaTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, MAX_COMPLETION_TABLES, schemaFallbackTarget.schema, props.catalog);
       if (!localOnlyMetadata) {
-        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, completionContext.qualifier, false, props.catalog, scope.schema, allowLocalTableFallback);
+        if (!alreadyQueriedTarget) {
+          schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, MAX_COMPLETION_TABLES, schemaFallbackTarget.schema, false, props.catalog, scope.schema, allowLocalTableFallback);
+        }
       } else if (schemaTables.length === 0 && allowsOnDemandQualifiedTableCompletion(completionContext.prefix)) {
-        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, scope.database, completionContext.prefix, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, completionContext.qualifier, false, props.catalog, scope.schema);
+        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, schemaFallbackTarget.schema, false, props.catalog, scope.schema);
       }
       if (schemaTables.length > 0) {
         tables = schemaTables;

@@ -128,6 +128,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoCalculateTotalRows",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
+  "dataGridShowZeroWidthChars",
   "modelGenerationTemplates",
   "hideCommonColumns",
   "hiddenCommonColumnNames",

@@ -392,6 +392,10 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   const resultPageLimit = ref(QUICK_OPEN_MAX_RESULTS);
   const remoteItems = shallowRef<QuickOpenItem[]>([]);
   let resultsDisplayTimer: ReturnType<typeof setTimeout> | undefined;
+  // Remote metadata is fetched after a debounce, and the previous batch is cleared as
+  // soon as the query changes. Without this flag the list shows "no results" during
+  // that window and then fills in, which makes the dialog jump (issue #16498).
+  const remoteSearching = ref(false);
   const sqlFileItems = shallowRef<QuickOpenItem[]>([]);
   let remoteSearchGeneration = 0;
   let remoteSearchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2381,35 +2385,40 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       // so table completion cannot crowd fields or comment hits out of another category.
       remoteItems.value = [...groups.flat(), ...structureGroups.flat()];
     };
-    await Promise.all(
-      contexts.map(async ({ conn, database, schema, catalog }, index) => {
-        const acquired = await acquireRemoteRequestSlot(generation);
-        if (!acquired) return;
-        // A newer query may supersede queued work before it reaches the metadata API.
-        if (generation !== remoteSearchGeneration) {
-          releaseRemoteRequestSlot();
-          return;
-        }
-        try {
-          try {
-            if (!connectionStore.connectedIds.has(conn.id)) return;
-            const tables = await connectionStore.listCompletionTables(conn.id, database, query, REMOTE_SEARCH_RESULTS_PER_REQUEST, schema, !schema, undefined, catalog, { activateConnection: false, allowConnection: false });
-            if (generation !== remoteSearchGeneration) return;
-            groups[index] = tables.slice(0, REMOTE_SEARCH_RESULTS_PER_REQUEST).map((table) => remoteTableItem(table, conn, database, catalog));
-            publish();
-          } catch {
-            // The structure catalog can still answer when table completion fails.
+    try {
+      await Promise.all(
+        contexts.map(async ({ conn, database, schema, catalog }, index) => {
+          const acquired = await acquireRemoteRequestSlot(generation);
+          if (!acquired) return;
+          // A newer query may supersede queued work before it reaches the metadata API.
+          if (generation !== remoteSearchGeneration) {
+            releaseRemoteRequestSlot();
+            return;
           }
-        } finally {
-          // Release the table-search slot before the supplemental structure query
-          // so a slow catalog lookup cannot delay the next table result wave.
-          releaseRemoteRequestSlot();
-        }
-        if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
-        structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, index, schema, catalog);
-        publish();
-      }),
-    );
+          try {
+            try {
+              if (!connectionStore.connectedIds.has(conn.id)) return;
+              const tables = await connectionStore.listCompletionTables(conn.id, database, query, REMOTE_SEARCH_RESULTS_PER_REQUEST, schema, !schema, undefined, catalog, { activateConnection: false, allowConnection: false });
+              if (generation !== remoteSearchGeneration) return;
+              groups[index] = tables.slice(0, REMOTE_SEARCH_RESULTS_PER_REQUEST).map((table) => remoteTableItem(table, conn, database, catalog));
+              publish();
+            } catch {
+              // The structure catalog can still answer when table completion fails.
+            }
+          } finally {
+            // Release the table-search slot before the supplemental structure query
+            // so a slow catalog lookup cannot delay the next table result wave.
+            releaseRemoteRequestSlot();
+          }
+          if (generation !== remoteSearchGeneration || !connectionStore.connectedIds.has(conn.id)) return;
+          structureGroups[index] = await runRemoteStructureSearch(structureQuery, generation, conn, database, index, schema, catalog);
+          publish();
+        }),
+      );
+    } finally {
+      // A newer query already owns the flag; only the current generation may clear it.
+      if (generation === remoteSearchGeneration) remoteSearching.value = false;
+    }
   }
 
   /**
@@ -2501,6 +2510,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     if (remoteSearchTimer) clearTimeout(remoteSearchTimer);
     remoteSearchTimer = undefined;
     remoteItems.value = [];
+    // Every early return below leaves no request in flight, so the list can settle.
+    remoteSearching.value = false;
 
     if (options.enabled?.value === false) return;
     const parsedQuery = parseQuickSearchQuery(rawQuery);
@@ -2510,6 +2521,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     const contexts = remoteSearchContexts(parsedQuery);
     if (contexts.length === 0) return;
 
+    // Past this point a request will actually run, so the empty list is "searching"
+    // rather than "nothing matched" (issue #16498).
+    remoteSearching.value = true;
     remoteSearchTimer = setTimeout(() => {
       remoteSearchTimer = undefined;
       void resolveRemoteSchemaContexts(contexts, parsedQuery, generation).then((scopedContexts) => {
@@ -2986,6 +3000,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     displayedSelectedItem,
     contentMode,
     contentSearching,
+    remoteSearching,
     contentSearchError,
     contentGroups,
     displayedSearchQuery,

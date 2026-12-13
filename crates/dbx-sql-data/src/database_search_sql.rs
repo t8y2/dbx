@@ -110,7 +110,12 @@ pub fn build_table_search_conditions(
     }
     for column in &numeric_columns {
         let identifier = quote_table_identifier(database_type, &column.name);
-        conditions.push(format!("{identifier} = {}", numeric_term.as_deref().unwrap_or_default()));
+        let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
+            numeric_term.as_deref().unwrap_or_default().to_string(),
+            database_type,
+            Some(&column.data_type),
+        );
+        conditions.push(format!("{identifier} = {literal}"));
     }
     if conditions.is_empty() {
         return None;
@@ -205,7 +210,12 @@ pub fn build_search_result_where(options: SearchResultWhereOptions) -> String {
             if value.is_null() {
                 format!("{identifier} IS NULL")
             } else {
-                format!("{identifier} = {}", sql_value_literal(options.database_type, column, value))
+                let literal = crate::data_grid_sql::clickhouse_float_predicate_literal(
+                    sql_value_literal(options.database_type, column, value),
+                    options.database_type,
+                    Some(&column.data_type),
+                );
+                format!("{identifier} = {literal}")
             }
         })
         .collect::<Vec<_>>()
@@ -606,5 +616,29 @@ mod tests {
         for (database_type, key, expected) in cases {
             assert_eq!(reopen_where(database_type, key), expected, "{database_type:?} {key}");
         }
+    }
+
+    #[test]
+    fn clickhouse_float32_and_bfloat16_search_wrap_predicate_literals() {
+        let columns = vec![
+            col("code", "Float32", true),
+            col("weight", "Nullable(BFloat16)", false),
+            col("ratio", "Float64", false),
+        ];
+        let conditions =
+            build_table_search_conditions(Some(DatabaseType::ClickHouse), None, &columns, "0.000001").unwrap();
+        assert_eq!(
+            conditions.where_clause,
+            "`code` = toFloat32(0.000001) OR `weight` = toBFloat16(0.000001) OR `ratio` = 0.000001"
+        );
+
+        let reopen = build_search_result_where(SearchResultWhereOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            columns,
+            result_columns: vec!["code".to_string(), "weight".to_string(), "ratio".to_string()],
+            row: vec![Value::String("0.000001".to_string()), Value::String("0.1".to_string()), Value::from(0.5)],
+            matched_columns: vec!["code".to_string()],
+        });
+        assert_eq!(reopen, "`code` = toFloat32(0.000001)");
     }
 }

@@ -407,6 +407,27 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     expect(metadata.cachedTables.map((table) => table.name)).toContain("SYS_USER");
   });
 
+  it("prefetches the tab's schema scope and the schema name list", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "postgres" });
+    store.listCompletionTables.mockResolvedValue([{ name: "TIS_ORDER", schema: "sales" }]);
+
+    await metadata.prefetchCompletionTables();
+
+    // The listing must be scoped to the tab schema: an unscoped listing only
+    // covers search_path-visible relations, which leaves tabs pinned to a
+    // schema outside the search path with a cold local table index.
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "shop", "", 500, "sales", false, "sales", undefined, { activateConnection: false });
+    expect(store.refreshCompletionSchemas).toHaveBeenCalledWith("connection", "shop");
+    expect(metadata.cachedTables.map((table) => table.name)).toContain("TIS_ORDER");
+  });
+
+  it("skips prefetch for local-only completion metadata databases", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "trino", dialect: "trino" });
+    await metadata.prefetchCompletionTables();
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+    expect(store.refreshCompletionSchemas).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("preserves the quote-identifiers preference (%s) for mixed-case table insertion", async (quoteIdentifiers) => {
     const { catalogs, provide, currentView, settings } = snowflakeHarness("SELECT * FROM ");
     catalogs.DEFAULT_DB!.PUBLIC = ["DimCustomer"];

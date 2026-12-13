@@ -135,6 +135,7 @@ import { loadSidebarObjectGroup } from "@/lib/sidebar/sidebarObjectGroupRouting"
 import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { isXuguTypeMemberContainer } from "@/lib/sidebar/xuguTypeMembers";
 import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
+import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import { buildXuguSchedulerJobSql, type XuguSchedulerJobAction } from "@/lib/database/xuguSchedulerJobSql";
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { canViewDatabaseObjectDependencies, databaseDependencyProviderFor } from "@/lib/database/databaseObjectDependencies";
@@ -532,10 +533,15 @@ const props = defineProps<{
 }>();
 
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
+const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
+const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
+function openBatchForceRefreshTableStructures() {
+  batchForceRefreshStructuresTarget.value = { ...activeNode.value };
+}
 function openModelGeneration() {
   modelGenerationTarget.value = { ...activeNode.value };
 }
@@ -8565,6 +8571,14 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
     });
+    if (canBatchForceRefreshTreeNode(currentDatabaseType(), node)) {
+      items.push({
+        sidebarActionId: "contextMenu.forceRefreshTableStructures",
+        label: t("contextMenu.forceRefreshTableStructures"),
+        action: openBatchForceRefreshTableStructures,
+        icon: RefreshCw,
+      });
+    }
     if (canConfigureVisibleSchemas.value) {
       items.push({
         sidebarActionId: "visibleSchemas.title",
@@ -9573,6 +9587,14 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
         shortcut: shortcutRefresh.value,
       });
     }
+    if (node.type === "group-tables" && canBatchForceRefreshTreeNode(currentDatabaseType(), node)) {
+      items.push({
+        sidebarActionId: "contextMenu.forceRefreshTableStructures",
+        label: t("contextMenu.forceRefreshTableStructures"),
+        action: openBatchForceRefreshTableStructures,
+        icon: RefreshCw,
+      });
+    }
     return true;
   }
   return false;
@@ -10102,6 +10124,7 @@ defineExpose({
     @confirm="cloneDialog.confirm"
   />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
+  <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />

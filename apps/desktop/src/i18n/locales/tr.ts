@@ -1,3 +1,4 @@
+import { batchStructureRefreshTr as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuTr as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -62,6 +63,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Bağımlılıklar",
@@ -4055,6 +4057,7 @@ export default withEnglishFallback({
     editColumn: "Sütunu Düzenle",
     editIndex: "Dizini Düzenle",
     refreshChildren: "Yenile",
+    forceRefreshTableStructures: "Tablo Yapılarını Zorla Yenile",
     collapseAll: "Tümünü daralt",
     expandAll: "Tümünü Genişlet",
     tableNameFilters: "Filtreler...",

@@ -1,3 +1,4 @@
+import { batchStructureRefreshJa as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -242,6 +243,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -5526,6 +5528,7 @@ export default withEnglishFallback({
     editColumn: "列を編集",
     editIndex: "インデックスを編集",
     refreshChildren: "更新",
+    forceRefreshTableStructures: "テーブル構造を強制更新",
     collapseAll: "すべて折りたたむ",
     expandAll: "すべて展開",
     tableNameFilters: "フィルター...",

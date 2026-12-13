@@ -1,3 +1,4 @@
+import { batchStructureRefreshTh as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -50,6 +51,7 @@ const damengDump = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",
@@ -5468,6 +5470,7 @@ export default withEnglishFallback({
     editColumn: "แก้ไขคอลัมน์",
     editIndex: "แก้ไข Index",
     refreshChildren: "รีเฟรช",
+    forceRefreshTableStructures: "บังคับรีเฟรชโครงสร้างตาราง",
     collapseAll: "ยุบทั้งหมด",
     expandAll: "ขยายทั้งหมด",
     tableNameFilters: "ตัวกรองชื่อ Table...",

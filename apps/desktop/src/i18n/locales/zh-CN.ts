@@ -1,3 +1,4 @@
+import { batchStructureRefreshZhCN as batchStructureRefresh } from "./batchStructureRefresh";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -14,6 +15,7 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",
@@ -5572,6 +5574,7 @@ export default withEnglishFallback({
     editColumn: "编辑字段",
     editIndex: "编辑索引",
     refreshChildren: "刷新",
+    forceRefreshTableStructures: "强制刷新表结构",
     collapseAll: "全部折叠",
     expandAll: "展开全部",
     tableNameFilters: "过滤器...",

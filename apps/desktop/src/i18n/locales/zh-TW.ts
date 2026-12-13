@@ -1,3 +1,4 @@
+import { batchStructureRefreshZhTW as batchStructureRefresh } from "./batchStructureRefresh";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -70,6 +71,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -5163,6 +5165,7 @@ export default withEnglishFallback({
     editColumn: "編輯欄位",
     editIndex: "編輯索引",
     refreshChildren: "重新整理",
+    forceRefreshTableStructures: "強制重新整理資料表結構",
     expandAll: "展開全部",
     tableNameFilters: "篩選器...",
     tableNameFiltersDescription: "先僅顯示符合 include 清單的物件名稱，再隱藏符合 exclude 清單的物件名稱。每行一個 SQL LIKE 模式。",

@@ -1,3 +1,4 @@
+import { batchStructureRefreshEn as batchStructureRefresh } from "./batchStructureRefresh";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default {
+  batchStructureRefresh,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",
@@ -5652,6 +5654,7 @@ export default {
     editColumn: "Edit Column",
     editIndex: "Edit Index",
     refreshChildren: "Refresh",
+    forceRefreshTableStructures: "Force Refresh Table Structures",
     collapseAll: "Collapse All",
     expandAll: "Expand All",
     tableNameFilters: "Filters...",

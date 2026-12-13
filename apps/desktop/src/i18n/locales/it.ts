@@ -1,3 +1,4 @@
+import { batchStructureRefreshIt as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuIt as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogIt as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   oracleTrigger: {
     errorPositionUnavailable: "Sorgente aperto. Impossibile verificare la posizione dell'errore; controllare la riga e la colonna indicate.",
     reconcileStructure: "Riconcilia le modifiche applicate",
@@ -5189,6 +5191,7 @@ export default withEnglishFallback({
     editColumn: "Modifica Colonna",
     editIndex: "Modifica Indice",
     refreshChildren: "Aggiorna",
+    forceRefreshTableStructures: "Forza aggiornamento strutture tabelle",
     collapseAll: "Comprimi tutto",
     expandAll: "Espandi tutto",
     tableNameFilters: "Filtri...",

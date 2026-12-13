@@ -1,3 +1,4 @@
+import { batchStructureRefreshPl as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import { redisGroupingPl as redisGrouping } from "./redisGrouping";
@@ -63,6 +64,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Zależności",
@@ -4447,6 +4449,7 @@ export default withEnglishFallback({
     editColumn: "Edytuj kolumnę",
     editIndex: "Edytuj indeks",
     refreshChildren: "Odśwież",
+    forceRefreshTableStructures: "Wymuś odświeżenie struktur tabel",
     collapseAll: "Zwiń wszystko",
     expandAll: "Rozwiń wszystko",
     tableNameFilters: "Filtry...",

@@ -1,6 +1,11 @@
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 
+// A shared Gradle home can load several copies of this script in one build.
+def initialization = gradle.extensions.extraProperties
+if (initialization.has('dbxCiDependencyAcquisitionConfigured')) return
+initialization.set('dbxCiDependencyAcquisitionConfigured', true)
+
 def target = System.getenv('DBX_CI_GRADLE_ROOT')
 def backup = System.getenv('DBX_CI_GRADLE_SOURCE') == 'backup'
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'

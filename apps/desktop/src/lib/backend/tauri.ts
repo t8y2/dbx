@@ -2933,6 +2933,8 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine";
+
 export interface DataGridSavePreparation {
   validationError?: string;
   statements: string[];
@@ -2940,6 +2942,10 @@ export interface DataGridSavePreparation {
   executionSchema?: string;
   keylessGuards?: DataGridSaveGuard[];
   boundStatements?: BlobBoundStatement[];
+  rollbackGuards?: DataGridSaveGuard[];
+  rollbackExpectedAffectedRows?: number;
+  rollbackUnavailableReason?: DataGridRollbackUnavailableReason;
+  rollbackBoundStatements?: BlobBoundStatement[];
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {

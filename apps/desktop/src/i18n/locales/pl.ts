@@ -5841,6 +5841,7 @@ export default withEnglishFallback({
     partitionsDefault: "Partycja domyślna",
     partitionsRowEstimate: "Szacowane wiersze: {count}",
     partitionsSize: "Rozmiar: {size}",
+    partitionsTablespace: "Przestrzeń tabel: {tablespace}",
     partitionChildCount: "Podpartycje: {count}",
     partitionExpand: "Rozwiń",
     partitionCollapse: "Zwiń",

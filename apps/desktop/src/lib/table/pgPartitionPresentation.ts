@@ -59,6 +59,7 @@ export type PartitionTranslate = (key: string, params?: Record<string, unknown>)
  */
 export function pgPartitionRowHint(node: PgPartitionNode, t: PartitionTranslate, formatBytes: (value: number) => string): string | undefined {
   const parts: string[] = [];
+  if (node.tablespace) parts.push(t("structureEditor.partitionsTablespace", { tablespace: node.tablespace }));
   if (node.rowEstimate != null) parts.push(t("structureEditor.partitionsRowEstimate", { count: node.rowEstimate }));
   if (node.totalBytes != null) parts.push(t("structureEditor.partitionsSize", { size: formatBytes(node.totalBytes) }));
   return parts.length > 0 ? parts.join(" · ") : undefined;

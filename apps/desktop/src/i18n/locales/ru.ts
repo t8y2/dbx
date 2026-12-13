@@ -7290,6 +7290,7 @@ export default withEnglishFallback({
     partitionsDefault: "Раздел по умолчанию",
     partitionsRowEstimate: "Примерное число строк: {count}",
     partitionsSize: "Размер: {size}",
+    partitionsTablespace: "Табличное пространство: {tablespace}",
     partitionChildCount: "{count} подраздел | {count} подразделов",
     partitionExpand: "Развернуть",
     partitionCollapse: "Свернуть",

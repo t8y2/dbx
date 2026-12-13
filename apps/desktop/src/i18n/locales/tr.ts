@@ -5115,6 +5115,7 @@ export default withEnglishFallback({
     constraintDisabled: "Devre dışı",
     constraintNotValidated: "Doğrulanmadı",
     triggers: "Tetikleyiciler",
+    partitionsTablespace: "Tablo alanı: {tablespace}",
     addColumn: "Sütun Ekle",
     copyColumns: "Başka Tablodan Alan Kopyala",
     copyColumn: "Sütunu Kopyala",

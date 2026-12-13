@@ -944,10 +944,10 @@ const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
 const partitionDialogError = ref("");
 
-// GaussDB/openGauss expose their partition tree, but their ALTER TABLE ...
-// ADD/DETACH and CREATE TABLE bound syntax differs from the PostgreSQL DDL this
+// GaussDB/openGauss and Oracle/OceanBase-Oracle expose their partition tree
+// read-only; their partition DDL differs from the PostgreSQL/MySQL DDL this
 // editor generates, so partition changes stay disabled until that DDL exists.
-const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss");
+const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss" && databaseType.value !== "oracle" && databaseType.value !== "oceanbase-oracle");
 const canManagePartitions = computed(() => {
   if (!tableMetadataCapabilities.value.partitions || !partitionDdlSupported.value) return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
@@ -4659,8 +4659,8 @@ async function loadStructure(
     const forceMetadata = options.forceMetadata === true || needsOracleIndexBaseline || !!indexRefreshToken;
     const partitionStatusPromise =
       tableMetadataCapabilities.value.partitions && !isCreateMode.value
-        ? api
-            .getTablePartitionStatus(connectionId, database, schema, tableName)
+        ? Promise.resolve()
+            .then(() => api.getTablePartitionStatus(connectionId, database, schema, tableName))
             // No reactive mutation inside the catch: a stale request must not
             // overwrite a newer probe's result (the structureLoadRequestId
             // guard below decides). Fail closed — without a verified partition
@@ -10830,8 +10830,8 @@ watch(
                 <div class="rounded-md border px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <Badge v-if="partitioning.isPartitioned" variant="outline">{{ partitionStrategyLabel(partitioning.strategy) }}</Badge>
-                      <Badge v-else variant="outline">{{ t("structureEditor.partitionMemberBadge") }}</Badge>
+                      <Badge v-if="partitioning.isPartitioned && partitionStrategyLabel(partitioning.strategy)" variant="outline">{{ partitionStrategyLabel(partitioning.strategy) }}</Badge>
+                      <Badge v-else-if="!partitioning.isPartitioned" variant="outline">{{ t("structureEditor.partitionMemberBadge") }}</Badge>
                       <span v-if="partitioning.keyDefinition" class="truncate font-mono">{{ partitioning.keyDefinition }}</span>
                     </div>
                     <div v-if="canManagePartitions" class="flex shrink-0 items-center gap-1.5">
@@ -10899,6 +10899,8 @@ watch(
                           <Badge v-if="row.node.children.length" variant="outline" class="text-muted-foreground">{{ t("structureEditor.partitionChildCount", { count: row.node.children.length }) }}</Badge>
                           <Badge v-if="row.depth > 0" variant="outline" class="border-dashed text-muted-foreground">{{ t("structureEditor.partitionSubPartitionBadge") }}</Badge>
                           <Badge v-if="row.node.strategy" variant="outline">{{ partitionStrategyLabel(row.node.strategy) }}</Badge>
+                          <span v-if="row.node.keyDefinition" class="truncate font-mono text-xs text-muted-foreground">{{ row.node.keyDefinition }}</span>
+                          <Badge v-if="row.node.tablespace" variant="secondary" class="font-mono text-muted-foreground">{{ row.node.tablespace }}</Badge>
                           <Badge v-if="row.node.bound?.kind === 'default'" variant="outline" class="text-muted-foreground">{{ t("structureEditor.partitionBoundDefault") }}</Badge>
                         </div>
                         <div v-if="canManagePartitions && partitioning.isPartitioned" class="flex shrink-0 items-center gap-0.5">

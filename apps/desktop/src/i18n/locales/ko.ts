@@ -7092,6 +7092,7 @@ export default withEnglishFallback({
     partitionsDefault: "기본 파티션",
     partitionsRowEstimate: "예상 행 수: {count}",
     partitionsSize: "크기: {size}",
+    partitionsTablespace: "테이블스페이스: {tablespace}",
     partitionChildCount: "{count}개의 하위 파티션",
     partitionExpand: "펼치기",
     partitionCollapse: "접기",

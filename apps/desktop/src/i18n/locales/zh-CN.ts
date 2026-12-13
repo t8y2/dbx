@@ -7673,6 +7673,7 @@ export default withEnglishFallback({
     partitionsDefault: "默认分区",
     partitionsRowEstimate: "估计行数：{count}",
     partitionsSize: "大小：{size}",
+    partitionsTablespace: "表空间：{tablespace}",
     partitionChildCount: "{count} 个子分区",
     partitionExpand: "展开",
     partitionCollapse: "折叠",

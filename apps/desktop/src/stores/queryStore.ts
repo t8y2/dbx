@@ -99,7 +99,7 @@ import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
-import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
@@ -6596,7 +6596,7 @@ export const useQueryStore = defineStore("query", () => {
           if (fallbackPublished === false || retryTab !== tab || retryTab.isExecuting) {
             return false;
           }
-          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(tab.connectionId, locatorTableKey);
+          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupportedForError(tab.connectionId, locatorTableKey, queryResultErrorText(failedResult));
         } catch {
           // Fallback execution keeps its own error result visible and must not
           // change the connection capability memory.
@@ -7980,8 +7980,18 @@ export const useQueryStore = defineStore("query", () => {
    * Keyed by executionId: only the still-current execution may consume it.
    */
   const pendingQueryLocatorRetries = new Map<string, { connectionId: string; originalSql: string; tableKey: string }>();
-  // External tables can reject system columns on a server whose regular tables support them.
-  const queryTablesWithoutTupleLocator = new Set<string>();
+
+  function extractLocatorRejectionText(error: unknown): string {
+    const parts: string[] = [];
+    const detail = normalizeBackendError(error)?.detail;
+    if (detail) parts.push(detail);
+    if (error instanceof Error && error.message) parts.push(error.message);
+    else if (typeof error === "string" && error) parts.push(error);
+    else if (error && typeof error === "object" && "message" in error && typeof (error as { message?: unknown }).message === "string" && (error as { message: string }).message) {
+      parts.push((error as { message: string }).message);
+    }
+    return parts.join("\n") || String(error ?? "");
+  }
 
   /**
    * Registers the original SQL behind a locator-bearing query rewrite so the
@@ -7989,9 +7999,9 @@ export const useQueryStore = defineStore("query", () => {
    * rewrite (#12647). Keyed by executionId; consumed or dropped when that
    * execution finishes.
    */
-  function registerEditableQueryLocatorRetry(tab: QueryTab, originalSql: string, tableKey: string) {
+  function registerEditableQueryLocatorRetry(tab: QueryTab, connectionId: string, originalSql: string, tableKey: string) {
     if (!tab.executionId) return;
-    pendingQueryLocatorRetries.set(tab.executionId, { connectionId: tab.connectionId!, originalSql, tableKey });
+    pendingQueryLocatorRetries.set(tab.executionId, { connectionId, originalSql, tableKey });
   }
 
   /**
@@ -8005,7 +8015,7 @@ export const useQueryStore = defineStore("query", () => {
     const cancelRequestCount = tab.cancelRequestCount;
     setTimeout(() => {
       if (tab.executionId || tab.cancelRequestCount !== cancelRequestCount || manualTransactionTargetEpoch(tab) !== epoch || findExecutionTab(tab.id) !== tab) return;
-      void executeTabSql(tab.id, originalSql, { ...options, resultBaseSql: originalSql }).catch(() => undefined);
+      void executeTabSql(tab.id, originalSql, { ...options, resultBaseSql: options?.resultBaseSql ?? originalSql }).catch(() => undefined);
     }, 0);
   }
 
@@ -8382,7 +8392,16 @@ export const useQueryStore = defineStore("query", () => {
     return { sql: rewritten.sql, metadataSql: rewritten.sql, hiddenPrimaryKeys: rewritten.projections, largeValuePreview };
   }
 
-  async function prepareEditableQueryExecution(tab: QueryTab, sql: string, conn: ConnectionConfig | undefined, databaseType: DatabaseType | undefined, executionDatabase: string, traceId: string, elapsed: () => string): Promise<EditableQueryExecutionPreparation> {
+  async function prepareEditableQueryExecution(
+    tab: QueryTab,
+    sql: string,
+    conn: ConnectionConfig | undefined,
+    databaseType: DatabaseType | undefined,
+    executionDatabase: string,
+    traceId: string,
+    elapsed: () => string,
+    executionConnectionId = tab.connectionId,
+  ): Promise<EditableQueryExecutionPreparation> {
     const unchanged = { sql, metadataSql: sql, hiddenPrimaryKeys: [], largeValuePreview: false };
     if (!databaseType || !HIDDEN_QUERY_KEY_DATABASE_TYPES.has(databaseType) || !tab.connectionId) return unchanged;
 
@@ -8478,10 +8497,10 @@ export const useQueryStore = defineStore("query", () => {
       if (loaded.tableMeta.columns.length === 0) return unchanged;
       if (loaded.tableMeta.tableType?.toUpperCase().includes("VIEW")) return unchanged;
       const primaryKeys = loaded.tableMeta.primaryKeys;
-      const { connectionId, database, schema, catalog, tableName } = target.request;
-      const tableKey = JSON.stringify([connectionId, database, schema || "public", catalog, tableName]);
-      const postgresCtidRowId =
-        databaseType === "postgres" && primaryKeys.length === 0 && postgresAccessMethodSupportsTupleLocator(loaded.tableMeta.accessMethod) && !postgresTupleLocatorUnsupportedEngine(conn) && !rowIdLocatorUnsupported(tab.connectionId, tableKey) && !queryTablesWithoutTupleLocator.has(tableKey);
+      const { database, schema, catalog, tableName } = target.request;
+      const locatorConnectionId = executionConnectionId || target.request.connectionId;
+      const tableKey = rowIdLocatorTableKey(locatorConnectionId, database, schema, catalog, tableName);
+      const postgresCtidRowId = databaseType === "postgres" && primaryKeys.length === 0 && postgresAccessMethodSupportsTupleLocator(loaded.tableMeta.accessMethod) && !postgresTupleLocatorUnsupportedEngine(conn) && !rowIdLocatorUnsupported(locatorConnectionId, tableKey);
       const syntheticRowId = postgresCtidRowId || ((databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "xugu") && usesSyntheticRowIdKey(databaseType, primaryKeys, loaded.tableMeta.tableType));
       // Base tables without a natural identifier use the same physical row locator
       // as table-data tabs (Oracle, OceanBase Oracle, Xugu, and PostgreSQL). Confirm
@@ -8492,12 +8511,11 @@ export const useQueryStore = defineStore("query", () => {
       const preparation = buildHiddenPrimaryKeyPreparation(tab, sql, databaseType, loaded, effectivePrimaryKeys, declaredPrimaryKeys, traceId, elapsed);
       if (postgresCtidRowId && preparation.hiddenPrimaryKeys.length > 0) {
         // PostgreSQL-compatible engines without system-column support (Hologres rejects
-        // `tableoid`, #12647) fail every locator-bearing rewrite at the server. Query-mode
-        // results have no reload entry point like the data-tab flows, so register the
-        // original SQL now: when this execution lands as an error result, the publication
-        // path replays it once and marks the connection, and the next execution skips the
-        // locator up front (rowIdLocatorUnsupported above).
-        registerEditableQueryLocatorRetry(tab, sql, tableKey);
+        // `tableoid`, #12647 / #15066) fail every locator-bearing rewrite at the server.
+        // Query-mode results have no reload entry point like the data-tab flows, so
+        // register the original SQL now: when this execution fails, the error/publication
+        // path replays it once and remembers the unsupported table or connection.
+        registerEditableQueryLocatorRetry(tab, locatorConnectionId, sql, tableKey);
       }
       return preparation;
     } catch (error) {
@@ -9311,6 +9329,7 @@ export const useQueryStore = defineStore("query", () => {
     });
     let queryBaseSql = options?.resultBaseSql ?? sql;
     let sqlToExecute = sql;
+    let sqlBeforeEditableRewrite = sql;
     let resultSortedSql = options?.resultSortedSql;
     let queryMetadataSql = queryBaseSql;
     let hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [];
@@ -10126,7 +10145,8 @@ export const useQueryStore = defineStore("query", () => {
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, appliedQueryResultMaxRowsOverride)) : undefined;
 
       if (tab.mode === "query") {
-        const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed);
+        sqlBeforeEditableRewrite = sqlToExecute;
+        const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
         sqlToExecute = prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
         // Keep editability metadata anchored to the original query so the wrapper
@@ -10715,11 +10735,13 @@ export const useQueryStore = defineStore("query", () => {
       // same degradation contract as the data-tab flows (`shouldRetryWithoutRowIdLocator`).
       if (hiddenPrimaryKeys.length > 0 && tab.mode === "query" && results.length === 1 && isQueryExecutionErrorResult(results[0]) && findExecutionTab(id) === tab && tab.executionId === executionId) {
         const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
-        if (pendingLocatorRetry && pendingLocatorRetry.connectionId === executionConnectionId && queryBaseSql.trim() === pendingLocatorRetry.originalSql.trim()) {
+        if (pendingLocatorRetry && pendingLocatorRetry.connectionId === executionConnectionId && sqlBeforeEditableRewrite.trim() === pendingLocatorRetry.originalSql.trim()) {
           pendingQueryLocatorRetries.delete(executionId);
-          markRowIdLocatorUnsupported(executionConnectionId, pendingLocatorRetry.tableKey);
-          queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
-          scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
+          markRowIdLocatorUnsupportedForError(executionConnectionId, pendingLocatorRetry.tableKey, queryResultErrorText(results[0]));
+          if (!tab.isCancelling && (tab.cancelRequestCount ?? 0) === cancelRequestCountAtStart && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
+            queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
+            scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
+          }
         }
       }
       queryExecutionLog("info", "execute-multi:done", {
@@ -11037,20 +11059,14 @@ export const useQueryStore = defineStore("query", () => {
       // The backend throws single-statement errors rather than returning an error result.
       // Retry only an explicit rejection of a locator DBX added to this auto-commit SELECT.
       const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
-      if (
-        executionDispatched &&
-        !tab.isCancelling &&
-        (tab.cancelRequestCount ?? 0) === cancelRequestCountAtStart &&
-        tab.autoCommit !== false &&
-        !tab.autoCommitOpenTransaction &&
-        pendingLocatorRetry?.connectionId === executionConnectionId &&
-        pendingLocatorRetry?.originalSql.trim() === queryBaseSql.trim() &&
-        isPostgresTupleLocatorRejection(normalizeBackendError(e)?.detail ?? String(e?.message ?? e))
-      ) {
-        queryTablesWithoutTupleLocator.add(pendingLocatorRetry.tableKey);
-        queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
-        scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
-        return false;
+      const locatorErrorText = pendingLocatorRetry ? extractLocatorRejectionText(e) : "";
+      if (executionDispatched && pendingLocatorRetry?.connectionId === executionConnectionId && pendingLocatorRetry?.originalSql.trim() === sqlBeforeEditableRewrite.trim() && isPostgresTupleLocatorRejection(locatorErrorText)) {
+        markRowIdLocatorUnsupportedForError(executionConnectionId, pendingLocatorRetry.tableKey, locatorErrorText);
+        if (!tab.isCancelling && (tab.cancelRequestCount ?? 0) === cancelRequestCountAtStart && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
+          queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
+          scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
+          return false;
+        }
       }
       if (String(e?.message ?? e).includes("MYSQL_CLIENT_SESSION_LOST")) clearAutoCommitOpenTransaction(tab);
       // Handle manual transaction auto-rollback (idle timeout only for the banner;

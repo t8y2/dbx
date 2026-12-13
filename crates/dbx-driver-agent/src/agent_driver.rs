@@ -1363,7 +1363,7 @@ impl AgentLaunchSpec {
         Self {
             program: java_path.into(),
             args: agent_java_args_with_extra_args(&launch_jar_path.to_string_lossy(), extra_java_args),
-            working_dir: jar_path.parent().map(Path::to_path_buf),
+            working_dir: java_agent_working_dir(jar_path),
             env: Vec::new(),
         }
     }
@@ -4231,6 +4231,51 @@ fn agent_jar_path_matches_key(jar_path: &str, key: &str) -> bool {
     Path::new(jar_path).components().any(|component| component.as_os_str().to_string_lossy() == key)
 }
 
+/// Informix JDBC encodes `System.getProperty("user.dir")` with strict ISO-8859-1
+/// during ASF handshake (`Connection.encodeEnvPInfo`), failing with `-23103`
+/// before any bytes are sent when the agent working directory contains non-ASCII
+/// characters (for example, a CJK Windows user profile). Keep `-jar` pointing at
+/// the real jar path and start the JVM from an existing ASCII directory so even
+/// previously downloaded Informix agent jars connect cleanly.
+fn java_agent_working_dir(jar_path: &Path) -> Option<PathBuf> {
+    let parent = jar_path.parent()?;
+    if !agent_jar_path_matches_key(&jar_path.to_string_lossy(), "informix") || parent.to_string_lossy().is_ascii() {
+        return Some(parent.to_path_buf());
+    }
+    let plain_parent = java_compatible_path(parent);
+    Some(
+        ascii_working_dir_fallback(&plain_parent, &ascii_working_dir_candidates())
+            .unwrap_or_else(|| parent.to_path_buf()),
+    )
+}
+
+fn ascii_working_dir_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![std::env::temp_dir()];
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            candidates.push(PathBuf::from(system_root).join("Temp"));
+        }
+        candidates
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![std::env::temp_dir()]
+    }
+}
+
+fn ascii_working_dir_fallback(parent: &Path, candidates: &[PathBuf]) -> Option<PathBuf> {
+    for candidate in candidates {
+        if !candidate.as_os_str().is_empty() && candidate.to_string_lossy().is_ascii() && candidate.is_dir() {
+            return Some(candidate.clone());
+        }
+    }
+    parent
+        .ancestors()
+        .find(|ancestor| !ancestor.as_os_str().is_empty() && ancestor.to_string_lossy().is_ascii())
+        .map(Path::to_path_buf)
+}
+
 fn launch_display(launch: &AgentLaunchSpec) -> String {
     let mut parts = vec![launch.program.to_string_lossy().to_string()];
     parts.extend(launch.args.iter().cloned());
@@ -4537,21 +4582,20 @@ mod tests {
         agent_java_args_with_extra, agent_java_args_with_extra_opts, agent_object_source_params,
         agent_object_source_params_with_identity, agent_object_source_params_with_relation, agent_process_error_hint,
         agent_proxy_env_vars, agent_schema_params, agent_schema_table_params, agent_supports_capability,
-        agent_transaction_params, append_legacy_error_context, decode_agent_response, format_agent_process_error,
-        format_agent_startup_error, is_agent_rpc_response_error, is_retryable_agent_startup_error,
-        is_unsupported_handshake_error, legacy_agent_call_error, mongo_collection_params, mongo_database_params,
-        mongo_document_id_params, parse_agent_java_opts, read_agent_json_response, read_agent_line,
-        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties, AgentCallError,
-        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
-        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
-        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
-        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
-        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        agent_transaction_params, append_legacy_error_context, ascii_working_dir_fallback, decode_agent_response,
+        format_agent_process_error, format_agent_startup_error, is_agent_rpc_response_error,
+        is_retryable_agent_startup_error, is_unsupported_handshake_error, legacy_agent_call_error,
+        mongo_collection_params, mongo_database_params, mongo_document_id_params, parse_agent_java_opts,
+        read_agent_json_response, read_agent_line, read_agent_line_with_limit, start_stderr_collector,
+        validate_dameng_java_system_properties, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory,
+        AgentErrorContext, AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod,
+        AgentOperationOutcome, AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams,
+        AgentTableReadPageParams, AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE,
+        AGENT_PROTOCOL_VERSION, AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
     use std::io::Write;
-    #[cfg(target_os = "windows")]
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
@@ -5087,6 +5131,49 @@ for line in sys.stdin:
         let args = agent_java_args("/tmp/dbx/drivers/highgo/agent.jar");
 
         assert!(!args.iter().any(|arg| arg == "-Djava.net.preferIPv4Stack=true"));
+    }
+
+    #[test]
+    fn informix_java_launch_uses_ascii_working_dir_when_jar_path_is_non_ascii() {
+        let non_ascii_jar = PathBuf::from("/Users")
+            .join("测试用户")
+            .join(".dbx")
+            .join("agents")
+            .join("drivers")
+            .join("informix")
+            .join("agent.jar");
+        let spec = AgentLaunchSpec::java_jar("java", &non_ascii_jar);
+
+        let working_dir = spec.working_dir.as_deref().expect("working_dir should be set");
+        assert!(working_dir.to_string_lossy().is_ascii(), "expected ASCII working_dir, got {working_dir:?}");
+        assert_ne!(working_dir, non_ascii_jar.parent().unwrap());
+        let jar = spec.args.iter().position(|arg| arg == "-jar").expect("agent jar marker should be present");
+        assert_eq!(Path::new(&spec.args[jar + 1]), non_ascii_jar.as_path());
+    }
+
+    #[test]
+    fn informix_java_launch_keeps_ascii_jar_parent_and_other_agents_keep_non_ascii_parent() {
+        let ascii_informix = PathBuf::from("/tmp/dbx/drivers/informix/agent.jar");
+        assert_eq!(AgentLaunchSpec::java_jar("java", &ascii_informix).working_dir.as_deref(), ascii_informix.parent());
+
+        let non_ascii_other = PathBuf::from("/Users/测试用户/.dbx/agents/drivers/highgo/agent.jar");
+        assert_eq!(
+            AgentLaunchSpec::java_jar("java", &non_ascii_other).working_dir.as_deref(),
+            non_ascii_other.parent()
+        );
+    }
+
+    #[test]
+    fn ascii_working_dir_fallback_skips_non_ascii_candidates_and_falls_back_to_ascii_ancestor() {
+        let parent = PathBuf::from("/Users").join("测试用户").join(".dbx").join("drivers").join("informix");
+        let non_ascii_temp = PathBuf::from("/Users").join("测试用户").join("Temp");
+
+        let fallback = ascii_working_dir_fallback(&parent, &[non_ascii_temp]);
+        assert_eq!(fallback.as_deref(), Some(Path::new("/Users")));
+
+        let existing_ascii = tempfile::tempdir().expect("tempdir");
+        let preferred = ascii_working_dir_fallback(&parent, &[existing_ascii.path().to_path_buf()]);
+        assert_eq!(preferred.as_deref(), Some(existing_ascii.path()));
     }
 
     #[test]

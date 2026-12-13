@@ -65,17 +65,18 @@ const targetGroup: TreeNode = { id: "group-target", label: "Group", type: "conne
 
 const mountedApps: App[] = [];
 
-async function mountTreeItem(node: TreeNode, props: { moveToGroupOnly?: boolean } = {}) {
+async function mountTreeItem(node: TreeNode, props: { moveToGroupOnly?: boolean; runtime?: ReturnType<typeof createSidebarTreeRuntime> } = {}) {
+  const { runtime, ...treeItemProps } = props;
   const container = document.createElement("div");
   document.body.append(container);
   const app = createApp(
     defineComponent({
-      setup: () => () => h(TreeItem, { node, depth: 0, ...props }),
+      setup: () => () => h(TreeItem, { node, depth: 0, ...treeItemProps }),
     }),
   );
   mountedApps.push(app);
   app.use(i18n);
-  app.provide(sidebarTreeRuntimeKey, createSidebarTreeRuntime());
+  app.provide(sidebarTreeRuntimeKey, runtime ?? createSidebarTreeRuntime());
   app.mount(container);
   await nextTick();
 
@@ -94,7 +95,7 @@ async function hoverTarget(target: TreeNode, clientY: number, props: { moveToGro
   const targetRow = await mountTreeItem(target, treeItemProps);
   vi.spyOn(targetRow, "getBoundingClientRect").mockReturnValue({ top: 100, height: 30 } as DOMRect);
 
-  sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+  sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 10 }));
   document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 20 }));
   targetRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY }));
   await nextTick();
@@ -174,5 +175,70 @@ describe("TreeItem drag drop target gating", () => {
 
     dropAt(targetRow);
     expect(connectionStore.reorderSidebarEntries).toHaveBeenCalledWith(["connection-source"], "connection-target", "after", { preserveSameGroupOrder: false });
+  });
+
+  it("activates a connection on a macOS trackpad tap (buttons=0) without dragging it into an adjacent group", async () => {
+    const runtime = createSidebarTreeRuntime();
+    const handleRowClick = vi.spyOn(runtime, "handleRowClick").mockImplementation(() => {});
+    const sourceRow = await mountTreeItem(sourceNode, { runtime });
+    const groupRow = await mountTreeItem(targetGroup, { runtime });
+    vi.spyOn(groupRow, "getBoundingClientRect").mockReturnValue({ top: 100, height: 30 } as DOMRect);
+
+    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 20, clientY: 96 }));
+    groupRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 20, clientY: 115 }));
+    await nextTick();
+
+    expect(groupRow.className).not.toContain("ring-1");
+    dropAt(groupRow);
+    sourceRow.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+
+    expect(connectionStore.reorderSidebarEntries).not.toHaveBeenCalled();
+    expect(handleRowClick).toHaveBeenCalledWith(sourceNode, 1);
+  });
+
+  it("activates a connection when trackpad click jitter stays below the drag threshold", async () => {
+    const runtime = createSidebarTreeRuntime();
+    const handleRowClick = vi.spyOn(runtime, "handleRowClick").mockImplementation(() => {});
+    const sourceRow = await mountTreeItem(sourceNode, { runtime });
+    const groupRow = await mountTreeItem(targetGroup, { runtime });
+    vi.spyOn(groupRow, "getBoundingClientRect").mockReturnValue({ top: 100, height: 30 } as DOMRect);
+
+    // 6px x + 6px y jitter (~8.49px) used to cross the old 5px threshold and drop into the group.
+    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 20, clientY: 109 }));
+    groupRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 26, clientY: 115 }));
+    await nextTick();
+
+    expect(groupRow.className).not.toContain("ring-1");
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 26, clientY: 115 }));
+    sourceRow.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+
+    expect(connectionStore.reorderSidebarEntries).not.toHaveBeenCalled();
+    expect(handleRowClick).toHaveBeenCalledWith(sourceNode, 1);
+  });
+
+  it("suppresses the trailing click after an intentional drag and ignores modifier clicks", async () => {
+    const runtime = createSidebarTreeRuntime();
+    const handleRowClick = vi.spyOn(runtime, "handleRowClick").mockImplementation(() => {});
+    const sourceRow = await mountTreeItem(sourceNode, { runtime });
+    const groupRow = await mountTreeItem(targetGroup, { runtime });
+    vi.spyOn(groupRow, "getBoundingClientRect").mockReturnValue({ top: 100, height: 30 } as DOMRect);
+
+    // Modifier-held click must not initiate drag even with movement past threshold.
+    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, metaKey: true, clientX: 20, clientY: 90 }));
+    groupRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 115 }));
+    dropAt(groupRow);
+    expect(connectionStore.reorderSidebarEntries).not.toHaveBeenCalled();
+
+    // Real drag >= threshold drops into the group and suppresses the synthetic click on release.
+    sourceRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 20, clientY: 90 }));
+    groupRow.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 20, clientY: 115 }));
+    dropAt(groupRow);
+    sourceRow.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+
+    expect(connectionStore.reorderSidebarEntries).toHaveBeenCalledWith(["connection-source"], "group-target", "inside", { preserveSameGroupOrder: false });
+    expect(handleRowClick).not.toHaveBeenCalled();
   });
 });

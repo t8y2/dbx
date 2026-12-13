@@ -32,4 +32,9 @@ describe("transport-specific connection parameter catalog", () => {
     expect(connectionParameterCatalog({ db_type: "oracle" })[0].managedBy).toBeUndefined();
     expect(names("oracle", "oci")).toEqual([]);
   });
+  it("offers Microsoft Entra sign-in only on the native SQL Server driver", () => {
+    const authentication = connectionParameterCatalog({ db_type: "sqlserver" }).find((parameter) => parameter.name === "authentication");
+    expect(authentication?.choices).toEqual(["SqlPassword", "ActiveDirectoryInteractive", "ActiveDirectoryDefault"]);
+    expect(names("sqlserver", "sqlserver-legacy")).not.toContain("authentication");
+  });
 });

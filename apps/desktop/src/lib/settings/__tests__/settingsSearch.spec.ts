@@ -497,4 +497,14 @@ describe("settings search", () => {
       expect(SETTINGS_SEARCH_DEFINITIONS).toContainEqual(expect.objectContaining(expectedControl));
     }
   });
+
+  it("indexes the tabularRightFirstKeyword option under the SQL formatter indent style entry", () => {
+    const indentStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-indent-style");
+    expect(indentStyleDef?.keywordKeys).toContain("settings.sqlFormatterIndentStyleTabularRightFirstKeyword");
+  });
+
+  it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
+    const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
+    expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
+  });
 });

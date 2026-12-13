@@ -14,6 +14,7 @@ import {
   hasTransferSqlPreview,
   rebuildUnavailableReason,
   resolveTransferStrategy,
+  supportsTransferTargetForeignKeyChecks,
   supportsTransferUpsert,
   transferPlanReviewText,
   transferPreviewSql,
@@ -267,7 +268,8 @@ const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
 const skipTargetForeignKeyChecks = ref(false);
-const batchSize = ref(1000);
+const batchSize = ref<number | "">("");
+const requestedBatchSize = computed(() => Math.max(0, Math.trunc(Number(batchSize.value) || 0)));
 const operationTimeoutMode = ref<"inherit" | "custom">("inherit");
 const operationTimeoutSecs = ref(DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS);
 const showSqlPreviewConfirm = ref(false);
@@ -408,10 +410,7 @@ function requestedTableFilters(): Record<string, string> | undefined {
 const sourceTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)));
 const targetTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value)));
 const showTargetForeignKeyChecks = computed(() => {
-  const config = store.getConfig(targetConnectionId.value);
-  const profile = config?.driver_profile?.trim().toLowerCase();
-  const statelessTunnel = config?.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && layer.protocol === "navicat_mysql");
-  return config?.db_type === "mysql" && (!profile || profile === "mysql") && !statelessTunnel && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
+  return supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
 });
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
@@ -1014,7 +1013,7 @@ function resetState(cancelTaskLoad = true) {
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
   skipTargetForeignKeyChecks.value = false;
-  batchSize.value = 1000;
+  batchSize.value = "";
   operationTimeoutMode.value = "inherit";
   operationTimeoutSecs.value = DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   tableFilters.value = {};
@@ -1144,7 +1143,7 @@ async function requestStartTransfer() {
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
     ownershipPolicy: "preserve",
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" ? operationTimeoutSecs.value : undefined,
     ...(showTargetForeignKeyChecks.value && skipTargetForeignKeyChecks.value ? { skipTargetForeignKeyChecks: true } : {}),
     tableFilters: requestedTableFilters(),
@@ -1259,7 +1258,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
-    batchSize: batchSize.value,
+    batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
@@ -1304,6 +1303,7 @@ watch(
   { flush: "sync" },
 );
 watch(activeTaskId, cancelPendingTransfer, { flush: "sync" });
+watch(skipTargetForeignKeyChecks, cancelPendingTransfer, { flush: "sync" });
 watch(
   open,
   (isOpen) => {
@@ -1366,7 +1366,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
-  batchSize.value = config.batchSize;
+  batchSize.value = config.batchSize || "";
   operationTimeoutMode.value = config.operationTimeoutSecs === undefined ? "inherit" : "custom";
   operationTimeoutSecs.value = config.operationTimeoutSecs ?? DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
   pendingSelectedObjectsPrefill.value = Object.keys(config.objects).length > 0 ? JSON.parse(JSON.stringify(config.objects)) : null;
@@ -2165,8 +2165,8 @@ watch(
                 <Switch id="transfer-quote-target-column-names" v-model="quoteTargetColumnNames" size="sm" />
               </div>
               <div class="flex items-center gap-3">
-                <Label class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
-                <Input v-model.number="batchSize" type="number" min="100" max="10000" step="100" class="h-7 text-xs w-24" />
+                <Label for="transfer-batch-size" class="text-xs shrink-0">{{ t("transfer.batchSize") }}</Label>
+                <Input id="transfer-batch-size" v-model="batchSize" type="number" min="100" max="10000" step="100" :placeholder="t('transfer.batchSizeAuto')" class="h-7 text-xs w-24" />
               </div>
               <div class="space-y-1">
                 <div class="flex items-center gap-3">

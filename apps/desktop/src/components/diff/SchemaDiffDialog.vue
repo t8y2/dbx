@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { areDdlTextPreferencesEqual, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useToast } from "@/composables/useToast";
@@ -372,14 +373,17 @@ const displayedSelectedObject = computed(() => {
   };
 });
 
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([include, compact, separate, dirty, confirming, busy]) => {
-  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
-  const indexesChanged = ddlPreferences.value.separateDdlIndexes !== separate;
-  const compactChanged = ddlPreferences.value.compactDdlSql !== compact;
-  ddlPreferences.value = { includeDdlStorage: include, compactDdlSql: compact, separateDdlIndexes: separate };
+// #16698: the dialog owns the three switches, so it applies them itself instead of
+// mirroring editor settings that no longer change when a switch moves.
+function applyDdlPreferences(next: DdlTextPreferences) {
+  const previous = ddlPreferences.value;
+  if (areDdlTextPreferencesEqual(previous, next)) return;
+  const indexesChanged = previous.separateDdlIndexes !== next.separateDdlIndexes;
+  const compactChanged = previous.compactDdlSql !== next.compactDdlSql;
+  ddlPreferences.value = next;
   if (isOracleRoutineDeploy.value) {
     const state = routineDeployment.value;
-    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: compact, regenerateGenerated: true });
+    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: next.compactDdlSql, regenerateGenerated: true });
     return;
   }
   if (indexesChanged) {
@@ -387,6 +391,12 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
     void regenerateFocusedDeploySql();
     return;
   }
+  renderSelectedPlan();
+  renderFocusedPlan();
+}
+
+watch([deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([dirty, confirming, busy]) => {
+  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
   renderSelectedPlan();
   renderFocusedPlan();
 });
@@ -2021,7 +2031,7 @@ const targetConnectionInfo = computed(() => {
 
         <!-- Deploy Review Step -->
         <template v-else-if="step === 'deploy-review'">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
           <ul v-if="!isOracleRoutineDeploy && selectedGenerationIssues.length" role="alert" class="max-h-32 shrink-0 overflow-auto px-3 py-2 text-sm text-destructive">
             <li v-for="(issue, index) in selectedGenerationIssues" :key="index">{{ issue.table ? `${issue.table} / ` : "" }}{{ issue.name }}: {{ issue.reason }}</li>
           </ul>
@@ -2067,7 +2077,7 @@ const targetConnectionInfo = computed(() => {
       <!-- Footer -->
       <DialogFooter class="flex items-center justify-between">
         <div v-if="step === 'result'" class="flex items-center gap-2">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
           <Button variant="outline" size="sm" @click="step = 'config'">
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}

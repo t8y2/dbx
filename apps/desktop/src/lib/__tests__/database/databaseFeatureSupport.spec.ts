@@ -20,8 +20,10 @@ import {
   supportsQueryEditorBlockComments,
   supportsShowSystemDatabases,
   supportsShowSystemObjectsSetting,
+  supportsSqlFileExecution,
   supportsSqlInListPaste,
   supportsTableImport,
+  supportsTableStructureEditing,
   supportsTableVacuum,
   supportsTransfer,
   supportsTransaction,
@@ -386,6 +388,12 @@ describe("supportsTableImport", () => {
 
   it("enables SAP HANA table import", () => {
     expect(supportsTableImport("saphana")).toBe(true);
+  });
+
+  it("enables Oscar database and table import capabilities", () => {
+    expect(supportsTableImport("oscar")).toBe(true);
+    expect(supportsTableStructureEditing("oscar")).toBe(true);
+    expect(supportsSqlFileExecution("oscar")).toBe(true);
   });
 });
 

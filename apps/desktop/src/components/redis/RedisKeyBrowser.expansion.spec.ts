@@ -362,6 +362,7 @@ function clickLoadMore(host: HTMLElement) {
 
 beforeEach(() => {
   resetApiMocks();
+  localStorage.removeItem("dbx-redis-compact-key-tree");
 });
 
 afterEach(() => {
@@ -372,6 +373,31 @@ afterEach(() => {
 });
 
 describe("RedisKeyBrowser expansion persistence across refresh (issue #7173)", () => {
+  it("only compresses fully scanned keys and keeps branching group actions addressable", async () => {
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 2, keys: [keyInfo("app:singleton:key"), keyInfo("jobs:daily:pending:1")], total_keys: 3 }).mockResolvedValue({ cursor: 0, keys: [keyInfo("jobs:daily:ready:1")], total_keys: 3 });
+
+    const host = mountBrowser();
+    await settle();
+    const toggle = host.querySelector<HTMLButtonElement>("[data-redis-compact-tree]")!;
+    expect(toggle.disabled).toBe(true);
+    expect(leafVisible(host, "app:singleton:key")).toBe(false);
+
+    clickLoadMore(host);
+    await settle();
+    expect(toggle.disabled).toBe(false);
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(leafVisible(host, "app:singleton:key")).toBe(true);
+    expandGroup(host, ["jobs", "daily"]);
+    await settle();
+    expect(leafVisible(host, "jobs:daily:pending:1")).toBe(true);
+    expect(leafVisible(host, "jobs:daily:ready:1")).toBe(true);
+    expandGroup(host, ["jobs", "daily"]);
+    await settle();
+    expect(leafVisible(host, "jobs:daily:pending:1")).toBe(false);
+  });
+
   it("keeps nested groups expanded when the key list is refreshed", async () => {
     mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("grp:sub:x"), keyInfo("grp:sub:y"), keyInfo("solo")], total_keys: 3 });
 
@@ -536,6 +562,19 @@ describe("RedisKeyBrowser expansion persistence across refresh (issue #7173)", (
 });
 
 describe("RedisKeyBrowser directory context menu (issue #8068)", () => {
+  it("puts the literal directory wildcard in Key search and submits it", async () => {
+    mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("folder[1]:child")], total_keys: 1 });
+    const host = mountBrowser();
+    await settle();
+    host.querySelector<HTMLButtonElement>('button[title="redis.fuzzyMatchTitle"]')!.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('button[data-context-menu-item="redis.searchKeyPrefix"]')!.click();
+    await settle();
+    const pattern = "folder\\[1\\]:*";
+    expect(host.querySelector<HTMLInputElement>("[data-redis-search-input]")?.value).toBe(pattern);
+    expect(mocks.redisScanKeysBatch.mock.lastCall?.[3]).toBe(pattern);
+  });
+
   it("prefills a new key and copies the directory path", async () => {
     mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("folder:child")], total_keys: 1 });
 

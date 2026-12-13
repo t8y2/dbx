@@ -12,8 +12,12 @@ export interface SqlExecutionSnapshot {
   cursorPos: number;
   selectionFrom: number;
   selectionTo: number;
+  /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
+  disjointSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
+  /** This run must not be stopped by the client-side query deadline. */
+  noClientTimeout?: boolean;
 }
 
 export type SqlExecutionOverride = string | SqlExecutionSnapshot;
@@ -41,6 +45,15 @@ export interface SqlExecutionChoiceRequest {
   selectedSql: string;
   cursorPos: number;
   candidates: SqlExecutionCandidate[];
+}
+
+/**
+ * Deadline override a snapshot asks for. `noClientTimeout` maps to `0`, which
+ * the query store reads as "no client-side deadline for this run"; every other
+ * run keeps the configured deadline.
+ */
+export function executionDeadlineOverride(override?: SqlExecutionOverride): number | undefined {
+  return isSqlExecutionSnapshot(override) && override.noClientTimeout === true ? 0 : undefined;
 }
 
 export function isSqlExecutionSnapshot(value: SqlExecutionOverride | undefined): value is SqlExecutionSnapshot {

@@ -298,6 +298,8 @@ pub enum TaskItemKind {
     Function,
     Package,
     PackageBody,
+    Type,
+    TypeBody,
     Trigger,
     Sequence,
     Event,
@@ -314,6 +316,8 @@ impl TaskItemKind {
             Self::Function => "function",
             Self::Package => "package",
             Self::PackageBody => "package_body",
+            Self::Type => "type",
+            Self::TypeBody => "type_body",
             Self::Trigger => "trigger",
             Self::Sequence => "sequence",
             Self::Event => "event",
@@ -330,6 +334,8 @@ impl TaskItemKind {
             "function" => Some(Self::Function),
             "package" => Some(Self::Package),
             "package_body" => Some(Self::PackageBody),
+            "type" => Some(Self::Type),
+            "type_body" => Some(Self::TypeBody),
             "trigger" => Some(Self::Trigger),
             "sequence" => Some(Self::Sequence),
             "event" => Some(Self::Event),
@@ -350,6 +356,8 @@ impl TaskItemKind {
             "Function" => Self::Function,
             "Package" => Self::Package,
             "PackageBody" => Self::PackageBody,
+            "Type" => Self::Type,
+            "TypeBody" => Self::TypeBody,
             "Trigger" => Self::Trigger,
             "Sequence" => Self::Sequence,
             "Event" => Self::Event,
@@ -946,7 +954,12 @@ mod tests {
 
     #[test]
     fn package_history_keeps_the_exact_kind_and_entire_quoted_name() {
-        for (kind, name) in [(TaskItemKind::Package, "Package"), (TaskItemKind::PackageBody, "PackageBody")] {
+        for (kind, name) in [
+            (TaskItemKind::Package, "Package"),
+            (TaskItemKind::PackageBody, "PackageBody"),
+            (TaskItemKind::Type, "Type"),
+            (TaskItemKind::TypeBody, "TypeBody"),
+        ] {
             let actual = TaskItemKind::from_transfer(&format!("{name}:Pkg.With.Dot:😀"));
             assert_eq!(actual, (kind, "Pkg.With.Dot:😀".into()));
             assert_eq!(TaskItemKind::from_storage(kind.as_storage_str()), Some(kind));

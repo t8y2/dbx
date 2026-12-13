@@ -58,6 +58,7 @@ import { normalizeSqlVariableSyntaxOverrides, type SqlVariableSyntaxOverrides } 
 import { DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS, normalizeHiddenCommonColumnNames, normalizeTableColumnTemplateFields } from "@/lib/table/tableColumnTemplates";
 import { type DataTabReuseMode, DEFAULT_DATA_TAB_REUSE_MODE, normalizeDataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
 import { normalizeTableHoverLookupMode, type TableHoverLookupMode } from "@/lib/editor/hoverTableLookup";
+import { DEFAULT_DDL_DISPLAY_MODE, normalizeDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { normalizeCompletionTriggerMode, type SqlCompletionTriggerMode } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { DEFAULT_SQL_COMPLETION_MATCH_MODE, normalizeCompletionMatchMode, type SqlCompletionMatchMode } from "@/lib/sql/sqlCompletionMatchMode";
@@ -85,6 +86,7 @@ export type {
   CsvQuoteMode,
   CsvNullMode,
   DataTabReuseMode,
+  DdlDisplayMode,
   QueryResultExportFileNameSource,
   SavedSqlOpenTargetMode,
   AiSqlApplyTargetMode,
@@ -648,6 +650,22 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     descriptionKey: "ai.packyapiDescription",
     badgeKey: "ai.packyapiSponsored",
   },
+  {
+    id: "shengsuanyun",
+    label: "胜算云",
+    iconPath: "/icons/ai/shengsuanyun.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://router.shengsuanyun.com/api/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+    apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+    descriptionKey: "ai.shengsuanyunDescription",
+    badgeKey: "ai.shengsuanyunSponsored",
+  },
 ];
 
 /**
@@ -949,6 +967,8 @@ export interface CustomThemeColors {
   number: string;
   comment: string;
   table: string;
+  schema?: string;
+  alias?: string;
   operator: string;
   type: string;
   builtin: string;
@@ -1099,6 +1119,7 @@ export interface EditorSettings {
   showWhitespace: boolean;
   tableDdlWordWrap: boolean;
   ddlOpenMode: "dialog" | "tab";
+  ddlDisplayMode: DdlDisplayMode;
   refreshDdlOnOpen: boolean;
   includeDdlStorage: boolean;
   compactDdlSql: boolean;
@@ -1157,6 +1178,7 @@ export interface EditorSettings {
   infiniteScrollMaxRows: number;
   flatteningMultiLineText: boolean;
   dataGridShowWhitespace: boolean;
+  dataGridShowZeroWidthChars: boolean;
   regexMaxMatchCount: number;
   autoCalculateTotalRows: boolean;
   mongoViewMode: "document" | "table";
@@ -1244,6 +1266,11 @@ export interface EditorSettings {
   dataGridCrosshairHighlight: boolean;
   dataGridCrosshairRowBg: string;
   dataGridCrosshairColBg: string;
+  /** Structural column colors (Settings → Grid): tint primary-key / NOT NULL columns. Colors are palette ids or hex; empty = default. */
+  dataGridPrimaryKeyColumnColorEnabled: boolean;
+  dataGridPrimaryKeyColumnColor: string;
+  dataGridNotNullColumnColorEnabled: boolean;
+  dataGridNotNullColumnColor: string;
   dataGridStripedRows: boolean;
   dataGridZebraRowBg: string;
   dataGridResultBackground: string;
@@ -1583,6 +1610,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showWhitespace: false,
   tableDdlWordWrap: true,
   ddlOpenMode: "dialog",
+  ddlDisplayMode: DEFAULT_DDL_DISPLAY_MODE,
   refreshDdlOnOpen: false,
   includeDdlStorage: false,
   compactDdlSql: true,
@@ -1633,6 +1661,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   infiniteScrollMaxRows: 5000,
   flatteningMultiLineText: false,
   dataGridShowWhitespace: false,
+  dataGridShowZeroWidthChars: false,
   regexMaxMatchCount: 1000,
   autoCalculateTotalRows: false,
   mongoViewMode: "document",
@@ -1692,6 +1721,10 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridCrosshairHighlight: false,
   dataGridCrosshairRowBg: "",
   dataGridCrosshairColBg: "",
+  dataGridPrimaryKeyColumnColorEnabled: false,
+  dataGridPrimaryKeyColumnColor: "",
+  dataGridNotNullColumnColorEnabled: false,
+  dataGridNotNullColumnColor: "",
   dataGridStripedRows: true,
   dataGridZebraRowBg: "",
   dataGridResultBackground: "",
@@ -2441,6 +2474,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     compactDdlSql: typeof settings.compactDdlSql === "boolean" ? settings.compactDdlSql : DEFAULT_EDITOR_SETTINGS.compactDdlSql,
     separateDdlIndexes: typeof settings.separateDdlIndexes === "boolean" ? settings.separateDdlIndexes : DEFAULT_EDITOR_SETTINGS.separateDdlIndexes,
     ddlOpenMode: settings.ddlOpenMode === "tab" ? "tab" : DEFAULT_EDITOR_SETTINGS.ddlOpenMode,
+    ddlDisplayMode: normalizeDdlDisplayMode(settings.ddlDisplayMode),
     refreshDdlOnOpen: typeof settings.refreshDdlOnOpen === "boolean" ? settings.refreshDdlOnOpen : DEFAULT_EDITOR_SETTINGS.refreshDdlOnOpen,
     vimModeEnabled: typeof settings.vimModeEnabled === "boolean" ? settings.vimModeEnabled : DEFAULT_EDITOR_SETTINGS.vimModeEnabled,
     caretBrowsingEnabled: typeof settings.caretBrowsingEnabled === "boolean" ? settings.caretBrowsingEnabled : DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled,
@@ -2486,6 +2520,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     infiniteScrollMaxRows: typeof settings.infiniteScrollMaxRows === "number" && settings.infiniteScrollMaxRows >= 1000 && settings.infiniteScrollMaxRows <= 50000 ? Math.round(settings.infiniteScrollMaxRows) : DEFAULT_EDITOR_SETTINGS.infiniteScrollMaxRows,
     flatteningMultiLineText: settings.flatteningMultiLineText ?? DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText,
     dataGridShowWhitespace: settings.dataGridShowWhitespace ?? DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace,
+    dataGridShowZeroWidthChars: settings.dataGridShowZeroWidthChars ?? DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars,
     regexMaxMatchCount: typeof settings.regexMaxMatchCount === "number" && Number.isFinite(settings.regexMaxMatchCount) && settings.regexMaxMatchCount >= 100 && settings.regexMaxMatchCount <= 10000 ? Math.round(settings.regexMaxMatchCount) : DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount,
     autoCalculateTotalRows: settings.autoCalculateTotalRows ?? DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows,
     mongoViewMode: settings.mongoViewMode === "table" ? "table" : DEFAULT_EDITOR_SETTINGS.mongoViewMode,
@@ -2545,6 +2580,10 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridCrosshairHighlight: typeof settings.dataGridCrosshairHighlight === "boolean" ? settings.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight,
     dataGridCrosshairRowBg: typeof settings.dataGridCrosshairRowBg === "string" ? settings.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg,
     dataGridCrosshairColBg: typeof settings.dataGridCrosshairColBg === "string" ? settings.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg,
+    dataGridPrimaryKeyColumnColorEnabled: typeof settings.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? settings.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled,
+    dataGridPrimaryKeyColumnColor: typeof settings.dataGridPrimaryKeyColumnColor === "string" ? settings.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor,
+    dataGridNotNullColumnColorEnabled: typeof settings.dataGridNotNullColumnColorEnabled === "boolean" ? settings.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled,
+    dataGridNotNullColumnColor: typeof settings.dataGridNotNullColumnColor === "string" ? settings.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor,
     dataGridStripedRows: typeof settings.dataGridStripedRows === "boolean" ? settings.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows,
     dataGridZebraRowBg: typeof settings.dataGridZebraRowBg === "string" ? settings.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg,
     dataGridResultBackground: normalizeDataGridResultBackground(settings.dataGridResultBackground),
@@ -3504,6 +3543,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.compactDdlSql !== undefined) editorSettings.value.compactDdlSql = partial.compactDdlSql === true;
     if (partial.separateDdlIndexes !== undefined) editorSettings.value.separateDdlIndexes = partial.separateDdlIndexes === true;
     if (partial.ddlOpenMode !== undefined) editorSettings.value.ddlOpenMode = partial.ddlOpenMode === "tab" ? "tab" : "dialog";
+    if (partial.ddlDisplayMode !== undefined) editorSettings.value.ddlDisplayMode = normalizeDdlDisplayMode(partial.ddlDisplayMode);
     if (partial.refreshDdlOnOpen !== undefined) editorSettings.value.refreshDdlOnOpen = partial.refreshDdlOnOpen === true;
     if (partial.vimModeEnabled !== undefined) editorSettings.value.vimModeEnabled = partial.vimModeEnabled === true;
     if (partial.caretBrowsingEnabled !== undefined) editorSettings.value.caretBrowsingEnabled = partial.caretBrowsingEnabled === true;
@@ -3622,6 +3662,11 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridCrosshairHighlight !== undefined) editorSettings.value.dataGridCrosshairHighlight = typeof partial.dataGridCrosshairHighlight === "boolean" ? partial.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     if (partial.dataGridCrosshairRowBg !== undefined) editorSettings.value.dataGridCrosshairRowBg = typeof partial.dataGridCrosshairRowBg === "string" ? partial.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     if (partial.dataGridCrosshairColBg !== undefined) editorSettings.value.dataGridCrosshairColBg = typeof partial.dataGridCrosshairColBg === "string" ? partial.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    if (partial.dataGridPrimaryKeyColumnColorEnabled !== undefined)
+      editorSettings.value.dataGridPrimaryKeyColumnColorEnabled = typeof partial.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? partial.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    if (partial.dataGridPrimaryKeyColumnColor !== undefined) editorSettings.value.dataGridPrimaryKeyColumnColor = typeof partial.dataGridPrimaryKeyColumnColor === "string" ? partial.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    if (partial.dataGridNotNullColumnColorEnabled !== undefined) editorSettings.value.dataGridNotNullColumnColorEnabled = typeof partial.dataGridNotNullColumnColorEnabled === "boolean" ? partial.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    if (partial.dataGridNotNullColumnColor !== undefined) editorSettings.value.dataGridNotNullColumnColor = typeof partial.dataGridNotNullColumnColor === "string" ? partial.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     if (partial.dataGridStripedRows !== undefined) editorSettings.value.dataGridStripedRows = typeof partial.dataGridStripedRows === "boolean" ? partial.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     if (partial.dataGridZebraRowBg !== undefined) editorSettings.value.dataGridZebraRowBg = typeof partial.dataGridZebraRowBg === "string" ? partial.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     if (partial.dataGridResultBackground !== undefined) editorSettings.value.dataGridResultBackground = normalizeDataGridResultBackground(partial.dataGridResultBackground);
@@ -3769,6 +3814,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.keepExplicitTransactionInAutoCommit !== undefined) editorSettings.value.keepExplicitTransactionInAutoCommit = partial.keepExplicitTransactionInAutoCommit === true;
     if (partial.flatteningMultiLineText !== undefined) editorSettings.value.flatteningMultiLineText = partial.flatteningMultiLineText;
     if (partial.dataGridShowWhitespace !== undefined) editorSettings.value.dataGridShowWhitespace = partial.dataGridShowWhitespace;
+    if (partial.dataGridShowZeroWidthChars !== undefined) editorSettings.value.dataGridShowZeroWidthChars = partial.dataGridShowZeroWidthChars === true;
   }
 
   function updateEditorSettings(partial: Partial<EditorSettings>) {

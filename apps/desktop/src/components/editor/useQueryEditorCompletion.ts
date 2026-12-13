@@ -1,7 +1,7 @@
 import { type RoutineCompletionTarget } from "./useQueryEditorCompletionMetadata";
 import { computed } from "vue";
 import { pickedCompletion, type CompletionContext } from "@codemirror/autocomplete";
-import { EditorSelection, StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { type QueryCompletionItem, type BatchColumnSelectionActionItem } from "./useQueryEditorBatchSelection";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
@@ -19,6 +19,7 @@ import {
   quotedCompletionFilterPrefix,
   recordCompletionSelection,
   shouldAutoOpenSqlCompletion,
+  sqlWhitespaceCompletionContext,
   shouldChainSqlCompletionAfterAccept,
   extractCteDefinitions,
 } from "@/lib/sql/sqlCompletion";
@@ -919,7 +920,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     try {
       activeCompletionOrigin = originForSqlCompletionProvider(activeCompletionOrigin, context.explicit);
       const origin = activeCompletionOrigin;
-      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || whitespaceOnlyInputDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
+      const whitespaceOnlyInput = whitespaceOnlyInputDoc === currentState.doc;
+      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || isSqlIndentation(currentState.doc, position))) return null;
+      if (origin !== "explicit" && whitespaceOnlyInput && settingsStore.editorSettings.completionTriggerMode === "require-prefix") return null;
+      if (origin !== "explicit" && whitespaceOnlyInput && !sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
       if (!analysis || context.aborted || epoch !== completionEpoch) return null;
       const localSchema = analysis.localSchema;
@@ -1248,11 +1252,16 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function shouldTriggerSqlCompletionForPosition(fullDoc: string, position: number): Promise<boolean> {
     const mode = settingsStore.editorSettings.completionTriggerMode;
     if (mode === "manual") return false;
+    if (mode === "require-prefix" && whitespaceOnlyInputDoc === view.value?.state.doc) return false;
+    if (isSqlIndentation(view.value?.state.doc ?? EditorState.create({ doc: fullDoc }).doc, position)) return false;
     if (isGraphQueryDatabase(props.databaseType)) {
       const context = getGraphCompletionContext(fullDoc, position, props.databaseType);
       return (mode !== "require-prefix" || !!context.prefix) && shouldAutoOpenGraphCompletion(fullDoc, position, props.databaseType);
     }
     const currentView = view.value;
+    if (props.databaseType !== "salesforce" && whitespaceOnlyInputDoc === currentView?.state.doc) {
+      if (!sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return false;
+    }
     const expectedDoc = currentView?.state.doc;
     const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentView?.state);
     if (!analysis || view.value !== currentView || currentView?.state.doc !== expectedDoc || settingsStore.editorSettings.completionTriggerMode !== mode) return false;
@@ -1301,8 +1310,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const completionContext = getEditorSqlCompletionContext(fullDoc, position);
       return isTableNameCompletionContext(completionContext) || shouldAutoOpenSqlCompletion(fullDoc, position, sqlCompletionDialectOptions());
     }
-
-    if (props.databaseType !== "salesforce" && !isGraphQueryDatabase(props.databaseType) && whitespaceOnlyInputDoc === currentView.state.doc) return false;
 
     return shouldTriggerSqlCompletionForPosition(fullDoc, position);
   }

@@ -4630,6 +4630,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
     tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
+    copyRoutine: "Kopyala {type}",
+    pasteRoutine: "Ehtiyat nüsxə kimi yapışdır",
+    createRoutineBackup: "Ehtiyat nüsxə yarat",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",
@@ -5318,6 +5321,15 @@ export default withEnglishFallback({
     sortAsc: "Artan",
     sortDesc: "Azalan",
     sortBy: "Sıralama meyarı",
+    routineBackupTitle: "{type} ehtiyat nüsxəsi",
+    routineBackupNameLabel: "Ehtiyat nüsxənin adı",
+    routineBackupHint: "Orijinal tərifinə uyğun olaraq yeni obyekt yaradın; DEFINER və prosedur gövdəsini saxlayın ki, olduğu kimi bərpa etmək mümkün olsun.",
+    routineBackupNameRequired: "Zəhmət olmasa etibarlı ehtiyat nüsxə adı daxil edin",
+    routineBackupUnsupported: "Cari verilənlər bazası prosedur ehtiyat nüsxəsini dəstəkləmir",
+    routineBackupSourceUnavailable: "«{name}» tərifini oxumaq mümkün deyil",
+    routineBackupGuardSource: "Prosedur ehtiyat nüsxəsini yarat",
+    routineBackupSuccess: "「{name}」 kimi ehtiyat nüsxəsi yaradıldı",
+    routineBackupFailed: "Ehtiyat nüsxə yaratma uğursuz oldu: {message}",
   },
   structureEditor: {
     createTitle: "Cədvəl yarat",

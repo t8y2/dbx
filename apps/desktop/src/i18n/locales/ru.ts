@@ -5889,6 +5889,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
     tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
+    copyRoutine: "Копировать {type}",
+    pasteRoutine: "Вставить как резервную копию",
+    createRoutineBackup: "Создать резервную копию",
   },
   visibleDatabases: {
     title: "Видимые базы данных",
@@ -7374,6 +7377,15 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Не удалось проверить процедуру в пакете или прочитать параметры. Пожалуйста, откройте диалоговое окно заново и повторите попытку.",
     packageProcedureNotCallable: "Невозможно вызвать эту процедуру извне пакета. Убедитесь, что её объявление соответствует спецификации пакета в базе данных.",
     packageProcedureOverloaded: "Эта процедура имеет несколько перегрузок. Напишите вызов PL/SQL в редакторе SQL, указав перегрузку, которую нужно выполнить.",
+    routineBackupTitle: "Резервная копия {type}",
+    routineBackupNameLabel: "Имя резервной копии",
+    routineBackupHint: "Создать новый объект по исходному определению, сохранив DEFINER и тело процедуры, чтобы можно было восстановить его как есть.",
+    routineBackupNameRequired: "Введите допустимое имя резервной копии",
+    routineBackupUnsupported: "Текущая база данных не поддерживает резервное копирование процедур",
+    routineBackupSourceUnavailable: "Не удалось прочитать определение «{name}»",
+    routineBackupGuardSource: "Создание резервной копии процедуры",
+    routineBackupSuccess: "Создана резервная копия «{name}»",
+    routineBackupFailed: "Не удалось создать резервную копию: {message}",
   },
   postgresForeignTable: {
     tableKind: "Тип таблицы",

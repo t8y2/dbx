@@ -7698,7 +7698,10 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number }) {
+  async function executeCurrentSql(
+    sql: string,
+    options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number; continueOnError?: boolean },
+  ) {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -9040,6 +9043,7 @@ export const useQueryStore = defineStore("query", () => {
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
       batchResume?: BatchSqlResumeOptions;
+      continueOnError?: boolean;
     },
   ) {
     assertUpdateAllowsInteraction();
@@ -9123,7 +9127,7 @@ export const useQueryStore = defineStore("query", () => {
     const cancelRequestCountAtStart = tab.cancelRequestCount ?? 0;
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     const batchResume = options?.batchResume;
-    const continueOnBatchError = batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch;
+    const continueOnBatchError = batchResume?.continueOnError ?? options?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch;
     // Keep the last query result mounted while a replacement query is running.
     // Clearing it first unmounts DataGrid and its toolbar, so a slow query makes
     // the result actions disappear until the new response arrives (issue #10008).

@@ -29,6 +29,7 @@ mod postgres_view_comments;
 pub(crate) use postgres_view_comments::enrich_postgres_view_ddl_with_comments;
 mod mongodb_columns;
 mod oracle_ddl_indexes;
+mod oracle_partitions;
 pub mod oracle_routines;
 mod oracle_table_triggers;
 mod oracle_triggers;
@@ -3999,7 +4000,7 @@ mod tests {
         }
     }
 
-    fn test_connection_config(db_type: DatabaseType) -> ConnectionConfig {
+    pub(super) fn test_connection_config(db_type: DatabaseType) -> ConnectionConfig {
         ConnectionConfig {
             oracle_oci_nls_lang: None,
             oracle_oci_tns_admin: None,
@@ -11139,7 +11140,10 @@ pub async fn list_partitions_core(
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
         if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
-            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(supports_mysql_table_partitions) {
+            if *mode == MysqlMode::OceanBaseOracle {
+                return db::ob_oracle::list_partitions(pool, schema, table).await;
+            }
+            if db_config.as_ref().is_some_and(supports_mysql_table_partitions) {
                 return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
             }
         }
@@ -11210,10 +11214,35 @@ pub async fn table_partition_status_core(
                     is_foreign: info.is_foreign,
                 })
             }
+            Some(PoolKind::Mysql(pool, MysqlMode::OceanBaseOracle)) => {
+                oracle_partitions::get_status_mysql_ob_oracle(pool, schema, table).await
+            }
+            Some(PoolKind::ExternalDriver { config, session, .. })
+                if oracle_partitions::is_oracle_partition_dialect(config.as_ref()) =>
+            {
+                oracle_partitions::get_status_external_driver(
+                    session.as_ref(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                )
+                .await
+            }
             Some(PoolKind::Agent(client)) => {
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(oracle_partitions::is_oracle_partition_dialect) {
+                    return oracle_partitions::get_status_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
                     return goldendb_table_partition_status_from_agent(
                         client,
@@ -11279,10 +11308,35 @@ pub async fn get_table_partitioning_core(
                 }
                 db::postgres::get_table_partitioning(pool, schema, table).await
             }
+            Some(PoolKind::Mysql(pool, MysqlMode::OceanBaseOracle)) => {
+                oracle_partitions::get_partitioning_mysql_ob_oracle(pool, schema, table).await
+            }
+            Some(PoolKind::ExternalDriver { config, session, .. })
+                if oracle_partitions::is_oracle_partition_dialect(config.as_ref()) =>
+            {
+                oracle_partitions::get_partitioning_external_driver(
+                    session.as_ref(),
+                    config.as_ref(),
+                    database,
+                    schema,
+                    table,
+                )
+                .await
+            }
             Some(PoolKind::Agent(client)) => {
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(oracle_partitions::is_oracle_partition_dialect) {
+                    return oracle_partitions::get_partitioning_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
                     return goldendb_table_partitioning_from_agent(
                         client,
@@ -11506,6 +11560,7 @@ fn goldendb_table_partitioning_from_query_result(
                 is_leaf: subpart_name.is_none(),
                 row_estimate: if subpart_name.is_some() { Some(0) } else { rows_est },
                 total_bytes: if subpart_name.is_some() { Some(0) } else { total_bytes },
+                tablespace: None,
                 children: Vec::new(),
             });
             idx
@@ -11530,6 +11585,7 @@ fn goldendb_table_partitioning_from_query_result(
                 is_leaf: true,
                 row_estimate: rows_est,
                 total_bytes,
+                tablespace: None,
                 children: Vec::new(),
             });
         }
@@ -11622,6 +11678,9 @@ pub async fn list_subpartitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, MysqlMode::OceanBaseOracle)) = pool_handle.as_ref() {
+            return db::ob_oracle::list_subpartitions(pool, schema, table).await;
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client

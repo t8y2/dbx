@@ -26,6 +26,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "SELECT id FROM users", databaseType: "postgres", dialect: "postgres", connectionId: "connection", database: "demo", schema: "public", ...overrides });
   const store = {
     getConfig: vi.fn(() => undefined),
+    lookupLocalCompletionCatalogs: vi.fn(() => []),
     lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
     listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
     lookupLocalCompletionTables: vi.fn((): SqlCompletionTable[] => []),
@@ -339,5 +340,53 @@ describe("QueryEditor completion metadata ownership", () => {
     expect(metadata.cachedCompletionObjectsByScope.size).toBe(0);
     expect(metadata.loadedColumnsByTable.size).toBe(0);
     expect(metadata.cachedTables).toEqual([]);
+  });
+
+  it("resolves StarRocks 3-part catalog metadata targets, isolates same-name caches, and honors explicit default_catalog (#16830)", async () => {
+    const { metadata, store } = createHarness({ databaseType: "starrocks", dialect: "mysql", database: "app_db", schema: undefined, catalog: undefined });
+    store.lookupLocalCompletionCatalogs.mockReturnValue([
+      { name: "default_catalog", catalog_type: "Internal" },
+      { name: "hive_catalog", catalog_type: "Hive" },
+    ]);
+
+    expect(metadata.completionMetadataTarget({ name: "users", schema: "ods_db", database: "HIVE_CATALOG" })).toEqual({
+      database: "ods_db",
+      schema: undefined,
+      catalog: "hive_catalog",
+    });
+    expect(metadata.completionCacheKey({ name: "users", schema: "ods_db", database: "hive_catalog" })).toBe("hive_catalog.ods_db.users");
+    expect(metadata.completionCacheKey({ name: "users" })).toBe("users");
+
+    store.listCompletionColumns.mockResolvedValueOnce([{ name: "local_id", table: "users" }]).mockResolvedValueOnce([{ name: "hive_id", table: "users" }]);
+    await metadata.ensureColumnsForTable({ name: "users" });
+    await metadata.ensureColumnsForTable({ name: "users", schema: "ods_db", database: "hive_catalog" });
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(1, "connection", "app_db", "users", undefined, expect.anything(), undefined);
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(2, "connection", "ods_db", "users", undefined, expect.anything(), "hive_catalog");
+    expect(metadata.cachedColumnsByTable.get("users")?.map((col) => col.name)).toEqual(["local_id"]);
+    expect(metadata.cachedColumnsByTable.get("hive_catalog.ods_db.users")?.map((col) => col.name)).toEqual(["hive_id"]);
+
+    const hiveTable: SqlCompletionTable = { name: "users", database: "ods_db", catalog: "hive_catalog", type: "table" };
+    store.listCompletionTables.mockResolvedValueOnce([hiveTable]);
+    expect(
+      await metadata.findExactSemanticDiagnosticTable({
+        name: "users",
+        schema: "ods_db",
+        database: "hive_catalog",
+        span: { start_line: 1, start_column: 1, end_line: 1, end_column: 26 },
+      }),
+    ).toEqual(hiveTable);
+    expect(store.listCompletionTables).toHaveBeenLastCalledWith("connection", "ods_db", "users", 100, undefined, false, undefined, "hive_catalog", { verifySchemaMetadata: false });
+
+    // On an external catalog tab, explicit default_catalog.app_db.orders must query the internal catalog (undefined), not props.catalog.
+    const externalTab = createHarness({ databaseType: "starrocks", dialect: "mysql", database: "ods_db", schema: undefined, catalog: "hive_catalog" });
+    externalTab.store.lookupLocalCompletionCatalogs.mockReturnValue([
+      { name: "default_catalog", catalog_type: "Internal" },
+      { name: "hive_catalog", catalog_type: "Hive" },
+    ]);
+    externalTab.store.listCompletionColumns.mockResolvedValueOnce([{ name: "order_id", table: "orders" }]).mockResolvedValueOnce([{ name: "event_id", table: "events" }]);
+    await externalTab.metadata.ensureColumnsForTable({ name: "orders", schema: "app_db", database: "default_catalog" });
+    await externalTab.metadata.ensureColumnsForTable({ name: "events" });
+    expect(externalTab.store.listCompletionColumns).toHaveBeenNthCalledWith(1, "connection", "app_db", "orders", undefined, expect.anything(), undefined);
+    expect(externalTab.store.listCompletionColumns).toHaveBeenNthCalledWith(2, "connection", "ods_db", "events", undefined, expect.anything(), "hive_catalog");
   });
 });

@@ -43,6 +43,11 @@ pub async fn ai_resolve_model_effort(
 }
 
 #[tauri::command]
+pub async fn ai_discover_codex_runtimes() -> Result<Vec<dbx_core::ai_codex_cli::DiscoveredCodexRuntime>, String> {
+    Ok(dbx_core::ai_codex_cli::discover_codex_runtimes().await)
+}
+
+#[tauri::command]
 pub async fn save_ai_config(state: State<'_, Arc<AppState>>, config: AiConfig) -> Result<(), String> {
     state.storage.save_ai_config(&config).await
 }
@@ -484,7 +489,8 @@ fn resolve_cli_provider_request(mut request: AiCompletionRequest) -> AiCompletio
 
 fn resolve_cli_provider_config(mut config: AiConfig) -> AiConfig {
     let (path_slot, default_command) = match config.provider {
-        AiProvider::CodexCli => (&mut config.codex_cli_path, "codex"),
+        // Codex CLI resolves PATH, Windows ChatGPT/Codex Desktop, and WSL2 runtimes asynchronously with bounded timeouts.
+        AiProvider::CodexCli => return config,
         AiProvider::ClaudeCodeCli => (&mut config.claude_code_cli_path, "claude"),
         AiProvider::PiAgentCli => (&mut config.pi_agent_cli_path, "pi"),
         AiProvider::OpenCodeCli => {
@@ -921,5 +927,21 @@ mod tests {
 
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_cli_provider_config_preserves_codex_auto_and_wsl_targets() {
+        let mut auto_config = test_ai_config("", "default");
+        auto_config.provider = AiProvider::CodexCli;
+        auto_config.codex_cli_path = None;
+        assert_eq!(super::resolve_cli_provider_config(auto_config).codex_cli_path, None);
+
+        let mut wsl_config = test_ai_config("", "default");
+        wsl_config.provider = AiProvider::CodexCli;
+        wsl_config.codex_cli_path = Some("wsl://Ubuntu/usr/local/bin/codex".to_string());
+        assert_eq!(
+            super::resolve_cli_provider_config(wsl_config).codex_cli_path.as_deref(),
+            Some("wsl://Ubuntu/usr/local/bin/codex")
+        );
     }
 }

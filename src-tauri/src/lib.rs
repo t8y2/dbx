@@ -2749,6 +2749,7 @@ pub fn run() {
             commands::ai::ai_test_connection,
             commands::ai::ai_list_models,
             commands::ai::ai_resolve_model_effort,
+            commands::ai::ai_discover_codex_runtimes,
             commands::ai::save_ai_config,
             commands::ai::load_ai_config,
             commands::ai::save_ai_provider_config,

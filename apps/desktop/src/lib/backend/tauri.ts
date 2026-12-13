@@ -191,7 +191,7 @@ import { isTauriCommandUnavailable, normalizeConnectionTestResult } from "@/lib/
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import type { CollectionInfo } from "@/types/database";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
-import type { AiChatSelectionState, AiConfig, AiConfigItem, AiEffortCapability, AiEffortLevel, AiTestConnectionResult, CcSwitchImportResult } from "@/types/ai";
+import type { AiChatSelectionState, AiConfig, AiConfigItem, AiEffortCapability, AiEffortLevel, AiTestConnectionResult, CcSwitchImportResult, DiscoveredCodexRuntime } from "@/types/ai";
 import type { SalesforceCurrentUser, SalesforceOAuthAuthorizeParams, SalesforceOAuthDevicePollResult, SalesforceOAuthDeviceStartResult, SalesforceOAuthRefreshResult, SalesforceOAuthToken } from "@/types/salesforce";
 import type { QueryEditability } from "@/lib/sql/sqlAnalysis";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
@@ -947,6 +947,10 @@ export async function aiListModels(config: AiConfig): Promise<AiModelInfo[]> {
 
 export async function aiResolveModelEffort(config: AiConfig, modelId: string): Promise<AiEffortCapability> {
   return invoke("ai_resolve_model_effort", { config, modelId });
+}
+
+export async function aiDiscoverCodexRuntimes(): Promise<DiscoveredCodexRuntime[]> {
+  return invoke("ai_discover_codex_runtimes");
 }
 
 export async function saveAiChatSelection(selection: AiChatSelectionState): Promise<void> {

@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod backend;
+pub mod cursor;
 pub mod diagnostics;
 pub mod explain;
 pub mod http;
@@ -16,6 +17,7 @@ pub mod transaction;
 pub mod transport;
 
 pub use backend::{ConnectionSummary, DbxBackend, LocalBackend, UnavailableBackend, WebBackend};
+pub use cursor::QueryCursorStore;
 pub use dbx_core::mongo_shell as mongo;
 pub use http::{serve_streamable_http_on_listener, serve_streamable_http_with_shutdown, streamable_http_router};
 pub use http_auth::HttpAuth;

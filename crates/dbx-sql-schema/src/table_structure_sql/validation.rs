@@ -1,4 +1,4 @@
-use super::column_format::has_dameng_identity;
+use super::column_format::{has_dameng_identity, has_sqlserver_identity};
 use super::dialect::{capabilities_for, StructureDialect};
 use super::indexes::{has_existing_index_change, has_existing_index_change_for_database};
 use super::types::{EditableStructureColumn, TableStructureSqlOptions};
@@ -99,6 +99,7 @@ pub fn validate_draft(options: &TableStructureSqlOptions) -> Vec<String> {
     let active_columns: Vec<_> = options.columns.iter().filter(|column| !column.marked_for_drop).collect();
     validate_columns(&active_columns, &mut warnings);
     validate_dameng_identity(options, &active_columns, &mut warnings);
+    validate_sqlserver_identity(options, &active_columns, &mut warnings);
     validate_mysql_literal_defaults(options, &active_columns, &mut warnings);
     validate_gin_opclass_warnings(options, &mut warnings);
     for index in options.indexes.iter().filter(|index| {
@@ -220,6 +221,30 @@ pub(super) fn validate_dameng_identity(
             == Some(0)
         {
             warnings.push(format!("Dameng identity column \"{}\" increment cannot be 0.", column.name));
+        }
+    }
+}
+
+pub(super) fn validate_sqlserver_identity(
+    options: &TableStructureSqlOptions,
+    columns: &[&EditableStructureColumn],
+    warnings: &mut Vec<String>,
+) {
+    if capabilities_for(options.database_type, options.driver_profile.as_deref()).dialect != StructureDialect::SqlServer
+    {
+        return;
+    }
+
+    let identity_columns: Vec<_> = columns.iter().filter(|column| has_sqlserver_identity(column)).collect();
+    if identity_columns.len() > 1 {
+        warnings.push("SQL Server tables can have only one identity column.".to_string());
+    }
+    for column in identity_columns {
+        if column.original.is_none()
+            && column.extra.as_ref().and_then(|extra| extra.identity.as_ref()).and_then(|identity| identity.increment)
+                == Some(0)
+        {
+            warnings.push(format!("SQL Server identity column \"{}\" increment cannot be 0.", column.name));
         }
     }
 }

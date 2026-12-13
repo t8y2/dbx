@@ -11,9 +11,10 @@ use super::column_alter::{
     has_existing_column_attribute_change, validate_dameng_existing_identity_change,
 };
 use super::column_format::{
-    column_definition, column_definition_with, has_dameng_identity, is_dameng_identity_compatible_type,
-    is_mysql_character_data_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
-    original_mysql_generated_clause, original_mysql_generated_values,
+    column_definition, column_definition_with, has_dameng_identity, has_sqlserver_identity,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_sqlserver_identity_compatible_type,
+    normalize_mysql_generated_storage, original_is_mysql_generated_column, original_mysql_generated_clause,
+    original_mysql_generated_values,
 };
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, is_oracle_like, supports_named_primary_key, StructureDialect};
@@ -128,6 +129,22 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             }
         }
         if !valid_identity_changes {
+            return Vec::new();
+        }
+    }
+    if dialect == StructureDialect::SqlServer {
+        let identity_columns: Vec<_> = active_columns.iter().filter(|column| has_sqlserver_identity(column)).collect();
+        if identity_columns.len() > 1
+            || identity_columns.iter().any(|column| {
+                column.original.is_none()
+                    && column
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.identity.as_ref())
+                        .and_then(|identity| identity.increment)
+                        == Some(0)
+            })
+        {
             return Vec::new();
         }
     }
@@ -699,38 +716,6 @@ fn drop_primary_key_statement(
             Some(format!("ALTER TABLE {table} DROP PRIMARY KEY;"))
         }
         _ => None,
-    }
-}
-
-fn has_sqlserver_identity(column: &EditableStructureColumn) -> bool {
-    column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some())
-}
-
-fn is_sqlserver_identity_compatible_type(data_type: &str) -> bool {
-    let trimmed = data_type.trim();
-    let (base_type, params) = match trimmed.find('(') {
-        Some(open_index) => {
-            let close_index = trimmed.rfind(')').unwrap_or(trimmed.len());
-            (&trimmed[..open_index], trimmed.get(open_index + 1..close_index).unwrap_or(""))
-        }
-        None => (trimmed, ""),
-    };
-    let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    if matches!(normalized.as_str(), "tinyint" | "smallint" | "int" | "integer" | "bigint") {
-        return true;
-    }
-    if !matches!(normalized.as_str(), "decimal" | "numeric") {
-        return false;
-    }
-    let normalized_params = params.split_whitespace().collect::<String>();
-    if normalized_params.is_empty() {
-        return true;
-    }
-    let parts = normalized_params.split(',').collect::<Vec<_>>();
-    match parts.as_slice() {
-        [precision] => precision.parse::<u32>().is_ok(),
-        [precision, scale] => precision.parse::<u32>().is_ok() && *scale == "0",
-        _ => false,
     }
 }
 

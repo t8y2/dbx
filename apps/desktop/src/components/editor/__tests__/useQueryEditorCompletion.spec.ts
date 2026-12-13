@@ -1349,3 +1349,74 @@ describe("multi-table UPDATE prefix completion acceptance (#16787)", () => {
     expect(currentView.state.doc.toString()).toBe(expectedDoc);
   });
 });
+
+describe("StarRocks qualified table completion and bypassed-filter fallback (#15764)", () => {
+  it("returns local qualified table completions immediately on typed prefix without misclassifying as column completion", async () => {
+    const sql = "SELECT * FROM dw.a";
+    const { currentView, provide, store } = createHarness({ databaseType: "starrocks", dialect: "mysql", database: "dw", modelValue: sql });
+    currentView.dispatch({ selection: { anchor: sql.length } });
+    store.lookupLocalCompletionTables.mockReturnValue([
+      { name: "ads_orders", type: "table" },
+      { name: "ads_users", type: "table" },
+    ]);
+    store.listCompletionTables.mockImplementation(() => new Promise(() => {}));
+
+    const result = await provide(false);
+    expect(result?.options.map((option) => option.label)).toEqual(["ads_users", "ads_orders"]);
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+  });
+
+  it("keeps the instant local typing path after a background refresh even after 500ms", async () => {
+    const initialSql = "SELECT * FROM dw.";
+    const { currentView, provide, store, runtime, completion, startCompletion } = createHarness({ databaseType: "starrocks", dialect: "mysql", database: "dw", modelValue: initialSql });
+    runtime.codeMirrorCompletionStatus = () => "active";
+    const cached: SqlCompletionTable = { name: "ads_orders", type: "table" };
+    const refreshed: SqlCompletionTable = { name: "ads_users", type: "table" };
+    store.lookupLocalCompletionTables.mockReturnValue([cached]);
+    store.refreshCompletionTables.mockImplementationOnce(async () => {
+      store.lookupLocalCompletionTables.mockReturnValue([cached, refreshed]);
+      return [cached, refreshed];
+    });
+
+    // Opening `dw.` triggers a background refresh that calls startTypedSqlCompletion
+    // (making CodeMirror's ActiveResult.explicit stick to true).
+    expect((await provide(false))?.options.map((option) => option.label)).toEqual(["ads_orders"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(startCompletion).toHaveBeenCalledExactlyOnceWith(currentView);
+
+    // Pause longer than the 500ms activation window, then type `a`.
+    await vi.advanceTimersByTimeAsync(1000);
+    currentView.dispatch({ changes: { from: initialSql.length, insert: "a" }, selection: { anchor: initialSql.length + 1 } });
+    store.listCompletionTables.mockImplementationOnce(() => new Promise(() => {}));
+
+    // Even though CodeMirror passes explicit=true, this is still a typing session,
+    // so local matches resolve immediately without waiting on remote debounce.
+    const typed = await provide(true);
+    expect(typed?.options.map((option) => option.label)).toEqual(["ads_users", "ads_orders"]);
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+
+    // Closing the popup resets the typing session, so a subsequent manual Ctrl+Space
+    // still takes the explicit remote lookup path.
+    completion.activeOrigin = null;
+    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
+    store.listCompletionTables.mockReset();
+    store.listCompletionTables.mockResolvedValue([{ name: "ads_fresh", type: "table" }]);
+    const manual = provide(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await manual)?.options.map((option) => option.label)).toContain("ads_fresh");
+    expect(store.listCompletionTables).toHaveBeenCalled();
+  });
+
+  it("returns null instead of an empty bypassed result when bypassed filter drops all candidates", async () => {
+    const sql = "USE xz";
+    const { currentView, provide, store, settings } = createHarness({ databaseType: "sqlserver", dialect: "tsql", database: "master", modelValue: sql });
+    currentView.dispatch({ selection: { anchor: sql.length } });
+    Object.assign(settings.editorSettings, { completionMatchMode: "contains" });
+    Object.assign(store, {
+      getSqlServerCompletionContext: vi.fn().mockResolvedValue({ default_schema: "dbo", supports_session_database_switch: true }),
+    });
+    store.lookupLocalCompletionDatabases.mockReturnValue(["x_1_z"]);
+
+    expect(await provide(true)).toBeNull();
+  });
+});

@@ -4,14 +4,20 @@ import com.dbx.agent.ConnectParams;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.test.JdbcMetadataSqlFake;
 import com.dbx.agent.test.TestSupport;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -54,7 +60,7 @@ class InformixAgentTest {
         );
 
         Assertions.assertEquals(
-            "jdbc:informix-sqli://informix-host:9088/sysmaster:INFORMIXSERVER=informix-host;CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8",
+            "jdbc:informix-sqli://informix-host:9088/sysmaster:INFORMIXSERVER=informix-host",
             url
         );
     }
@@ -75,7 +81,7 @@ class InformixAgentTest {
         );
 
         Assertions.assertEquals(
-            "jdbc:informix-sqli://172.26.128.159:20013/sysmaster:INFORMIXSERVER=informix;CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8",
+            "jdbc:informix-sqli://172.26.128.159:20013/sysmaster:INFORMIXSERVER=informix",
             url
         );
     }
@@ -408,5 +414,254 @@ class InformixAgentTest {
                 System.setProperty("user.dir", original);
             }
         }
+    }
+
+    @Test
+    void overrideAndStripLocaleParamsPreserveOtherParametersAndRejectUnsafeLocales() {
+        Assertions.assertEquals(
+            "INFORMIXSERVER=informix;DELIMIDENT=y;CLIENT_LOCALE=en_US.57372;DB_LOCALE=en_US.57372",
+            InformixAgent.overrideLocaleParams("INFORMIXSERVER=informix;DELIMIDENT=y", "en_US.57372")
+        );
+        Assertions.assertEquals(
+            "DB_LOCALE=en_US.819;CLIENT_LOCALE=en_US.819;DELIMIDENT=y",
+            InformixAgent.overrideLocaleParams(
+                "DB_LOCALE=en_US.57372;CLIENT_LOCALE=en_US.57372;DELIMIDENT=y",
+                "en_US.819"
+            )
+        );
+        Assertions.assertEquals(
+            "DB_LOCALE=en_US.819",
+            InformixAgent.overrideLocaleParams("DB_LOCALE=en_US.819", "en_US.57372;CONNECTIONCLASS=evil")
+        );
+        Assertions.assertEquals(
+            "INFORMIXSERVER=informix;DELIMIDENT=y",
+            InformixAgent.stripLocaleParams(
+                "INFORMIXSERVER=informix;DB_LOCALE=en_US.57372;CLIENT_LOCALE=en_US.57372;DELIMIDENT=y"
+            )
+        );
+    }
+
+    @Test
+    void opensIso88591DatabaseOnFirstAttemptWithoutForcedUtf8Locale() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection expected = stubConnection(null);
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            return expected;
+        });
+
+        Connection actual = agent.openConnection(new ConnectParams("10.0.0.1", 9088, "legacy_db", "informix", "pw", "", "", false));
+
+        Assertions.assertSame(expected, actual);
+        Assertions.assertEquals(
+            List.of("jdbc:informix-sqli://10.0.0.1:9088/legacy_db:INFORMIXSERVER=informix"),
+            attemptedUrls
+        );
+    }
+
+    @Test
+    void resolvesUtf8DatabaseLocaleFromSysmasterOnLocaleMismatchAndCachesResult() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection targetConn = stubConnection(null);
+        Connection probeConn = stubConnection("en_US.57372   ");
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            if (url.contains("/sysmaster:")) {
+                return probeConn;
+            }
+            if (url.contains("DB_LOCALE=en_US.57372") && url.contains("CLIENT_LOCALE=en_US.57372")) {
+                return targetConn;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+        ConnectParams params = new ConnectParams("10.0.0.1", 9088, "utf8_db", "informix", "pw", "", "", false);
+
+        Assertions.assertSame(targetConn, agent.openConnection(params));
+        Assertions.assertSame(targetConn, agent.openConnection(params));
+
+        Assertions.assertEquals(
+            List.of(
+                "jdbc:informix-sqli://10.0.0.1:9088/utf8_db:INFORMIXSERVER=informix",
+                "jdbc:informix-sqli://10.0.0.1:9088/sysmaster:INFORMIXSERVER=informix;LOGINTIMEOUT=10",
+                "jdbc:informix-sqli://10.0.0.1:9088/utf8_db:INFORMIXSERVER=informix;CLIENT_LOCALE=en_US.57372;DB_LOCALE=en_US.57372",
+                "jdbc:informix-sqli://10.0.0.1:9088/utf8_db:INFORMIXSERVER=informix;CLIENT_LOCALE=en_US.57372;DB_LOCALE=en_US.57372"
+            ),
+            attemptedUrls
+        );
+    }
+
+    @Test
+    void fallsBackToUtf8LocaleWhenSysmasterProbeIsUnavailableAndNoLocaleWasConfigured() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection targetConn = stubConnection(null);
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            if (url.contains("/sysmaster:")) {
+                throw new SQLException("No connect permission", "IX000", -387);
+            }
+            if (url.contains("CLIENT_LOCALE=en_US.utf8") && url.contains("DB_LOCALE=en_US.utf8")) {
+                return targetConn;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+
+        Connection actual = agent.openConnection(new ConnectParams("10.0.0.1", 9088, "utf8_db", "informix", "pw", "", "", false));
+
+        Assertions.assertSame(targetConn, actual);
+        Assertions.assertEquals(
+            List.of(
+                "jdbc:informix-sqli://10.0.0.1:9088/utf8_db:INFORMIXSERVER=informix",
+                "jdbc:informix-sqli://10.0.0.1:9088/sysmaster:INFORMIXSERVER=informix;LOGINTIMEOUT=10",
+                "jdbc:informix-sqli://10.0.0.1:9088/utf8_db:INFORMIXSERVER=informix;CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8"
+            ),
+            attemptedUrls
+        );
+    }
+
+    @Test
+    void crossLocaleSwitchPreservesCustomUrlParamsAndResolvesTargetDatabaseLocale() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection targetConn = stubConnection(null);
+        Connection probeConn = stubConnection("en_US.819");
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            if (url.contains("/sysmaster:")) {
+                // Sysmaster probe must strip the caller's UTF-8 DB_LOCALE so it opens en_US.819 sysmaster.
+                Assertions.assertFalse(url.contains("en_US.57372"), url);
+                return probeConn;
+            }
+            if (url.contains("DB_LOCALE=en_US.819") && url.contains("CLIENT_LOCALE=en_US.819") && url.contains("DELIMIDENT=y")) {
+                return targetConn;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+        ConnectParams params = new ConnectParams(
+            "10.0.0.1",
+            9088,
+            "legacy_db",
+            "informix",
+            "pw",
+            "DB_LOCALE=en_US.57372;CLIENT_LOCALE=en_US.57372;DELIMIDENT=y",
+            "",
+            false
+        );
+
+        Assertions.assertSame(targetConn, agent.openConnection(params));
+        Assertions.assertEquals(
+            List.of(
+                "jdbc:informix-sqli://10.0.0.1:9088/legacy_db:INFORMIXSERVER=informix;DB_LOCALE=en_US.57372;CLIENT_LOCALE=en_US.57372;DELIMIDENT=y",
+                "jdbc:informix-sqli://10.0.0.1:9088/sysmaster:INFORMIXSERVER=informix;DELIMIDENT=y;LOGINTIMEOUT=10",
+                "jdbc:informix-sqli://10.0.0.1:9088/legacy_db:INFORMIXSERVER=informix;DB_LOCALE=en_US.819;CLIENT_LOCALE=en_US.819;DELIMIDENT=y"
+            ),
+            attemptedUrls
+        );
+    }
+
+    @Test
+    void utf8SysmasterFallsBackDirectlyWithoutRecursiveProbe() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection sysmasterConn = stubConnection(null);
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            if (url.contains("CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8")) {
+                return sysmasterConn;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+
+        Connection actual = agent.openConnection(new ConnectParams("10.0.0.1", 9088, "", "informix", "pw", "", "", false));
+
+        Assertions.assertSame(sysmasterConn, actual);
+        Assertions.assertEquals(
+            List.of(
+                "jdbc:informix-sqli://10.0.0.1:9088/sysmaster:INFORMIXSERVER=informix",
+                "jdbc:informix-sqli://10.0.0.1:9088/sysmaster:INFORMIXSERVER=informix;CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8"
+            ),
+            attemptedUrls
+        );
+    }
+
+    @Test
+    void evictsStaleCachedLocaleAndReProbesWhenDatabaseCollationChanges() throws Exception {
+        List<String> attemptedUrls = new ArrayList<>();
+        Connection firstConn = stubConnection(null);
+        Connection secondConn = stubConnection(null);
+        AtomicReference<String> activeCollate = new AtomicReference<>("en_US.57372");
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attemptedUrls.add(url);
+            if (url.contains("/sysmaster:")) {
+                return stubConnection(activeCollate.get());
+            }
+            String expected = activeCollate.get();
+            if (url.contains("DB_LOCALE=" + expected) && url.contains("CLIENT_LOCALE=" + expected)) {
+                return "en_US.57372".equals(expected) ? firstConn : secondConn;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+        ConnectParams params = new ConnectParams("10.0.0.1", 9088, "appdb", "informix", "pw", "", "", false);
+
+        Assertions.assertSame(firstConn, agent.openConnection(params));
+        activeCollate.set("zh_CN.57372");
+        Assertions.assertSame(secondConn, agent.openConnection(params));
+        Assertions.assertTrue(
+            attemptedUrls.get(attemptedUrls.size() - 1).contains("CLIENT_LOCALE=zh_CN.57372;DB_LOCALE=zh_CN.57372"),
+            attemptedUrls.toString()
+        );
+    }
+
+    @Test
+    void nonLocaleMismatchFailureDoesNotProbeSysmaster() {
+        AtomicInteger attempts = new AtomicInteger();
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attempts.incrementAndGet();
+            throw new SQLException("Incorrect password or user", "28000", -951);
+        });
+
+        SQLException error = Assertions.assertThrows(
+            SQLException.class,
+            () -> agent.openConnection(new ConnectParams("10.0.0.1", 9088, "appdb", "informix", "bad", "", "", false))
+        );
+
+        Assertions.assertEquals(1, attempts.get());
+        Assertions.assertEquals(-951, error.getErrorCode());
+    }
+
+    private static Connection stubConnection(String sysdbslocaleCollate) {
+        return (Connection) Proxy.newProxyInstance(
+            Connection.class.getClassLoader(),
+            new Class<?>[]{Connection.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "prepareStatement" -> stubPreparedStatement(sysdbslocaleCollate);
+                case "close" -> null;
+                case "isClosed" -> false;
+                default -> null;
+            }
+        );
+    }
+
+    private static PreparedStatement stubPreparedStatement(String collate) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+            PreparedStatement.class.getClassLoader(),
+            new Class<?>[]{PreparedStatement.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "setString", "close" -> null;
+                case "executeQuery" -> stubResultSet(collate);
+                default -> null;
+            }
+        );
+    }
+
+    private static ResultSet stubResultSet(String collate) {
+        AtomicInteger row = new AtomicInteger(0);
+        return (ResultSet) Proxy.newProxyInstance(
+            ResultSet.class.getClassLoader(),
+            new Class<?>[]{ResultSet.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "next" -> collate != null && row.incrementAndGet() == 1;
+                case "getString" -> collate;
+                case "close" -> null;
+                default -> null;
+            }
+        );
     }
 }

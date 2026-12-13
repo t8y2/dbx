@@ -983,6 +983,10 @@ const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dat
 const editDataGridCrosshairHighlight = ref(settingsStore.editorSettings.dataGridCrosshairHighlight);
 const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCrosshairRowBg);
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
+const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled);
+const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
+const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
+const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -999,6 +1003,7 @@ const editRegexMaxMatchCount = ref(settingsStore.editorSettings.regexMaxMatchCou
 const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculateTotalRows);
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
+const editDataGridShowZeroWidthChars = ref(settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const editModelGenerationTemplates = ref(settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template })));
 const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns);
 const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
@@ -1527,11 +1532,16 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridCrosshairHighlight: editDataGridCrosshairHighlight.value,
     dataGridCrosshairRowBg: editDataGridCrosshairRowBg.value,
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
+    dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled.value,
+    dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
+    dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
+    dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
+    dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
     pageSize: editPageSize.value,
     tableOpenPageSize: editTableOpenPageSize.value,
@@ -1639,8 +1649,8 @@ const hasEditorDraftChanges = computed(() => editorSettingsDraftChanged(currentE
 // open. Refresh untouched draft fields so both entry points stay consistent,
 // without overwriting an edit the user is actively making here.
 watch(
-  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize] as const,
-  ([pageSize, tableOpenPageSize]) => {
+  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize, settingsStore.editorSettings.queryResultMaxRows] as const,
+  ([pageSize, tableOpenPageSize, queryResultMaxRows]) => {
     if (editPageSize.value === editEditorSettingsBase.value.pageSize) {
       editPageSize.value = pageSize;
       editEditorSettingsBase.value.pageSize = pageSize;
@@ -1648,6 +1658,10 @@ watch(
     if (editTableOpenPageSize.value === editEditorSettingsBase.value.tableOpenPageSize) {
       editTableOpenPageSize.value = tableOpenPageSize;
       editEditorSettingsBase.value.tableOpenPageSize = tableOpenPageSize;
+    }
+    if (editQueryResultMaxRows.value === editEditorSettingsBase.value.queryResultMaxRows) {
+      editQueryResultMaxRows.value = queryResultMaxRows;
+      editEditorSettingsBase.value.queryResultMaxRows = queryResultMaxRows;
     }
   },
 );
@@ -2395,11 +2409,16 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridCrosshairHighlight.value = settingsStore.editorSettings.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = settingsStore.editorSettings.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
+  editDataGridShowZeroWidthChars.value = settingsStore.editorSettings.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = settingsStore.editorSettings.pageSize;
   editTableOpenPageSize.value = settingsStore.editorSettings.tableOpenPageSize;
@@ -2602,6 +2621,10 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridCrosshairHighlight: editDataGridCrosshairHighlight,
   dataGridCrosshairRowBg: editDataGridCrosshairRowBg,
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
+  dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled,
+  dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
+  dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
+  dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -2618,6 +2641,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   autoCalculateTotalRows: editAutoCalculateTotalRows,
   flatteningMultiLineText: editFlatteningMultiLineText,
   dataGridShowWhitespace: editDataGridShowWhitespace,
+  dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars,
   shortcuts: editShortcuts,
   sqlFormatter: editSqlFormatter,
   sidebarActivation: editSidebarActivation,
@@ -3374,11 +3398,16 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
+    editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
     editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
     editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -3533,11 +3562,16 @@ function resetAllDefaults() {
   editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
+  editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
   editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -11785,6 +11819,48 @@ onUnmounted(() => {
                     <Switch id="data-grid-crosshair-highlight" v-model="editDataGridCrosshairHighlight" />
                   </div>
                 </div>
+                <div data-settings-search-id="data-grid-structural-column-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-primary-key-column-color-enabled">
+                      {{ t("settings.dataGridStructuralColumnColors") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridStructuralColumnColorsDescription") }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col items-end gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridPrimaryKeyColumnColorEnabled"
+                        id="data-grid-primary-key-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridPrimaryKeyColumnColor || '#eab308'"
+                        @input="editDataGridPrimaryKeyColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridPrimaryKeyColumnColorEnabled && editDataGridPrimaryKeyColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridPrimaryKeyColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-primary-key-column-color-enabled" v-model="editDataGridPrimaryKeyColumnColorEnabled" />
+                    </div>
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridNotNullColumnColorEnabled"
+                        id="data-grid-not-null-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridNotNullColumnColor || '#6b7280'"
+                        @input="editDataGridNotNullColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridNotNullColumnColorEnabled && editDataGridNotNullColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridNotNullColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-not-null-column-color-enabled" v-model="editDataGridNotNullColumnColorEnabled" />
+                    </div>
+                  </div>
+                </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-striped-rows">
@@ -11832,6 +11908,13 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowWhitespaceDescription") }}</p>
                   </div>
                   <Switch id="data-grid-show-whitespace" v-model="editDataGridShowWhitespace" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-show-zero-width-chars">{{ t("settings.dataGridShowZeroWidthChars") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowZeroWidthCharsDescription") }}</p>
+                  </div>
+                  <Switch id="data-grid-show-zero-width-chars" v-model="editDataGridShowZeroWidthChars" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

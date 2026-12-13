@@ -1474,16 +1474,20 @@ public final class KafkaAgent {
         descriptions.putAll(awaitGroupDescriptions(queries.descriptions(), groupIds, deadline, (groupId, message) -> snapshotErrors(errors, groupId).add("Consumer group details unavailable: " + message)));
 
         Map<String, Set<TopicPartition>> assignedPartitions = new HashMap<>();
+        Map<String, Map<TopicPartition, String>> consumerHostsByGroup = new HashMap<>();
         Set<TopicPartition> allPartitions = new LinkedHashSet<>();
         for (String groupId : groupIds) {
             Set<TopicPartition> assigned = new LinkedHashSet<>();
             ConsumerGroupDescription description = descriptions.get(groupId);
             if (description != null) {
                 for (MemberDescription member : description.members()) {
-                    assigned.addAll(member.assignment().topicPartitions());
+                    if (member != null && member.assignment() != null) {
+                        assigned.addAll(member.assignment().topicPartitions());
+                    }
                 }
             }
             assignedPartitions.put(groupId, assigned);
+            consumerHostsByGroup.put(groupId, snapshotConsumerHosts(description));
             allPartitions.addAll(assigned);
             allPartitions.addAll(committedOffsets.getOrDefault(groupId, Collections.emptyMap()).keySet());
         }
@@ -1548,6 +1552,7 @@ public final class KafkaAgent {
                 committedOffsetsAvailable.getOrDefault(groupId, false),
                 endOffsets,
                 leaderHosts,
+                consumerHostsByGroup.getOrDefault(groupId, Map.of()),
                 errors.getOrDefault(groupId, new LinkedHashSet<>())
             ));
         }
@@ -1598,6 +1603,38 @@ public final class KafkaAgent {
         return hosts;
     }
 
+    static Map<TopicPartition, String> snapshotConsumerHosts(ConsumerGroupDescription description) {
+        if (description == null || description.members() == null) {
+            return Map.of();
+        }
+        Map<TopicPartition, String> hosts = new HashMap<>();
+        for (MemberDescription member : description.members()) {
+            if (member == null || member.assignment() == null) {
+                continue;
+            }
+            String host = normalizeConsumerHost(member.host());
+            if (host == null) {
+                continue;
+            }
+            for (TopicPartition topicPartition : member.assignment().topicPartitions()) {
+                hosts.putIfAbsent(topicPartition, host);
+            }
+        }
+        return hosts;
+    }
+
+    static String normalizeConsumerHost(String host) {
+        if (host == null) {
+            return null;
+        }
+        String trimmed = host.trim();
+        // Kafka MemberDescription.host() comes from InetAddress.toString() (e.g. "/10.0.0.5").
+        if (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     private static LinkedHashSet<String> snapshotErrors(
         Map<String, LinkedHashSet<String>> errors,
         String groupId
@@ -1615,6 +1652,7 @@ public final class KafkaAgent {
         boolean committedOffsetsAvailable,
         Map<TopicPartition, Long> endOffsets,
         Map<TopicPartition, String> leaderHosts,
+        Map<TopicPartition, String> consumerHosts,
         Collection<String> errors
     ) {
         Set<TopicPartition> topicPartitions = new LinkedHashSet<>(assignedPartitions);
@@ -1646,6 +1684,7 @@ public final class KafkaAgent {
             partition.put("topic", topicPartition.topic());
             partition.put("partition", topicPartition.partition());
             partition.put("leaderHost", leaderHosts.get(topicPartition));
+            partition.put("consumerHost", consumerHosts.get(topicPartition));
             partition.put("currentOffset", currentOffset);
             partition.put("endOffset", endOffset);
             partition.put("lag", lag);

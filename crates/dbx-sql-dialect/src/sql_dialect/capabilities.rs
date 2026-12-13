@@ -3,6 +3,9 @@ use crate::models::connection::DatabaseType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePaginationStrategy {
     LimitOffset,
+    // `OFFSET m LIMIT n`: the SQL-standard clause order shared by the Trino
+    // and PrestoDB engines (see `pagination_strategy`, #16800).
+    OffsetLimit,
     FetchFirst,
     Db2FetchFirst,
     SqlServerTop,
@@ -163,15 +166,19 @@ pub fn pagination_strategy(database_type: Option<DatabaseType>, context: Paginat
         Some(DatabaseType::Firebird) => TablePaginationStrategy::FirebirdRows,
         Some(DatabaseType::OceanbaseOracle) => TablePaginationStrategy::Rownum,
         Some(DatabaseType::Questdb) => TablePaginationStrategy::QuestDbLimit,
-        // Trino (and PrestoSQL, same grammar) only accepts OFFSET before the row
-        // limit, so `LIMIT n OFFSET m` is a syntax error and every table data
-        // page after the first fails (#15231). `OFFSET m ROWS FETCH FIRST n ROWS
-        // ONLY` is accepted. User queries keep their current path: the statement
-        // is sent unchanged and later pages come from the result session.
+        // Trino and PrestoDB share the standard clause order: `OFFSET` comes
+        // before the row limit, so `LIMIT n OFFSET m` is a syntax error and
+        // every table data page after the first failed (#15231). `FETCH FIRST`
+        // is not a safe replacement for the whole family: PrestoDB only
+        // learned it in 0.280, and older PrestoDB parses `FETCH` as a table
+        // alias, so even page 1 failed ("mismatched input 'FIRST'", #16800).
+        // `OFFSET m LIMIT n` is accepted by both engines on every release.
+        // User queries keep their current path: the statement is sent
+        // unchanged and later pages come from the result session.
         Some(DatabaseType::Trino | DatabaseType::PrestoSql)
             if matches!(context, PaginationContext::TablePreview | PaginationContext::BoundedRead) =>
         {
-            TablePaginationStrategy::FetchFirst
+            TablePaginationStrategy::OffsetLimit
         }
         _ => TablePaginationStrategy::LimitOffset,
     }

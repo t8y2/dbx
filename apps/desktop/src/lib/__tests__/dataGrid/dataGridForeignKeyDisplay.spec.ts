@@ -7,6 +7,9 @@ import {
   foreignKeyDisplayConfigIsUsable,
   foreignKeyDisplayLookupRequestKey,
   foreignKeyDisplayMapFromResult,
+  foreignKeyDisplayRequiresUniquenessCheck,
+  foreignKeyDisplayTargetColumnsAreUnique,
+  foreignKeyDisplayTargetValidation,
   foreignKeyDisplayTupleKey,
   formatForeignKeyDisplayValue,
   manualReferenceColumnValidation,
@@ -43,6 +46,11 @@ describe("dataGridForeignKeyDisplay", () => {
 
     expect(foreignKeyDisplayAssociationMatches(singleConfig, singleAssoc[0]!, "public")).toBe(true);
     expect(foreignKeyDisplayConfigIsUsable(singleConfig, singleAssoc, "public")).toBe(true);
+    // Migrated legacy single-column config without a sourceColumn still matches single-column FKs by refColumn.
+    const keylessLegacyConfig = { ...singleConfig, keyPairs: [{ sourceColumn: "", refColumn: "id" }] };
+    expect(foreignKeyDisplayAssociationMatches(keylessLegacyConfig, singleAssoc[0]!, "public")).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable(keylessLegacyConfig, singleAssoc, "public")).toBe(true);
+    expect(foreignKeyDisplayConfigIsUsable({ ...keylessLegacyConfig, keyPairs: [{ sourceColumn: "", refColumn: "other_id" }] }, singleAssoc, "public")).toBe(false);
     expect(foreignKeyDisplayConfigIsUsable({ ...singleConfig, refTable: "accounts" }, singleAssoc, "public")).toBe(false);
     expect(foreignKeyDisplayConfigIsUsable({ ...singleConfig, refSchema: "archive" }, singleAssoc, "public")).toBe(false);
 
@@ -91,6 +99,51 @@ describe("dataGridForeignKeyDisplay", () => {
     expect(foreignKeyDisplayConfigIsUsable(manual, [])).toBe(true);
     expect(foreignKeyDisplayConfigIsUsable(automatic, [])).toBe(false);
     expect(foreignKeyDisplayConfigIsUsable(automatic, assocs)).toBe(true);
+  });
+
+  it("requires uniqueness validation for virtual targets and rejects non-unique 1:N reverse virtual FKs", () => {
+    const physicalAssoc = buildColumnForeignKeyAssociationsMap([{ name: "fk_customer", column: "customer_id", ref_schema: "public", ref_table: "customers", ref_column: "id" }]).get("customer_id")![0]!;
+    const virtualAssoc = buildColumnForeignKeyAssociationsMap([], [{ name: "dbx_vfk:r1:rev", column: "id", ref_schema: "public", ref_table: "orders", ref_column: "customer_id" }]).get("id")![0]!;
+    const autoConfig = {
+      kind: "foreign-key-display" as const,
+      referenceMode: "foreign-key" as const,
+      refSchema: "public",
+      refTable: "orders",
+      keyPairs: [{ sourceColumn: "id", refColumn: "customer_id" }],
+      displayColumn: "order_no",
+    };
+
+    expect(foreignKeyDisplayRequiresUniquenessCheck(autoConfig, physicalAssoc)).toBe(false);
+    expect(foreignKeyDisplayRequiresUniquenessCheck(autoConfig, virtualAssoc)).toBe(true);
+    expect(foreignKeyDisplayRequiresUniquenessCheck(autoConfig, undefined)).toBe(true);
+    expect(foreignKeyDisplayRequiresUniquenessCheck({ ...autoConfig, referenceMode: "manual" }, physicalAssoc)).toBe(true);
+
+    // Reverse bidirectional virtual FK: customers.id -> orders.customer_id (orders only has PK on id)
+    const ordersColumns = [
+      { name: "id", is_primary_key: true },
+      { name: "customer_id", is_primary_key: false },
+      { name: "order_no", is_primary_key: false },
+    ].map((column) => ({ data_type: "bigint", is_nullable: false, column_default: null, extra: null, ...column })) as ColumnInfo[];
+    const ordersRefKeys = [{ columns: ["id"] }];
+
+    expect(foreignKeyDisplayTargetColumnsAreUnique(ordersColumns, ordersRefKeys, ["customer_id"])).toBe(false);
+    expect(foreignKeyDisplayTargetValidation(ordersColumns, ordersRefKeys, ["customer_id"], "available")).toBe("invalid");
+    expect(foreignKeyDisplayTargetValidation(ordersColumns, ordersRefKeys, ["customer_id"], "loading")).toBe("pending");
+    expect(foreignKeyDisplayTargetValidation(ordersColumns, ordersRefKeys, ["customer_id"], "unavailable")).toBe("unavailable");
+
+    // Forward virtual FK: orders.customer_id -> customers.id (customers has PK on id)
+    const customersColumns = [
+      { name: "tenant_id", is_primary_key: true },
+      { name: "id", is_primary_key: true },
+      { name: "name", is_primary_key: false },
+    ].map((column) => ({ data_type: "varchar", is_nullable: false, column_default: null, extra: null, ...column })) as ColumnInfo[];
+    expect(foreignKeyDisplayTargetColumnsAreUnique(customersColumns, [{ columns: ["id"] }], ["id"])).toBe(true);
+    expect(foreignKeyDisplayTargetValidation(customersColumns, [{ columns: ["id"] }], ["id"], "available")).toBe("valid");
+
+    // Composite virtual FK: (tenant_id, id) is unique with PK (tenant_id, id) or superkey of PK (id), but (tenant_id) alone is not
+    expect(foreignKeyDisplayTargetColumnsAreUnique(customersColumns, [{ columns: ["tenant_id", "id"] }], ["tenant_id", "id"])).toBe(true);
+    expect(foreignKeyDisplayTargetColumnsAreUnique(customersColumns, [{ columns: ["id"] }], ["tenant_id", "id"])).toBe(true);
+    expect(foreignKeyDisplayTargetColumnsAreUnique(customersColumns, [{ columns: ["tenant_id", "id"] }], ["tenant_id"])).toBe(false);
   });
 
   it("uses backend-approved reference keys with exact metadata identity", () => {

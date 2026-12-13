@@ -165,6 +165,9 @@ export function foreignKeyDisplayAssociationMatches(config: ForeignKeyDisplayCon
   if (foreignKeyColumnLookupKey(expectedSchema, identifierOptions) !== foreignKeyColumnLookupKey(actualSchema, identifierOptions)) return false;
   if (foreignKeyColumnLookupKey(config.refTable, identifierOptions) !== foreignKeyColumnLookupKey(fk.ref_table, identifierOptions)) return false;
   if (association.columnPairs.length !== config.keyPairs.length) return false;
+  if (config.keyPairs.length === 1 && !config.keyPairs[0]!.sourceColumn.trim()) {
+    return foreignKeyColumnLookupKey(config.keyPairs[0]!.refColumn, identifierOptions) === foreignKeyColumnLookupKey(association.columnPairs[0]!.ref_column, identifierOptions);
+  }
   const expectedPairs = config.keyPairs.map((pair) => `${foreignKeyColumnLookupKey(pair.sourceColumn, identifierOptions)}\u0000${foreignKeyColumnLookupKey(pair.refColumn, identifierOptions)}`).sort();
   const actualPairs = association.columnPairs.map((pair) => `${foreignKeyColumnLookupKey(pair.column, identifierOptions)}\u0000${foreignKeyColumnLookupKey(pair.ref_column, identifierOptions)}`).sort();
   return expectedPairs.every((pair, index) => pair === actualPairs[index]);
@@ -179,8 +182,33 @@ export function foreignKeyDisplayConfigIsUsable(config: ForeignKeyDisplayConfig,
   return associations.some((association) => foreignKeyDisplayAssociationMatches(config, association, currentSchema, identifierOptions));
 }
 
+export function foreignKeyDisplayRequiresUniquenessCheck(config: ForeignKeyDisplayConfig, matchedAssociation: ForeignKeyAssociation | undefined): boolean {
+  return config.referenceMode === "manual" || !matchedAssociation || matchedAssociation.virtual === true;
+}
+
 export type ManualReferenceMetadataStatus = "loading" | "available" | "unavailable";
 export type ManualReferenceColumnValidation = "pending" | "valid" | "invalid" | "unavailable";
+
+export function foreignKeyDisplayTargetColumnsAreUnique(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], refColumns: readonly string[], filter?: ForeignKeyDisplayFilterConfig): boolean {
+  if (refColumns.length === 0) return false;
+  const trimmed = refColumns.map((column) => column.trim());
+  if (trimmed.some((column) => !column)) return false;
+  const refColumnSet = new Set(trimmed);
+  if (refColumnSet.size !== trimmed.length) return false;
+  const columnNames = new Set(columns.map((column) => column.name));
+  if (trimmed.some((column) => !columnNames.has(column))) return false;
+  const bound = new Set(trimmed);
+  if (filter?.mode === "equals" && filter.value?.trim() && filter.column.trim()) {
+    bound.add(filter.column.trim());
+  }
+  return referenceKeys.some((key) => key.columns.length > 0 && key.columns.some((column) => refColumnSet.has(column)) && key.columns.every((column) => bound.has(column)));
+}
+
+export function foreignKeyDisplayTargetValidation(columns: readonly ColumnInfo[], referenceKeys: readonly ReferenceKeyInfo[], refColumns: readonly string[], metadataStatus: ManualReferenceMetadataStatus, filter?: ForeignKeyDisplayFilterConfig): ManualReferenceColumnValidation {
+  if (metadataStatus === "loading") return "pending";
+  if (metadataStatus === "unavailable") return "unavailable";
+  return foreignKeyDisplayTargetColumnsAreUnique(columns, referenceKeys, refColumns, filter) ? "valid" : "invalid";
+}
 
 export function manualReferenceKeySupportsColumns(referenceKeys: readonly ReferenceKeyInfo[], refColumns: readonly string[], filter?: ForeignKeyDisplayFilterConfig): boolean {
   if (refColumns.length === 0) return false;

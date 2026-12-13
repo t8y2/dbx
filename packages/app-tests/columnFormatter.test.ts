@@ -107,18 +107,12 @@ test("offers and applies DD/MM/YYYY display formats", () => {
   assert.ok(DataGridDateTimePatterns.includes("DD/MM/YYYY HH:mm:ss"));
 
   assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY", timezone: undefined }), "25/02/2024");
-  assert.equal(
-    applyColumnFormatter("2024-02-25 13:02:15", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY HH:mm:ss", timezone: undefined }),
-    "25/02/2024 13:02:15",
-  );
+  assert.equal(applyColumnFormatter("2024-02-25 13:02:15", { kind: "datetime", unit: "auto", pattern: "DD/MM/YYYY HH:mm:ss", timezone: undefined }), "25/02/2024 13:02:15");
   assert.equal(applyColumnFormatter("2024-02-25", { kind: "datetime", unit: "auto", pattern: "", timezone: undefined }), "2024-02-25 00:00:00");
 });
 
 test("formats temporal export values with DD/MM/YYYY patterns", () => {
-  assert.deepEqual(
-    formatTemporalRowsForExport([["2024-02-25 13:02:15"]], ["TIMESTAMP"], "DD/MM/YYYY HH:mm:ss"),
-    [["25/02/2024 13:02:15"]],
-  );
+  assert.deepEqual(formatTemporalRowsForExport([["2024-02-25 13:02:15"]], ["TIMESTAMP"], "DD/MM/YYYY HH:mm:ss"), [["25/02/2024 13:02:15"]]);
 });
 
 test("formats only strict Mongo shell date wrappers", () => {
@@ -171,7 +165,20 @@ test("falls back to normal display for nulls and invalid formatter input", () =>
 });
 
 test("normalizes foreign-key display formatter configuration", () => {
-  assert.deepEqual(normalizeColumnFormatter({ kind: "foreign-key-display", refSchema: " public ", refTable: " users ", refColumn: " id ", displayColumn: " name " }), { kind: "foreign-key-display", refSchema: "public", refTable: "users", refColumn: "id", displayColumn: "name" });
+  assert.deepEqual(normalizeColumnFormatter({ kind: "foreign-key-display", refSchema: " public ", refTable: " users ", refColumn: " id ", displayColumn: " name " }), {
+    kind: "foreign-key-display",
+    refSchema: "public",
+    refTable: "users",
+    keyPairs: [{ sourceColumn: "", refColumn: "id" }],
+    displayColumn: "name",
+  });
+  assert.deepEqual(normalizeColumnFormatter({ kind: "foreign-key-display", refSchema: " public ", refTable: " users ", refColumn: " id ", displayColumn: " name " }, { fallbackSourceColumn: " user_id " }), {
+    kind: "foreign-key-display",
+    refSchema: "public",
+    refTable: "users",
+    keyPairs: [{ sourceColumn: "user_id", refColumn: "id" }],
+    displayColumn: "name",
+  });
   assert.equal(normalizeColumnFormatter({ kind: "foreign-key-display", refTable: "users", refColumn: "id", displayColumn: "" }), undefined);
 });
 

@@ -403,9 +403,12 @@ import { virtualForeignKeysForConnection, virtualForeignKeysForTable, type Porta
 import {
   collectForeignKeyDisplayTuples,
   createForeignKeyDisplayRequestCoordinator,
+  findMatchingForeignKeyDisplayAssociation,
   foreignKeyDisplayConfigIsUsable,
   foreignKeyDisplayLookupRequestKey,
   foreignKeyDisplayMapFromResult,
+  foreignKeyDisplayRequiresUniquenessCheck,
+  foreignKeyDisplayTargetColumnsAreUnique,
   foreignKeyDisplayValueKey,
   formatForeignKeyDisplayValue,
   manualReferenceKeyColumnIsUnique,
@@ -6964,6 +6967,7 @@ const {
   formatterForeignKeyRefColumn,
   formatterForeignKeyDisplayColumn,
   formatterForeignKeyManual,
+  formatterForeignKeySelectedAssociation,
   formatterForeignKeyAssociationIndex,
   formatterForeignKeyAssociationOptions,
   formatterForeignKeyAutoPairs,
@@ -15985,8 +15989,8 @@ function savedForeignKeyDisplayConfig(columnIndex: number): ForeignKeyDisplayCon
 
 async function loadForeignKeyDisplayLabels() {
   const requestGeneration = foreignKeyDisplayRequests.beginGeneration();
-  foreignKeyDisplayLabels.value = new Map();
   clearCellFormatCache();
+  foreignKeyDisplayLabels.value = new Map();
   scheduleCanvasDraw();
   if (!props.connectionId || (!props.tableMeta && !hasSourceRefs.value)) return;
 
@@ -16011,17 +16015,29 @@ async function loadForeignKeyDisplayLabels() {
         const refColumnInfos = keyPairs.map((pair) => columns.find((column) => column.name === pair.refColumn));
         if (refColumnInfos.some((info) => !info)) return;
         const resolvedRefColumnInfos = refColumnInfos as ColumnInfo[];
-        if (config.referenceMode === "manual") {
+        const refColumns = keyPairs.map((pair) => pair.refColumn);
+        const associations = cellForeignKeyAssociations(columnIndex);
+        const currentSchema = displaySource?.schema || props.tableMeta?.schema || props.schema;
+        const matchedAssociation = config.referenceMode === "manual" ? undefined : findMatchingForeignKeyDisplayAssociation(config, associations, currentSchema, foreignKeyIdentifierOptions.value);
+        if (foreignKeyDisplayRequiresUniquenessCheck(config, matchedAssociation)) {
           const referenceKeys = await foreignKeyDisplayRequests.request(requestGeneration, JSON.stringify(["reference-keys", props.connectionId, targetDatabase, props.tableMeta?.catalog || "", schema, config.refTable]), () =>
             api.listReferenceKeys(props.connectionId!, targetDatabase, schema, config.refTable, props.tableMeta?.catalog),
           );
           if (!referenceKeys || !foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
-          const primaryRefColumn = keyPairs[0]!.refColumn;
-          const extraRefColumns = keyPairs.slice(1).map((pair) => pair.refColumn);
-          if (!manualReferenceKeyColumnIsUnique(columns, referenceKeys, primaryRefColumn, config.filter, extraRefColumns)) {
-            appendDebugLog("warn", "[DBX][DataGrid:foreign-key-display:unsafe-manual-reference]", {
+          const isUnique =
+            config.referenceMode === "manual"
+              ? manualReferenceKeyColumnIsUnique(
+                  columns,
+                  referenceKeys,
+                  keyPairs[0]!.refColumn,
+                  config.filter,
+                  keyPairs.slice(1).map((pair) => pair.refColumn),
+                )
+              : foreignKeyDisplayTargetColumnsAreUnique(columns, referenceKeys, refColumns, config.filter);
+          if (!isUnique) {
+            appendDebugLog("warn", config.referenceMode === "manual" ? "[DBX][DataGrid:foreign-key-display:unsafe-manual-reference]" : "[DBX][DataGrid:foreign-key-display:unsafe-virtual-reference]", {
               column: props.result.columns[columnIndex],
-              reference: `${schema}.${config.refTable}.${keyPairs.map((pair) => pair.refColumn).join(",")}`,
+              reference: `${schema}.${config.refTable}.${refColumns.join(",")}`,
             });
             return;
           }
@@ -16029,7 +16045,6 @@ async function loadForeignKeyDisplayLabels() {
 
         const sourceColumnIndexes = resolveForeignKeyDisplaySourceColumnIndexes(columnIndex, keyPairs);
         if (!sourceColumnIndexes) return;
-        const refColumns = keyPairs.map((pair) => pair.refColumn);
         const keyDataTypes = resolvedRefColumnInfos.map((info) => info.data_type);
         const tuples = collectForeignKeyDisplayTuples(props.result.rows, sourceColumnIndexes, keyDataTypes);
         if (!tuples.length) return;
@@ -16136,6 +16151,7 @@ async function loadForeignKeyDisplayLabels() {
         if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
         const next = new Map(foreignKeyDisplayLabels.value);
         next.set(columnIndex, { sourceColumnIndexes, keyDataTypes, labels });
+        clearCellFormatCache();
         foreignKeyDisplayLabels.value = next;
       } catch (error: any) {
         if (!foreignKeyDisplayRequests.isCurrent(requestGeneration)) return;
@@ -18823,6 +18839,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   </div>
                                   <div v-if="formatterForeignKeyAutoPairs.length > 1" class="rounded border bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
                                     {{ formatterForeignKeyAutoPairs.map((pair) => `${pair.sourceColumn} → ${pair.refColumn}`).join(", ") }}
+                                  </div>
+                                  <div v-if="formatterForeignKeySelectedAssociation?.virtual && formatterForeignKeyReferenceValidation === 'unavailable'" class="text-[11px] leading-4 text-destructive">
+                                    {{ t("grid.formatterForeignKeyReferenceMetadataUnavailable", { error: formatterForeignKeyReferenceMetadataError }) }}
+                                  </div>
+                                  <div v-else-if="formatterForeignKeySelectedAssociation?.virtual && formatterForeignKeyReferenceValidation === 'invalid'" class="text-[11px] leading-4 text-destructive">
+                                    {{ t("grid.formatterForeignKeyReferenceInvalid") }}
                                   </div>
                                   <div class="space-y-1.5">
                                     <div class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterForeignKeyDisplayColumn") }}</div>

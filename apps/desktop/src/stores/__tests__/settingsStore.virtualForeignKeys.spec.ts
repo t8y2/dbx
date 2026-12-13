@@ -103,4 +103,57 @@ describe("settingsStore virtual foreign keys", () => {
     expect(store.editorSettings.virtualForeignKeys).toHaveLength(1);
     expect(store.editorSettings.virtualForeignKeys[0]?.bidirectional).toBe(true);
   });
+
+  it("migrates persisted legacy single-column refColumn foreign-key-display formatters on load and preserves them across saves", async () => {
+    const autoKey = "pg-1::app::public::orders::customer_id";
+    const manualKey = "pg-1::app::public::orders::status";
+    backend.loadEditorSettings.mockResolvedValue({
+      ...DEFAULT_EDITOR_SETTINGS,
+      columnFormatters: {
+        [autoKey]: {
+          kind: "foreign-key-display",
+          refSchema: "public",
+          refTable: "customers",
+          refColumn: "id",
+          displayColumn: "name",
+        },
+        [manualKey]: {
+          kind: "foreign-key-display",
+          referenceMode: "manual",
+          refSchema: "public",
+          refTable: "dictionary",
+          refColumn: "dict_key",
+          displayColumn: "dict_value",
+          filter: { column: "dict_type", mode: "equals", value: "order_status" },
+        },
+      },
+    });
+
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    expect(store.editorSettings.columnFormatters[autoKey]).toEqual({
+      kind: "foreign-key-display",
+      refSchema: "public",
+      refTable: "customers",
+      keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+      displayColumn: "name",
+    });
+    expect(store.editorSettings.columnFormatters[manualKey]).toEqual({
+      kind: "foreign-key-display",
+      referenceMode: "manual",
+      refSchema: "public",
+      refTable: "dictionary",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
+      displayColumn: "dict_value",
+      filter: { column: "dict_type", mode: "equals", value: "order_status", endValue: undefined },
+    });
+
+    // Triggering a subsequent settings save must keep both migrated formatters intact.
+    store.updateEditorSettings({ fontSize: 15 });
+    expect(backend.saveEditorSettings).toHaveBeenCalled();
+    const persistedSnapshot = backend.saveEditorSettings.mock.calls.at(-1)?.[0];
+    expect(persistedSnapshot.columnFormatters[autoKey]).toEqual(store.editorSettings.columnFormatters[autoKey]);
+    expect(persistedSnapshot.columnFormatters[manualKey]).toEqual(store.editorSettings.columnFormatters[manualKey]);
+  });
 });

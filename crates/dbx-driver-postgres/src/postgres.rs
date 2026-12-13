@@ -11484,12 +11484,56 @@ async fn list_foreign_keys_with_sql(
         .collect())
 }
 
+/// Resolve the schema of an unqualified table the way PostgreSQL itself resolves
+/// the name in a query: `pg_table_is_visible` is the documented equivalent of
+/// "the table can be referenced by name without explicit schema qualification"
+/// (PostgreSQL docs, functions-info), which covers the implicit pg_catalog, the
+/// $user schema and session temp tables. Among the visible matches the first
+/// schema on the effective search path wins ("The first matching table in the
+/// search path is taken to be the one wanted."); `current_schemas(true)` gives
+/// that order through array subscripts, so no `array_position` (PostgreSQL 9.5+)
+/// is needed and the lookup runs on the same old servers the compat FK tier
+/// supports. Temp tables are visible without being on the path (pg_temp is
+/// searched first), so their missing subscript sorts them first via NULLS FIRST.
+/// No row means no schema the session could resolve the name to: an empty schema
+/// matches nothing — a table outside the search_path resolves to no FKs, never
+/// public's same-named table.
+const POSTGRES_RESOLVE_SEARCH_PATH_SCHEMA_SQL: &str = "\
+SELECT n.nspname::text \
+  FROM pg_catalog.pg_class c \
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+  LEFT JOIN pg_catalog.generate_subscripts(pg_catalog.current_schemas(true), 1) AS path(subscript) \
+    ON (pg_catalog.current_schemas(true))[path.subscript] = n.nspname \
+ WHERE c.relname = $1 \
+   AND pg_catalog.pg_table_is_visible(c.oid) \
+ ORDER BY path.subscript NULLS FIRST \
+ LIMIT 1";
+
+async fn resolve_unqualified_table_schema(client: &deadpool_postgres::Client, table: &str) -> Result<String, PgError> {
+    let rows = postgres_query_cached(client, POSTGRES_RESOLVE_SEARCH_PATH_SCHEMA_SQL, &[&table]).await?;
+    Ok(rows.first().map(|row| pg_row_try_string(row, 0)).unwrap_or_default())
+}
+
 pub async fn list_foreign_keys(pool: &Pool, schema: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
+    // The frontend keeps metadata requests for unqualified postgres sources
+    // schema-less so they follow the connection's search_path; `n.nspname = ''`
+    // matches nothing. Resolve the name the way an unqualified query would
+    // instead of assuming public — with a custom search_path a public default
+    // would match the wrong same-named table or nothing at all.
+    // Behavioural coverage: tests/foreign_key_search_path.rs (DBX_TEST_POSTGRES_URL).
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let schema = if schema.is_empty() {
+        resolve_unqualified_table_schema(&client, table).await.map_err(|e| e.to_string())?
+    } else {
+        schema.to_string()
+    };
+    if schema.is_empty() {
+        return Ok(Vec::new());
+    }
     let client = &EncodingClient::new(&client);
     let tiers = [postgres_foreign_keys_sql(), postgres_foreign_keys_compat_sql()];
     query_with_compat_fallback("list_foreign_keys", &tiers, |sql| {
-        list_foreign_keys_with_sql(client, sql, schema, table)
+        list_foreign_keys_with_sql(client, sql, &schema, table)
     })
     .await
 }

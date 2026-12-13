@@ -37,6 +37,12 @@ describe("useDataGridColumnFormatter composite foreign-key display", () => {
     setActivePinia(createPinia());
     apiMocks.loadEditorSettings.mockResolvedValue({ ...DEFAULT_EDITOR_SETTINGS });
     apiMocks.saveEditorSettings.mockResolvedValue(undefined);
+    apiMocks.getColumns.mockResolvedValue([
+      { name: "tenant_id", data_type: "varchar", is_nullable: false, is_primary_key: true, column_default: null, extra: null },
+      { name: "id", data_type: "bigint", is_nullable: false, is_primary_key: true, column_default: null, extra: null },
+      { name: "display_name", data_type: "varchar", is_nullable: false, is_primary_key: false, column_default: null, extra: null },
+    ]);
+    apiMocks.listReferenceKeys.mockResolvedValue([{ columns: ["tenant_id", "id"] }]);
     const store = useSettingsStore();
     await store.initEditorSettings();
   });
@@ -230,5 +236,69 @@ describe("useDataGridColumnFormatter composite foreign-key display", () => {
       keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
       displayColumn: "tenant_id",
     });
+    // Physical FK target uniqueness is guaranteed by the database, so listReferenceKeys is not required.
+    expect(apiMocks.listReferenceKeys).not.toHaveBeenCalled();
+  });
+
+  it("blocks automatic foreign-key display on non-unique reverse bidirectional virtual FK targets and unavailable key metadata", async () => {
+    const store = useSettingsStore();
+    // Reverse edge of bidirectional orders.customer_id <-> customers.id:
+    // orders only has PK (id), NOT a unique key on customer_id (1:N relationship).
+    const ordersColumns = [
+      { name: "id", data_type: "bigint", is_nullable: false, is_primary_key: true, column_default: null, extra: null },
+      { name: "customer_id", data_type: "bigint", is_nullable: false, is_primary_key: false, column_default: null, extra: null },
+      { name: "order_no", data_type: "varchar", is_nullable: false, is_primary_key: false, column_default: null, extra: null },
+    ];
+    apiMocks.getColumns.mockResolvedValue(ordersColumns);
+    apiMocks.listReferenceKeys.mockResolvedValue([{ columns: ["id"] }]);
+
+    const reverseAssociationsMap = buildColumnForeignKeyAssociationsMap([], [{ name: "dbx_vfk:r_orders_customers:rev", column: "id", ref_schema: "public", ref_table: "orders", ref_column: "customer_id" }], { databaseType: "postgres" });
+    const rows = [[1], [2]];
+
+    const composable = useDataGridColumnFormatter({
+      props: {
+        result: { columns: ["id"], rows },
+        connectionId: "pg-1",
+        database: "app",
+        schema: "public",
+        tableMeta: { database: "app", schema: "public", tableName: "customers" },
+      },
+      settingsStore: store,
+      resolvedDatabaseType: computed(() => "postgres"),
+      resolvedConnectionUrlParams: computed(() => undefined),
+      tableColumnForGridColumn: () => undefined,
+      foreignKeyAssociationsForColumn: () => reverseAssociationsMap.get("id") ?? [],
+      sourceColumnNameForColumn: () => "id",
+      sourceColumnsForColumn: () => ["id"],
+      identifierOptions: () => ({ databaseType: "postgres" }),
+      fetchForeignKeys: async () => {},
+      displayRowRefs: computed(() => rows),
+      displayItemAt: (index) => (rows[index] ? { data: rows[index]! } : undefined),
+      shouldIgnoreHeaderPanelClose: () => false,
+      formatForeignKeyCellDisplay: (value) => String(value),
+    });
+
+    await composable.openColumnFormatter(0);
+    composable.selectFormatterKind("foreign-key-display", 0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(apiMocks.listReferenceKeys).toHaveBeenCalledWith("pg-1", "app", "public", "orders", undefined);
+    expect(composable.formatterForeignKeyManual.value).toBe(false);
+    expect(composable.formatterForeignKeySelectedAssociation.value?.virtual).toBe(true);
+    expect(composable.formatterForeignKeyReferenceValidation.value).toBe("invalid");
+    expect(composable.formatterDraftIsSavable()).toBe(false);
+
+    // Also block saving when uniqueness metadata cannot be fetched for a virtual FK target.
+    apiMocks.getColumns.mockResolvedValue(ordersColumns);
+    apiMocks.listReferenceKeys.mockRejectedValue(new Error("permission denied"));
+
+    await composable.openColumnFormatter(0);
+    composable.selectFormatterKind("foreign-key-display", 0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(composable.formatterForeignKeyReferenceValidation.value).toBe("unavailable");
+    expect(composable.formatterDraftIsSavable()).toBe(false);
   });
 });

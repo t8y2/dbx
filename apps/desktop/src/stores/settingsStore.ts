@@ -16,7 +16,7 @@ import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { setDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
-import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
+import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, columnNameFromFormatterKey, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
 import { mergeVirtualForeignKeyRules, normalizeVirtualForeignKeyRules, upsertVirtualForeignKeyRule, type MergeVirtualForeignKeyResult, type PortableVirtualForeignKeyRule, type VirtualForeignKeyIdentifierMatchOptions, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
 import { type BooleanCellValueStyle, normalizeBooleanCellValueStyle } from "@/lib/dataGrid/dataGridBooleanColumn";
 import {
@@ -2195,7 +2195,7 @@ function normalizeColumnFormatters(value: unknown): Record<string, ColumnFormatt
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const formatters: Record<string, ColumnFormatterConfig> = {};
   for (const [key, formatter] of Object.entries(value as Record<string, unknown>)) {
-    const normalized = normalizeColumnFormatter(formatter);
+    const normalized = normalizeColumnFormatter(formatter, { fallbackSourceColumn: columnNameFromFormatterKey(key) });
     if (normalized) formatters[key] = normalized;
   }
   return formatters;
@@ -3894,7 +3894,7 @@ export const useSettingsStore = defineStore("settings", () => {
 
   function updateColumnFormatter(key: string, formatter: ColumnFormatterConfig | undefined) {
     const columnFormatters = { ...editorSettings.value.columnFormatters };
-    const normalized = normalizeColumnFormatter(formatter);
+    const normalized = normalizeColumnFormatter(formatter, { fallbackSourceColumn: columnNameFromFormatterKey(key) });
     if (normalized) {
       columnFormatters[key] = normalized;
     } else {

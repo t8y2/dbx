@@ -30,6 +30,8 @@ describe("table structure editor kingbase schema qualifier (#15579)", () => {
 
   it("does not strip the schema from the DDL tab's display pipeline", () => {
     const source = functionSource("formatStructureDdl");
-    expect(source).toContain('includeDatabaseName: databaseType.value === "kingbase" ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName');
+    expect(source).toContain('includeDatabaseName: databaseType.value === "kingbase" || supportsDdlSchemaPreference(databaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName');
+    expect(editorSource).toContain('includeDdlSchema: databaseType.value === "kingbase" ? true : ddlSchemaIncluded.value');
+    expect(editorSource).toContain(":show-schema-toggle=\"databaseType !== 'kingbase'\"");
   });
 });

@@ -124,10 +124,11 @@ describe("useSidebarTreeExportRuntime", () => {
       expect(structurePreviewSql.value).toContain('PARTITION BY HASH("ID") PARTITIONS 2');
       structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: true };
       await nextTick();
-      expect(structurePreviewSql.value).toBe(ddl + ";\n");
-      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
+      expect(structurePreviewSql.value).toBe('CREATE TABLE "APP"."T" ("ID" NUMBER) REPLICA_NUM=1 PCTFREE=0 PARTITION BY HASH("ID") PARTITIONS 2;\n');
+      structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false, includeDdlSchema: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
+      expect(structurePreviewSql.value).not.toContain('"APP".');
       expect(apiMock.getTableDdl).toHaveBeenCalledOnce();
     } finally {
       scope.stop();
@@ -177,7 +178,7 @@ describe("useSidebarTreeExportRuntime", () => {
       await vi.waitFor(() => expect(apiMock.getTableDdl).toHaveBeenCalledTimes(2));
       expect(apiMock.getTableDdl.mock.calls[1]).toEqual(["conn-1", "db", "app", "A", undefined, undefined, true, undefined, true, "app"]);
       await vi.waitFor(() => expect(isLoadingStructurePreview.value).toBe(false));
-      expect(structurePreviewSql.value).toContain("CREATE INDEX ix");
+      expect(structurePreviewSql.value).toContain('CREATE INDEX "app".ix ON "app".A(id)');
       expect(structurePreviewDefaultFileName.value).toBe("A.sql");
     } finally {
       scope.stop();
@@ -195,7 +196,7 @@ describe("useSidebarTreeExportRuntime", () => {
       expect(structurePreviewDdlStorageType.value).toBe("oracle");
       expect(structurePreviewSql.value).toBe("");
       structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, separateDdlIndexes: false };
-      await vi.waitFor(() => expect(structurePreviewSql.value).toContain("CREATE TABLE A"));
+      await vi.waitFor(() => expect(structurePreviewSql.value).toContain('CREATE TABLE "app".A'));
       expect(structurePreviewError.value).toBe("");
     } finally {
       errorLog.mockRestore();
@@ -354,7 +355,7 @@ describe("useSidebarTreeExportRuntime", () => {
     pendingDdl.resolve(ddl);
     try {
       await pendingRequest;
-      expect(structurePreviewSql.value).toBe(ddl + ";\n");
+      expect(structurePreviewSql.value).toBe('CREATE TABLE "app".A(id INT) PCTFREE=0;\n');
       structurePreviewDdlPreferences.value = { ...structurePreviewDdlPreferences.value, includeDdlStorage: false };
       await nextTick();
       expect(structurePreviewSql.value).not.toContain("PCTFREE");
@@ -568,7 +569,7 @@ describe("useSidebarTreeExportRuntime", () => {
     expect(connectionStore.ensureConnected).toHaveBeenNthCalledWith(2, second.connectionId);
     expect(apiMock.getTableDdl).toHaveBeenNthCalledWith(1, first.connectionId, first.database, first.schema, first.label, undefined, undefined, true);
     expect(apiMock.getTableDdl).toHaveBeenNthCalledWith(2, second.connectionId, second.database, second.schema, second.label, "VIEW", undefined, true);
-    expect(structurePreviewSql.value).toBe("CREATE TABLE one (id INT);\n\nCREATE VIEW two AS SELECT 1;\n");
+    expect(structurePreviewSql.value).toBe('CREATE TABLE "main".one (id INT);\n\nCREATE VIEW "main".two AS SELECT 1;\n');
     expect(structurePreviewTitle.value).toBe("contextMenu.exportStructurePreviewTitleMultiple");
     expect(showStructurePreviewDialog.value).toBe(true);
   });

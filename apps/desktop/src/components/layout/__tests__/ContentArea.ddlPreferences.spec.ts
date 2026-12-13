@@ -30,25 +30,28 @@ afterEach(() => {
   document.body.innerHTML = "";
   window.localStorage.clear();
 });
-async function mountViewer(type: "oracle" | "oceanbase-oracle" = "oracle", separateIndexes = false, schema = "Owner", explicitOwner?: string) {
+async function mountViewer(type: "oracle" | "oceanbase-oracle" | "postgres" = "oracle", separateIndexes = false, schema = "Owner", explicitOwner?: string, displayMode?: "formatted" | "original") {
   const pinia = createPinia();
   setActivePinia(pinia);
-  const connection = { id: "oracle-viewer", name: "Oracle", db_type: type, host: "localhost", port: 1, username: "test", password: "" } as ConnectionConfig;
+  const connection = { id: `${type}-viewer`, name: type, db_type: type, host: "localhost", port: 1, username: "test", password: "" } as ConnectionConfig;
   useConnectionStore().connections = [connection];
   const store = useQueryStore();
   const settings = useSettingsStore();
   settings.editorSettings.separateDdlIndexes = separateIndexes;
-  const id = store.createTab(connection.id, "service", "DDL", "query", "Owner", "", undefined, { forceNew: true, sourceView: true });
+  if (displayMode) settings.updateEditorSettings({ ddlDisplayMode: displayMode });
+  const id = store.createTab(connection.id, "service", "DDL", "query", schema, "", undefined, { forceNew: true, sourceView: true });
   const tab = store.tabs.find((tab) => tab.id === id)!;
   tab.ddlViewer = {
     schema,
     explicitOwner,
     tableName: "First",
-    formatDialect: "plsql",
+    formatDialect: type === "postgres" ? "postgresql" : "plsql",
+    ...(displayMode ? { displayMode } : {}),
     preferences: {
       includeDdlStorage: settings.editorSettings.includeDdlStorage,
       compactDdlSql: settings.editorSettings.compactDdlSql,
       separateDdlIndexes: separateIndexes,
+      includeDdlSchema: settings.editorSettings.includeDdlSchema,
     },
   };
   const activeTab = shallowRef(tab);
@@ -114,6 +117,30 @@ it.each(["oracle", "oceanbase-oracle"] as const)("re-renders %s read-only DDL fr
   await nextTick();
   expect(tab.sql).toBe(ddl);
   expect(tab.originalSql).toBe(tab.sql);
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toBe('CREATE  TABLE "First" ("ID" NUMBER) PCTFREE 20 TABLESPACE "USERS";');
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toBe(ddl);
+  expect(mocks.load).toHaveBeenCalledOnce();
+});
+
+it("toggles PostgreSQL schema qualifiers in read-only DDL tabs without re-querying or mutating global defaults (#15020)", async () => {
+  mocks.load.mockResolvedValueOnce({ ddl: 'CREATE TABLE "app"."users" ("id" bigint);\nCREATE INDEX "idx_users_id" ON "app"."users" ("id");' });
+  const { tab, settings, container } = await mountViewer("postgres", false, "app");
+  await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
+  expect(tab.sql).toContain('CREATE TABLE "app"."users"');
+  expect(tab.sql).toContain('CREATE INDEX "idx_users_id" ON "app"."users"');
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toContain('CREATE TABLE "users"');
+  expect(tab.sql).toContain('CREATE INDEX "idx_users_id" ON "users"');
+  expect(settings.editorSettings.includeDdlSchema).toBe(true);
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toContain('CREATE TABLE "app"."users"');
+  expect(tab.sql).toContain('CREATE INDEX "idx_users_id" ON "app"."users"');
   expect(mocks.load).toHaveBeenCalledOnce();
 });
 
@@ -263,6 +290,7 @@ async function mountMysqlViewer(defaultDisplayMode: "formatted" | "original") {
       includeDdlStorage: settings.editorSettings.includeDdlStorage,
       compactDdlSql: settings.editorSettings.compactDdlSql,
       separateDdlIndexes: settings.editorSettings.separateDdlIndexes,
+      includeDdlSchema: settings.editorSettings.includeDdlSchema,
     },
   };
   tab.ddlLoad = { startedAt: Date.now() };
@@ -408,4 +436,42 @@ it("hydrates a restored DDL tab cache-first when toggling display mode without c
   expect(tab.ddlViewer?.displayMode).toBe("original");
   expect(mocks.load).toHaveBeenCalledTimes(1);
   expect(mocks.load.mock.calls[0][1]).toEqual({ force: false });
+});
+
+it("preserves Oracle schema qualifiers and local include-schema toggle across raw/formatted switches (#15020, #16751)", async () => {
+  const rawDdl = 'CREATE TABLE "EMP" ("ID" NUMBER);';
+  const formattedDdl = 'CREATE TABLE "EMP" (\n  "ID" NUMBER\n);';
+  mocks.load.mockResolvedValue({ ddl: rawDdl });
+  mocks.format.mockResolvedValue(formattedDdl);
+
+  const { tab, settings, container } = await mountViewer("oracle", false, "SCOTT", "SCOTT", "original");
+  const formattedBtn = container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]')!;
+  const originalBtn = container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="original"]')!;
+  await vi.waitFor(() => expect(formattedBtn.disabled).toBe(false));
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(tab.sql).toBe('CREATE TABLE "SCOTT"."EMP" ("ID" NUMBER);');
+  expect(mocks.format).not.toHaveBeenCalled();
+
+  formattedBtn.click();
+  await vi.waitFor(() => expect(tab.ddlViewer?.displayMode).toBe("formatted"));
+  expect(tab.sql).toBe('CREATE TABLE "SCOTT"."EMP" (\n  "ID" NUMBER\n);');
+  expect(mocks.format).toHaveBeenCalledTimes(1);
+  expect(mocks.format.mock.calls[0][1]).toMatchObject({ schema: "SCOTT", includeDatabaseName: true });
+
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toBe('CREATE TABLE "EMP" (\n  "ID" NUMBER\n);');
+
+  originalBtn.click();
+  await nextTick();
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(tab.sql).toBe('CREATE TABLE "EMP" ("ID" NUMBER);');
+
+  toggle(container, "includeDdlSchema");
+  await nextTick();
+  expect(tab.sql).toBe('CREATE TABLE "SCOTT"."EMP" ("ID" NUMBER);');
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.format).toHaveBeenCalledTimes(1);
+  expect(settings.editorSettings.ddlDisplayMode).toBe("original");
+  expect(settings.editorSettings.includeDdlSchema).toBe(true);
 });

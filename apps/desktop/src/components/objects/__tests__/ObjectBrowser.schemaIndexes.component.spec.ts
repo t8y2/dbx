@@ -178,7 +178,12 @@ describe("schema index browsing and draft navigation", () => {
     await vi.waitFor(() => expect(mocks.getTableDdl).toHaveBeenCalledTimes(2));
     expect(mocks.getTableDdl.mock.calls[1].slice(0, 6)).toEqual(mocks.getTableDdl.mock.calls[0].slice(0, 6));
     expect(mocks.getTableDdl.mock.calls[1].slice(7)).toEqual([true, true, " Other Owner "]);
-    await vi.waitFor(() => expect(host.textContent).toContain("CREATE INDEX detached"));
+    await vi.waitFor(() => expect(host.textContent).toContain('CREATE INDEX "Other Owner".detached ON "Other Owner".parent(id);'));
+    const schemaOption = host.querySelector<HTMLButtonElement>('button[id$="-includeDdlSchema"]')!;
+    expect(schemaOption).not.toBeNull();
+    schemaOption.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("CREATE INDEX detached ON parent(id);"));
+    expect(mocks.getTableDdl).toHaveBeenCalledTimes(2);
   });
 
   it("keeps INDEX selectable in the real overflow menu when the all view is empty", async () => {

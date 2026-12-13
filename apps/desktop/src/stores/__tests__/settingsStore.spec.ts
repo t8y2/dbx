@@ -137,7 +137,9 @@ describe("normalizeEditorSettings", () => {
 
   it("migrates DDL storage choices to positive settings without retaining the legacy key", () => {
     const defaults = normalizeEditorSettings({});
-    expect(defaults).toMatchObject({ includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false });
+    expect(defaults).toMatchObject({ includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false, includeDdlSchema: true });
+    expect(normalizeEditorSettings({ includeDdlSchema: false }).includeDdlSchema).toBe(false);
+    expect(normalizeEditorSettings({ includeDdlSchema: "false" } as any).includeDdlSchema).toBe(true);
     for (const excludeDdlStorage of [true, false]) {
       const migrated = normalizeEditorSettings({ excludeDdlStorage } as any);
       expect(migrated.includeDdlStorage).toBe(!excludeDdlStorage);

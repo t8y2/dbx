@@ -199,6 +199,7 @@ vi.mock("@/lib/backend/api", () => ({
 import TableStructureEditor from "@/components/structure/TableStructureEditor.vue";
 
 const DDL = "CREATE TABLE users (id bigint);";
+const QUALIFIED_DDL = 'CREATE TABLE "public".users (id bigint);';
 let app: App | undefined;
 
 function deferred<T>() {
@@ -275,7 +276,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
   it("queries fresh DDL for a new clean navigation request", async () => {
     const { root } = mountDdlNavigationEditor();
     // The first mount cold-loads CodeMirror; CI shards can exceed waitFor's 1s default.
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
     expect(mocks.loadObjectDdl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tableName: "users" }), { force: true });
   });
 
@@ -297,13 +298,13 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     });
 
     const { root } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
     expect(loadEditorTheme).toHaveBeenCalledWith("custom", "light", selectedColors, "custom");
   });
 
   it("refreshes a reused clean DDL tab for a new navigation request", async () => {
     const { root, navigation } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE users (id bigint, external_added text);", cacheStatus: "remote" });
     navigation.initialTabRequestId++;
     await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain("external_added"));
@@ -313,7 +314,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
 
   it("queries once when navigating back to DDL from another structure tab", async () => {
     const { root, navigation } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     selectTab(buttonWithText(root, "structureEditor.columns"));
     await nextTick();
     mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE users (id bigint, external_added text);", cacheStatus: "remote" });
@@ -324,11 +325,11 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
 
   it("replaces an unchanged DDL draft after an edit was undone", async () => {
     const { root, navigation, draft } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     const { EditorView } = await import("@codemirror/view");
     const view = EditorView.findFromDOM(root.querySelector(".cm-content")!)!;
     view.dispatch({ changes: { from: view.state.doc.length, insert: "\n-- undone edit" } });
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: DDL } });
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: QUALIFIED_DDL } });
     await vi.waitFor(() => expect(draft()?.dirty).toBe(false));
     mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE users (id bigint, external_added text);", cacheStatus: "remote" });
     navigation.initialTabRequestId++;
@@ -339,7 +340,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
 
   it.each(["DDL", "table comment"])("preserves a pending %s draft when navigating to DDL again", async (editedFacet) => {
     const { root, navigation, draft } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     if (editedFacet === "DDL") {
       const { EditorView } = await import("@codemirror/view");
       const view = EditorView.findFromDOM(root.querySelector(".cm-content")!)!;
@@ -351,7 +352,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     await nextTick();
     await nextTick();
     expect(mocks.loadObjectDdl).toHaveBeenCalledTimes(1);
-    expect(root.querySelector(".cm-content")?.textContent).toContain(DDL);
+    expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL);
     if (editedFacet === "DDL") expect(draft()?.ddlDraft).toContain("-- local draft");
     else expect(draft()?.tableComment).toBe("Local comment draft");
     expect(draft()?.dirty).toBe(true);
@@ -359,7 +360,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
 
   it("discards a navigation refresh result if another structural draft was edited while waiting", async () => {
     const { root, navigation, draft } = mountDdlNavigationEditor();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     const pending = deferred<{ ddl: string; cacheStatus: "remote" }>();
     mocks.loadObjectDdl.mockReturnValueOnce(pending.promise);
     navigation.initialTabRequestId++;
@@ -370,14 +371,14 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     } finally {
       pending.resolve({ ddl: "CREATE TABLE users (external_added text);", cacheStatus: "remote" });
     }
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL));
     expect(root.querySelector(".cm-content")?.textContent).not.toContain("external_added");
     expect(draft()?.tableComment).toBe("Draft entered while waiting");
     const { EditorView } = await import("@codemirror/view");
     const view = EditorView.findFromDOM(root.querySelector(".cm-content")!)!;
     view.dispatch({ changes: { from: view.state.doc.length, insert: "\n-- keep this baseline" } });
     await vi.waitFor(() => expect(draft()?.ddlDraft).toContain("-- keep this baseline"));
-    expect(draft()?.rawDdlContent).toContain(DDL);
+    expect(draft()?.rawDdlContent).toContain(QUALIFIED_DDL);
     expect(draft()?.rawDdlContent).not.toContain("external_added");
   });
 
@@ -454,6 +455,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     delete legacy.excludeDdlStorage;
     delete legacy.compactDdlSql;
     delete legacy.separateDdlIndexes;
+    delete legacy.includeDdlSchema;
     app.unmount();
     root.replaceChildren();
     app = createApp(TableStructureEditor, { connectionId: mocks.connection.id, database: "APP", schema: "APP", tableName: "T", initialTab: "ddl", draft: legacy });
@@ -464,11 +466,28 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(root.querySelector<HTMLButtonElement>('[role="switch"][id$="-includeDdlStorage"]')?.disabled).toBe(true);
     expect(root.querySelector('[role="switch"][id$="-includeDdlStorage"]')?.getAttribute("aria-checked")).toBe("true");
     expect(root.querySelector('[role="switch"][id$="-compactDdlSql"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(root.querySelector('[role="switch"][id$="-includeDdlSchema"]')?.getAttribute("aria-checked")).toBe("false");
     // Reset drops the local edit and re-renders the source with the switches the
     // user still has on -- it does not silently adopt the editor defaults.
     buttonWithText(root, "structureEditor.resetDdl").click();
     await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).not.toContain("-- draft"));
     expect(root.querySelector(".cm-content")?.textContent).toContain("PCTFREE=0");
+    expect(root.querySelector(".cm-content")?.textContent).not.toContain('"APP".');
+  });
+
+  it("toggles schema qualifiers locally in the DDL tab without updating global settings (#15020)", async () => {
+    const { root } = mountDdlNavigationEditor();
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
+    const schemaSwitch = root.querySelector<HTMLButtonElement>('[role="switch"][id$="-includeDdlSchema"]')!;
+    expect(schemaSwitch).not.toBeNull();
+    expect(schemaSwitch.getAttribute("aria-checked")).toBe("true");
+    schemaSwitch.click();
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    expect(root.querySelector(".cm-content")?.textContent).not.toContain('"public".');
+    expect(mocks.updateEditorSettings).not.toHaveBeenCalled();
+    expect(mocks.loadObjectDdl).toHaveBeenCalledTimes(1);
+    schemaSwitch.click();
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
   });
 
   it("toggles OceanBase storage, copies the displayed DDL and protects an edited draft", async () => {
@@ -521,7 +540,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     });
     app.mount(root);
 
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
 
     const columnsTab = buttonWithText(root, "structureEditor.columns");
     selectTab(columnsTab);
@@ -538,7 +557,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     selectTab(buttonWithText(root, "DDL"));
     await nextTick();
 
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
     expect(mocks.loadObjectDdl).toHaveBeenCalledTimes(1);
   });
 
@@ -597,7 +616,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
 
     const commentInput = () => root.querySelector<HTMLInputElement>('input[placeholder="structureEditor.tableCommentPlaceholder"]');
     await vi.waitFor(() => expect(commentInput()?.value).toBe("Old comment"));
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(QUALIFIED_DDL), { timeout: 5000 });
 
     tableComment = "Updated comment";
     mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE users (id bigint, name text);", cacheStatus: "remote" });

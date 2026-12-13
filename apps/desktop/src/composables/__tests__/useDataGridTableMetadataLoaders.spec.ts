@@ -150,7 +150,18 @@ describe("useDataGridTableMetadataLoaders", () => {
     settingsStore.editorSettings.separateDdlIndexes = false;
     await loaders.fetchDdl();
     expect(loaders.ddlError.value).toBe("");
-    expect(state.ddlContent.value).toContain("CREATE TABLE First");
+    expect(state.ddlContent.value).toContain('CREATE TABLE "Exact Owner".First');
+  });
+
+  it("keeps Oracle schema qualifiers on table, index, and constraint DDL even when generateSqlIncludeDatabaseName is false (#15020)", async () => {
+    const { loaders, state } = ddlFixture("oracle");
+    mocks.loadObjectDdl.mockResolvedValueOnce({
+      ddl: 'CREATE TABLE "Exact Owner"."First" ("ID" NUMBER);\nCREATE INDEX "Exact Owner"."IDX_1" ON "Exact Owner"."First" ("ID");\nALTER TABLE "Exact Owner"."First" ADD CONSTRAINT "PK_1" PRIMARY KEY ("ID") USING INDEX "Exact Owner"."IDX_1";',
+    });
+    await loaders.fetchDdl();
+    expect(state.ddlContent.value).toContain('CREATE TABLE "Exact Owner"."First"');
+    expect(state.ddlContent.value).toContain('CREATE INDEX "Exact Owner"."IDX_1" ON "Exact Owner"."First"');
+    expect(state.ddlContent.value).toContain('ALTER TABLE "Exact Owner"."First" ADD CONSTRAINT "PK_1" PRIMARY KEY ("ID") USING INDEX "Exact Owner"."IDX_1"');
   });
 
   it("does not fall back to database as schema for schema-aware database Kingbase (#11347)", async () => {

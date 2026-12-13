@@ -162,7 +162,7 @@ pub fn strip_postgres_bytea_hex_prefix(value: &str) -> Option<&str> {
 
 /// Whether a prefix-stripped payload is a complete hex string: an even number of hex digits.
 pub fn is_postgres_bytea_hex_payload(hex: &str) -> bool {
-    hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hex.len().is_multiple_of(2) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub fn quote_string_literal(value: &str) -> String {

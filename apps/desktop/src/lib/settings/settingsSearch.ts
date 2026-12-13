@@ -843,6 +843,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "editor-completion-auto-activation-delay", category: "editor", titleKey: "settings.completionAutoActivationDelay", descriptionKey: "settings.completionAutoActivationDelayDescription", targetId: "editor" },
   { id: "editor-sort-completion-columns-alphabetically", category: "editor", titleKey: "settings.sortCompletionColumnsAlphabetically", descriptionKey: "settings.sortCompletionColumnsAlphabeticallyDescription", targetId: "editor" },
   { id: "editor-ddl-open-mode", category: "editor", titleKey: "settings.ddlOpenMode", descriptionKey: "settings.ddlOpenModeDescription", targetId: "editor", keywordKeys: ["settings.ddlOpenModeDialog", "settings.ddlOpenModeTab"] },
+  {
+    id: "editor-ddl-display-mode",
+    category: "editor",
+    titleKey: "settings.ddlDisplayMode",
+    descriptionKey: "settings.ddlDisplayModeDescription",
+    targetId: "editor",
+    keywordKeys: ["settings.ddlDisplayModeFormatted", "settings.ddlDisplayModeOriginal"],
+  },
   { id: "editor-regex-max-match-count", category: "editor", titleKey: "settings.regexMaxMatchCount", descriptionKey: "settings.regexMaxMatchCountDescription", targetId: "editor" },
   { id: "editor-sql-variable-substitution-enabled", category: "editor", titleKey: "settings.sqlVariableSubstitutionEnabled", targetId: "editor" },
   {

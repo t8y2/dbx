@@ -22,6 +22,7 @@ import {
   serializeSqlFormatterConfig,
   syncSqlFormatterConfigDraft,
   type SqlFormatterCase,
+  type SqlFormatterCaseWhenLayout,
   type SqlFormatterCommaPosition,
   type SqlFormatterExpressionWidth,
   type SqlFormatterFromClauseLayout,
@@ -68,7 +69,7 @@ const jsonEditorReady = ref(false);
 const jsonEditorLoadError = ref("");
 const paramTypesDraft = ref("");
 const focusedAdvancedOption = ref<"paramTypes" | null>(null);
-const previewSql = ref("SELECT id, name, created_at FROM users WHERE active = 1 AND role = 'admin';\n\nINSERT INTO users (id, name) VALUES (1, 'Ada');\n\nUPDATE users SET name = 'Ada', active = 1 WHERE id = 1;");
+const previewSql = ref("SELECT id, name, CASE WHEN score >= 95 THEN '1' WHEN score >= 90 THEN '2' ELSE '5' END AS grade FROM users WHERE active = 1 AND role = 'admin';\n\nINSERT INTO users (id, name) VALUES (1, 'Ada');\n\nUPDATE users SET name = 'Ada', active = 1 WHERE id = 1;");
 const previewDialect = ref<SqlFormatDialect>("oracle");
 const previewResult = ref("");
 const previewError = ref("");
@@ -107,6 +108,12 @@ const fromClauseLayoutOptions: { value: SqlFormatterFromClauseLayout; labelKey: 
   { value: "sameLine", labelKey: "settings.sqlFormatterFromSameLine" },
 ];
 
+const caseWhenLayoutOptions: { value: SqlFormatterCaseWhenLayout; labelKey: string }[] = [
+  { value: "auto", labelKey: "settings.sqlFormatterCaseWhenAuto" },
+  { value: "inline", labelKey: "settings.sqlFormatterCaseWhenInline" },
+  { value: "newLine", labelKey: "settings.sqlFormatterCaseWhenNewLine" },
+];
+
 const indentStyleOptions: { value: SqlFormatterIndentStyle; labelKey: string }[] = [
   { value: "standard", labelKey: "settings.sqlFormatterIndentStyleStandard" },
   { value: "tabularLeft", labelKey: "settings.sqlFormatterIndentStyleTabularLeft" },
@@ -135,6 +142,7 @@ const sqlFormatterOptionLabelKeys: Record<keyof SqlFormatterOptionSettings, stri
   logicalOperatorNewline: "settings.sqlFormatterLogicalOperatorNewline",
   commaPosition: "settings.sqlFormatterCommaPosition",
   fromClauseLayout: "settings.sqlFormatterFromClauseLayout",
+  caseWhenLayout: "settings.sqlFormatterCaseWhenLayout",
   expressionWidth: "settings.sqlFormatterExpressionWidth",
   linesBetweenQueries: "settings.sqlFormatterLinesBetweenQueries",
   preserveEmptyLines: "settings.sqlFormatterPreserveEmptyLines",
@@ -249,6 +257,10 @@ function onLogicalOperatorNewline(value: any) {
 
 function onFromClauseLayout(value: any) {
   if (value === "newLine" || value === "sameLine") updateOption("fromClauseLayout", value);
+}
+
+function onCaseWhenLayout(value: any) {
+  if (value === "auto" || value === "inline" || value === "newLine") updateOption("caseWhenLayout", value);
 }
 
 function onCommaPosition(value: any) {
@@ -725,7 +737,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="grid gap-4 md:grid-cols-3">
+        <div class="grid gap-4 md:grid-cols-4">
           <div class="space-y-2">
             <Label>{{ t("settings.sqlFormatterLogicalOperatorNewline") }}</Label>
             <Select :model-value="settings.logicalOperatorNewline" @update:model-value="onLogicalOperatorNewline">
@@ -762,6 +774,20 @@ onBeforeUnmount(() => {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="option in commaPositionOptions" :key="option.value" :value="option.value">
+                  {{ t(option.labelKey) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div class="space-y-2">
+            <Label for="sql-formatter-case-when-layout">{{ t("settings.sqlFormatterCaseWhenLayout") }}</Label>
+            <Select :model-value="settings.caseWhenLayout" @update:model-value="onCaseWhenLayout">
+              <SelectTrigger id="sql-formatter-case-when-layout" class="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="option in caseWhenLayoutOptions" :key="option.value" :value="option.value">
                   {{ t(option.labelKey) }}
                 </SelectItem>
               </SelectContent>

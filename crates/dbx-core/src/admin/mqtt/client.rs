@@ -7,12 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rumqttc::tokio_rustls::rustls::{
-    self,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-};
+use rumqttc::tokio_rustls::rustls;
 use rumqttc::v5::{
     mqttbytes::{v5::Filter as MqttV5Filter, QoS as QoSV5},
     AsyncClient as AsyncClientV5, Event as EventV5, Incoming as IncomingV5, MqttOptions as MqttOptionsV5,
@@ -1350,7 +1345,7 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
         let certs = rustls_pemfile::certs(&mut BufReader::new(file))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("解析 MQTT CA 证书失败: {e}"))?;
-        let (added, _) = root_cert_store.add_parsable_certificates(certs);
+        let added = super::tls_cert::add_root_certificates(&mut root_cert_store, certs);
         if added == 0 {
             return Err("MQTT CA 证书文件不包含有效证书".to_string());
         }
@@ -1358,17 +1353,13 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
         root_cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
 
-    let builder = match mode {
+    let verifier = match mode {
         MqttTlsVerificationMode::VerifyServerCert => {
-            rustls::ClientConfig::builder().with_root_certificates(root_cert_store)
+            super::tls_cert::build_verified_server_verifier(Arc::new(root_cert_store))?
         }
-        MqttTlsVerificationMode::SkipServerCertVerification => {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            rustls::ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
-        }
+        MqttTlsVerificationMode::SkipServerCertVerification => super::tls_cert::build_insecure_server_verifier(),
     };
+    let builder = rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(verifier);
     let config = match (client_cert_path, client_key_path) {
         (None, None) => builder.with_no_client_auth(),
         (None, Some(_)) => return Err("MQTT 证书认证缺少客户端证书路径".to_string()),
@@ -1397,59 +1388,23 @@ fn verified_tls_configuration() -> TlsConfiguration {
     static CONFIG: LazyLock<TlsConfiguration> = LazyLock::new(|| {
         let mut root_cert_store = rustls::RootCertStore::empty();
         root_cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder().with_root_certificates(root_cert_store).with_no_client_auth();
+        let verifier = super::tls_cert::build_verified_server_verifier(Arc::new(root_cert_store))
+            .expect("内置根证书应能构建 MQTT TLS 校验器");
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
         TlsConfiguration::from(config)
     });
     CONFIG.clone()
 }
 
 fn insecure_tls_configuration() -> TlsConfiguration {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
+        .with_custom_certificate_verifier(super::tls_cert::build_insecure_server_verifier())
         .with_no_client_auth();
     TlsConfiguration::from(config)
-}
-
-#[derive(Debug)]
-struct NoCertificateVerification {
-    provider: Arc<CryptoProvider>,
-}
-
-impl ServerCertVerifier for NoCertificateVerification {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
-    }
 }
 
 fn apply_credentials_v4(options: &mut MqttOptionsV4, auth: &MqttAuth) {

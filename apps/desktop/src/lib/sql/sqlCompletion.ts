@@ -1867,6 +1867,8 @@ export interface SqlCompletionContext {
   selectListWildcardAfterCursor?: boolean;
   preferredKeywords: string[];
   updateTarget?: { table: string; schema?: string };
+  /** Whether the cursor sits on the assignment target (LHS) of an UPDATE SET clause. */
+  updateSetTargetColumn?: boolean;
   deleteTarget?: { table: string; schema?: string };
   oracleTableFunctionContext?: boolean;
   autoAliasTableCompletions: boolean;
@@ -2182,7 +2184,8 @@ class SqlCompletionProvider {
       this.items.push(...buildPreferredKeywordItems(context.prefix, context.preferredKeywords, this.input.keywordCase, this.matchMode));
     }
 
-    if (!pendingJoinKeyword && context.suggestColumns && !context.qualifier && !context.insertTable && context.prefix) {
+    const suppressAliasesForUpdateSetLhs = !!context.updateSetTargetColumn && requiresUnqualifiedUpdateSetTargetColumns(this.databaseType, this.dialect);
+    if (!pendingJoinKeyword && !suppressAliasesForUpdateSetLhs && context.suggestColumns && !context.qualifier && !context.insertTable && context.prefix) {
       this.items.push(...buildReferencedAliasItems(context, this.t, this.matchMode));
     }
 
@@ -2460,7 +2463,7 @@ function shouldAutoOpenColumnCompletion(context: SqlCompletionContext, sql: stri
 function isColumnCompletionExpressionStart(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   const cleaned = maskSqlLiteralsAndComments(beforeCursor, databaseType, parameterOptions).trimEnd();
   if (!cleaned) return false;
-  return /(?:\b(?:where|on|having|and|or|not|is|like|in|between|by)\b|[,(])$/i.test(cleaned);
+  return /(?:\b(?:where|on|having|and|or|not|is|like|in|between|by|returning)\b|[,(])$/i.test(cleaned);
 }
 
 export function isSqlCompletionSuppressedContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): boolean {
@@ -3558,7 +3561,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
 
   // Detect INSERT INTO table (column list) context
   const insertInfo = detectInsertColumnListContext(beforeCursor);
-  const updateInfo = detectUpdateCompletionContext(beforeCursor);
+  const updateInfo = detectUpdateCompletionContext(beforeCursor, options.databaseType, options.parameterOptions);
   const deleteInfo = detectDeleteCompletionContext(beforeCursor);
   const oracleTableFunctionContext = detectOracleTableFunctionContext(beforeCursor, options.databaseType, options.parameterOptions);
 
@@ -3572,6 +3575,10 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const exclusiveTableSuggestions = showCreateTableSlot || EXCLUSIVE_TABLE_TRIGGER_KEYWORDS.has(lastWord) || applyTableTrigger || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext;
   const scopedReferences = exclusiveTableSuggestions ? undefined : scopedQueryCompletionReferences(fullStatement, cursorInStatement, referencedTables, cteDefs, options);
   if (scopedReferences) referencedTables = scopedReferences;
+  const statementKind = detectStatementKind(beforeCursor || fullStatement);
+  if (updateInfo || statementKind === "update") {
+    referencedTables = normalizeUpdateReferencedTables(referencedTables, resolveSqlDialectId(options) === "sqlserver");
+  }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
   const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
   const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo;
@@ -3592,7 +3599,6 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const suggestColumns = !showCreateTarget && !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
-  const statementKind = detectStatementKind(beforeCursor || fullStatement);
   const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType, options.parameterOptions);
   const selectListWildcardAfterCursor = isStandaloneSelectWildcard(rawStatement, cursor - statementSpan.start, selectListColumnContext, statementKind, resolveSqlDialectId(options), options.parameterOptions);
   const preferredValueKeywords = sqlServerDatepartCompletionValues(beforeCursor, options.databaseType);
@@ -3659,6 +3665,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     selectListWildcardAfterCursor,
     preferredKeywords,
     updateTarget: updateInfo?.target,
+    ...(updateInfo?.inSetTargetColumn ? { updateSetTargetColumn: true } : {}),
     deleteTarget: deleteInfo?.target,
     oracleTableFunctionContext,
     autoAliasTableCompletions,
@@ -4055,7 +4062,7 @@ function isInColumnContext(beforeCursor: string, databaseType?: DatabaseType): b
     const word = rawWord.replace(/[^a-z0-9.]/g, "");
     // Operators that indicate column context
     // Keywords that directly precede column expressions
-    if (["where", "on", "having", "set", "and", "or", "not", "is", "like", "in", "between", "select"].includes(word)) {
+    if (["where", "on", "having", "set", "and", "or", "not", "is", "like", "in", "between", "select", "returning"].includes(word)) {
       return true;
     }
     // "ORDER BY" / "GROUP BY" — when we see "by", check the word before it
@@ -4296,21 +4303,198 @@ function detectInsertColumnListContext(beforeCursor: string): { table: string; d
   };
 }
 
-function detectUpdateCompletionContext(beforeCursor: string): { target: { table: string; schema?: string }; afterTarget: boolean; inSetClause: boolean; afterSetAssignments: boolean } | null {
-  const cleaned = beforeCursor.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
-  const match = /^\s*update\s+((?:"[^"]+"|`[^`]+`|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|`[^`]+`|[A-Za-z_][\w$]*))?)(?:\s+(?:as\s+)?((?!set\b|where\b)[A-Za-z_][\w$]*))?/i.exec(cleaned);
-  if (!match) return null;
-  const [first, second] = splitQualifiedName(match[1] ?? "");
-  if (!first) return null;
-  const target = second ? { schema: first, table: second } : { table: first };
-  const afterTargetText = cleaned.slice(match[0].length).trimStart();
-  const afterTarget = !afterTargetText || /^[A-Za-z_][\w$]*$/i.test(afterTargetText);
-  const setIndex = afterTargetText.search(/\bset\b/i);
-  if (setIndex < 0) return { target, afterTarget, inSetClause: false, afterSetAssignments: false };
-  const setSegment = afterTargetText.slice(setIndex + 3);
-  const inSetClause = !/\bwhere\b/i.test(setSegment);
-  const afterSetAssignments = inSetClause && /(?:=|,)\s*(?:''|""|[A-Za-z0-9_.$]+)?\s+[A-Za-z_][\w$]*$/i.test(setSegment);
-  return { target, afterTarget: false, inSetClause, afterSetAssignments };
+const UPDATE_CLAUSE_END_KEYWORDS = new Set(["where", "from", "returning", "order", "limit", "output", "using", "option"]);
+const UPDATE_LEADING_MODIFIERS = new Set(["low_priority", "ignore", "only"]);
+const SQLITE_UPDATE_CONFLICT_ACTIONS = new Set(["abort", "fail", "ignore", "replace", "rollback"]);
+const UPDATE_ASSIGNMENT_OPERATORS = new Set(["=", ":=", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|="]);
+const UPDATE_TARGET_ALIAS_STOP_WORDS = new Set(["set", "where", "from", "join", "straight_join", "left", "right", "inner", "outer", "cross", "full", "natural", "as", "returning", "order", "limit", "output", "using", "on"]);
+const UPDATE_RHS_INCOMPLETE_KEYWORDS = new Set(["and", "or", "not", "is", "in", "like", "ilike", "between", "case", "when", "then", "else", "as", "over", "distinct", "all", "any", "some"]);
+const SQLSERVER_UPDATE_STATISTICS_SCOPE_WORDS = new Set(["all", "index", "table"]);
+
+function detectUpdateCompletionContext(beforeCursor: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): { target: { table: string; schema?: string }; afterTarget: boolean; inSetClause: boolean; inSetTargetColumn: boolean; afterSetAssignments: boolean } | null {
+  if (!/\bupdate\b/i.test(beforeCursor)) return null;
+  const dialectId = resolveSqlDialectId({ databaseType });
+  const tokens = tokenizeSqlSemantic(beforeCursor, dialectId, {
+    mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
+    mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
+    parameterOptions,
+  }).filter((token) => token.kind !== "comment");
+  if (tokens.length === 0) return null;
+
+  let updateIndex = -1;
+  const firstDepthZeroWord = tokens.find((token) => token.depth === 0 && token.kind === "word")?.normalized;
+  if (firstDepthZeroWord === "update") {
+    updateIndex = tokens.findIndex((token) => token.depth === 0 && token.kind === "word" && token.normalized === "update");
+  } else if (firstDepthZeroWord === "with") {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index]!;
+      if (token.depth !== 0 || token.kind !== "word") continue;
+      if (token.normalized === "update") {
+        updateIndex = index;
+        break;
+      }
+      if (token.normalized === "select" || token.normalized === "insert" || token.normalized === "delete" || token.normalized === "merge") {
+        return null;
+      }
+    }
+  }
+  if (updateIndex < 0) return null;
+
+  let index = updateIndex + 1;
+  if (tokens[index]?.kind === "word" && (tokens[index]!.normalized === "statistics" || (SQLSERVER_UPDATE_STATISTICS_SCOPE_WORDS.has(tokens[index]!.normalized) && tokens[index + 1]?.kind === "word" && tokens[index + 1]!.normalized === "statistics"))) {
+    return null;
+  }
+
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (!token || token.depth !== 0 || token.kind !== "word") break;
+    const next = tokens[index + 1];
+    if (UPDATE_LEADING_MODIFIERS.has(token.normalized) && next && !(next.kind === "word" && (next.normalized === "set" || next.normalized === "where"))) {
+      index += 1;
+      continue;
+    }
+    if (token.normalized === "or" && next?.kind === "word" && SQLITE_UPDATE_CONFLICT_ACTIONS.has(next.normalized)) {
+      index += 2;
+      continue;
+    }
+    if (token.normalized === "top") {
+      let afterTop = index;
+      if (next?.text === "(") {
+        let close = index + 2;
+        while (close < tokens.length && !(tokens[close]?.text === ")" && tokens[close]?.depth === 0)) close += 1;
+        if (close < tokens.length) afterTop = close + 1;
+      } else if (next?.kind === "number") {
+        afterTop = index + 2;
+      }
+      if (afterTop > index) {
+        if (tokens[afterTop]?.kind === "word" && tokens[afterTop]?.normalized === "percent") afterTop += 1;
+        index = afterTop;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const parts: string[] = [];
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (!token || token.depth !== 0 || (token.kind !== "word" && token.kind !== "quoted_identifier")) break;
+    parts.push(unquoteIdentifier(token.text));
+    index += 1;
+    if (tokens[index]?.depth === 0 && tokens[index]?.text === ".") {
+      index += 1;
+      // SQL Server omitted default schema `db..table`
+      if (dialectId === "sqlserver" && tokens[index]?.depth === 0 && tokens[index]?.text === ".") {
+        parts.push("dbo");
+        index += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  const table = parts[parts.length - 1];
+  if (!table) return null;
+  const schema = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+  const target = schema ? { schema, table } : { table };
+
+  let setIndex = -1;
+  for (let i = index; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.depth === 0 && token.kind === "word" && token.normalized === "set") {
+      setIndex = i;
+      break;
+    }
+  }
+
+  if (setIndex < 0) {
+    const trailingSpace = /\s$/.test(beforeCursor);
+    const remaining = tokens.slice(index);
+    let afterTarget = false;
+    if (remaining.length === 0) {
+      afterTarget = trailingSpace;
+    } else if (remaining.length === 1) {
+      const only = remaining[0]!;
+      afterTarget = only.depth === 0 && (only.kind === "word" || only.kind === "quoted_identifier");
+    } else if (remaining.length === 2) {
+      const [first, second] = remaining;
+      if (first?.depth === 0 && second?.depth === 0) {
+        if (first.kind === "word" && first.normalized === "as" && (second.kind === "word" || second.kind === "quoted_identifier")) {
+          afterTarget = trailingSpace;
+        } else if ((first.kind === "word" || first.kind === "quoted_identifier") && !(first.kind === "word" && UPDATE_TARGET_ALIAS_STOP_WORDS.has(first.normalized)) && second.kind === "word") {
+          afterTarget = true;
+        }
+      }
+    } else if (remaining.length === 3) {
+      const [first, second, third] = remaining;
+      if (first?.depth === 0 && second?.depth === 0 && third?.depth === 0 && first.kind === "word" && first.normalized === "as" && (second.kind === "word" || second.kind === "quoted_identifier") && third.kind === "word") {
+        afterTarget = true;
+      }
+    }
+    return { target, afterTarget, inSetClause: false, inSetTargetColumn: false, afterSetAssignments: false };
+  }
+
+  let side: "lhs" | "rhs" = "lhs";
+  let inLhsTuple = false;
+  let cursorDepth = 0;
+  let rhsStartIndex = -1;
+  const nestedSelectDepths = new Set<number>();
+  for (let i = setIndex + 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.depth === 0 && token.kind === "word" && UPDATE_CLAUSE_END_KEYWORDS.has(token.normalized)) {
+      return { target, afterTarget: false, inSetClause: false, inSetTargetColumn: false, afterSetAssignments: false };
+    }
+    if (token.kind === "punctuation" && (token.text === "(" || token.text === "\uFF08")) {
+      if (token.depth === 0 && side === "lhs") inLhsTuple = true;
+      cursorDepth = token.depth + 1;
+    } else if (token.kind === "punctuation" && (token.text === ")" || token.text === "\uFF09")) {
+      if (token.depth === 0 && inLhsTuple) inLhsTuple = false;
+      cursorDepth = token.depth;
+      for (const depth of nestedSelectDepths) {
+        if (depth > cursorDepth) nestedSelectDepths.delete(depth);
+      }
+    } else {
+      cursorDepth = token.depth;
+      if (token.depth > 0 && token.kind === "word" && (token.normalized === "select" || token.normalized === "with")) {
+        nestedSelectDepths.add(token.depth);
+      } else if (token.depth === 0) {
+        if (side === "lhs" && token.kind === "operator" && UPDATE_ASSIGNMENT_OPERATORS.has(token.text)) {
+          side = "rhs";
+          inLhsTuple = false;
+          rhsStartIndex = i;
+        } else if (token.kind === "punctuation" && token.text === ",") {
+          side = "lhs";
+          inLhsTuple = false;
+          rhsStartIndex = -1;
+        }
+      }
+    }
+  }
+
+  if (nestedSelectDepths.size > 0) {
+    return { target, afterTarget: false, inSetClause: false, inSetTargetColumn: false, afterSetAssignments: false };
+  }
+
+  const inSetTargetColumn = side === "lhs" && (cursorDepth === 0 || (inLhsTuple && cursorDepth === 1));
+  const last = tokens[tokens.length - 1];
+  const prev = tokens[tokens.length - 2];
+  const afterSetAssignments =
+    side === "rhs" &&
+    cursorDepth === 0 &&
+    rhsStartIndex >= 0 &&
+    tokens.length - 2 > rhsStartIndex &&
+    !!last &&
+    last.depth === 0 &&
+    last.kind === "word" &&
+    last.span.end === beforeCursor.length &&
+    !!prev &&
+    prev.span.end < last.span.start &&
+    prev.kind !== "operator" &&
+    prev.text !== "(" &&
+    prev.text !== "," &&
+    prev.text !== "." &&
+    !(prev.kind === "word" && UPDATE_RHS_INCOMPLETE_KEYWORDS.has(prev.normalized));
+
+  return { target, afterTarget: false, inSetClause: true, inSetTargetColumn, afterSetAssignments };
 }
 
 function detectDeleteCompletionContext(beforeCursor: string): { target?: { table: string; schema?: string }; afterTarget: boolean } | null {
@@ -4565,12 +4749,15 @@ const TABLE_REF_QUOTED_IDENTIFIER = `(?:"[^"]+"|\`[^\`]+\`|\\[[^\\]]+\\])`;
 // Keywords that introduce a table reference, deduplicated into one array so buildTableRefPattern's
 // regex has a single source of truth instead of an inline copy.
 const TABLE_REF_INTRODUCER_KEYWORDS = ["from", "join", "straight_join", "update", "apply"];
+const TABLE_REF_NON_UPDATE_INTRODUCERS = ["from", "join", "straight_join", "apply"];
+const UPDATE_TABLE_MODIFIER_SEGMENT = "(?:(?:low_priority|ignore|only)(?=\\s+(?!set\\b|where\\b))|or\\s+(?:abort|fail|ignore|replace|rollback)(?=\\s+(?!set\\b|where\\b))|top\\s*(?:\\([^)]*\\)|\\d+)(?:\\s+percent)?(?=\\s+(?!set\\b|where\\b)))";
+const NON_MUTATION_UPDATE_PREFIX_PATTERN = /\b(?:for|on|do|then|key|before|after|of|grant|revoke|deny)\s*$/i;
 
 function buildTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
   const identifier = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${unquotedIdentifier})`;
   const alias = `(?:${TABLE_REF_QUOTED_IDENTIFIER}|${aliasIdentifier})`;
   const qualifiedSeparator = allowSqlServerDoubleDot ? `\\.(?:${identifier}|\\.${identifier})` : `\\.${identifier}`;
-  return new RegExp(`\\b(?:${TABLE_REF_INTRODUCER_KEYWORDS.join("|")})\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giu");
+  return new RegExp(`\\b(?:${TABLE_REF_NON_UPDATE_INTRODUCERS.join("|")}|update(?:\\s+${UPDATE_TABLE_MODIFIER_SEGMENT})*)\\s+(${identifier}(?:${qualifiedSeparator}){0,3})(?:\\s+(?:as\\s+)?(${alias}))?`, "giu");
 }
 
 function buildCommaTableRefPattern(unquotedIdentifier: string, aliasIdentifier: string, allowSqlServerDoubleDot: boolean): RegExp {
@@ -4685,13 +4872,15 @@ function maskSqlLiteralsAndComments(sql: string, databaseType?: DatabaseType, pa
     afterValueOperator = t.kind === "operator" || (t.kind === "comment" && afterValueOperator);
     if (t.kind !== "comment") {
       tableRefState =
-        tableRefState === "expectSegment" && (t.kind === "quoted_identifier" || t.kind === "word")
-          ? "afterSegment"
-          : tableRefState === "afterSegment" && t.kind === "punctuation" && t.text === "."
-            ? "expectSegment"
-            : t.kind === "word" && TABLE_REF_INTRODUCER_KEYWORDS.includes(t.normalized)
+        tableRefState === "expectSegment" && t.kind === "word" && UPDATE_LEADING_MODIFIERS.has(t.normalized)
+          ? "expectSegment"
+          : tableRefState === "expectSegment" && (t.kind === "quoted_identifier" || t.kind === "word")
+            ? "afterSegment"
+            : tableRefState === "afterSegment" && t.kind === "punctuation" && t.text === "."
               ? "expectSegment"
-              : "none";
+              : t.kind === "word" && TABLE_REF_INTRODUCER_KEYWORDS.includes(t.normalized)
+                ? "expectSegment"
+                : "none";
     }
   }
   out += sql.slice(cursor);
@@ -4896,28 +5085,92 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
     return true;
   };
 
+  const scanCommaList = (startIndex: number) => {
+    commaPattern.lastIndex = startIndex;
+    let commaMatch: RegExpExecArray | null;
+    while ((commaMatch = commaPattern.exec(scanSql)) !== null) {
+      if (!pushMatchedTableReference(commaMatch, commaPattern)) {
+        // Stop comma-list scanning before a clause keyword (e.g. `FROM a, WHERE ...`).
+        const keywordStart = commaMatch.index + commaMatch[0].indexOf(commaMatch[1]);
+        pattern.lastIndex = keywordStart;
+        break;
+      }
+      pattern.lastIndex = commaPattern.lastIndex;
+    }
+  };
+
+  let activeUpdateHeaderEnd = -1;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(scanSql)) !== null) {
+    const isUpdate = /^update\b/i.test(match[0]);
+    if (isUpdate && NON_MUTATION_UPDATE_PREFIX_PATTERN.test(scanSql.slice(0, match.index))) {
+      pattern.lastIndex = match.index + "update".length;
+      continue;
+    }
     if (!pushMatchedTableReference(match, pattern)) {
       // A keyword-like projection (SELECT apply FROM ...) must not consume the real FROM.
       pattern.lastIndex = match.index + match[0].search(/\s/) + 1;
       continue;
     }
-    if (/^from\b/i.test(match[0]) && !FUNCTION_FROM_CLAUSE_PREFIX_PATTERN.test(scanSql.slice(0, match.index))) {
-      commaPattern.lastIndex = pattern.lastIndex;
-      let commaMatch: RegExpExecArray | null;
-      while ((commaMatch = commaPattern.exec(scanSql)) !== null) {
-        if (!pushMatchedTableReference(commaMatch, commaPattern)) {
-          // Stop comma-list scanning before a clause keyword (e.g. `FROM a, WHERE ...`).
-          const keywordStart = commaMatch.index + commaMatch[0].indexOf(commaMatch[1]);
-          pattern.lastIndex = keywordStart;
+    const isFrom = /^from\b/i.test(match[0]) && !FUNCTION_FROM_CLAUSE_PREFIX_PATTERN.test(scanSql.slice(0, match.index));
+    if (isUpdate) {
+      activeUpdateHeaderEnd = findTopLevelKeywordOffset(scanSql, pattern.lastIndex, "set");
+      if (activeUpdateHeaderEnd < 0) activeUpdateHeaderEnd = scanSql.length;
+    }
+    if (isFrom || isUpdate) {
+      scanCommaList(pattern.lastIndex);
+    } else if (/^(?:join|straight_join)\b/i.test(match[0]) && activeUpdateHeaderEnd >= 0 && match.index < activeUpdateHeaderEnd) {
+      // MySQL allows comma-joined tables after a JOIN ... ON predicate before SET (`UPDATE a JOIN b ON ..., c SET ...`).
+      let depth = 0;
+      for (let pos = pattern.lastIndex; pos < activeUpdateHeaderEnd; pos += 1) {
+        const ch = scanSql[pos];
+        if (ch === "(") {
+          depth += 1;
+          continue;
+        }
+        if (ch === ")") {
+          if (depth > 0) depth -= 1;
+          continue;
+        }
+        if (depth !== 0) continue;
+        if (ch === ",") {
+          const prevLastIndex = pattern.lastIndex;
+          scanCommaList(pos);
+          if (pattern.lastIndex > pos) {
+            pos = pattern.lastIndex - 1;
+          } else {
+            pattern.lastIndex = prevLastIndex;
+          }
+          continue;
+        }
+        if ((ch === "j" || ch === "J" || ch === "s" || ch === "S") && !isIdentifierPart(scanSql[pos - 1]) && /^(?:join|straight_join)\b/i.test(scanSql.slice(pos))) {
           break;
         }
-        pattern.lastIndex = commaPattern.lastIndex;
       }
     }
   }
   return referenced;
+}
+
+function findTopLevelKeywordOffset(scanSql: string, startIndex: number, keyword: string): number {
+  let depth = 0;
+  const keywordLen = keyword.length;
+  for (let i = startIndex; i < scanSql.length; i += 1) {
+    const ch = scanSql[i];
+    if (ch === "(") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+    if (depth !== 0) continue;
+    if (!isIdentifierPart(scanSql[i - 1]) && scanSql.slice(i, i + keywordLen).toLowerCase() === keyword && !isIdentifierPart(scanSql[i + keywordLen])) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function isElasticsearchStyleIndexName(name: string | undefined): name is string {
@@ -7274,6 +7527,50 @@ function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: M
   });
 }
 
+const UNQUALIFIED_UPDATE_SET_LHS_DIALECTS = new Set(["postgres", "sqlite", "duckdb"]);
+
+// PostgreSQL, SQLite, and DuckDB forbid table/alias qualifiers on UPDATE SET target columns
+// (e.g. `UPDATE orders o SET o.status = ...` is a syntax error).
+function requiresUnqualifiedUpdateSetTargetColumns(databaseType?: DatabaseType, dialect?: SqlCompletionApplyDialect): boolean {
+  if (databaseType) {
+    if (UNQUALIFIED_UPDATE_SET_LHS_DIALECTS.has(resolveSqlDialectId({ databaseType }))) return true;
+    if (databaseType === "kwdb" || databaseType === "gbase8c") return true;
+    if (databaseType === "kingbase") return dialect === "postgres";
+    return false;
+  }
+  return dialect === "postgres";
+}
+
+/**
+ * In T-SQL (`UPDATE o SET ... FROM orders o JOIN ...` or `UPDATE orders SET ... FROM orders o JOIN ...`),
+ * the UPDATE target names the same table declared in FROM rather than an extra distinct table.
+ */
+export function normalizeUpdateReferencedTables(referencedTables: SqlCompletionReferencedTable[], isSqlServer: boolean): SqlCompletionReferencedTable[] {
+  if (referencedTables.length < 2 || !isSqlServer) return referencedTables;
+  const target = referencedTables[0];
+  if (!target || target.alias) return referencedTables;
+  const rest = referencedTables.slice(1);
+  const targetKey = normalizeIdentifierPart(target.name);
+  const targetSchemaKey = target.schema ? normalizeIdentifierPart(target.schema) : undefined;
+  const matchesFromSource = rest.some((other) => {
+    if (!targetSchemaKey && !target.database && other.alias && normalizeIdentifierPart(other.alias) === targetKey) return true;
+    if (normalizeIdentifierPart(other.name) !== targetKey) return false;
+    if (!targetSchemaKey || !other.schema) return true;
+    return normalizeIdentifierPart(other.schema) === targetSchemaKey;
+  });
+  return matchesFromSource ? rest : referencedTables;
+}
+
+function columnsForUpdateTarget(context: SqlCompletionContext, allColumns: Array<SqlCompletionColumn & { key: string }>): Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
+  const target = context.updateTarget;
+  if (!target) return [];
+  const targetTableKey = normalizeIdentifierPart(target.table);
+  const targetSchemaKey = target.schema ? normalizeIdentifierPart(target.schema) : undefined;
+  const targetRef = context.referencedTables.find((ref) => normalizeIdentifierPart(ref.name) === targetTableKey && (!targetSchemaKey || !ref.schema || normalizeIdentifierPart(ref.schema) === targetSchemaKey));
+  if (targetRef) return completionColumnsForReferencedTable(targetRef, allColumns);
+  return allColumns.filter((column) => normalizeIdentifierPart(column.table) === targetTableKey && (!targetSchemaKey || !column.schema || normalizeIdentifierPart(column.schema) === targetSchemaKey));
+}
+
 function shouldQualifyAllCompletionColumns(context: SqlCompletionContext, qualifyColumns: boolean, autoAliasTables: boolean): boolean {
   const references = context.referencedTables;
   const inSelectQuery = context.inSelectQuery ?? context.statementKind === "select";
@@ -7295,11 +7592,14 @@ function buildColumnItems(
   // and completion object materialization. Canonical column arrays remain the
   // source of truth; the per-array prefix index is only a derived accelerator.
   const allColumns = collectCompletionColumns(columnsByTable, context.prefix, matchMode);
+  const unqualifiedUpdateSetTarget = !!context.updateSetTargetColumn && !context.qualifier && requiresUnqualifiedUpdateSetTargetColumns(databaseType, dialect);
 
-  // Handle INSERT column list: filter to only the target table
+  // Handle INSERT column list and dialect-restricted UPDATE SET targets: filter to only the target table
   let relevantCols = allColumns;
   if (context.insertTable) {
     relevantCols = columnsForInsertTarget(context, columnsByTable);
+  } else if (unqualifiedUpdateSetTarget && context.updateTarget) {
+    relevantCols = columnsForUpdateTarget(context, allColumns);
   } else if (context.qualifier) {
     const q = context.qualifier;
     const qLower = q.toLowerCase();
@@ -7319,12 +7619,12 @@ function buildColumnItems(
   }
 
   // Keep ambiguous names qualified even when optional table prefixes are disabled.
-  const qualifyAllColumns = shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
+  const qualifyAllColumns = !unqualifiedUpdateSetTarget && shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
   const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
   for (const c of relevantCols) {
     const count = nameCount.get(normalizeIdentifierPart(c.name)) || 0;
-    if (count > 1 || qualifyAllColumns) {
+    if (!unqualifiedUpdateSetTarget && (count > 1 || qualifyAllColumns)) {
       const qualifier = c.sourceQualifierSql ?? c.sourceAlias ?? c.table;
       const qualifiedKey = `${qualifier}.${c.name}`;
       const normalizedQualifiedKey = normalizeCompletionKey(qualifiedKey);

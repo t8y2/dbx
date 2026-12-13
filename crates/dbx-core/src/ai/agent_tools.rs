@@ -1150,6 +1150,30 @@ async fn execute_execute_query_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> Result<(String, Option<QueryResult>), String> {
+    execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_execute_query_with_result_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> Result<(String, Option<QueryResult>), String> {
     let sql = tool_call.arguments.get("sql").and_then(|v| v.as_str()).ok_or("Missing required parameter: sql")?.trim();
 
     if sql.is_empty() {
@@ -1165,6 +1189,11 @@ async fn execute_execute_query_with_result(
             .await
             .map(|text| (text, None));
     }
+
+    let fetch_limit = match snapshot_row_limit {
+        Some(snapshot_cap) => snapshot_cap.clamp(limit.max(1), dbx_drivers::execution::MAX_ROWS),
+        None => limit,
+    };
 
     // Classify SQL risk using the concrete database dialect.
     let risk = crate::sql_risk::classify_sql_risk_for_database(sql, *db_type)?;
@@ -1246,7 +1275,7 @@ async fn execute_execute_query_with_result(
         execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
     };
     let options = QueryExecutionOptions {
-        max_rows: Some(limit),
+        max_rows: Some(fetch_limit),
         timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
         execution_id: Some(execution_id.clone()),
@@ -1273,7 +1302,13 @@ async fn execute_execute_query_with_result(
     drop(registered);
     let result = executed?;
 
-    let text = format_query_result_as_text(&result, limit, cell_window)?;
+    // Snapshot callers slice and format only the returned page so they do not
+    // waste CPU rendering rows held back for subsequent cursor pages.
+    let text = if snapshot_row_limit.is_some() {
+        String::new()
+    } else {
+        format_query_result_as_text(&result, limit, cell_window)?
+    };
     Ok((text, Some(result)))
 }
 
@@ -1291,10 +1326,7 @@ pub async fn execute_query_tool_with_result(
     db_type: &DatabaseType,
     sql_permissions: AgentSqlPermissions,
 ) -> (ToolResult, Option<QueryResult>) {
-    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
-    // one physical connection, so only one database tool future runs at a time.
-    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
-    match execute_execute_query_with_result(
+    execute_query_tool_with_snapshot_limit_inner(
         tool_call,
         state,
         connection_id,
@@ -1302,6 +1334,62 @@ pub async fn execute_query_tool_with_result(
         default_schema,
         db_type,
         sql_permissions,
+        None,
+    )
+    .await
+}
+
+/// Same safety gates and database-tool lock as [`execute_query_tool_with_result`],
+/// but reads a single bounded snapshot prefix (up to `snapshot_row_limit`,
+/// capped at `MAX_ROWS`) so MCP server-side cursor pagination can serve
+/// deterministic pages without re-executing SQL or wrapping in `LIMIT/OFFSET`.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_query_tool_with_snapshot_limit(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: usize,
+) -> (ToolResult, Option<QueryResult>) {
+    execute_query_tool_with_snapshot_limit_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        Some(snapshot_row_limit),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_query_tool_with_snapshot_limit_inner(
+    tool_call: &ToolCall,
+    state: &Arc<AppState>,
+    connection_id: &str,
+    database: &str,
+    default_schema: Option<&str>,
+    db_type: &DatabaseType,
+    sql_permissions: AgentSqlPermissions,
+    snapshot_row_limit: Option<usize>,
+) -> (ToolResult, Option<QueryResult>) {
+    // Same database-tool lock as `execute_tool_scoped`: agent loops may share
+    // one physical connection, so only one database tool future runs at a time.
+    let _connection_guard = connection_tool_lock(connection_id).lock_owned().await;
+    match execute_execute_query_with_result_inner(
+        tool_call,
+        state,
+        connection_id,
+        database,
+        default_schema,
+        db_type,
+        sql_permissions,
+        snapshot_row_limit,
     )
     .await
     {

@@ -231,6 +231,8 @@ enum DatabaseExportObjectKind {
     /// Tables and views, which share one namespace in every engine that lists both.
     Relation,
     Sequence,
+    Type,
+    TypeBody,
     Procedure,
     Function,
     Package,
@@ -241,6 +243,8 @@ impl DatabaseExportObjectKind {
     fn from_object_type(object_type: &str) -> Option<Self> {
         let object_type = object_type.trim().to_uppercase();
         match object_type.as_str() {
+            "TYPE" => Some(Self::Type),
+            "TYPE BODY" | "TYPE_BODY" => Some(Self::TypeBody),
             "PACKAGE" => Some(Self::Package),
             "PACKAGE BODY" | "PACKAGE_BODY" => Some(Self::PackageBody),
             "SEQUENCE" => Some(Self::Sequence),
@@ -286,9 +290,11 @@ impl DatabaseExportSelection {
                         names.insert((kind, object.name.clone()));
                     }
                 }
-                // A package is exported with its body so the spec does not replay alone.
+                // A package or type is exported with its body so the spec does not replay alone.
                 if kind == DatabaseExportObjectKind::Package {
                     names.insert((DatabaseExportObjectKind::PackageBody, object.name.clone()));
+                } else if kind == DatabaseExportObjectKind::Type {
+                    names.insert((DatabaseExportObjectKind::TypeBody, object.name.clone()));
                 }
             }
             return Self::Objects { names, signatures };
@@ -424,6 +430,8 @@ struct DatabaseExportObjectCounts {
     sequences: usize,
     /// Standalone sequences, collected only when they are exported.
     standalone_sequences: usize,
+    /// Custom type specs and bodies, collected only when they are exported.
+    types: usize,
     extensions: usize,
     enums: usize,
     procedures: usize,
@@ -454,6 +462,17 @@ fn exports_database_routines(request: &DatabaseExportRequest) -> bool {
 fn exports_package_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
     exports_database_routines(request)
         && matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
+}
+
+/// Custom type specs are exported before tables on Oracle / OceanBase Oracle so
+/// UDT columns, views and routines replay in dependency order.
+fn exports_type_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        && (exports_database_routines(request) || (request.include_structure && exports_whole_schema(request)))
+}
+
+fn exports_type_body_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) && exports_database_routines(request)
 }
 
 /// Schema-wide objects (MySQL triggers and events) are exported as a whole. An explicit
@@ -539,7 +558,7 @@ fn database_export_total_objects(request: &DatabaseExportRequest, counts: &Datab
         // (whole-schema objects export or object browser selection).
         total += counts.sequences;
     }
-    total += counts.standalone_sequences + counts.packages;
+    total += counts.standalone_sequences + counts.types + counts.packages;
     if request.include_objects {
         total += counts.views;
     }
@@ -594,6 +613,60 @@ async fn list_mysql_export_view_dependencies(
     )
     .await?;
     Ok(mysql_view_dependencies_from_rows(&result.rows))
+}
+
+pub(crate) fn oracle_type_dependencies_sql(schema: &str) -> String {
+    let owner = if schema.trim().is_empty() {
+        "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string()
+    } else {
+        format!("'{}'", schema.replace('\'', "''"))
+    };
+    format!(
+        "SELECT NAME, REFERENCED_NAME FROM ALL_DEPENDENCIES \
+         WHERE OWNER = {owner} AND TYPE = 'TYPE' \
+           AND REFERENCED_OWNER = {owner} AND REFERENCED_TYPE = 'TYPE' \
+           AND NAME <> REFERENCED_NAME \
+         ORDER BY NAME, REFERENCED_NAME"
+    )
+}
+
+pub(crate) fn oracle_type_dependencies_from_rows(rows: &[Vec<Value>]) -> Vec<(String, String)> {
+    mysql_view_dependencies_from_rows(rows)
+}
+
+fn sort_export_types_by_dependencies(
+    types: Vec<crate::types::ObjectInfo>,
+    dependencies: &[(String, String)],
+) -> Vec<crate::types::ObjectInfo> {
+    if types.len() <= 1 || dependencies.is_empty() {
+        return types;
+    }
+    let names: Vec<String> = types.iter().map(|item| item.name.clone()).collect();
+    let ordered_names = crate::data::transfer::sort_table_names_by_dependencies(&names, dependencies, true);
+    let mut by_name: HashMap<String, crate::types::ObjectInfo> =
+        types.into_iter().map(|item| (item.name.clone(), item)).collect();
+    ordered_names.into_iter().filter_map(|name| by_name.remove(&name)).collect()
+}
+
+async fn list_oracle_export_type_dependencies(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    client_session_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let options = database_export_query_options(state, connection_id, client_session_id, Some(usize::MAX)).await;
+    let result = crate::query::execute_sql_statement_with_options(
+        state,
+        connection_id,
+        database,
+        &oracle_type_dependencies_sql(schema),
+        (!schema.trim().is_empty()).then_some(schema),
+        None,
+        options,
+    )
+    .await?;
+    Ok(oracle_type_dependencies_from_rows(&result.rows))
 }
 
 /// Views and materialized views reference relations through their rewrite rules, so
@@ -5879,11 +5952,15 @@ async fn export_database_sql_core_inner_with_phases(
     let mut triggers: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut events: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut standalone_sequences: Vec<crate::types::ObjectInfo> = Vec::new();
+    let mut types: Vec<crate::types::ObjectInfo> = Vec::new();
+    let mut type_bodies: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut packages: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut package_bodies: Vec<crate::types::ObjectInfo> = Vec::new();
     let collects_routines = exports_database_routines(request);
     let collects_schema_wide_objects = exports_schema_wide_objects(request);
     let collects_standalone_sequences = exports_standalone_sequence_objects(request, db_type);
+    let collects_types = exports_type_objects(request, db_type);
+    let collects_type_bodies = exports_type_body_objects(request, db_type);
     let collects_packages = exports_package_objects(request, db_type);
 
     let collects_sundb_sequences = collects_standalone_sequences && db_type == DatabaseType::Sundb;
@@ -5916,6 +5993,7 @@ async fn export_database_sql_core_inner_with_phases(
     if collects_routines
         || collects_mysql_schema_objects
         || (collects_standalone_sequences && !collects_sundb_sequences)
+        || collects_types
         || collects_packages
     {
         let object_types = database_export_list_object_types(
@@ -5953,6 +6031,16 @@ async fn export_database_sql_core_inner_with_phases(
                         }
                         continue;
                     }
+                    if ot == "TYPE" || ot == "TYPE_BODY" || ot == "TYPE BODY" {
+                        if ot == "TYPE" {
+                            if collects_types {
+                                types.push(obj.clone());
+                            }
+                        } else if collects_type_bodies {
+                            type_bodies.push(obj.clone());
+                        }
+                        continue;
+                    }
                     if ot == "PACKAGE" || ot == "PACKAGE_BODY" || ot == "PACKAGE BODY" {
                         if collects_packages {
                             if ot == "PACKAGE" {
@@ -5987,12 +6075,28 @@ async fn export_database_sql_core_inner_with_phases(
 
     for (kind, objects) in [
         (DatabaseExportObjectKind::Sequence, &mut standalone_sequences),
+        (DatabaseExportObjectKind::Type, &mut types),
+        (DatabaseExportObjectKind::TypeBody, &mut type_bodies),
         (DatabaseExportObjectKind::Procedure, &mut procedures),
         (DatabaseExportObjectKind::Function, &mut functions),
         (DatabaseExportObjectKind::Package, &mut packages),
         (DatabaseExportObjectKind::PackageBody, &mut package_bodies),
     ] {
         objects.retain(|object| selection.includes_object(kind, object));
+    }
+
+    if types.len() > 1 {
+        if let Ok(dependencies) = list_oracle_export_type_dependencies(
+            state,
+            &request.connection_id,
+            &request.database,
+            &request.schema,
+            &client_session_id,
+        )
+        .await
+        {
+            types = sort_export_types_by_dependencies(types, &dependencies);
+        }
     }
 
     // A determinate total must describe the same object categories guarded by
@@ -6004,6 +6108,7 @@ async fn export_database_sql_core_inner_with_phases(
             views: views.len(),
             sequences: postgres_sequences.iter().filter(|sequence| !sequence.created_by_table).count(),
             standalone_sequences: standalone_sequences.len(),
+            types: types.len() + type_bodies.len(),
             extensions: postgres_extensions.len(),
             enums: postgres_enums.len(),
             procedures: procedures.len(),
@@ -6261,6 +6366,68 @@ async fn export_database_sql_core_inner_with_phases(
                     &mut file,
                     request.fail_on_error,
                     format!("exporting sequence {}: {e}", sequence.name),
+                    &mut lenient_errors,
+                )?;
+            }
+        }
+        object_index += 1;
+    }
+
+    // Export Oracle / OceanBase Oracle TYPE specifications before tables so UDT
+    // columns, views, routines and packages can reference them. Any TYPE BODY
+    // bundled by DBMS_METADATA.GET_DDL is held back for the post-routine slot.
+    let mut deferred_type_bodies: HashMap<String, String> = HashMap::new();
+    for type_obj in &types {
+        if is_export_cancelled(&request.export_id).await {
+            return Err("Export cancelled".to_string());
+        }
+
+        emit_database_export_running(
+            &on_progress,
+            &request.export_id,
+            type_obj.name.clone(),
+            object_index,
+            total_objects,
+            total_rows_exported,
+            false,
+        );
+
+        match crate::schema::get_object_source_core(
+            state,
+            &request.connection_id,
+            &request.database,
+            &request.schema,
+            &type_obj.name,
+            crate::db::ObjectSourceKind::Type,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(obj_source) => {
+                let (spec, body) = crate::object_source_sql::split_type_spec_and_body(&obj_source.source);
+                if collects_type_bodies {
+                    if let Some(body) = body {
+                        deferred_type_bodies.insert(type_obj.name.clone(), body.to_string());
+                    }
+                }
+                let source = build_database_export_object_source_sql(
+                    db_type,
+                    &ObjectSourceKind::Type,
+                    &type_obj.name,
+                    spec,
+                    &request.schema,
+                    request.drop_table_if_exists,
+                );
+                if !source.is_empty() {
+                    writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                }
+            }
+            Err(e) => {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("exporting type {}: {e}", type_obj.name),
                     &mut lenient_errors,
                 )?;
             }
@@ -7025,6 +7192,84 @@ async fn export_database_sql_core_inner_with_phases(
             let source = build_database_export_object_source_sql(
                 db_type,
                 &ObjectSourceKind::PackageBody,
+                &name,
+                &body,
+                &request.schema,
+                request.drop_table_if_exists,
+            );
+            if !source.is_empty() {
+                writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+            }
+        }
+
+        // Export TYPE BODY implementations after tables, views and routines so
+        // member methods that query tables or invoke routines compile cleanly.
+        for type_body in &type_bodies {
+            if is_export_cancelled(&request.export_id).await {
+                return Err("Export cancelled".to_string());
+            }
+
+            let type_name = &type_body.name;
+            on_progress(ExportProgress {
+                export_id: request.export_id.clone(),
+                current_object: type_name.clone(),
+                object_index,
+                total_objects,
+                rows_exported: total_rows_exported,
+                total_rows: None,
+                status: ExportStatus::Running,
+                error: None,
+                preparing: false,
+                error_count: 0,
+                error_summary: None,
+            });
+
+            let body_source = match deferred_type_bodies.remove(type_name) {
+                Some(body) => Ok(body),
+                None => crate::schema::get_object_source_core(
+                    state,
+                    &request.connection_id,
+                    &request.database,
+                    &request.schema,
+                    type_name,
+                    crate::db::ObjectSourceKind::TypeBody,
+                    None,
+                    None,
+                )
+                .await
+                .map(|obj_source| obj_source.source),
+            };
+            match body_source {
+                Ok(body_source) => {
+                    let source = build_database_export_object_source_sql(
+                        db_type,
+                        &ObjectSourceKind::TypeBody,
+                        type_name,
+                        &body_source,
+                        &request.schema,
+                        request.drop_table_if_exists,
+                    );
+                    if !source.is_empty() {
+                        writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                    }
+                }
+                Err(e) => {
+                    record_export_error(
+                        &mut file,
+                        request.fail_on_error,
+                        format!("exporting type body {type_name}: {e}"),
+                        &mut lenient_errors,
+                    )?;
+                }
+            }
+            object_index += 1;
+        }
+        let mut unlisted_type_bodies: Vec<_> = deferred_type_bodies.into_iter().collect();
+        unlisted_type_bodies.sort();
+        for (name, body) in unlisted_type_bodies {
+            let source = build_database_export_object_source_sql(
+                db_type,
+                &ObjectSourceKind::TypeBody,
                 &name,
                 &body,
                 &request.schema,
@@ -7864,6 +8109,72 @@ mod tests {
         };
 
         assert_eq!(database_export_total_objects(&export_request(false, false, true, Vec::new()), &counts), 14);
+
+        let with_types = DatabaseExportObjectCounts { types: 3, ..counts };
+        assert_eq!(database_export_total_objects(&export_request(false, false, true, Vec::new()), &with_types), 17);
+    }
+
+    #[test]
+    fn oracle_and_oceanbase_types_follow_export_scope_and_dependency_order() {
+        use super::{
+            exports_type_body_objects, exports_type_objects, oracle_type_dependencies_sql,
+            sort_export_types_by_dependencies,
+        };
+
+        let picked_type = vec![selected_object("TYPE", "T_ORDER", None)];
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            assert!(exports_type_objects(&object_selection_request(picked_type.clone()), db_type));
+            assert!(exports_type_body_objects(&object_selection_request(picked_type.clone()), db_type));
+            assert!(exports_type_objects(&export_request(false, false, true, Vec::new()), db_type));
+            assert!(exports_type_body_objects(&export_request(false, false, true, Vec::new()), db_type));
+            assert!(exports_type_objects(&export_request(true, false, false, Vec::new()), db_type));
+            assert!(!exports_type_body_objects(&export_request(true, false, false, Vec::new()), db_type));
+            assert!(!exports_type_objects(&export_request(true, true, true, vec!["ORDERS".into()]), db_type));
+        }
+        assert!(!exports_type_objects(&object_selection_request(picked_type), DatabaseType::Postgres));
+
+        let sql = oracle_type_dependencies_sql("APP'1");
+        assert!(sql.contains("FROM ALL_DEPENDENCIES"));
+        assert!(sql.contains("OWNER = 'APP''1'"));
+        assert!(sql.contains("TYPE = 'TYPE'"));
+        assert!(sql.contains("REFERENCED_TYPE = 'TYPE'"));
+        assert!(oracle_type_dependencies_sql("").contains("SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"));
+
+        let ordered = sort_export_types_by_dependencies(
+            vec![
+                routine_object("TYPE", "T_ORDER_LIST", None),
+                routine_object("TYPE", "T_ORDER", None),
+                routine_object("TYPE", "T_ADDR", None),
+            ],
+            &[("T_ORDER_LIST".into(), "T_ORDER".into()), ("T_ORDER".into(), "T_ADDR".into())],
+        );
+        let names: Vec<_> = ordered.into_iter().map(|item| item.name).collect();
+        assert_eq!(names, vec!["T_ADDR", "T_ORDER", "T_ORDER_LIST"]);
+
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            assert_eq!(
+                build_database_export_object_source_sql(
+                    db_type,
+                    &ObjectSourceKind::Type,
+                    "T_ADDR",
+                    "TYPE T_ADDR AS OBJECT (CITY VARCHAR2(50))",
+                    "APP",
+                    false,
+                ),
+                "CREATE OR REPLACE TYPE T_ADDR AS OBJECT (CITY VARCHAR2(50))\n/"
+            );
+            assert_eq!(
+                build_database_export_object_source_sql(
+                    db_type,
+                    &ObjectSourceKind::TypeBody,
+                    "T_ADDR",
+                    "TYPE BODY T_ADDR AS END;",
+                    "APP",
+                    false,
+                ),
+                "CREATE OR REPLACE TYPE BODY T_ADDR AS END;\n/"
+            );
+        }
     }
 
     fn selected_object(object_type: &str, name: &str, signature: Option<&str>) -> super::DatabaseExportSelectedObject {
@@ -7981,6 +8292,34 @@ mod tests {
                 object_selection_request(vec![selected_object("PACKAGE_BODY", "PKG_ORDER", None)]),
                 Kind::Package,
                 routine_object("PACKAGE", "PKG_ORDER", None),
+                false,
+            ),
+            (
+                "a type selects its spec",
+                object_selection_request(vec![selected_object("TYPE", "T_ORDER", None)]),
+                Kind::Type,
+                routine_object("TYPE", "T_ORDER", None),
+                true,
+            ),
+            (
+                "a type selects its body",
+                object_selection_request(vec![selected_object("TYPE", "T_ORDER", None)]),
+                Kind::TypeBody,
+                routine_object("TYPE BODY", "T_ORDER", None),
+                true,
+            ),
+            (
+                "a type body does not select its spec",
+                object_selection_request(vec![selected_object("TYPE_BODY", "T_ORDER", None)]),
+                Kind::Type,
+                routine_object("TYPE", "T_ORDER", None),
+                false,
+            ),
+            (
+                "a table selection does not select a type of the same name",
+                object_selection_request(vec![orders_table.clone()]),
+                Kind::Type,
+                routine_object("TYPE", "orders", None),
                 false,
             ),
             (

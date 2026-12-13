@@ -117,6 +117,7 @@ const indentStyleOptions: { value: SqlFormatterIndentStyle; labelKey: string }[]
 const layoutStyleOptions: { value: SqlFormatterLayoutStyle; labelKey: string }[] = [
   { value: "classic", labelKey: "settings.sqlFormatterLayoutStyleClassic" },
   { value: "dbx", labelKey: "settings.sqlFormatterLayoutStyleDbx" },
+  { value: "clauseNewline", labelKey: "settings.sqlFormatterLayoutStyleClauseNewline" },
 ];
 
 const tabWidthOptions: SqlFormatterTabWidth[] = [2, 4];
@@ -239,7 +240,7 @@ function onIndentStyle(value: any) {
 }
 
 function onLayoutStyle(value: any) {
-  if (value === "dbx" || value === "classic") updateOption("layoutStyle", value);
+  if (value === "dbx" || value === "classic" || value === "clauseNewline") updateOption("layoutStyle", value);
 }
 
 function onLogicalOperatorNewline(value: any) {
@@ -710,9 +711,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
+            <Label for="sql-formatter-layout-style">{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
             <Select :model-value="settings.layoutStyle" @update:model-value="onLayoutStyle">
-              <SelectTrigger class="w-full">
+              <SelectTrigger id="sql-formatter-layout-style" class="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

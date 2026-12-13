@@ -834,12 +834,13 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     useTabs: normalizedSettings.useTabs,
     linesBetweenQueries,
     fromClauseSourceOnSameLine: normalizedSettings.fromClauseLayout === "sameLine",
+    clauseOnOwnLine: normalizedSettings.layoutStyle === "clauseNewline",
     keywordCase: normalizedSettings.keywordCase,
     logicalOperatorNewline: normalizedSettings.logicalOperatorNewline,
     commaPosition: normalizedSettings.commaPosition,
     newlineBeforeSemicolon: normalizedSettings.newlineBeforeSemicolon,
   };
-  const usesDefaultStyle = normalizedSettings.layoutStyle === "dbx" && normalizedSettings.indentStyle === "standard";
+  const usesLayoutPrinter = (normalizedSettings.layoutStyle === "dbx" || normalizedSettings.layoutStyle === "clauseNewline") && normalizedSettings.indentStyle === "standard";
   const usesTabularRightFirstKeyword = normalizedSettings.indentStyle === "tabularRightFirstKeyword";
 
   const formatOnce = async (input: string): Promise<string> => {
@@ -860,8 +861,15 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       }
       return formatWithFallback(input);
     }
-    const laidOut = usesDefaultStyle ? await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions }) : null;
-    return laidOut ?? formatWithFallback(input);
+    if (usesLayoutPrinter) {
+      const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
+      if (primary !== null) return primary;
+      if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
+        const pgFallback = await formatSqlLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        if (pgFallback !== null) return pgFallback;
+      }
+    }
+    return formatWithFallback(input);
   };
 
   // Routine bodies have no block nodes in sql-formatter's grammar, so the
@@ -1222,7 +1230,7 @@ function formatLeadingCommas(sql: string, dialect: SqlFormatDialect = "generic")
 function applySqlFormatterLayout(sql: string, settings: SqlFormatterSettings, dialect: SqlFormatDialect): string {
   let formatted = normalizeLikeOperatorCase(sql, settings, dialect);
   if (settings.logicalOperatorNewline === "none") formatted = keepLogicalOperatorsOnSameLine(formatted, dialect);
-  if (settings.fromClauseLayout === "sameLine") formatted = keepFromClauseAndFirstSourceOnSameLine(formatted, settings.indentStyle, dialect);
+  if (settings.fromClauseLayout === "sameLine" && settings.layoutStyle !== "clauseNewline") formatted = keepFromClauseAndFirstSourceOnSameLine(formatted, settings.indentStyle, dialect);
   if (settings.commaPosition === "before") formatted = formatLeadingCommas(formatted, dialect);
   return formatted;
 }

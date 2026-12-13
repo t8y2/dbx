@@ -9802,6 +9802,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Estilo de layout",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Clássico",
+    sqlFormatterLayoutStyleClauseNewline: "Cláusula em linha própria",
     sqlFormatterLogicalOperatorNewline: "Quebra de linha no operador lógico",
     sqlFormatterLogicalBefore: "Antes do operador",
     sqlFormatterLogicalAfter: "Depois do operador",

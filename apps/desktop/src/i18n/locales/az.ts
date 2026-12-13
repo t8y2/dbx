@@ -7956,6 +7956,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Düzən üslubu",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klassik",
+    sqlFormatterLayoutStyleClauseNewline: "Bənd ayrı sətirdə",
     sqlFormatterLogicalOperatorNewline: "Məntiqi operator üçün yeni sətir",
     sqlFormatterLogicalBefore: "Operatordan əvvəl",
     sqlFormatterLogicalAfter: "Operatordan sonra",

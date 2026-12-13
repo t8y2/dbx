@@ -10080,6 +10080,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Style de mise en page",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classique",
+    sqlFormatterLayoutStyleClauseNewline: "Clause sur ligne dédiée",
     sqlFormatterLogicalOperatorNewline: "Retour à la ligne des opérateurs logiques",
     sqlFormatterLogicalBefore: "Avant l'opérateur",
     sqlFormatterLogicalAfter: "Après l'opérateur",

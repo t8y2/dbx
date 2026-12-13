@@ -7841,6 +7841,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Düzen biçemi",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klasik",
+    sqlFormatterLayoutStyleClauseNewline: "Yan tümce ayrı satırda",
     sqlFormatterLogicalOperatorNewline: "Mantıksal işleçte satır sonu",
     sqlFormatterLogicalBefore: "İşleçten önce",
     sqlFormatterLogicalAfter: "İşleçten sonra",

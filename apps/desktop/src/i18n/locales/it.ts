@@ -9430,6 +9430,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Stile di impaginazione",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classico",
+    sqlFormatterLayoutStyleClauseNewline: "Clausola su riga propria",
     sqlFormatterLogicalOperatorNewline: "Nuova riga operatore logico",
     sqlFormatterLogicalBefore: "Prima dell'operatore",
     sqlFormatterLogicalAfter: "Dopo l'operatore",

@@ -11024,6 +11024,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Стиль разметки",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Классический",
+    sqlFormatterLayoutStyleClauseNewline: "Клауза на отдельной строке",
     sqlFormatterLogicalOperatorNewline: "Перенос логических операторов",
     sqlFormatterLogicalBefore: "Перед оператором",
     sqlFormatterLogicalAfter: "После оператора",

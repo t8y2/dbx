@@ -157,7 +157,7 @@ import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
-import { sidebarObjectTemplateForGroup } from "@/lib/sidebar/databaseObjectTemplates";
+import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/lib/sidebar/databaseObjectTemplates";
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
@@ -7099,6 +7099,10 @@ function createSidebarObjectTemplate() {
   connectionStore.activeConnectionId = node.connectionId;
   const tabId = queryStore.createTab(node.connectionId, node.database, t(template.titleKey), "query", node.schema, undefined, node.catalog);
   queryStore.updateSql(tabId, template.sql);
+  // 与「新建视图」保持一致：MySQL 模板建出来的就是该对象的草稿，保存时直接在数据库里创建，
+  // 而不是落成 SQL 库里的一个 .sql 文件（issue #16030）。其余方言的模板保持普通查询页。
+  const objectSource = sidebarObjectTemplateSource(connectionStore.getConfig(node.connectionId), node, node.schema);
+  if (objectSource) queryStore.setObjectSource(tabId, objectSource);
 }
 
 function canCreateOracleTriggerAt(node: TreeNode): boolean {

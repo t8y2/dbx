@@ -72,6 +72,11 @@ let conditionUndoGroupAt = 0;
 let collapseTimer: ReturnType<typeof setTimeout> | undefined;
 let resizeObserver: ResizeObserver | undefined;
 let expandAfterComposition = false;
+// Captured during input.capture without mutating reactive refs, so Chromium
+// cannot flush a re-render and revert el.value before v-model updates
+// modelValue (#17002), while resizeEditor still has the latest caret if the
+// model watcher expands or collapses the textarea first.
+let pendingInputSelection: { target: HTMLTextAreaElement; value: string; start: number; end: number } | undefined;
 
 function closeConditionUndoGroup() {
   conditionUndoGroupOpen = false;
@@ -294,10 +299,12 @@ function resizeEditor(forceExpand = false) {
     expanded.value = nextExpanded;
     updateSuggestionPosition();
     if (nextExpanded && document.activeElement === input && !composing.value) {
+      const snapshotValue = input.value;
+      const restored = selectionToRestore(snapshotValue, input);
       void nextTick(() => {
         const overlay = overlayRef.value;
         if (!overlay || composing.value) return;
-        const { start, end } = selectionToRestore(input.value);
+        const { start, end } = input.value === snapshotValue ? restored : selectionToRestore(input.value);
         overlay.setSelectionRange(start, end);
         overlay.focus({ preventScroll: true });
         overlay.setSelectionRange(start, end);
@@ -306,9 +313,11 @@ function resizeEditor(forceExpand = false) {
         scheduleCaretIntoView();
       });
     }
-    if (!nextExpanded && overlayFocused && !composing.value) {
+    if (!nextExpanded && wasExpanded && overlayFocused && !composing.value) {
+      const snapshotValue = input.value;
+      const restored = selectionToRestore(snapshotValue, overlayRef.value);
       void nextTick(() => {
-        const { start, end } = selectionToRestore(input.value);
+        const { start, end } = input.value === snapshotValue ? restored : selectionToRestore(input.value);
         input.focus({ preventScroll: true });
         input.setSelectionRange(start, end);
         selectionStart.value = start;
@@ -320,6 +329,7 @@ function resizeEditor(forceExpand = false) {
 }
 
 function onCompositionStart() {
+  pendingInputSelection = undefined;
   composing.value = true;
 }
 
@@ -401,15 +411,34 @@ function focusAfterAccept() {
 }
 
 function syncSelection(target: HTMLTextAreaElement) {
+  pendingInputSelection = undefined;
   selectionStart.value = target.selectionStart;
   selectionEnd.value = target.selectionEnd;
+}
+
+function captureInputSelection(event: Event) {
+  if (composing.value) return;
+  const target = event.currentTarget as HTMLTextAreaElement;
+  pendingInputSelection = {
+    target,
+    value: target.value,
+    start: target.selectionStart,
+    end: target.selectionEnd,
+  };
 }
 
 // A range captured before the text shrank (for example select-all followed by a
 // replacement) is longer than the value that is actually there. Clamping it
 // would select the whole condition, so the next keystroke would drop the input;
 // leave the caret at the end of the shorter text instead.
-function selectionToRestore(currentValue: string) {
+function selectionToRestore(currentValue: string, source?: HTMLTextAreaElement) {
+  const pending = pendingInputSelection;
+  if (pending && (!source || pending.target === source) && pending.value === currentValue) {
+    pendingInputSelection = undefined;
+    const valueLength = currentValue.length;
+    if (pending.start > valueLength || pending.end > valueLength) return { start: valueLength, end: valueLength };
+    return { start: pending.start, end: pending.end };
+  }
   const valueLength = currentValue.length;
   if (selectionStart.value > valueLength || selectionEnd.value > valueLength) return { start: valueLength, end: valueLength };
   return { start: selectionStart.value, end: selectionEnd.value };
@@ -439,6 +468,7 @@ function scheduleCollapse() {
     // typing run.
     if (active === inputRef.value || active === overlayRef.value) return;
     closeConditionUndoGroup();
+    pendingInputSelection = undefined;
     editorFocused.value = false;
     editor.dismiss();
     expanded.value = false;
@@ -446,8 +476,8 @@ function scheduleCollapse() {
   }, 0);
 }
 
-// Selection is captured before v-model updates the text and can swap the focused textarea.
-function onInput() {
+function onInput(event: Event) {
+  syncSelection(event.currentTarget as HTMLTextAreaElement);
   resizeEditor(true);
   updateSuggestionPosition();
   scheduleCaretIntoView();
@@ -464,6 +494,7 @@ function isConditionRedoShortcut(event: KeyboardEvent) {
 
 function applyConditionHistoryValue(value: string) {
   closeConditionUndoGroup();
+  pendingInputSelection = undefined;
   conditionLastValue = value;
   modelValue.value = value;
   void nextTick(() => {
@@ -500,6 +531,7 @@ async function applyCondition() {
 
 async function clearCondition() {
   closeConditionUndoGroup();
+  pendingInputSelection = undefined;
   modelValue.value = "";
   editor.dismiss();
   expanded.value = false;
@@ -522,6 +554,7 @@ function completeQuote(event: KeyboardEvent) {
   const target = event.currentTarget as HTMLTextAreaElement;
   const completion = completeDataGridConditionQuote(modelValue.value, target.selectionStart, target.selectionEnd, event.key);
   event.preventDefault();
+  pendingInputSelection = undefined;
   modelValue.value = completion.value;
   selectionStart.value = completion.selectionStart;
   selectionEnd.value = completion.selectionEnd;
@@ -542,6 +575,7 @@ function openHistory() {
 
 function acceptSuggestion(index: number) {
   closeConditionUndoGroup();
+  pendingInputSelection = undefined;
   editor.accept(index);
   focusAfterAccept();
 }
@@ -644,6 +678,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (collapseTimer) clearTimeout(collapseTimer);
   expandAfterComposition = false;
+  pendingInputSelection = undefined;
   resizeObserver?.disconnect();
   window.removeEventListener("resize", onViewportResize);
   window.visualViewport?.removeEventListener("resize", onViewportResize);
@@ -690,7 +725,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="onSelectionChange"
+          @input.capture="captureInputSelection"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop
@@ -730,7 +765,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="onSelectionChange"
+          @input.capture="captureInputSelection"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop

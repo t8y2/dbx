@@ -484,6 +484,99 @@ describe("DataGridConditionEditor quote completion", () => {
     expect(input.selectionEnd).toBe(16);
   });
 
+  it("does not revert typed or deleted text when the suggestion dropdown is open (#17002)", async () => {
+    const { value, input } = mountEditor("where", "", { columns: ["id", "user_id", "box_ids", "times"] });
+    input.focus();
+    input.value = "i";
+    input.setSelectionRange(1, 1);
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "i", bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      expect(document.body.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+    });
+
+    // Chromium runs a microtask checkpoint between the capture-phase input
+    // listener and v-model's bubbling input listener. Stopping after capture
+    // and flushing nextTick simulates that exact window before v-model reads
+    // textarea.value.
+    input.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    input.value = "id";
+    input.setSelectionRange(2, 2);
+    input.addEventListener("input", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "d", bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(input.value).toBe("id");
+    expect(input.selectionStart).toBe(2);
+
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "d", bubbles: true }));
+    await nextTick();
+    expect(value.value).toBe("id");
+    expect(input.value).toBe("id");
+
+    // Reopen suggestions at "i", then verify Backspace is also preserved across
+    // the capture-to-bubble microtask checkpoint.
+    input.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    input.value = "i";
+    input.setSelectionRange(1, 1);
+    input.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+    await vi.waitFor(() => expect(input.getAttribute("aria-expanded")).toBe("true"));
+
+    input.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    input.value = "";
+    input.setSelectionRange(0, 0);
+    input.addEventListener("input", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    input.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(input.value).toBe("");
+    expect(input.selectionStart).toBe(0);
+
+    input.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+    await nextTick();
+    expect(value.value).toBe("");
+    expect(input.value).toBe("");
+  });
+
+  it("does not revert typed text in the expanded overlay when suggestions are open (#17002)", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = (this.textContent?.length ?? 0) * 8;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 24, width, height: 24, toJSON: () => ({}) } as DOMRect;
+    });
+    const { value, input } = mountEditor("where", "user_id = 200105 AND ", { columns: ["id", "user_id", "box_ids", "times"] });
+    mockTextareaMetrics(input, { clientWidth: 120 });
+    input.focus();
+    const overlay = await vi.waitFor(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(".data-grid-topbar-condition-input--expanded");
+      expect(textarea).toBe(document.activeElement);
+      return textarea!;
+    });
+
+    overlay.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    overlay.value = "user_id = 200105 AND i";
+    overlay.setSelectionRange(22, 22);
+    overlay.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "i", bubbles: true }));
+    await vi.waitFor(() => expect(overlay.getAttribute("aria-expanded")).toBe("true"));
+
+    overlay.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    overlay.value = "user_id = 200105 AND id";
+    overlay.setSelectionRange(23, 23);
+    overlay.addEventListener("input", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    overlay.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "d", bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(overlay.value).toBe("user_id = 200105 AND id");
+    expect(overlay.selectionStart).toBe(23);
+
+    overlay.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "d", bubbles: true }));
+    await nextTick();
+    expect(value.value).toBe("user_id = 200105 AND id");
+  });
+
   it("expands when a multiline value is pasted even if each line fits", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const width = 320;

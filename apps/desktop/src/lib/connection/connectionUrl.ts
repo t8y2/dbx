@@ -97,6 +97,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   iris: { type: "iris", profile: "iris", label: "IRIS", defaultPort: 1972 },
   victoriametrics: { type: "victoriametrics", profile: "victoriametrics", label: "VictoriaMetrics", defaultPort: 8428 },
   salesforce: { type: "salesforce", profile: "salesforce", label: "Salesforce", defaultPort: 443 },
+  rqlite: { type: "rqlite", profile: "rqlite", label: "RQLite", defaultPort: 4001 },
 };
 
 const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
@@ -128,6 +129,7 @@ const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   "r-nacos": SCHEME_PROFILES["r-nacos"],
   nacos: SCHEME_PROFILES.nacos,
   rnacos: SCHEME_PROFILES.rnacos,
+  rqlite: SCHEME_PROFILES.rqlite,
 };
 
 function decodeUrlPart(value: string): string {

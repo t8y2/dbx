@@ -226,6 +226,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
 import { loadOracleObjectCompileErrors, showsStoredOracleCompileErrors, supportsOracleCompileErrors, type OracleObjectCompileMessage } from "@/lib/table/oracleObjectCompileErrors";
 import { OracleRoutineWriteError, oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
+import { objectSourceTabMatches } from "@/lib/table/objectSourceTarget";
 import ObjectSourceCompileErrors from "@/components/objects/ObjectSourceCompileErrors.vue";
 import { oracleCompileTarget } from "@/lib/database/oracleCompileSql";
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
@@ -5559,7 +5560,7 @@ async function compileOracleObject(row: ObjectBrowserRow) {
       return;
     case "success":
       toast(t("contextMenu.compileObjectSuccess", { name: row.name }));
-      clearCompileErrorsForObject(row.name, owner);
+      clearCompileErrorsForObject(row, owner);
       markCompiledObjectValidity(row, owner, true);
       break;
     case "invalid":
@@ -5589,12 +5590,16 @@ function markCompiledObjectValidity(row: ObjectBrowserRow, owner: string, valid:
   });
 }
 
-/** Drops the diagnostics an open source tab still shows for a just-recompiled object. */
-function clearCompileErrorsForObject(name: string, owner: string) {
+/**
+ * Drops the diagnostics an open source tab still shows for a just-recompiled object.
+ * Same rule as the tree: only the tabs showing that exact object -- another
+ * connection's same-named package, or the package spec beside its body, keeps its
+ * own diagnostics.
+ */
+function clearCompileErrorsForObject(row: ObjectBrowserRow, owner: string) {
+  const target = { connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: owner, objectType: row.type, name: row.name };
   for (const tab of queryStore.tabs) {
-    if (tab.objectSource?.name !== name) continue;
-    if ((tab.objectSource.schema || tab.schema || tab.database) !== owner) continue;
-    queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+    if (objectSourceTabMatches(tab, target)) queryStore.setObjectSourceCompileErrors(tab.id, undefined);
   }
 }
 

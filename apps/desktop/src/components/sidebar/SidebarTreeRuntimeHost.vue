@@ -157,6 +157,7 @@ import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
 import { oracleCompileTarget } from "@/lib/database/oracleCompileSql";
+import { objectSourceTabMatches } from "@/lib/table/objectSourceTarget";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
 import { sidebarObjectTemplateForGroup } from "@/lib/sidebar/databaseObjectTemplates";
@@ -3735,13 +3736,23 @@ function markCompiledObjectValidity(node: TreeNode, owner: string, valid: boolea
   );
 }
 
-/** Drops diagnostics an open source tab still shows for a just-recompiled object. */
+/**
+ * Drops diagnostics an open source tab still shows for a just-recompiled object.
+ * Only the tabs showing that exact object: a same-named package on another
+ * connection, or the package spec next to its body, keeps its own diagnostics.
+ */
 function clearTreeObjectCompileErrors(node: TreeNode, owner: string) {
-  const name = node.objectName || node.label;
+  if (!node.connectionId || !node.database) return;
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    catalog: node.catalog,
+    schema: owner,
+    objectType: node.type,
+    name: node.objectName || node.label,
+  };
   for (const tab of queryStore.tabs) {
-    if (tab.objectSource?.name !== name) continue;
-    if ((tab.objectSource.schema || tab.schema || tab.database) !== owner) continue;
-    queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+    if (objectSourceTabMatches(tab, target)) queryStore.setObjectSourceCompileErrors(tab.id, undefined);
   }
 }
 

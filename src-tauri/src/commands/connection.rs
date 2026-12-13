@@ -3104,7 +3104,8 @@ async fn connect_db_inner(
         Ok(id.clone())
     }
     .await;
-    if result.is_err() {
+    if let Err(ref error) = result {
+        state.record_connection_auth_failure(&id, error);
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
     cancellation.disarm();

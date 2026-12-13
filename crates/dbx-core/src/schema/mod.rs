@@ -8485,6 +8485,24 @@ done
     }
 
     #[test]
+    fn mysql_auth_and_host_blocked_errors_never_trigger_metadata_reconnect_retry() {
+        for error in [
+            "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+            "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+            "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors",
+            "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+            "MySQL connection failed: Server error: ERROR 1862 (HY000): Your password has expired",
+            "MySQL connection failed: invalid peer certificate: UnknownIssuer",
+        ] {
+            assert_eq!(
+                metadata_error_action(Some(DatabaseType::Mysql), error, false),
+                MetadataErrorAction::Return,
+                "non-retryable error must not trigger metadata reconnect retry: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn doris_family_catalog_capable_matches_doris_and_starrocks_only() {
         // Doris and StarRocks expose multi-catalog federation.
         assert!(db::mysql_compatible::supports_external_catalogs(&test_connection_config(DatabaseType::Doris)));

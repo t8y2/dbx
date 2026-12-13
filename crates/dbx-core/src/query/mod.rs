@@ -1776,12 +1776,48 @@ pub fn agent_close_query_session_params(session_id: &str) -> serde_json::Value {
     })
 }
 
+/// Returns `true` when `err` represents an authentication, account, access-denied,
+/// host-blocked, connection-limit, or TLS certificate rejection that must NOT trigger
+/// automatic reconnect/retry loops (which can trigger IDS brute-force alerts or
+/// MySQL `max_connect_errors` host blocking, #14824).
+pub fn is_non_retryable_auth_or_access_error(err: &str) -> bool {
+    if crate::db::mysql::is_mysql_non_retryable_auth_or_access_error(err) {
+        return true;
+    }
+    let lower = err.to_ascii_lowercase();
+    lower.contains("password authentication failed")
+        || lower.contains("28p01")
+        || lower.contains("no pg_hba.conf entry")
+        || lower.contains("too many clients already")
+        || (lower.contains("role ") && lower.contains("is not permitted to log in"))
+        || lower.contains("ora-01017")
+        || lower.contains("ora-28000")
+        || lower.contains("ora-28001")
+        || lower.contains("invalid username/password")
+        || lower.contains("login failed for user")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid credentials")
+        || lower.contains("wrongpass")
+        || lower.contains("access denied")
+        || lower.contains("host is blocked")
+        || lower.contains("too many connections")
+        || lower.contains("certificate verify failed")
+        || lower.contains("invalid peer certificate")
+        || lower.contains("self signed certificate")
+        || lower.contains("self-signed certificate")
+        || lower.contains("unknown ca")
+        || lower.contains("bad certificate")
+        || lower.contains("certificate has expired")
+        || lower.contains("unknown issuer")
+}
+
 pub fn is_connection_error(err: &str) -> bool {
     let lower = err.to_lowercase();
     if is_dbx_query_timeout_error(&lower)
         || is_mysql_browser_metadata_timeout_error(&lower)
         || is_agent_rpc_timeout_error(&lower)
         || is_pool_saturation_error(err)
+        || is_non_retryable_auth_or_access_error(err)
     {
         return false;
     }
@@ -14156,6 +14192,24 @@ done
         assert!(!is_connection_error("ORA-00942: table or view does not exist"));
         assert!(!is_connection_error("syntax error at position 5"));
         assert!(!is_connection_error("os error 13"));
+    }
+
+    #[test]
+    fn is_connection_error_rejects_auth_host_blocked_limit_and_tls_cert_errors() {
+        for error in [
+            "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+            "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+            "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors",
+            "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+            "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
+            "MySQL connection failed: Server error: ERROR 1862 (HY000): Your password has expired",
+            "MySQL connection failed: invalid peer certificate: UnknownIssuer",
+            "PostgreSQL connection failed: password authentication failed for user \"app\"",
+        ] {
+            assert!(is_non_retryable_auth_or_access_error(error), "expected non-retryable: {error}");
+            assert!(!is_connection_error(error), "auth/access/cert error must not trigger reconnect: {error}");
+            assert_eq!(pool_error_action(Some(DatabaseType::Mysql), error), PoolErrorAction::Keep, "{error}");
+        }
     }
 
     #[test]

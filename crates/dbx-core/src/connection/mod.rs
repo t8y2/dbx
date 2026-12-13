@@ -10,7 +10,7 @@ pub use zookeeper_transport::ZooKeeperTransportCancellation;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
@@ -212,9 +212,46 @@ struct MysqlClientSession {
     database: String,
 }
 
+#[derive(Clone)]
 pub struct ConnectionPoolReceipt {
     pool_key: String,
     publication: PoolPublication,
+}
+
+type PoolCreationOutcome = Result<ConnectionPoolReceipt, String>;
+
+struct PoolCreationInFlight {
+    id: u64,
+    receiver: watch::Receiver<Option<PoolCreationOutcome>>,
+}
+
+struct PoolCreationSingleFlightGuard<'a> {
+    state: &'a AppState,
+    pool_key: String,
+    id: u64,
+    sender: Option<watch::Sender<Option<PoolCreationOutcome>>>,
+}
+
+impl<'a> PoolCreationSingleFlightGuard<'a> {
+    fn complete(mut self, result: &PoolCreationOutcome) {
+        self.remove_entry();
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Some(result.clone()));
+        }
+    }
+
+    fn remove_entry(&self) {
+        let mut in_flight = self.state.in_flight_pool_creations.lock().unwrap_or_else(|error| error.into_inner());
+        if in_flight.get(&self.pool_key).is_some_and(|entry| entry.id == self.id) {
+            in_flight.remove(&self.pool_key);
+        }
+    }
+}
+
+impl Drop for PoolCreationSingleFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.remove_entry();
+    }
 }
 
 enum ConnectionPoolBuild {
@@ -629,6 +666,16 @@ pub struct AppState {
     /// 在这里发布；两个 shell 各自转发给前端（desktop 用 Tauri 事件、web 用 SSE），
     /// DBX core 因此不需要任何 UI 句柄。
     connection_idle_closed: tokio::sync::broadcast::Sender<ConnectionIdleClosedEvent>,
+    /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
+    /// TLS-certificate errors (#14824). Stops on-demand/background pool creation
+    /// (`connection_attempt.is_none()`) from re-handshaking until an explicit
+    /// `connect_db` attempt or config update clears it.
+    auto_connect_auth_blocks: std::sync::Mutex<HashMap<String, String>>,
+    /// Single-flight deduplication for concurrent on-demand pool creations of the
+    /// same `pool_key` so a dropped connection never fans out into N parallel
+    /// handshakes (#14824).
+    in_flight_pool_creations: std::sync::Mutex<HashMap<String, PoolCreationInFlight>>,
+    next_pool_creation_id: AtomicU64,
     mongo_oidc_browser_opener: std::sync::RwLock<Option<MongoOidcBrowserOpener>>,
     salesforce_browser_opener: std::sync::RwLock<Option<SfBrowserOpener>>,
     #[cfg(feature = "mq-admin")]
@@ -1616,6 +1663,23 @@ pub fn sqlserver_legacy_driver_error(agent_error: &str) -> String {
     }
 }
 
+fn should_skip_mysql_metadata_db_fallback(error: &str) -> bool {
+    if crate::query::is_non_retryable_auth_or_access_error(error) {
+        return true;
+    }
+    let lower = error.to_ascii_lowercase();
+    lower.contains("connection refused")
+        || lower.contains("timed out")
+        || lower.contains("no route to host")
+        || lower.contains("network is unreachable")
+        || lower.contains("failed to lookup address")
+        || lower.contains("os error 61")
+        || lower.contains("os error 111")
+        || lower.contains("os error 10061")
+        || lower.contains("os error 65")
+        || lower.contains("os error 10060")
+}
+
 pub async fn connect_mysql_metadata_pool(
     config: &ConnectionConfig,
     db_config: &ConnectionConfig,
@@ -1639,7 +1703,7 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
-                if db::mysql::is_mysql_password_expired_error(&err) {
+                if should_skip_mysql_metadata_db_fallback(&err) {
                     return Err(err);
                 }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -1693,7 +1757,7 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
-            if db::mysql::is_mysql_password_expired_error(&err) {
+            if should_skip_mysql_metadata_db_fallback(&err) {
                 return Err(err);
             }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -1936,7 +2000,28 @@ impl AppState {
         )
     }
 
+    pub fn record_connection_auth_failure(&self, connection_id: &str, error: &str) {
+        if runtime_config::is_transient_runtime_config_id(connection_id) {
+            return;
+        }
+        if crate::query::is_non_retryable_auth_or_access_error(error) {
+            self.auto_connect_auth_blocks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(connection_id.to_string(), error.to_string());
+        }
+    }
+
+    pub fn clear_connection_auth_failure(&self, connection_id: &str) {
+        self.auto_connect_auth_blocks.lock().unwrap_or_else(|e| e.into_inner()).remove(connection_id);
+    }
+
+    pub fn blocked_connection_auth_error(&self, connection_id: &str) -> Option<String> {
+        self.auto_connect_auth_blocks.lock().unwrap_or_else(|e| e.into_inner()).get(connection_id).cloned()
+    }
+
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
+        self.clear_connection_auth_failure(connection_id);
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
             let lifecycle = lifecycles
@@ -2337,6 +2422,9 @@ impl AppState {
             // 同样有界；空闲断开事件量极小（每次只对应一个连接），64 足够覆盖两个 shell
             // 短时未排空的情况。
             connection_idle_closed: tokio::sync::broadcast::Sender::new(64),
+            auto_connect_auth_blocks: std::sync::Mutex::new(HashMap::new()),
+            in_flight_pool_creations: std::sync::Mutex::new(HashMap::new()),
+            next_pool_creation_id: AtomicU64::new(1),
             mongo_oidc_browser_opener: std::sync::RwLock::new(None),
             salesforce_browser_opener: std::sync::RwLock::new(None),
             #[cfg(feature = "mq-admin")]
@@ -2930,6 +3018,7 @@ impl AppState {
             }
         }
         if kept_existing {
+            self.clear_connection_auth_failure(&config.id);
             self.touch_pool_activity(&pool_key).await;
             return Ok(ConnectionPoolReceipt { pool_key, publication });
         }
@@ -2941,6 +3030,7 @@ impl AppState {
                 self.session_credentials.record_pool_owner(&pool_key, &owner);
             }
         }
+        self.clear_connection_auth_failure(&config.id);
         Ok(ConnectionPoolReceipt { pool_key, publication })
     }
 
@@ -2999,6 +3089,8 @@ impl AppState {
         connection_id: &str,
         client_attempt: Option<u64>,
     ) -> u64 {
+        // Explicit user-initiated connect attempt always resets any prior auth circuit-breaker.
+        self.clear_connection_auth_failure(connection_id);
         let mut attempts = self.connection_attempts.write().await;
         let next = attempts.get(connection_id).map(|state| state.server_attempt).unwrap_or(0).wrapping_add(1);
         attempts.insert(connection_id.to_string(), ConnectionAttemptState { server_attempt: next, client_attempt });
@@ -3857,7 +3949,7 @@ impl AppState {
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);
         let pool_key = pool_key_for_session_role(Some(&config), base_pool_key.clone(), client_session_id, session_role);
 
-        loop {
+        let single_flight_guard = loop {
             self.wait_for_pool_drain(&pool_key).await;
             if self.pool_handle(&pool_key).await.is_some() {
                 if self.remove_pool_if_duckdb_isolation_mismatch(&pool_key).await {
@@ -3866,7 +3958,7 @@ impl AppState {
                     // 创建该 no-save 池的是另一个登录会话：销毁旧池，用当前会话的
                     // 凭据重建，避免跨会话复用他人输入的临时密码。
                     self.remove_stale_connection_pool(&pool_key).await;
-                    break;
+                    break None;
                 } else if !validate_existing_pool || !self.remove_stale_connection_pool(&pool_key).await {
                     let Some(current) = self.pool_publication_snapshot(&pool_key).await else {
                         continue;
@@ -3875,7 +3967,6 @@ impl AppState {
                     self.touch_pool_activity(&pool_key).await;
                     return Ok(ConnectionPoolReceipt { pool_key, publication: current.publication });
                 }
-                break;
             }
             // A reclaim may have removed the pool after the first drain check. Wait
             // for its confirmed close or rollback before deciding to create a new one.
@@ -3883,9 +3974,94 @@ impl AppState {
             if self.pool_handle(&pool_key).await.is_some() {
                 continue;
             }
-            break;
-        }
+            if connection_attempt.is_none() {
+                if let Some(blocked_error) = self.blocked_connection_auth_error(connection_id) {
+                    return Err(blocked_error);
+                }
+                if config.save_password {
+                    let existing_receiver = {
+                        let mut in_flight =
+                            self.in_flight_pool_creations.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Some(entry) = in_flight.get(&pool_key) {
+                            Ok(entry.receiver.clone())
+                        } else {
+                            let id = self.next_pool_creation_id.fetch_add(1, Ordering::Relaxed);
+                            let (sender, receiver) = watch::channel(None);
+                            in_flight.insert(pool_key.clone(), PoolCreationInFlight { id, receiver });
+                            Err(PoolCreationSingleFlightGuard {
+                                state: self,
+                                pool_key: pool_key.clone(),
+                                id,
+                                sender: Some(sender),
+                            })
+                        }
+                    };
+                    match existing_receiver {
+                        Ok(mut receiver) => {
+                            let outcome = loop {
+                                if let Some(outcome) = receiver.borrow_and_update().clone() {
+                                    break Some(outcome);
+                                }
+                                if receiver.changed().await.is_err() {
+                                    break receiver.borrow().clone();
+                                }
+                            };
+                            match outcome {
+                                Some(Ok(receipt)) => {
+                                    self.touch_pool_activity(&receipt.pool_key).await;
+                                    return Ok(receipt);
+                                }
+                                Some(Err(error)) => return Err(error),
+                                None => continue,
+                            }
+                        }
+                        Err(guard) => break Some(guard),
+                    }
+                }
+            }
+            break None;
+        };
 
+        let result = self
+            .create_and_publish_pool_for_session_with_receipt(
+                &config,
+                connection_id,
+                database,
+                catalog,
+                client_session_id,
+                session_role,
+                connection_attempt,
+                &base_pool_key,
+                &pool_key,
+                observation_started,
+            )
+            .await;
+        if let Err(ref error) = result {
+            self.record_connection_auth_failure(connection_id, error);
+        }
+        if let Some(guard) = single_flight_guard {
+            guard.complete(&result);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_and_publish_pool_for_session_with_receipt(
+        &self,
+        config: &ConnectionConfig,
+        connection_id: &str,
+        database: Option<&str>,
+        catalog: Option<&str>,
+        client_session_id: Option<&str>,
+        session_role: AgentSessionRole,
+        connection_attempt: Option<u64>,
+        base_pool_key: &str,
+        pool_key: &str,
+        observation_started: Instant,
+    ) -> Result<ConnectionPoolReceipt, String> {
+        let base_pool_key = base_pool_key.to_string();
+        let pool_key = pool_key.to_string();
+        let config = config.clone();
         let PreparedConnectionRuntime { config: db_config, endpoint, url, connect_timeout, transport_stamp } = self
             .prepare_connection_runtime(connection_id, &config, database, catalog, connection_attempt, None)
             .await?;
@@ -18610,5 +18786,176 @@ for line in sys.stdin:
         // Unrelated engines report their own strings; without a PostgreSQL
         // marker there is no product name to claim.
         assert_eq!(postgres_family_product_name("MySQL 8.0.33"), None);
+    }
+
+    async fn write_mock_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        let len = payload.len();
+        let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
+        let _ = socket.write_all(&header).await;
+        let _ = socket.write_all(payload).await;
+        let _ = socket.flush().await;
+    }
+
+    async fn read_mock_mysql_packet(socket: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+        let mut header = [0u8; 4];
+        if socket.read_exact(&mut header).await.is_err() {
+            return;
+        }
+        let len = (header[0] as usize) | ((header[1] as usize) << 8) | ((header[2] as usize) << 16);
+        let mut body = vec![0u8; len];
+        let _ = socket.read_exact(&mut body).await;
+    }
+
+    fn mock_mysql_err_packet(code: u16, sql_state: &str, message: &str) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(9 + message.len());
+        packet.push(0xff);
+        packet.extend_from_slice(&code.to_le_bytes());
+        packet.push(b'#');
+        packet.extend_from_slice(sql_state.as_bytes());
+        packet.extend_from_slice(message.as_bytes());
+        packet
+    }
+
+    fn mock_mysql_57_greeting() -> Vec<u8> {
+        // Minimal MySQL 5.7.40 protocol v10 initial handshake packet.
+        let mut payload = Vec::new();
+        payload.push(10); // protocol version
+        payload.extend_from_slice(b"5.7.40\0");
+        payload.extend_from_slice(&1u32.to_le_bytes()); // connection id
+        payload.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+        payload.push(0); // filler
+        let caps: u32 = 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x0100_0000;
+        payload.extend_from_slice(&(caps as u16).to_le_bytes());
+        payload.push(33); // utf8_general_ci
+        payload.extend_from_slice(&0x0002u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+        payload.extend_from_slice(&((caps >> 16) as u16).to_le_bytes());
+        payload.push(21); // auth plugin data len
+        payload.extend_from_slice(&[0u8; 10]); // reserved
+        payload.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2
+        payload.extend_from_slice(b"mysql_native_password\0");
+        payload
+    }
+
+    async fn spawn_mock_mysql_reject_server(
+        code: u16,
+        sql_state: &'static str,
+        message: &'static str,
+        delay: Duration,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_clone = Arc::clone(&accepts);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_clone.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let err = mock_mysql_err_packet(code, sql_state, message);
+                    if code == 1129 || code == 1040 {
+                        write_mock_mysql_packet(&mut socket, 0, &err).await;
+                    } else {
+                        let greeting = mock_mysql_57_greeting();
+                        write_mock_mysql_packet(&mut socket, 0, &greeting).await;
+                        read_mock_mysql_packet(&mut socket).await;
+                        write_mock_mysql_packet(&mut socket, 2, &err).await;
+                    }
+                });
+            }
+        });
+        (port, accepts, handle)
+    }
+
+    #[tokio::test]
+    async fn mysql_metadata_pool_fails_fast_on_auth_and_host_blocked_without_database_fallback() {
+        use std::sync::atomic::Ordering;
+        for (code, sql_state, message) in [
+            (1045u16, "28000", "Access denied for user 'root'@'127.0.0.1' (using password: YES)"),
+            (1129u16, "HY000", "Host '127.0.0.1' is blocked because of many connection errors"),
+            (1040u16, "08004", "Too many connections"),
+        ] {
+            let (port, accepts, server) =
+                spawn_mock_mysql_reject_server(code, sql_state, message, Duration::ZERO).await;
+            let mut config = mysql_config(Some("prod"));
+            config.port = port;
+            config.ssl = false;
+            let metadata_config = metadata_connection_config(&config);
+
+            let err = super::connect_mysql_metadata_pool(
+                &config,
+                &metadata_config,
+                &config.host,
+                config.port,
+                Duration::from_secs(2),
+                3,
+            )
+            .await
+            .unwrap_err();
+            assert!(crate::query::is_non_retryable_auth_or_access_error(&err), "code={code} err={err}");
+            assert_eq!(
+                accepts.load(Ordering::SeqCst),
+                1,
+                "connect_mysql_metadata_pool must not retry fallback database URL on MySQL error {code}"
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_get_or_create_pool_single_flights_and_trips_auth_circuit_breaker() {
+        use std::sync::atomic::Ordering;
+        let (port, accepts, server) = spawn_mock_mysql_reject_server(
+            1045,
+            "28000",
+            "Access denied for user 'root'@'127.0.0.1' (using password: YES)",
+            Duration::from_millis(120),
+        )
+        .await;
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let mut config = mysql_config(Some("prod"));
+        config.id = "mysql-14824".to_string();
+        config.port = port;
+        config.ssl = false;
+        config.save_password = true;
+        state.configs.write().await.insert(config.id.clone(), config.clone());
+
+        // 5 concurrent on-demand callers must collapse into 1 single handshake (no fan-out storm).
+        let mut tasks = Vec::new();
+        for _ in 0..5 {
+            let state = Arc::clone(&state);
+            tasks.push(tokio::spawn(async move { state.get_or_create_pool("mysql-14824", None).await }));
+        }
+        for task in tasks {
+            let err = task.await.unwrap().unwrap_err();
+            assert!(err.contains("1045") || err.contains("Access denied"), "unexpected err: {err}");
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "concurrent callers must share one handshake");
+
+        // Subsequent on-demand requests are immediately blocked by the auth circuit-breaker (0 new handshakes).
+        let blocked_err = state.get_or_create_pool("mysql-14824", None).await.unwrap_err();
+        assert!(blocked_err.contains("1045") || blocked_err.contains("Access denied"), "unexpected err: {blocked_err}");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "auth circuit-breaker must block automatic retries");
+
+        // Explicit user-initiated connect attempt resets the circuit-breaker and dials immediately.
+        let attempt = state.begin_connection_attempt("mysql-14824").await;
+        let explicit_err =
+            state.get_or_create_pool_for_connection_attempt("mysql-14824", None, attempt).await.unwrap_err();
+        assert!(
+            explicit_err.contains("1045") || explicit_err.contains("Access denied"),
+            "unexpected err: {explicit_err}"
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 2, "explicit connect attempt must bypass and reset circuit-breaker");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

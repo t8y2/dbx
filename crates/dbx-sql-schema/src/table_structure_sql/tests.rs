@@ -14766,3 +14766,355 @@ fn kingbase_default_and_double_quote_modes_preserve_double_quotes_and_opengauss_
         assert_eq!(result.statements, vec!["ALTER TABLE `public`.`tbXXX` ADD COLUMN `flag` varchar(100);"]);
     }
 }
+
+#[test]
+fn sqlserver_add_computed_column_persisted_and_non_persisted() {
+    let mut persisted = column("TOTAL_AMOUNT");
+    persisted.data_type = String::new();
+    persisted.is_nullable = true;
+    persisted.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let mut persisted_not_null = column("NET_AMOUNT");
+    persisted_not_null.data_type = "decimal(18,2)".to_string(); // must be ignored in SQL Server computed DDL
+    persisted_not_null.is_nullable = false;
+    persisted_not_null.default_value = "0".to_string(); // must be ignored
+    persisted_not_null.extra = Some(ColumnExtra {
+        auto_increment: Some(true), // must be ignored
+        generated: Some(ColumnGenerated {
+            expression: "([QTY] * [PRICE])".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let mut virtual_col = column("DISPLAY_NAME");
+    virtual_col.data_type = String::new();
+    virtual_col.is_nullable = true;
+    virtual_col.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "([FIRST_NAME] + N' ') + [LAST_NAME]".to_string(),
+            storage: Some("VIRTUAL".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![persisted, persisted_not_null, virtual_col],
+    ));
+
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED;",
+            "ALTER TABLE [dbo].[COPTH] ADD [NET_AMOUNT] AS ([QTY] * [PRICE]) PERSISTED NOT NULL;",
+            "ALTER TABLE [dbo].[COPTH] ADD [DISPLAY_NAME] AS (([FIRST_NAME] + N' ') + [LAST_NAME]);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_create_table_with_computed_columns() {
+    let mut id = column("ID");
+    id.data_type = "int".to_string();
+    id.is_nullable = false;
+    id.is_primary_key = true;
+
+    let mut qty = column("QTY");
+    qty.data_type = "int".to_string();
+    qty.is_nullable = false;
+
+    let mut price = column("PRICE");
+    price.data_type = "decimal(18,2)".to_string();
+    price.is_nullable = false;
+
+    let mut total = column("TOTAL_AMOUNT");
+    total.data_type = String::new();
+    total.is_nullable = false;
+    total.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let result = build_create_table_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![id, qty, price, total],
+    ));
+
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "CREATE TABLE [dbo].[COPTH] (\n  [ID] int,\n  [QTY] int NOT NULL,\n  [PRICE] decimal(18,2) NOT NULL,\n  [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED NOT NULL,\n  PRIMARY KEY ([ID])\n);"
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_unchanged_computed_column_and_rename_or_comment_do_not_drop() {
+    let mut unchanged = column("TOTAL_AMOUNT");
+    unchanged.data_type = "decimal(28,2)".to_string();
+    unchanged.is_nullable = true;
+    unchanged.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "([QTY]*[PRICE])".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    unchanged.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    unchanged.original_position = Some(0);
+
+    let unchanged_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![unchanged.clone()],
+    ));
+    assert!(unchanged_res.warnings.is_empty(), "{:?}", unchanged_res.warnings);
+    assert!(unchanged_res.statements.is_empty(), "{:?}", unchanged_res.statements);
+
+    let mut renamed_and_commented = unchanged;
+    renamed_and_commented.name = "LINE_TOTAL".to_string();
+    renamed_and_commented.comment = "Line subtotal".to_string();
+    let res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![renamed_and_commented],
+    ));
+    assert!(res.warnings.is_empty(), "{:?}", res.warnings);
+    assert_eq!(res.statements.len(), 2);
+    assert_eq!(res.statements[0], "EXEC sp_rename '[dbo].[COPTH].[TOTAL_AMOUNT]', 'LINE_TOTAL', 'COLUMN';");
+    assert!(res.statements[1].contains("MS_Description") && res.statements[1].contains("Line subtotal"));
+    assert!(!res.statements.iter().any(|s| s.contains("DROP COLUMN")));
+}
+
+#[test]
+fn sqlserver_modifying_computed_column_formula_or_persisted_rebuilds_with_drop_and_add() {
+    let mut total = column("TOTAL_AMOUNT");
+    total.data_type = "decimal(28,2)".to_string();
+    total.is_nullable = true;
+    total.comment = "Gross total".to_string();
+    total.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE * 1.1".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    total.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE])".to_string()),
+        comment: Some("Gross total".to_string()),
+        ..Default::default()
+    });
+    total.original_position = Some(0);
+
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![total],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements.len(), 3);
+    assert_eq!(result.statements[0], "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];");
+    assert_eq!(result.statements[1], "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE * 1.1) PERSISTED;");
+    assert!(result.statements[2].contains("sp_addextendedproperty") && result.statements[2].contains("Gross total"));
+}
+
+#[test]
+fn sqlserver_plain_to_computed_drops_default_and_rebuilds_and_computed_to_plain_rebuilds() {
+    let mut plain_to_computed = column("TOTAL_AMOUNT");
+    plain_to_computed.data_type = "decimal(18,2)".to_string();
+    plain_to_computed.is_nullable = true;
+    plain_to_computed.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    plain_to_computed.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(18,2)".to_string(),
+        is_nullable: true,
+        column_default: Some("((0))".to_string()),
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        ..Default::default()
+    });
+    plain_to_computed.original_position = Some(0);
+
+    let to_computed = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![plain_to_computed],
+    ));
+    assert!(to_computed.warnings.is_empty(), "{:?}", to_computed.warnings);
+    assert_eq!(to_computed.statements.len(), 3);
+    assert!(to_computed.statements[0].contains("DROP CONSTRAINT"));
+    assert_eq!(to_computed.statements[1], "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];");
+    assert_eq!(to_computed.statements[2], "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED;");
+
+    let mut computed_to_plain = column("TOTAL_AMOUNT");
+    computed_to_plain.data_type = "decimal(18,2)".to_string();
+    computed_to_plain.is_nullable = false;
+    computed_to_plain.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated { expression: String::new(), storage: None }),
+        ..Default::default()
+    });
+    computed_to_plain.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(18,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    computed_to_plain.original_position = Some(0);
+
+    let to_plain = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![computed_to_plain],
+    ));
+    assert!(to_plain.warnings.is_empty(), "{:?}", to_plain.warnings);
+    assert_eq!(
+        to_plain.statements,
+        vec![
+            "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];",
+            "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] decimal(18,2) NOT NULL;",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_computed_column_validations_and_dependency_guards() {
+    // 1. Empty expression on active computed column warns and emits no DDL.
+    let mut empty_expr = column("TOTAL_AMOUNT");
+    empty_expr.data_type = String::new();
+    empty_expr.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated { expression: "   ".to_string(), storage: Some("PERSISTED".to_string()) }),
+        ..Default::default()
+    });
+    let empty_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![empty_expr],
+    ));
+    assert!(empty_res.statements.is_empty(), "{:?}", empty_res.statements);
+    assert!(empty_res.warnings.iter().any(|w| w.contains("requires a non-empty formula expression")));
+
+    // 2. Non-persisted NOT NULL computed column warns and emits no DDL.
+    let mut non_persisted_nn = column("TOTAL_AMOUNT");
+    non_persisted_nn.data_type = String::new();
+    non_persisted_nn.is_nullable = false;
+    non_persisted_nn.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("VIRTUAL".to_string()),
+        }),
+        ..Default::default()
+    });
+    let nn_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![non_persisted_nn],
+    ));
+    assert!(nn_res.statements.is_empty(), "{:?}", nn_res.statements);
+    assert!(nn_res.warnings.iter().any(|w| w.contains("must be PERSISTED to be NOT NULL")));
+
+    // 3. Rebuilding a computed column referenced by an existing index is blocked with index name.
+    let mut indexed_col = column("TOTAL_AMOUNT");
+    indexed_col.data_type = "decimal(28,2)".to_string();
+    indexed_col.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE * 2".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    indexed_col.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    indexed_col.original_position = Some(0);
+
+    let mut options = structure_change_options(DatabaseType::SqlServer, Some("dbo"), "COPTH", vec![indexed_col]);
+    options.indexes = vec![EditableStructureIndex {
+        id: "existing:IX_COPTH_TOTAL".to_string(),
+        name: "IX_COPTH_TOTAL".to_string(),
+        columns: vec!["TOTAL_AMOUNT".to_string()],
+        is_unique: false,
+        is_primary: false,
+        filter: String::new(),
+        index_type: "NONCLUSTERED".to_string(),
+        included_columns: Vec::new(),
+        column_opclasses: Vec::new(),
+        comment: String::new(),
+        concurrently: false,
+        original: Some(IndexInfo {
+            name: "IX_COPTH_TOTAL".to_string(),
+            columns: vec!["TOTAL_AMOUNT".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            constraint_backed: false,
+        }),
+        oracle_original_missing: false,
+        marked_for_drop: false,
+    }];
+    let dep_res = build_table_structure_change_sql(options);
+    assert!(dep_res.statements.is_empty(), "{:?}", dep_res.statements);
+    assert!(dep_res.warnings.iter().any(|w| w.contains("IX_COPTH_TOTAL")));
+}

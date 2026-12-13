@@ -1,8 +1,11 @@
 use super::column_format::{
     clickhouse_column_type, column_data_type, column_definition, has_dameng_identity,
-    is_dameng_identity_compatible_type, is_mysql_character_data_type, normalize_generation_expression,
-    normalize_mysql_generated_storage, original_is_mysql_generated_column, original_mysql_generated_clause,
-    original_mysql_generated_values, strip_outer_parentheses,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_sqlserver_computed_column_draft,
+    is_sqlserver_computed_explicit_removal, normalize_generation_expression, normalize_mysql_generated_storage,
+    normalize_sqlserver_computed_persisted, original_is_mysql_generated_column, original_is_sqlserver_computed_column,
+    original_is_sqlserver_computed_column_extra, original_mysql_generated_clause, original_mysql_generated_values,
+    original_sqlserver_computed_clause, original_sqlserver_computed_values, sqlserver_computed_clause,
+    strip_outer_parentheses, validate_sqlserver_computed_column,
 };
 use super::columns::{build_add_column_sql, build_drop_column_sql};
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
@@ -64,9 +67,17 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push("Column name cannot be empty.".to_string());
             return TableStructureSqlResult { statements, warnings };
         }
-        if options.column.data_type.trim().is_empty() {
+        let sqlserver_computed =
+            dialect == StructureDialect::SqlServer && is_sqlserver_computed_column_draft(&options.column);
+        if options.column.data_type.trim().is_empty() && !sqlserver_computed {
             warnings.push("Column type cannot be empty.".to_string());
             return TableStructureSqlResult { statements, warnings };
+        }
+        if dialect == StructureDialect::SqlServer {
+            if let Some(warning) = validate_sqlserver_computed_column(&options.column) {
+                warnings.push(warning);
+                return TableStructureSqlResult { statements, warnings };
+            }
         }
         if let Some(warning) = single_column_literal_default_error(&options) {
             warnings.push(warning);
@@ -246,7 +257,8 @@ fn original_manticore_extra_flags(extra: &str) -> (bool, bool, bool, bool) {
     let first = tokens.next();
     let is_generated_column = first.is_some_and(|token| token == "generated")
         || matches!(first, Some("virtual" | "stored" | "persistent"))
-            && tokens.next().is_some_and(|token| token == "generated");
+            && tokens.next().is_some_and(|token| token == "generated")
+        || original_is_sqlserver_computed_column_extra(extra);
     if is_generated_column {
         return (false, false, false, false);
     }
@@ -403,6 +415,10 @@ pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &Editab
     let Some(original) = &column.original else { return false };
     let current_extra = column.extra.as_ref();
     let is_mysql = dialect == StructureDialect::Mysql;
+    let is_sqlserver = dialect == StructureDialect::SqlServer;
+    if is_sqlserver && sqlserver_computed_changed(current_extra, original.extra.as_deref()) {
+        return true;
+    }
     match (current_extra, original.extra.as_deref()) {
         // Neither has extra → no change
         (None, None | Some("")) => false,
@@ -427,7 +443,7 @@ pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &Editab
         }
         // Extra added or removed
         (Some(_), None | Some("")) => true,
-        (None, Some(_)) => true,
+        (None, Some(orig)) => !(is_sqlserver && original_is_sqlserver_computed_column_extra(orig)),
         // Both have extra → check auto_increment and on_update_current_timestamp flags
         (Some(curr), Some(orig)) => {
             let orig_lower = orig.to_lowercase();
@@ -463,6 +479,57 @@ pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &Editab
                 || curr_manticore != orig_manticore
         }
     }
+}
+
+/// Edit detection for SQL Server computed columns. `None` inherits the original
+/// definition; an empty expression with `storage: None` removes the attribute;
+/// an empty expression with `storage: Some(_)` flags a change so validation
+/// surfaces the missing formula; otherwise expression and `PERSISTED` state
+/// are compared against the introspected definition.
+fn sqlserver_computed_changed(current_extra: Option<&ColumnExtra>, orig: Option<&str>) -> bool {
+    let Some(generated) = current_extra.and_then(|extra| extra.generated.as_ref()) else {
+        return false;
+    };
+    let orig_str = orig.unwrap_or("");
+    let orig_is_computed = original_is_sqlserver_computed_column_extra(orig_str);
+    let edited = strip_outer_parentheses(generated.expression.trim());
+    if edited.is_empty() {
+        return if generated.storage.is_none() { orig_is_computed } else { true };
+    }
+    let edited_normalized = normalize_generation_expression(edited);
+    let edited_persisted = normalize_sqlserver_computed_persisted(generated.storage.as_deref());
+    match original_sqlserver_computed_values(orig_str) {
+        Some((original_expression, original_persisted)) => {
+            edited_normalized != original_expression || edited_persisted != original_persisted
+        }
+        None => true,
+    }
+}
+
+/// Whether editing this existing SQL Server column requires dropping and
+/// re-adding it (`ALTER TABLE ... DROP COLUMN ...; ALTER TABLE ... ADD ...;`)
+/// because SQL Server forbids `ALTER COLUMN` on computed columns or
+/// plain↔computed conversions.
+pub(super) fn sqlserver_column_needs_computed_rebuild(column: &EditableStructureColumn) -> bool {
+    let Some(original) = &column.original else {
+        return false;
+    };
+    let orig_str = original.extra.as_deref().unwrap_or("");
+    let orig_is_computed = original_is_sqlserver_computed_column_extra(orig_str);
+    if is_sqlserver_computed_explicit_removal(column) {
+        return orig_is_computed;
+    }
+    let curr_has_clause = sqlserver_computed_clause(column).is_some();
+    if !orig_is_computed {
+        return curr_has_clause;
+    }
+    if !curr_has_clause {
+        return false;
+    }
+    if sqlserver_computed_changed(column.extra.as_ref(), original.extra.as_deref()) {
+        return true;
+    }
+    column.is_nullable != original.is_nullable
 }
 
 /// Edit detection for MySQL generated columns. `None` inherits the original
@@ -1056,14 +1123,100 @@ pub(super) fn build_sqlserver_existing_column_sql(
     let dialect = StructureDialect::SqlServer;
     let mut statements = Vec::new();
     let mut current_name = original.name.clone();
-    let has_column_definition_change =
-        column.data_type.trim() != original.data_type.trim() || column.is_nullable != original.is_nullable;
     let default_value = normalize_default(Some(&column.default_value));
     let has_default_change = default_value != original_default(column);
     let has_old_default = original
         .column_default
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("null"));
+
+    if let Some(warning) = validate_sqlserver_computed_column(column) {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+        return Vec::new();
+    }
+
+    let orig_is_computed = original_is_sqlserver_computed_column(column);
+    if sqlserver_column_needs_computed_rebuild(column) {
+        if original.is_primary_key {
+            let warning = format!(
+                "Primary key column \"{}\" cannot be rebuilt via DROP COLUMN and ADD from this editor; drop the primary key constraint first.",
+                original.name
+            );
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if is_sqlserver_computed_explicit_removal(column) && clean(&column.data_type).is_empty() {
+            let warning = format!("Column \"{}\" type cannot be empty.", column.name);
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if !orig_is_computed && has_old_default {
+            statements.push(build_sqlserver_drop_default_constraint_sql(table, &original.name));
+        }
+        statements.push(format!("ALTER TABLE {table} DROP COLUMN {};", quote_ident(dialect, &original.name)));
+        statements.extend(build_add_column_sql(
+            dialect,
+            Some(crate::models::connection::DatabaseType::SqlServer),
+            true,
+            table,
+            column,
+            "",
+            schema,
+            table_name,
+            driver_profile,
+            None,
+        ));
+        return statements;
+    }
+
+    if orig_is_computed {
+        // SQL Server forbids ALTER COLUMN and DEFAULT constraints on computed
+        // columns. Only rename and extended-property comment updates are valid
+        // without rebuilding the column.
+        if original_sqlserver_computed_clause(column).is_none()
+            && (column.is_nullable != original.is_nullable
+                || (!clean(&column.data_type).is_empty() && column.data_type.trim() != original.data_type.trim())
+                || has_default_change)
+        {
+            let warning = format!(
+                "Column \"{}\" is a computed column, but its definition could not be loaded; enter a computed expression to rebuild it.",
+                original.name
+            );
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            return Vec::new();
+        }
+        if column.name != original.name {
+            let full_obj_path = format!("{table}.{}", quote_ident(dialect, &original.name));
+            statements.push(format!(
+                "EXEC sp_rename '{full_obj_path}', '{new_name}', 'COLUMN';",
+                full_obj_path = full_obj_path.replace('\'', "''"),
+                new_name = column.name.replace('\'', "''")
+            ));
+            current_name = column.name.clone();
+        }
+        if clean(&column.comment) != original_comment(column) {
+            statements.extend(build_sqlserver_column_comment_sql_for_profile(
+                table,
+                schema,
+                table_name,
+                &current_name,
+                &column.comment,
+                driver_profile,
+            ));
+        }
+        return statements;
+    }
+
+    let has_column_definition_change =
+        column.data_type.trim() != original.data_type.trim() || column.is_nullable != original.is_nullable;
 
     if has_sqlserver_identity_change(column) {
         warnings.push(format!(

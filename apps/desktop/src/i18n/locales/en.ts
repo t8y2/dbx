@@ -10873,6 +10873,7 @@ export default {
     sqlFormatterLayoutStyle: "Layout style",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Classic",
+    sqlFormatterLayoutStyleClauseNewline: "Clause on own line",
     sqlFormatterLogicalOperatorNewline: "Logical operator newline",
     sqlFormatterLogicalBefore: "Before operator",
     sqlFormatterLogicalAfter: "After operator",

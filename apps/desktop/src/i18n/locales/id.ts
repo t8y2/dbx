@@ -8704,6 +8704,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Gaya tata letak",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "Klasik",
+    sqlFormatterLayoutStyleClauseNewline: "Klausa di baris terpisah",
     sqlFormatterLogicalOperatorNewline: "Baris baru pada operator logika",
     sqlFormatterLogicalBefore: "Sebelum operator",
     sqlFormatterLogicalAfter: "Setelah operator",

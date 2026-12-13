@@ -9123,6 +9123,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "Styl formatowania",
     sqlFormatterLayoutStyleDbx: "DBX (domyślny)",
     sqlFormatterLayoutStyleClassic: "Klasyczny",
+    sqlFormatterLayoutStyleClauseNewline: "Klauzula w osobnej linii",
     sqlFormatterLogicalOperatorNewline: "Nowa linia dla operatora logicznego",
     sqlFormatterLogicalBefore: "Przed operatorem",
     sqlFormatterLogicalAfter: "Po operatorze",

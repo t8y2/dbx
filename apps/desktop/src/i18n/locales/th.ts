@@ -11397,6 +11397,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "รูปแบบ Layout",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "คลาสสิก",
+    sqlFormatterLayoutStyleClauseNewline: "ขึ้นบรรทัดใหม่หลังคีย์เวิร์ดหลัก",
     sqlFormatterLogicalOperatorNewline: "ขึ้นบรรทัดใหม่ของตัวดำเนินการตรรกะ",
     sqlFormatterLogicalBefore: "ก่อนตัวดำเนินการ",
     sqlFormatterLogicalAfter: "หลังตัวดำเนินการ",

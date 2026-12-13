@@ -9826,6 +9826,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "レイアウトスタイル",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "クラシック",
+    sqlFormatterLayoutStyleClauseNewline: "主要句を独立改行",
     sqlFormatterLogicalOperatorNewline: "論理演算子の改行",
     sqlFormatterLogicalBefore: "演算子の前",
     sqlFormatterLogicalAfter: "演算子の後",

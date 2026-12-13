@@ -9565,6 +9565,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "레이아웃 스타일",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "클래식",
+    sqlFormatterLayoutStyleClauseNewline: "주요 절 단독 줄바꿈",
     sqlFormatterLogicalOperatorNewline: "논리 연산자 줄바꿈",
     sqlFormatterLogicalBefore: "연산자 앞",
     sqlFormatterLogicalAfter: "연산자 뒤",

@@ -10830,6 +10830,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyle: "排版风格",
     sqlFormatterLayoutStyleDbx: "DBX",
     sqlFormatterLayoutStyleClassic: "经典",
+    sqlFormatterLayoutStyleClauseNewline: "主子句独立换行",
     sqlFormatterLogicalOperatorNewline: "逻辑运算符换行",
     sqlFormatterLogicalBefore: "运算符前换行",
     sqlFormatterLogicalAfter: "运算符后换行",

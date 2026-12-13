@@ -18,6 +18,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 const node = (type: TreeNode["type"], label: string, extra?: Partial<TreeNode>): TreeNode => ({
   id: `test-conn:db:${type}:${label}`,
@@ -32,7 +33,7 @@ const node = (type: TreeNode["type"], label: string, extra?: Partial<TreeNode>):
 
 const mountedApps: App<Element>[] = [];
 const labels = (items: ContextMenuItem[]): string[] => items.flatMap((item) => [...(item.label ? [item.label] : []), ...(item.children ? labels(item.children) : [])]);
-const tr = (key: string) => i18n.global.t(key);
+const tr = (key: string, values?: Record<string, unknown>) => i18n.global.t(key, values ?? {});
 
 async function mountHost(dbType: DatabaseType = "postgres") {
   const pinia = createPinia();
@@ -125,5 +126,44 @@ describe("Procedure and function sidebar context menu", () => {
     const itemLabels = labels(menu);
     expect(itemLabels).toContain(tr("contextMenu.editObject"));
     expect(itemLabels).toContain(tr("contextMenu.viewSource"));
+  });
+
+  it("offers copy and one-step backup for a MySQL procedure and stores the routine clipboard", async () => {
+    const host = await mountHost("mysql");
+    const procNode = node("procedure", "sync_users");
+    const menu = host.buildContextMenu(procNode);
+    const itemLabels = labels(menu);
+    expect(itemLabels).toContain(tr("contextMenu.copyRoutine", { type: tr("objects.procedure") }));
+    expect(itemLabels).toContain(tr("contextMenu.createRoutineBackup"));
+
+    const copyItem = menu.find((item: ContextMenuItem) => item.sidebarActionId === "contextMenu.copyRoutine");
+    await copyItem?.action?.();
+    const store = useConnectionStore();
+    expect(store.treeClipboard).toEqual({
+      kind: "routine-copy",
+      connectionId: "test-conn",
+      database: "testdb",
+      schema: "public",
+      objectName: "sync_users",
+      objectType: "PROCEDURE",
+      signature: undefined,
+    });
+  });
+
+  it("offers paste-as-backup on a database node in both object-display modes when a routine is copied", async () => {
+    const host = await mountHost("mysql");
+    const store = useConnectionStore();
+    store.treeClipboard = { kind: "routine-copy", connectionId: "test-conn", database: "testdb", objectName: "sync_users", objectType: "PROCEDURE" };
+    for (const display of ["grouped", "simple"] as const) {
+      useSettingsStore().editorSettings.sidebarObjectDisplay = display;
+      const menu = host.buildContextMenu(node("database", "testdb"));
+      expect(labels(menu)).toContain(tr("contextMenu.pasteRoutine"));
+    }
+  });
+
+  it("does not offer routine backup for non-MySQL-family connections", async () => {
+    const host = await mountHost("postgres");
+    const menu = host.buildContextMenu(node("procedure", "calculate_total"));
+    expect(labels(menu)).not.toContain(tr("contextMenu.createRoutineBackup"));
   });
 });

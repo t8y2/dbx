@@ -337,6 +337,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/editor/editorThemes";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import {
+  appendColumnValueFilterCondition,
   buildColumnValueFilterCondition,
   buildColumnValuesFilterCondition,
   combineWhereInputs,
@@ -2159,6 +2160,10 @@ function rulesRepresentCurrentWhere(): boolean {
   return filterBuilder.importedWhereInput.value !== undefined && filterBuilder.importedWhereInput.value === whereFilterInput.value.trim();
 }
 
+function rulesReplaceWhere(): boolean {
+  return rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "";
+}
+
 function loadStructuredFilterStateForScope() {
   quickFilterSuggestion.value = undefined;
   typedWhereDraft.value = undefined;
@@ -2377,7 +2382,7 @@ function buildGroupedWhere(conditions: string[], rules: StructuredFilterRule[]):
 
 async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]) {
   appliedStructuredRules.value = where ? rules : undefined;
-  if (rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "") {
+  if (rulesReplaceWhere()) {
     typedWhereDraft.value = undefined;
     // Rules imported from WHERE update the same predicate shown in the editor.
     filterBuilder.importedWhereInput.value = where.trim();
@@ -9133,6 +9138,28 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   return props.result === sourceResult ? (condition ?? null) : null;
 }
 
+function appendContextFilter(condition: string) {
+  if (rulesReplaceWhere()) {
+    // The editor owns the previous predicate. Keep it separate so a later
+    // rule edit replaces it without dropping the cell filter or applying both versions.
+    const applied = currentWhereInput() ?? "";
+    if (applied !== appliedStructuredWhereInput.value) appliedStructuredRules.value = undefined;
+    appliedStructuredWhereInput.value = applied;
+    whereFilterInput.value = condition;
+  } else if (typedWhereDraft.value) {
+    whereFilterInput.value = appendColumnValueFilterCondition(typedWhereDraft.value.appliedWhere, condition);
+    commitTypedWhereDraft();
+    return;
+  } else {
+    whereFilterInput.value = appendColumnValueFilterCondition(whereFilterInput.value, condition);
+  }
+
+  // End the preview without replacing the user's editable rows.
+  typedWhereDraft.value = undefined;
+  structuredWhereDraft.value = undefined;
+  filterBuilder.importedWhereInput.value = undefined;
+}
+
 async function applyContextFilter(mode: FilterMode) {
   if (!canUseWhereSearch.value) {
     if (!canClientFilterResult.value) return;
@@ -9160,12 +9187,12 @@ async function applyContextFilter(mode: FilterMode) {
   }
   const target = contextFilterTarget.value;
   if (!target) return;
+  const isLatestApply = beginStructuredFilterApply();
   activeContextFilterActions.add(target.id);
   try {
     const condition = await contextFilterCondition(target, mode);
-    if (!condition || props.result !== target.sourceResult) return;
-    const existing = whereFilterInput.value.trim();
-    whereFilterInput.value = existing ? `(${existing}) AND (${condition})` : condition;
+    if (!condition || props.result !== target.sourceResult || !isLatestApply()) return;
+    appendContextFilter(condition);
     await applyWhereFilter();
   } finally {
     activeContextFilterActions.delete(target.id);
@@ -9305,8 +9332,9 @@ function updateTypedWhereInput(value: string) {
 }
 
 function commitTypedWhereDraft() {
+  // Re-running the displayed WHERE must not overwrite unrelated edits in the builder.
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(!!typedWhereDraft.value);
   typedWhereDraft.value = undefined;
-  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
   // The committed WHERE fully replaces the executed filter. When it cannot be
   // imported as rules, a previously applied structured WHERE is dropped from
   // execution too, so its rules must not stay active in the editor (#15694).

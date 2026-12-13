@@ -3830,13 +3830,15 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     } else {
         None
     };
+    let raw_extra = row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty());
+    let extra = sqlserver_column_extra(raw_extra, is_computed, computed_clause.as_deref());
     let column = ColumnInfo {
         name: row.get::<&str, _>(0).unwrap_or("").to_string(),
         data_type,
         is_nullable: row.get::<&str, _>(2).unwrap_or("NO") == "YES",
         column_default: row.get::<&str, _>(3).map(|s| s.to_string()),
         is_primary_key: row.get::<i32, _>(4).unwrap_or(0) == 1,
-        extra: row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+        extra,
         comment: row.get::<&str, _>(10).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
         numeric_precision: num_prec,
         numeric_scale: num_scale,
@@ -3854,20 +3856,75 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     }
 }
 
+fn sqlserver_column_extra(raw_extra: Option<&str>, is_computed: bool, computed_clause: Option<&str>) -> Option<String> {
+    if is_computed {
+        if let Some(clause) = computed_clause.map(str::trim).filter(|clause| !clause.is_empty()) {
+            return Some(format!("computed {clause}"));
+        }
+        return Some("computed".to_string());
+    }
+    raw_extra.map(str::to_string)
+}
+
+fn is_wrapped_by_outer_parens(value: &str) -> bool {
+    if !value.starts_with('(') || !value.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_single_quote = false;
+    let mut in_bracket = false;
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single_quote = true,
+            '[' => in_bracket = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && index != value.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// SQL Server stores a computed column's definition as the normalized parse
 /// tree (`(CONVERT([binary](32),hashbytes('SHA2_256',[c])))`) in
 /// `sys.computed_columns`. `CREATE TABLE` needs `AS (<expression>)`, so the
-/// stored text is reused verbatim when it is already parenthesized (SQL Server
-/// always wraps the full expression) and wrapped otherwise. `PERSISTED` is
-/// part of the column definition and has to travel with the expression —
-/// `data_type` only carries the derived result type, which must not be written
-/// into the script.
+/// stored text is reused verbatim when it is already wrapped by a single pair
+/// of outer parentheses and wrapped otherwise. `PERSISTED` is part of the
+/// column definition and has to travel with the expression — `data_type` only
+/// carries the derived result type, which must not be written into the script.
 fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Option<String> {
     let definition = definition.trim();
     if definition.is_empty() {
         return None;
     }
-    let expression = if definition.starts_with('(') { definition.to_string() } else { format!("({definition})") };
+    let expression =
+        if is_wrapped_by_outer_parens(definition) { definition.to_string() } else { format!("({definition})") };
     Some(if is_persisted { format!("AS {expression} PERSISTED") } else { format!("AS {expression}") })
 }
 
@@ -5257,20 +5314,21 @@ mod tests {
         push_sqlserver_ordered_events, query_result_with_server_messages, query_result_with_server_messages_metadata,
         requires_simple_query_batch, restore_sqlserver_blank_column_names, restore_sqlserver_legacy_probe_output_names,
         restore_sqlserver_spatial_column_types, restore_sqlserver_unsafe_column_types, server_messages_query_result,
-        sqlserver_batch_can_use_execute, sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql,
-        sqlserver_completion_assistant_sql, sqlserver_computed_column_clause, sqlserver_constraints_sql,
-        sqlserver_dml_output_returns_rows, sqlserver_done_trace_event, sqlserver_filter_definition_error,
-        sqlserver_foreign_keys_sql, sqlserver_hidden_schema_names, sqlserver_indexes_sql, sqlserver_legacy_indexes_sql,
-        sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce, sqlserver_legacy_wildcard_metadata_query,
-        sqlserver_list_objects_sql, sqlserver_list_schemas_sql, sqlserver_list_tables_sql, sqlserver_narrow_i32,
-        sqlserver_probe_explicit_alias, sqlserver_query_messages, sqlserver_query_transport_for_engine_edition,
-        sqlserver_query_transport_for_request, sqlserver_referential_action, sqlserver_schema_name_predicate,
-        sqlserver_spatial_marker, sqlserver_split_name_list, sqlserver_supports_session_database_switch,
-        sqlserver_synonym_target_sql, sqlserver_table_comment_sql, sqlserver_table_objects_sql,
-        sqlserver_temporal_metadata_sql, sqlserver_triggers_sql, sqlserver_visible_object_predicate,
-        strip_dbx_sqlserver_row_number_column, SqlServerDescribedColumn, SqlServerProbeOutputNameOverride,
-        SqlServerQueryTransport, SqlServerRestoredColumn, SqlServerResultSet, SqlServerSpatialColumn,
-        SqlServerTdsEvent, SQLSERVER_COMPLETION_CONTEXT_SQL, SQLSERVER_RESULT_TYPE_PROBE_SQL,
+        sqlserver_batch_can_use_execute, sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_column_extra,
+        sqlserver_columns_sql, sqlserver_completion_assistant_sql, sqlserver_computed_column_clause,
+        sqlserver_constraints_sql, sqlserver_dml_output_returns_rows, sqlserver_done_trace_event,
+        sqlserver_filter_definition_error, sqlserver_foreign_keys_sql, sqlserver_hidden_schema_names,
+        sqlserver_indexes_sql, sqlserver_legacy_indexes_sql, sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce,
+        sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql, sqlserver_list_schemas_sql,
+        sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias, sqlserver_query_messages,
+        sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
+        sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
+        sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
+        sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
+        sqlserver_triggers_sql, sqlserver_visible_object_predicate, strip_dbx_sqlserver_row_number_column,
+        SqlServerDescribedColumn, SqlServerProbeOutputNameOverride, SqlServerQueryTransport, SqlServerRestoredColumn,
+        SqlServerResultSet, SqlServerSpatialColumn, SqlServerTdsEvent, SQLSERVER_COMPLETION_CONTEXT_SQL,
+        SQLSERVER_RESULT_TYPE_PROBE_SQL,
     };
     use crate::types::{
         CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest, QueryResult,
@@ -6974,8 +7032,26 @@ mod tests {
     #[test]
     fn sqlserver_computed_column_clause_wraps_a_bare_expression() {
         assert_eq!(sqlserver_computed_column_clause(" [a] + [b] ", false).as_deref(), Some("AS ([a] + [b])"));
+        assert_eq!(
+            sqlserver_computed_column_clause("([a] + [b]) * ([c] + [d])", true).as_deref(),
+            Some("AS (([a] + [b]) * ([c] + [d])) PERSISTED")
+        );
         assert_eq!(sqlserver_computed_column_clause("   ", true), None);
         assert_eq!(sqlserver_computed_column_clause("", false), None);
+    }
+
+    #[test]
+    fn sqlserver_column_extra_carries_computed_definition_and_persisted_flag() {
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE]) PERSISTED")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE]) PERSISTED")
+        );
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE])")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE])")
+        );
+        assert_eq!(sqlserver_column_extra(Some("computed"), true, None).as_deref(), Some("computed"));
+        assert_eq!(sqlserver_column_extra(Some("identity(1,1)"), false, None).as_deref(), Some("identity(1,1)"));
     }
 
     #[test]

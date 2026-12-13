@@ -1583,6 +1583,7 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
                 && column.column_default.is_none()
                 && !is_auto_generated_column(column)
                 && !is_non_identity_generated_column(Some(column))
+                && !is_sqlserver_computed_column(options.database_type, Some(column))
                 && !is_synthetic_row_id(options.database_type, Some(&column.name))
         })
         .map(|column| normalize_column_name(&column.name))
@@ -2696,7 +2697,10 @@ fn build_mysql_insert_rollback_where(
         if value.is_null()
             || empty_string_saves_as_null(value, info)
             || info.is_some_and(is_auto_generated_column)
-            || info.is_some_and(|column| is_non_identity_generated_column(Some(column)))
+            || info.is_some_and(|column| {
+                is_non_identity_generated_column(Some(column))
+                    || is_sqlserver_computed_column(options.database_type, Some(column))
+            })
         {
             // Generated or trigger-populated keys are unknown until after INSERT.
             // Do not emit a rollback predicate that cannot match the inserted row.
@@ -4900,6 +4904,7 @@ fn is_grid_update_omitted_column(
     is_synthetic_row_id(database_type, name)
         || is_clickhouse_key_column(database_type, column_info, name, primary_key_set)
         || is_non_identity_generated_column(column_info)
+        || is_sqlserver_computed_column(database_type, column_info)
 }
 
 fn is_clickhouse_key_column(
@@ -4956,16 +4961,21 @@ fn is_sqlserver_rowversion_type(data_type: &str) -> bool {
     matches!(base, "timestamp" | "rowversion")
 }
 
-/// SQL Server computed columns mark themselves with the bare `computed` string
-/// in their metadata EXTRA (sys.columns), which the dialect-neutral generated
-/// keywords ("generated always as"/"virtual generated"/"stored generated") do
-/// not match; without this branch a copy INSERT would still write a value into
-/// a computed column ("Cannot insert a value into the computed column").
-fn is_sqlserver_computed_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
+/// SQL Server computed columns mark themselves as `computed` or
+/// `computed AS (<expression>) [PERSISTED]` in metadata EXTRA (`sys.columns` /
+/// `sys.computed_columns`), which the dialect-neutral generated keywords
+/// ("generated always as"/"virtual generated"/"stored generated") do not match;
+/// without this branch a copy INSERT would still write a value into a computed
+/// column ("Cannot insert a value into the computed column").
+pub(crate) fn is_sqlserver_computed_column(
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> bool {
     database_type == Some(DatabaseType::SqlServer)
-        && column_info
-            .and_then(|column| column.extra.as_deref())
-            .is_some_and(|extra| extra.trim().eq_ignore_ascii_case("computed"))
+        && column_info.and_then(|column| column.extra.as_deref()).is_some_and(|extra| {
+            let lower = extra.trim().to_ascii_lowercase();
+            lower == "computed" || lower.starts_with("computed ") || lower.starts_with("as (")
+        })
 }
 
 pub fn is_non_identity_generated_column(column_info: Option<&DataGridColumnInfo>) -> bool {
@@ -8458,6 +8468,8 @@ mod tests {
     fn sqlserver_rowversion_and_computed_rules_do_not_leak_into_other_dialects() {
         let rowversion = column("row_version", "timestamp", false, None);
         let computed = column("total", "int", true, Some("computed"));
+        let computed_with_expr =
+            column("total_amount", "decimal(18,2)", true, Some("computed AS ([QTY]*[PRICE]) PERSISTED"));
         assert!(is_grid_insert_omitted_column(
             Some(DatabaseType::SqlServer),
             Some(&rowversion),
@@ -8465,6 +8477,18 @@ mod tests {
             false
         ));
         assert!(is_grid_insert_omitted_column(Some(DatabaseType::SqlServer), Some(&computed), Some("total"), false));
+        assert!(is_grid_insert_omitted_column(
+            Some(DatabaseType::SqlServer),
+            Some(&computed_with_expr),
+            Some("total_amount"),
+            false
+        ));
+        assert!(is_grid_update_omitted_column(
+            Some(DatabaseType::SqlServer),
+            Some(&computed_with_expr),
+            Some("total_amount"),
+            &[]
+        ));
         // The computed-column option only governs the computed family; the SQL
         // Server rowversion rule stays unconditional.
         assert!(is_grid_insert_omitted_column(

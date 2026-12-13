@@ -671,6 +671,7 @@ export default {
     zoomOut: "Zoom out",
     fit: "Fit graph",
     layout: "Run layout",
+    connectResultNodes: "Connect result nodes",
     exportPng: "Export PNG",
     clearSelection: "Clear selection",
     save: "Save",

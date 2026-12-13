@@ -454,6 +454,7 @@ export default withEnglishFallback({
     zoomOut: "縮小",
     fit: "符合畫布",
     layout: "重新佈局",
+    connectResultNodes: "連接結果節點",
     exportPng: "匯出 PNG",
     clearSelection: "取消選取",
     save: "儲存",

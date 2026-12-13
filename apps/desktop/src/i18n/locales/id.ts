@@ -9,6 +9,9 @@ import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
   tableColumnPaste,
+  graph: {
+    connectResultNodes: "Hubungkan node hasil",
+  },
   objectDependencies: {
     dependencies: "Dependensi",
     dependents: "Objek yang bergantung",

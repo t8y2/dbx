@@ -646,6 +646,7 @@ export default withEnglishFallback({
     zoomOut: "縮小",
     fit: "全体表示",
     layout: "再配置",
+    connectResultNodes: "結果ノードを接続",
     exportPng: "PNG をエクスポート",
     clearSelection: "選択解除",
     save: "保存",

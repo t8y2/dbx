@@ -63,6 +63,9 @@ const consul = {
 
 export default withEnglishFallback({
   tableColumnPaste,
+  graph: {
+    connectResultNodes: "Sonuç düğümlerini bağla",
+  },
   objectDependencies: {
     dependencies: "Bağımlılıklar",
     dependents: "Bağımlı nesneler",

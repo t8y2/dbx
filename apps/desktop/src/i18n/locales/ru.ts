@@ -412,6 +412,7 @@ export default withEnglishFallback({
     zoomOut: "Уменьшить",
     fit: "Уместить граф",
     layout: "Перестроить",
+    connectResultNodes: "Соединить узлы результата",
     exportPng: "Экспорт PNG",
     clearSelection: "Снять выделение",
     save: "Сохранить",

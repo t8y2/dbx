@@ -371,6 +371,7 @@ export default withEnglishFallback({
     zoomOut: "Zoom arrière",
     fit: "Ajuster le graphe",
     layout: "Exécuter la disposition",
+    connectResultNodes: "Connecter les nœuds de résultat",
     exportPng: "Exporter en PNG",
     clearSelection: "Effacer la sélection",
     save: "Enregistrer",

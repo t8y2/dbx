@@ -2278,6 +2278,39 @@ describe("connectionStore completion assistant", () => {
     expect(listTables).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["native StarRocks", { id: "starrocks-1", db_type: "starrocks" as const, driver_profile: undefined }],
+    ["MySQL StarRocks profile", { id: "mysql-starrocks-1", db_type: "mysql" as const, driver_profile: "starrocks" }],
+    ["MySQL SelectDB profile", { id: "mysql-selectdb-1", db_type: "mysql" as const, driver_profile: "selectdb" }],
+  ])("shares a full table and view list across typed prefixes for %s", async (_label, profile) => {
+    const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
+    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const initial = await store.listCompletionTables(config.id, "dw", "", 200);
+    expect(initial).toHaveLength(200);
+    expect(initial.some((table) => table.name === "z_ads_orders")).toBe(false);
+
+    const typed = await store.listCompletionTables(config.id, "dw", "z", 200);
+    expect(typed.map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(store.lookupLocalCompletionTables(config.id, "dw", "z", 200).map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(await store.refreshCompletionTables(config.id, "dw", "no_match", 200)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(listTables).toHaveBeenCalledWith(config.id, "dw", "dw", undefined, undefined);
+
+    listTables.mockResolvedValueOnce([{ name: "z_after_ddl", table_type: "BASE TABLE", comment: null }]);
+    store.invalidateCompletionCache(config.id, "dw");
+    expect((await store.listCompletionTables(config.id, "dw", "z", 200)).map((table) => table.name)).toEqual(["z_after_ddl"]);
+    expect(listTables).toHaveBeenCalledTimes(2);
+  });
+
   it("passes Doris catalog to column metadata and isolates same-name table caches", async () => {
     const completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
     const getColumns = vi.fn(async (_connectionId: string, _database: string, _schema: string, _table: string, catalog?: string) => [

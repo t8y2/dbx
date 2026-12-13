@@ -11345,8 +11345,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function listDorisCompletionTables(connectionId: string, database: string, filter: string, limit: number | undefined, catalog: string | undefined, options: { activateConnection?: boolean; allowConnection?: boolean }): Promise<SqlCompletionTable[]> {
-    // Doris enumerates the whole database on the server even for a filtered
-    // listTables call. Share that list across prefetch, tabs, and typed prefixes.
+    // Doris-family backends (Doris, SelectDB, StarRocks) enumerate the whole
+    // database via SHOW metadata even for a filtered listTables call. Share
+    // that complete list across prefetch, tabs, and typed prefixes.
     const scopeKey = dorisCompletionTableListKey(connectionId, database, catalog);
     if (!dorisCompletionTableLists.has(scopeKey) && (options.allowConnection !== false || connectedIds.value.has(connectionId))) {
       const revision = completionCacheRevision(connectionId, database);
@@ -11380,7 +11381,7 @@ export const useConnectionStore = defineStore("connection", () => {
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
     const config = getConfig(connectionId);
-    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+    if (connectionIsDorisFamilyCatalogCapable(config)) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();

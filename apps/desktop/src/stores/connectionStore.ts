@@ -135,7 +135,18 @@ import { oracleDatabaseLinksFromResult, oracleDatabaseLinksSql, supportsOracleDa
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { shouldStartSidebarLayoutAutoSync } from "@/lib/sidebar/sidebarLayoutAutoSync";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
-import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
+import {
+  connectionIsDorisFamilyCatalogCapable,
+  isInternalDorisCatalog,
+  isSchemaAware,
+  normalizeDorisExternalCatalogName,
+  normalizeSidebarObjectKind,
+  schemaNodeHasLoadableName,
+  shouldShowDorisCatalogTree,
+  sidebarObjectKindsForDatabase,
+  supportsPackageMemberExpansion,
+  usesTreeSchemaMode,
+} from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
 import {
@@ -640,6 +651,8 @@ export const useConnectionStore = defineStore("connection", () => {
   const completionColumnsCache = ref<Record<string, ColumnInfo[]>>({});
   const completionForeignKeysCache = ref<Record<string, ForeignKeyInfo[]>>({});
   const completionDatabasesCache = ref<Record<string, string[]>>({});
+  const completionCatalogsCache = ref<Record<string, CatalogInfo[]>>({});
+  const completionCatalogDatabasesCache = ref<Record<string, string[]>>({});
   const primaryVisibleObjectNames = ref<Record<string, string[]>>({});
   const sqlServerCompletionContextCache = ref<Record<string, SqlServerCompletionContext>>({});
   const elasticsearchCompletionIndicesCache = ref<Record<string, string[]>>({});
@@ -5240,7 +5253,13 @@ export const useConnectionStore = defineStore("connection", () => {
   function invalidateCompletionCache(connectionId: string, database?: string) {
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
-    if (database == null) delete completionDatabasesCache.value[connectionId];
+    if (database == null) {
+      delete completionDatabasesCache.value[connectionId];
+      delete completionCatalogsCache.value[connectionId];
+      for (const key of Object.keys(completionCatalogDatabasesCache.value)) {
+        if (key.startsWith(`${connectionId}:`)) delete completionCatalogDatabasesCache.value[key];
+      }
+    }
     // The editor's schema picker caches the same names the completion schema list
     // does, so the two must drop together: every caller of this function is a
     // metadata freshness boundary (disconnect, edit, visible-database change,
@@ -7129,6 +7148,10 @@ export const useConnectionStore = defineStore("connection", () => {
                 return null;
               });
             }
+            if (dorisCatalogs) {
+              completionCatalogsCache.value[connectionId] = dorisCatalogs;
+              evictOldestCacheEntries(completionCatalogsCache.value, COMPLETION_CACHE_MAX);
+            }
             if (dorisCatalogs && shouldShowDorisCatalogTree(dorisCatalogs)) {
               const cacheKey = schemaCacheKey(connectionId, "doris-catalogs");
               if (!options?.force) {
@@ -8122,6 +8145,10 @@ export const useConnectionStore = defineStore("connection", () => {
       );
       const visibleNameSet = new Set(visibleNames);
       const visibleDatabases = databases.filter((database) => visibleNameSet.has(database.name));
+      if (!isInternalDorisCatalog(node.catalogType, catalog)) {
+        completionCatalogDatabasesCache.value[`${connectionId}:${catalog.toLowerCase()}`] = visibleNames;
+        evictOldestCacheEntries(completionCatalogDatabasesCache.value, COMPLETION_CACHE_MAX);
+      }
       let databaseNodes: TreeNode[];
       if (isInternalDorisCatalog(node.catalogType, catalog)) {
         // The internal catalog's databases are rendered as standard database
@@ -10877,6 +10904,12 @@ export const useConnectionStore = defineStore("connection", () => {
     });
   }
 
+  function normalizeCompletionCatalogForDatabases(connectionId: string, catalog?: string): string | undefined {
+    if (!catalog) return undefined;
+    if (!connectionIsDorisFamilyCatalogCapable(getConfig(connectionId))) return catalog;
+    return normalizeDorisExternalCatalogName(catalog, lookupLocalCompletionCatalogs(connectionId));
+  }
+
   function lookupLocalCompletionTables(connectionId: string, database: string, filter = "", limit?: number, schema?: string, catalog?: string): SqlCompletionTable[] {
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
@@ -10934,8 +10967,13 @@ export const useConnectionStore = defineStore("connection", () => {
       .slice(0, limit);
   }
 
-  function lookupLocalCompletionDatabases(connectionId: string, filter = "", limit = 50): string[] {
-    const databases = completionDatabasesCache.value[connectionId] ?? databaseNamesFromTree(connectionId);
+  function lookupLocalCompletionCatalogs(connectionId: string): CatalogInfo[] {
+    return completionCatalogsCache.value[connectionId] ?? catalogsFromTree(connectionId);
+  }
+
+  function lookupLocalCompletionDatabases(connectionId: string, filter = "", limit = 50, catalog?: string): string[] {
+    const externalCatalog = normalizeCompletionCatalogForDatabases(connectionId, catalog);
+    const databases = externalCatalog ? (completionCatalogDatabasesCache.value[`${connectionId}:${externalCatalog.toLowerCase()}`] ?? databaseNamesFromTree(connectionId, externalCatalog)) : (completionDatabasesCache.value[connectionId] ?? databaseNamesFromTree(connectionId));
     const normalized = filter.trim().toLowerCase();
     return databases
       .filter((database) => fuzzyTextMatch(database, normalized))
@@ -11030,22 +11068,121 @@ export const useConnectionStore = defineStore("connection", () => {
     );
   }
 
-  function databaseNamesFromTree(connectionId: string): string[] {
+  function collectDorisCatalogNodes(nodes: readonly TreeNode[] | undefined, result: TreeNode[]) {
+    if (!nodes) return;
+    for (const child of nodes) {
+      if (child.type === "doris-catalog" && child.catalog) {
+        result.push(child);
+      } else if (child.type === "table-vgroup") {
+        collectDorisCatalogNodes(child.children, result);
+      }
+    }
+  }
+
+  function catalogsFromTree(connectionId: string): CatalogInfo[] {
+    const node = findConnectionNode(connectionId);
+    if (!node?.children) return [];
+    const catalogNodes: TreeNode[] = [];
+    collectDorisCatalogNodes(node.children, catalogNodes);
+    const seen = new Set<string>();
+    const catalogs: CatalogInfo[] = [];
+    for (const child of catalogNodes) {
+      if (!child.catalog) continue;
+      const key = child.catalog.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      catalogs.push({
+        name: child.catalog,
+        catalog_type: child.catalogType ?? "",
+        comment: child.comment ?? null,
+        is_current: isInternalDorisCatalog(child.catalogType, child.catalog),
+      });
+    }
+    return catalogs;
+  }
+
+  function collectDatabaseNamesFromTreeNodes(nodes: readonly TreeNode[] | undefined, seen: Set<string>, names: string[]) {
+    if (!nodes) return;
+    for (const child of nodes) {
+      if (child.type === "database" && child.database) {
+        const key = child.database.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          names.push(child.database);
+        }
+        continue;
+      }
+      if (child.type === "table-vgroup") {
+        collectDatabaseNamesFromTreeNodes(child.children, seen, names);
+      }
+    }
+  }
+
+  function databaseNamesFromTree(connectionId: string, catalog?: string): string[] {
     const node = findConnectionNode(connectionId);
     if (!node?.children) return [];
     const seen = new Set<string>();
     const names: string[] = [];
-    for (const child of node.children) {
-      if (child.type !== "database" || !child.database) continue;
-      const key = child.database.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      names.push(child.database);
+    const catalogNodes: TreeNode[] = [];
+    collectDorisCatalogNodes(node.children, catalogNodes);
+    const externalCatalog = normalizeDorisExternalCatalogName(catalog, catalogsFromTree(connectionId));
+    if (externalCatalog) {
+      const catalogNode = catalogNodes.find((child) => child.catalog?.toLowerCase() === externalCatalog.toLowerCase());
+      collectDatabaseNamesFromTreeNodes(catalogNode?.children, seen, names);
+      return names;
     }
+    for (const child of catalogNodes) {
+      if (isInternalDorisCatalog(child.catalogType, child.catalog)) {
+        collectDatabaseNamesFromTreeNodes(child.children, seen, names);
+      }
+    }
+    collectDatabaseNamesFromTreeNodes(node.children, seen, names);
     return names;
   }
 
-  async function listCompletionDatabases(connectionId: string): Promise<string[]> {
+  async function listCompletionCatalogs(connectionId: string): Promise<CatalogInfo[]> {
+    const config = getConfig(connectionId);
+    if (!connectionIsDorisFamilyCatalogCapable(config)) return [];
+    if (completionCatalogsCache.value[connectionId]) {
+      return completionCatalogsCache.value[connectionId];
+    }
+    return withCompletionInFlight(
+      `${connectionId}:completion-catalogs`,
+      async () => {
+        await ensureConnected(connectionId);
+        const catalogs = await api.listDorisCatalogs(connectionId);
+        completionCatalogsCache.value[connectionId] = catalogs;
+        evictOldestCacheEntries(completionCatalogsCache.value, COMPLETION_CACHE_MAX);
+        return catalogs;
+      },
+      { scope: completionLimiterScope(connectionId), kind: "catalogs" },
+    );
+  }
+
+  async function listCompletionDatabases(connectionId: string, catalog?: string): Promise<string[]> {
+    const externalCatalog = normalizeCompletionCatalogForDatabases(connectionId, catalog);
+    if (externalCatalog) {
+      const cacheKey = `${connectionId}:${externalCatalog.toLowerCase()}`;
+      if (completionCatalogDatabasesCache.value[cacheKey]) {
+        return completionCatalogDatabasesCache.value[cacheKey];
+      }
+      return withCompletionInFlight(
+        `${cacheKey}:completion-catalog-databases`,
+        async () => {
+          await ensureConnected(connectionId);
+          const config = getConfig(connectionId);
+          const databases = await api.listDorisCatalogDatabases(connectionId, externalCatalog);
+          const names = filterDatabaseNamesForConnection(
+            databases.map((database) => database.name),
+            config,
+          );
+          completionCatalogDatabasesCache.value[cacheKey] = names;
+          evictOldestCacheEntries(completionCatalogDatabasesCache.value, COMPLETION_CACHE_MAX);
+          return names;
+        },
+        { scope: completionLimiterScope(connectionId), kind: "databases" },
+      );
+    }
     if (completionDatabasesCache.value[connectionId]) {
       return completionDatabasesCache.value[connectionId];
     }
@@ -11341,11 +11478,11 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function dorisCompletionTableListKey(connectionId: string, database: string, catalog?: string): string {
-    return `${connectionId}:${database}:${JSON.stringify(catalog ?? "")}`;
+    return `${connectionId}:${database}:${JSON.stringify((catalog ?? "").toLowerCase())}`;
   }
 
   async function listDorisCompletionTables(connectionId: string, database: string, filter: string, limit: number | undefined, catalog: string | undefined, options: { activateConnection?: boolean; allowConnection?: boolean }): Promise<SqlCompletionTable[]> {
-    // Doris enumerates the whole database on the server even for a filtered
+    // Doris / StarRocks enumerate the whole database on the server even for a filtered
     // listTables call. Share that list across prefetch, tabs, and typed prefixes.
     const scopeKey = dorisCompletionTableListKey(connectionId, database, catalog);
     if (!dorisCompletionTableLists.has(scopeKey) && (options.allowConnection !== false || connectedIds.value.has(connectionId))) {
@@ -11380,7 +11517,7 @@ export const useConnectionStore = defineStore("connection", () => {
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
     const config = getConfig(connectionId);
-    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+    if (connectionIsDorisFamilyCatalogCapable(config)) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();
@@ -11867,8 +12004,12 @@ export const useConnectionStore = defineStore("connection", () => {
     return listCompletionSchemas(connectionId, database);
   }
 
-  function refreshCompletionDatabases(connectionId: string): Promise<string[]> {
-    return listCompletionDatabases(connectionId);
+  function refreshCompletionCatalogs(connectionId: string): Promise<CatalogInfo[]> {
+    return listCompletionCatalogs(connectionId);
+  }
+
+  function refreshCompletionDatabases(connectionId: string, catalog?: string): Promise<string[]> {
+    return listCompletionDatabases(connectionId, catalog);
   }
 
   function refreshCompletionColumns(connectionId: string, database: string, table: string, schema?: string, context?: { clientSessionId?: string; version?: number; tableQuoted?: boolean; schemaQuoted?: boolean; currentSchema?: string }, catalog?: string): Promise<SqlCompletionColumn[]> {
@@ -13400,6 +13541,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -13408,12 +13550,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,

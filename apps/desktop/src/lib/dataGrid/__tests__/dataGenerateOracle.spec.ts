@@ -63,7 +63,7 @@ describe("Oracle data generation respects column limits (#16989)", () => {
   });
 
   it("keeps NUMBER columns outside the Oracle family on their generic defaults", () => {
-    vi.spyOn(Math.random).mockReturnValue(0.9999);
+    vi.spyOn(Math, "random").mockReturnValue(0.9999);
     const rate = column("RATE", { dataType: "NUMBER(38,0)" }, "snowflake");
     const qty = column("QTY", { dataType: "NUMBER(1)", numericPrecision: 1, numericScale: 0 }, "dameng");
     expect(rate.generatorParams).toMatchObject({ numberType: "integer", min: 0, max: 100 });

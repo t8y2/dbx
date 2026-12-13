@@ -4166,6 +4166,19 @@ export default withEnglishFallback({
 
       sessionExpired: "La transaction manuelle a expiré par inactivité et a été annulée ; les modifications non validées ont été abandonnées. L'instruction n'a pas été exécutée — réexécutez-la pour démarrer une nouvelle transaction.",
     },
+    secretStore: {
+      keyProviderUnavailable: "Le magasin d'identifiants local est indisponible. Vérifiez que DBX peut accéder au magasin d'identifiants système ou au fichier de clé secrète, puis réessayez.",
+      missingManagedKey: "Le fichier de clé secrète du répertoire de données est manquant. Restaurez le fichier de clé d'origine avant de réessayer.",
+      missingExternalKey: "Une clé secrète externe est requise. Configurez DBX_SECRET_KEY_FILE ou DBX_SECRET_KEY puis réessayez.",
+      encryptedDataKeyMissing: "La clé de chiffrement des identifiants enregistrés est manquante. Restaurez la clé d'origine au lieu d'en créer une nouvelle.",
+      secretKeyMismatch: "La clé secrète configurée ne peut pas déchiffrer les identifiants enregistrés.",
+      secretKeyInvalid: "La clé secrète configurée est invalide.",
+      keyFileUnavailable: "Le fichier de clé secrète configuré est indisponible ou illisible.",
+      keyringAccessFailed: "Le magasin d'identifiants système a refusé l'accès à la clé secrète DBX.",
+      keyringAccessFailedDetail: "Le magasin d'identifiants système a refusé l'accès à la clé secrète DBX : {detail}",
+      keyringWriteFailed: "DBX n'a pas pu enregistrer sa clé secrète dans le magasin d'identifiants système.",
+      keyringWriteFailedDetail: "DBX n'a pas pu enregistrer sa clé secrète dans le magasin d'identifiants système : {detail}",
+    },
     legacy: "Le backend a renvoyé une erreur.",
     unknown: "Une erreur inattendue du backend s'est produite.",
     plDebug: {

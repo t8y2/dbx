@@ -2979,6 +2979,8 @@ export interface QueryTab {
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {

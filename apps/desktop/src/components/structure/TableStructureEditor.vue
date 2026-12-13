@@ -2562,6 +2562,10 @@ const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
+const forceSyncVersion = computed(() => {
+  const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
+  return tab?.structureForceSyncVersion ?? 0;
+});
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
@@ -8858,6 +8862,38 @@ watch(refreshVersion, (version, previous) => {
     return;
   }
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
+});
+
+async function syncStructureFromRefreshedCache() {
+  if (isCreateMode.value || saving.value || !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value) return;
+  invalidateDraftHydration();
+  draftHydrated = false;
+  loadedMetadataFacets.clear();
+  triggers.value = [];
+  triggersLoaded.value = false;
+  constraints.value = [];
+  constraintsLoaded.value = false;
+  partitioning.value = null;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  ddlFetched.value = false;
+  ddlDraft.value = null;
+  ddlNeedsRefresh.value = false;
+  if (activeTab.value === "ddl") {
+    await Promise.all([fetchDdl(false), loadVisibleTableComment(false), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (activeTab.value === "layout") {
+    await Promise.all([fetchDorisLayout(false), loadVisibleTableComment(false)]);
+    markDraftHydratedAndSync();
+  } else {
+    await Promise.all([loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: false, forceMetadata: false, preserveDraft: false }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+  }
+}
+
+watch(forceSyncVersion, (version, previous) => {
+  if (version === previous || !version || isCreateMode.value) return;
+  void syncStructureFromRefreshedCache();
 });
 
 function pendingIndexRefreshToken() {

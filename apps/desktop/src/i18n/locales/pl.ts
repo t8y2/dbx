@@ -3865,6 +3865,10 @@ export default withEnglishFallback({
     next: "Dalej",
     importSelected: "Importuj {count}",
     noConnections: "Brak dostępnych połączeń",
+    importSqlarkSkippedSsh: "Pominięto {count} połączeń SQLark z włączonym SSH (nie zdegradowano do połączenia bezpośredniego): {connections}. Uzupełnij host i nazwę użytkownika SSH w SQLark, a następnie wyeksportuj ponownie, lub ręcznie skonfiguruj tunel SSH w DBX.",
+    importSqlarkSshReason_missing: "Brak szczegółów SSH",
+    importSqlarkSshReason_incomplete: "Brak hosta lub nazwy użytkownika SSH",
+    importSqlarkSshReason_unreadable: "Nie można odczytać szczegółów SSH",
   },
   ai: {
     noConfig: "Nie skonfigurowano AI. Ustaw dostawcę AI w Ustawienia > AI.",

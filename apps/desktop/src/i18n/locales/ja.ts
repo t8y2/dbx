@@ -4862,6 +4862,10 @@ export default withEnglishFallback({
     noConnections: "選択できる接続がありません",
     importSqlarkSuccess: "SQLark 接続を {count} 件インポートし、{passwords} 件のパスワードを復元しました",
     importSqlarkSkipped: "データベースタイプが未対応の SQLark 接続 {count} 件をスキップしました",
+    importSqlarkSkippedSsh: "直接接続へのダウングレードを防ぐため、SSH が有効な SQLark 接続 {count} 件をスキップしました: {connections}。SQLark で SSH ホストとユーザー名を入力して再エクスポートするか、DBX で手動設定してください。",
+    importSqlarkSshReason_missing: "SSH 詳細なし",
+    importSqlarkSshReason_incomplete: "SSH ホストまたはユーザー名が不足",
+    importSqlarkSshReason_unreadable: "SSH 詳細を読み取れません",
   },
   ai: {
     noConfig: "AIが設定されていません。設定 > AIでAIプロバイダーを設定してください。",

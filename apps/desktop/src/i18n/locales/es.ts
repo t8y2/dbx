@@ -4694,6 +4694,10 @@ export default withEnglishFallback({
     noConnections: "No hay conexiones disponibles",
     importSqlarkSuccess: "Se importaron {count} conexiones de SQLark y se restauraron {passwords} contraseñas",
     importSqlarkSkipped: "Se omitieron {count} conexiones de SQLark porque su tipo de base de datos aún no es compatible",
+    importSqlarkSkippedSsh: "Se omitieron {count} conexiones de SQLark con SSH habilitado para evitar degradarlas a conexiones directas: {connections}. Complete el host y usuario SSH en SQLark y vuelva a exportar, o configure el túnel SSH manualmente en DBX.",
+    importSqlarkSshReason_missing: "faltan detalles de SSH",
+    importSqlarkSshReason_incomplete: "falta el host o usuario SSH",
+    importSqlarkSshReason_unreadable: "no se pueden leer los detalles de SSH",
   },
   ai: {
     noConfig: "La IA no está configurada. Configura tu proveedor de IA en Ajustes > IA.",

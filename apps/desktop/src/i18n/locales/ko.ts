@@ -4487,6 +4487,10 @@ export default withEnglishFallback({
     noConnections: "선택할 연결이 없습니다",
     importSqlarkSuccess: "SQLark 연결 {count}개를 가져왔고 비밀번호 {passwords}개를 복원했습니다",
     importSqlarkSkipped: "SQLark 연결 {count}개의 데이터베이스 유형이 아직 지원되지 않아 건너뛰었습니다",
+    importSqlarkSkippedSsh: "직접 연결로 다운그레이드되지 않도록 SSH가 활성화된 SQLark 연결 {count}개를 건너뛰었습니다: {connections}. SQLark에서 SSH 호스트와 사용자 이름을 보완해 다시 내보내거나 DBX에서 SSH 터널을 수동으로 설정하세요.",
+    importSqlarkSshReason_missing: "SSH 세부 정보 없음",
+    importSqlarkSshReason_incomplete: "SSH 호스트 또는 사용자 이름 누락",
+    importSqlarkSshReason_unreadable: "SSH 세부 정보를 읽을 수 없음",
   },
   ai: {
     noConfig: "AI가 구성되지 않았습니다. 설정 > AI에서 AI 공급자를 설정하세요.",

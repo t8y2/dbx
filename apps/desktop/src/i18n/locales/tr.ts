@@ -3471,6 +3471,10 @@ export default withEnglishFallback({
     next: "İleri",
     importSelected: "{count} tanesini içe aktar",
     noConnections: "Kullanılabilir bağlantı yok",
+    importSqlarkSkippedSsh: "SSH etkin {count} SQLark bağlantısı atlandı (doğrudan bağlantıya düşürülmedi): {connections}. Lütfen SQLark'ta SSH ana bilgisayarını ve kullanıcı adını tamamladıktan sonra yeniden dışa aktarın veya DBX'te SSH tünelini manuel olarak yapılandırın.",
+    importSqlarkSshReason_missing: "SSH ayrıntıları eksik",
+    importSqlarkSshReason_incomplete: "SSH ana bilgisayarı veya kullanıcı adı eksik",
+    importSqlarkSshReason_unreadable: "SSH ayrıntıları okunamıyor",
   },
   ai: {
     noConfig: "Yapay zekâ yapılandırılmadı. Lütfen Ayarlar > Yapay Zekâ bölümünden sağlayıcınızı ayarlayın.",

@@ -3492,6 +3492,10 @@ export default withEnglishFallback({
     next: "Növbəti",
     importSelected: "{count} əlaqəni idxal et",
     noConnections: "Əlçatan əlaqə yoxdur",
+    importSqlarkSkippedSsh: "SSH aktiv olan {count} SQLark bağlantısı atlandı (birbaşa bağlantıya endirilmədi): {connections}. Zəhmət olmasa, SQLark-da SSH hostunu və istifadəçi adını tamamlayın və yenidən ixrac edin və ya DBX-də SSH tunelini əl ilə konfiqurasiya edin.",
+    importSqlarkSshReason_missing: "SSH detalları yoxdur",
+    importSqlarkSshReason_incomplete: "SSH hostu və ya istifadəçi adı çatışmır",
+    importSqlarkSshReason_unreadable: "SSH detalları oxuna bilmir",
   },
   ai: {
     noConfig: "AI konfiqurasiya edilməyib. Lütfən, Parametrlər > AI bölməsində AI provayderinizi quraşdırın.",

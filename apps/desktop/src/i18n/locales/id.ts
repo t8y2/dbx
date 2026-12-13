@@ -3815,6 +3815,10 @@ export default withEnglishFallback({
     next: "Berikutnya",
     importSelected: "Impor {count}",
     noConnections: "Tidak ada koneksi yang tersedia",
+    importSqlarkSkippedSsh: "Melewati {count} koneksi SQLark dengan SSH diaktifkan (tidak diturunkan ke koneksi langsung): {connections}. Lengkapi host dan nama pengguna SSH di SQLark lalu ekspor ulang, atau konfigurasikan terowongan SSH secara manual di DBX.",
+    importSqlarkSshReason_missing: "Detail SSH tidak tersedia",
+    importSqlarkSshReason_incomplete: "Host SSH atau nama pengguna tidak tersedia",
+    importSqlarkSshReason_unreadable: "Detail SSH tidak dapat dibaca",
   },
   ai: {
     noConfig: "AI belum dikonfigurasi. Silakan atur provider AI Anda di Pengaturan > AI.",

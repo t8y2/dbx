@@ -228,4 +228,54 @@ describe("SchemaDiffDdlPanel", () => {
     expect(host.textContent).not.toContain("VIEW `mydb`.");
     expect(host.textContent).not.toContain("VIEW `otherdb`.");
   });
+
+  it("renders table-level and column-level version compatibility warnings cleanly", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+
+    const app = createApp(
+      defineComponent({
+        setup() {
+          return () =>
+            h(SchemaDiffDdlPanel, {
+              selectedObject: sampleObject,
+              deploySql: "",
+              deploySqlAll: "",
+              compatibilityWarnings: [
+                {
+                  table: "orders",
+                  column: "",
+                  sourceType: "utf8mb4_0900_ai_ci",
+                  targetType: "utf8mb4_unicode_ci",
+                  risk: "low",
+                  message: "Target MySQL 5.7.44 does not support collation 'utf8mb4_0900_ai_ci'; mapped to 'utf8mb4_unicode_ci'.",
+                },
+                {
+                  table: "orders",
+                  column: "id",
+                  sourceType: "DEFAULT (uuid())",
+                  targetType: "omitted",
+                  risk: "high",
+                  message: "Target MySQL 5.7.44 does not support expression defaults.",
+                },
+              ],
+            });
+        },
+      }),
+    );
+    mountedApps.push(app);
+    app.mount(host);
+    await nextTick();
+
+    const warningsTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("diff.compatibilityWarnings"));
+    expect(warningsTab).toBeDefined();
+    warningsTab!.click();
+    await nextTick();
+
+    expect(host.textContent).toContain("orders:");
+    expect(host.textContent).not.toContain("orders.:");
+    expect(host.textContent).toContain("orders.id:");
+    expect(host.textContent).toContain("utf8mb4_0900_ai_ci → utf8mb4_unicode_ci");
+    expect(host.textContent).toContain("DEFAULT (uuid()) → omitted");
+  });
 });

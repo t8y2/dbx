@@ -62,6 +62,7 @@ import {
   detectDestructiveSchemaDiffStatements,
   groupDiffObjects,
   injectColumnRenameSql,
+  mergeSchemaDiffCompatibilityWarnings,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
   databaseTypeToDialectKind,
@@ -794,6 +795,9 @@ function applySchemaDiffSession(session: SchemaDiffSession | undefined): void {
   if (!session.result) return;
 
   step.value = "result";
+  if (session.targetServerVersion) {
+    targetDbVersion.value = session.targetServerVersion;
+  }
   if (appliedSessionResult === session.result) return;
   appliedSessionResult = session.result;
   rollbackSql.value = session.result.rollbackSyncSql ?? "";
@@ -972,8 +976,16 @@ watch(targetDbType, (dbType, previousDbType) => {
 // Auto-fetch target database version when connection/database changes
 watch(
   () => [targetConnectionId.value, targetDatabase.value, targetSchema.value, targetDbType.value] as const,
-  async ([connId, db, schema, dbType]) => {
+  async ([connId, db, schema, dbType], previous) => {
+    const previousConnId = previous?.[0];
     if (connId && db) {
+      const cachedVersion = store.getConfig(connId)?.database_info?.productVersion?.trim();
+      if (connId !== previousConnId) {
+        const sessionVersion = comparisonSession.value?.config.targetConnectionId === connId ? comparisonSession.value.targetServerVersion?.trim() : undefined;
+        targetDbVersion.value = sessionVersion || cachedVersion || null;
+      } else if (cachedVersion && !targetDbVersion.value) {
+        targetDbVersion.value = cachedVersion;
+      }
       const effectiveSchema = isSchemaAware(dbType as DatabaseType) ? schema : "";
       await fetchDbVersion(connId, db, effectiveSchema);
     } else {
@@ -981,6 +993,14 @@ watch(
     }
   },
 );
+
+watch(targetDbVersion, (nextVersion, previousVersion) => {
+  if (!nextVersion || nextVersion === previousVersion || !lastDiffResult.value) return;
+  if (step.value !== "result" && step.value !== "deploy-review") return;
+  if (step.value === "deploy-review" && deploySqlDirty.value) return;
+  void regenerateSelectedDeploySql();
+  void regenerateFocusedDeploySql();
+});
 
 function getDbType(): DatabaseType {
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1116,6 +1136,7 @@ function handleCompare(): SchemaDiffSession | undefined {
       targetDbType,
       sourceEngineDbType: sourceEngineDbType.value,
       targetEngineDbType: targetEngineDbType.value,
+      targetServerVersion: targetDbVersion.value?.trim() || targetConfig?.database_info?.productVersion?.trim() || undefined,
       options,
       ignoreComments: ignoreComments.value,
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, source)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, target)}`,
@@ -1178,11 +1199,21 @@ function rebuildDiffGroups() {
   routineDiffGroups.value = preserveExpanded(routineDiffGroups.value, routineObjects);
 }
 
+function getResolvedTargetServerVersion(): string | undefined {
+  const fromSession = comparisonSession.value?.targetServerVersion?.trim();
+  if (fromSession) return fromSession;
+  const fromQuery = targetDbVersion.value?.trim();
+  if (fromQuery) return fromQuery;
+  return store.getConfig(targetConnectionId.value)?.database_info?.productVersion?.trim() || undefined;
+}
+
 function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
   const engineDbType = targetEngineDbType.value ?? getDbType();
+  const targetServerVersion = getResolvedTargetServerVersion();
   return {
     databaseType: engineDbType,
     compareCharset: options.compareCharset,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
     targetSchema: schemaDiffDeployTargetSchema(getDbType(), targetDatabase.value, targetSchema.value),
     cascadeDelete: options.cascadeDelete,
     sourceDialect: options.sourceDialect ? normalizeDialectKind(options.sourceDialect) : sourceEngineDbType.value ? databaseTypeToDialectKind(sourceEngineDbType.value) : undefined,
@@ -1209,7 +1240,14 @@ function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchema
     forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
     if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
   }
-  return { forwardSql, rollbackSql: nextRollbackSql, forwardCompleteness: plan.forwardCompleteness ?? "complete", rollbackCompleteness: plan.rollbackCompleteness ?? "complete", generationIssues: plan.generationIssues ?? [] };
+  return {
+    forwardSql,
+    rollbackSql: nextRollbackSql,
+    forwardCompleteness: plan.forwardCompleteness ?? "complete",
+    rollbackCompleteness: plan.rollbackCompleteness ?? "complete",
+    generationIssues: plan.generationIssues ?? [],
+    versionCompatibilityWarnings: plan.versionCompatibilityWarnings ?? [],
+  };
 }
 
 function clearSelectedDeploySql() {
@@ -1639,7 +1677,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   try {
     await store.ensureConnected(connectionId);
     const config = store.getConfig(connectionId);
-    const dbType = config?.db_type;
+    const dbType = schemaDiffEngineDatabaseType(config) ?? config?.db_type;
     let sql = "";
     switch (dbType) {
       case "postgres":
@@ -1647,6 +1685,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         sql = "SELECT version()";
         break;
       case "mysql":
+      case "goldendb":
         sql = "SELECT VERSION()";
         break;
       case "sqlite":
@@ -1656,14 +1695,17 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         return;
     }
     const result = await api.executeQuery(connectionId, database, sql, schema || undefined);
+    if (targetConnectionId.value !== connectionId) return;
     if (result.rows && result.rows.length > 0) {
       targetDbVersion.value = String(result.rows[0][0]);
     } else {
       console.warn("[fetchDbVersion] No rows returned");
     }
   } catch (e) {
+    if (targetConnectionId.value !== connectionId) return;
     console.error("[fetchDbVersion] Failed to fetch version:", e);
-    targetDbVersion.value = null;
+    const cachedVersion = store.getConfig(connectionId)?.database_info?.productVersion?.trim();
+    targetDbVersion.value = cachedVersion || null;
   }
 }
 
@@ -1745,7 +1787,9 @@ const selectedCompatibilityWarnings = computed(() => {
   if (!lastDiffResult.value) return [];
   const input = selectSchemaDiffInput(lastDiffResult.value, diffObjects.value);
   const selectedColumns = new Set(input.diffs.flatMap((diff) => (diff.columns ?? []).map((column) => `${diff.name}\u0000${column.name}`)));
-  return compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const columnWarnings = compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const versionWarnings = deploySqlMode.value === "rollback" ? [] : (selectedRawPlan.value?.versionCompatibilityWarnings ?? lastDiffResult.value.versionCompatibilityWarnings ?? []);
+  return mergeSchemaDiffCompatibilityWarnings(columnWarnings, versionWarnings);
 });
 
 const targetConnectionInfo = computed(() => {

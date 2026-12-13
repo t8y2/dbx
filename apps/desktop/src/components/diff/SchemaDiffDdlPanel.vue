@@ -537,12 +537,12 @@ function copyTargetDdl() {
     </div>
 
     <!-- Compatibility Warnings -->
-    <div v-else-if="activeTab === 'warnings'" class="flex-1 flex flex-col overflow-hidden p-3">
+    <div v-else-if="activeTab === 'warnings'" class="flex-1 flex flex-col overflow-y-auto p-3">
       <div v-if="compatibilityWarnings && compatibilityWarnings.length > 0" class="space-y-2">
         <div v-for="(w, i) in compatibilityWarnings" :key="i" class="flex items-start gap-2 p-2 rounded border bg-amber-50 dark:bg-amber-950/20 text-xs">
           <span class="shrink-0 w-2 h-2 rounded-full mt-0.5" :class="w.risk === 'high' ? 'bg-red-500' : w.risk === 'medium' ? 'bg-amber-500' : 'bg-yellow-400'" />
           <div class="min-w-0">
-            <span class="font-medium">{{ w.table }}.{{ w.column }}</span
+            <span class="font-medium">{{ w.column ? `${w.table}.${w.column}` : w.table }}</span
             >:
             <span class="text-muted-foreground">{{ w.sourceType }} → {{ w.targetType }}</span>
             <p class="text-muted-foreground mt-0.5">{{ w.message }}</p>

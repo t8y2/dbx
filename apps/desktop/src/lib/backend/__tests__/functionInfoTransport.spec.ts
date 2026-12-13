@@ -290,4 +290,28 @@ describe.each(["http", "tauri"] as const)("FunctionInfo %s transport", (transpor
     await backend.generateSchemaSyncSql([], "oracle", "APP", [diff]);
     expect(sent()).toMatchObject({ functionDiffs: [{ source: wireProcedure, target: { ...wireProcedure, definition: "old" } }] });
   });
+
+  it("forwards targetServerVersion and decodes versionCompatibilityWarnings across schema diff endpoints", async () => {
+    const versionWarning = { table: "orders", column: "id", sourceType: "DEFAULT (uuid())", targetType: "omitted", risk: "high", message: "omitted" };
+    response = { diffs: [], syncSql: "", versionCompatibilityWarnings: [versionWarning] };
+    const prepared = await backend.prepareSchemaDiff({
+      sourceTables: [],
+      targetTables: [],
+      sourceDetails: [],
+      targetDetails: [],
+      databaseType: "mysql",
+      targetServerVersion: "5.7.44",
+    });
+    expect(transport === "tauri" ? sent().options : sent()).toMatchObject({ targetServerVersion: "5.7.44" });
+    expect(prepared.versionCompatibilityWarnings).toEqual([versionWarning]);
+
+    response = { syncSql: "-- adapted", rollbackCompleteness: "complete", missingRollbackObjects: [], versionCompatibilityWarnings: [versionWarning] };
+    const plan = await backend.generateSchemaSyncPlan({ diffs: [], functionDiffs: [], sequenceDiffs: [], ruleDiffs: [], ownerDiffs: [] }, { databaseType: "mysql", targetServerVersion: "5.7.44" });
+    expect(sent()).toMatchObject({ targetServerVersion: "5.7.44" });
+    expect(plan.versionCompatibilityWarnings).toEqual([versionWarning]);
+
+    response = "-- adapted";
+    await backend.generateSchemaSyncSql([], "mysql", "app", [], [], [], [], false, true, "5.7.44");
+    expect(sent()).toMatchObject({ targetServerVersion: "5.7.44" });
+  });
 });

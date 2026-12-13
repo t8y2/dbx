@@ -917,3 +917,29 @@ test.each([{ routineObjectKinds: ["PACKAGE_BODY"], selectedRoutines: ["P"] }, { 
   assert.equal(apiMock.loadSchemaDiffRoutines.mock.calls.length, 0);
   assert.equal(apiMock.prepareSchemaDiff.mock.calls.length, 0);
 });
+
+test("forwards targetServerVersion for MySQL comparisons and stores it on the session", async () => {
+  vi.clearAllMocks();
+  apiMock.prepareSchemaDiff.mockResolvedValue({ diffs: [], syncSql: "" });
+  const session = startSchemaDiffSession(
+    {
+      sourceConnectionId: "mysql-80",
+      sourceDatabase: "app",
+      sourceSchema: "",
+      targetConnectionId: "mysql-57",
+      targetDatabase: "app",
+      targetSchema: "",
+      sourceDbType: "mysql",
+      targetDbType: "mysql",
+      targetServerVersion: "5.7.44-log",
+      options: { ...DEFAULT_MYSQL_OPTIONS, functions: false },
+      ignoreComments: false,
+      label: "mysql 8.0 -> 5.7",
+    },
+    { tableListLoader: { load: vi.fn().mockResolvedValue([]) } },
+  );
+  await waitForSession(session);
+  assert.equal(session.status, "completed");
+  assert.equal(session.targetServerVersion, "5.7.44-log");
+  assert.equal(apiMock.prepareSchemaDiff.mock.calls[0]?.[0]?.targetServerVersion, "5.7.44-log");
+});

@@ -41,6 +41,8 @@ export interface SchemaDiffSessionConfig {
    */
   sourceEngineDbType?: DatabaseType;
   targetEngineDbType?: DatabaseType;
+  /** Detected target server version string (e.g. from connection metadata or `SELECT VERSION()`). */
+  targetServerVersion?: string;
   options: SchemaDiffCompareOptions;
   ignoreComments: boolean;
   label: string;
@@ -55,6 +57,7 @@ export interface SchemaDiffSession {
   config: SchemaDiffSessionConfig;
   progress: SchemaDiffSessionProgress | null;
   result: SchemaDiffPreparation | null;
+  targetServerVersion?: string;
   routineSnapshots?: { source?: OracleRoutineSnapshot; target?: OracleRoutineSnapshot };
   oracleRoutineContext?: OracleRoutineCompareContext;
   routineDeployment?: OracleRoutineDeployment;
@@ -122,6 +125,28 @@ function filterFunctionsByRoutineKinds(functions: FunctionInfo[], kinds: OracleR
 
 function isOracleRoutineEngine(databaseType: string): boolean {
   return databaseType === "oracle" || databaseType === "oceanbase-oracle";
+}
+
+function isMysqlVersionAwareEngine(databaseType: string): boolean {
+  return databaseType === "mysql" || databaseType === "goldendb";
+}
+
+async function resolveSessionTargetServerVersion(input: SchemaDiffSessionConfig, signal: AbortSignal): Promise<string | undefined> {
+  const provided = input.targetServerVersion?.trim();
+  if (provided) return provided;
+  const targetEngine = input.targetEngineDbType ?? input.targetDbType;
+  if (!isMysqlVersionAwareEngine(targetEngine)) return undefined;
+  try {
+    if (typeof api.executeQuery !== "function") return undefined;
+    const result = await api.executeQuery(input.targetConnectionId, input.targetDatabase, "SELECT VERSION()", input.targetSchema || undefined);
+    signal.throwIfAborted();
+    const raw = result?.rows?.[0]?.[0];
+    const text = raw === null || raw === undefined ? "" : String(raw).trim();
+    return text || undefined;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
 }
 
 async function loadSessionRoutines(session: SchemaDiffSession, side: "source" | "target", signal: AbortSignal): Promise<FunctionInfo[]> {
@@ -311,6 +336,8 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     }
 
     publishProgress(session, { phase: "comparing" });
+    const targetServerVersion = await resolveSessionTargetServerVersion(input, signal);
+    session.targetServerVersion = targetServerVersion;
     const result = await api.prepareSchemaDiff({
       sourceTables,
       targetTables,
@@ -328,6 +355,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       tableMappings: sessionOptions.selectedTables === undefined ? undefined : sessionOptions.tableMappings,
       databaseType: input.targetEngineDbType ?? input.targetDbType,
       targetSchema: schemaDiffDeployTargetSchema(input.targetDbType, input.targetDatabase, input.targetSchema),
+      ...(targetServerVersion ? { targetServerVersion } : {}),
       ignoreComments: input.ignoreComments,
       cascadeDelete: sessionOptions.cascadeDelete ?? false,
       compareColumnOrder: sessionOptions.compareColumnOrder,

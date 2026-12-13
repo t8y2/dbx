@@ -271,6 +271,7 @@ export interface SchemaDiffPreparationOptions {
   compatibilityThreshold?: number;
   fieldMappings?: FieldMappingEntry[];
   tableMappings?: SchemaDiffTableMapping[];
+  targetServerVersion?: string;
 }
 
 export interface RenameCandidate {
@@ -363,6 +364,7 @@ export interface SchemaDiffPreparation {
   renameCandidates?: RenameCandidate[];
   rollbackGraph?: unknown;
   compatibilityWarnings?: CompatibilityWarning[];
+  versionCompatibilityWarnings?: CompatibilityWarning[];
   permissionDiffs?: PermissionDiff[];
   permissionSyncSql?: string;
   dependencyGraph?: DependencyGraph;
@@ -375,11 +377,13 @@ export interface SchemaSyncSqlPlan {
   missingRollbackObjects: MissingRollbackObject[];
   forwardCompleteness?: RollbackCompleteness;
   generationIssues?: Array<{ direction: "forward" | "rollback"; kind: string; name: string; table?: string; reason: string }>;
+  versionCompatibilityWarnings?: CompatibilityWarning[];
 }
 
 export interface GenerateSchemaSyncPlanOptions {
   databaseType: DatabaseType;
   compareCharset?: boolean;
+  targetServerVersion?: string;
   targetSchema?: string;
   cascadeDelete?: boolean;
   sourceDialect?: string;
@@ -1356,6 +1360,21 @@ export function schemaDiffReviewAlert(destructiveStatementCount: number, compati
   if (destructiveStatementCount > 0) return "destructive";
   if (compatibilityWarningCount > 0) return "compatibility";
   return null;
+}
+
+export function mergeSchemaDiffCompatibilityWarnings(...groups: ReadonlyArray<readonly CompatibilityWarning[] | undefined>): CompatibilityWarning[] {
+  const merged: CompatibilityWarning[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    if (!group) continue;
+    for (const warning of group) {
+      const key = `${warning.table}\u0000${warning.column}\u0000${warning.sourceType}\u0000${warning.targetType}\u0000${warning.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(warning);
+    }
+  }
+  return merged;
 }
 
 export function groupDiffObjects(objects: SchemaDiffObject[]): OperationGroup[] {

@@ -773,7 +773,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   try {
     await store.ensureConnected(connectionId);
     const config = store.getConfig(connectionId);
-    const dbType = config?.db_type;
+    const dbType = schemaDiffEngineDatabaseType(config) ?? config?.db_type;
     let sql = "";
     switch (dbType) {
       case "postgres":
@@ -781,6 +781,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         sql = "SELECT version()";
         break;
       case "mysql":
+      case "goldendb":
         sql = "SELECT VERSION()";
         break;
       case "sqlite":

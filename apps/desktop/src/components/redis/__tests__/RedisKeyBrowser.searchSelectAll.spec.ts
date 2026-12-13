@@ -482,6 +482,8 @@ describe("RedisKeyBrowser fuzzy search select-all (#16815)", () => {
   it("selects only currently loaded fuzzy matches without full SCAN when hasMore is true, and transitions to mixed after loadMore", async () => {
     const page1 = [makeKey("order:1"), makeKey("cache:order:2")];
     const page2 = [makeKey("order:3")];
+    // Size page 1 to page1.length so key search stops with hasMore=true instead of accumulating page 2 (#16818).
+    mocks.redisScanPageSize = page1.length;
     mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number, pattern: string) => {
       if (pattern === "*order*") {
         if (cursor === 0) return Promise.resolve({ cursor: 7, keys: page1, total_keys: 500 });
@@ -524,6 +526,52 @@ describe("RedisKeyBrowser fuzzy search select-all (#16815)", () => {
     host.querySelector<HTMLButtonElement>("[data-redis-select-all]")!.click();
     await vi.waitFor(() => expect(host.querySelector("[data-redis-batch-delete]")?.textContent).toContain("3"));
     expect(host.querySelector("[data-redis-select-all]")).toBeNull();
+  });
+
+  it("keeps select-loaded behavior when a sparse fuzzy search stops at the bounded SCAN budget with hasMore true", async () => {
+    mocks.redisScanPageSize = 1_000;
+    const first = makeKey("order:1");
+    const second = makeKey("cache:order:2");
+    const third = makeKey("order:3");
+    let searchCall = 0;
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, _cursor: number, pattern: string) => {
+      if (pattern !== "*order*") return Promise.resolve({ cursor: 0, keys: [], total_keys: 0 });
+      searchCall += 1;
+      if (searchCall === 1) return Promise.resolve({ cursor: 1, keys: [first], total_keys: 5_000_000 });
+      if (searchCall === 50) return Promise.resolve({ cursor: 50, keys: [second], total_keys: 0 });
+      if (searchCall === 126) return Promise.resolve({ cursor: 0, keys: [third], total_keys: 0 });
+      return Promise.resolve({ cursor: searchCall, keys: [], total_keys: 0 });
+    });
+
+    const { host } = mountBrowser();
+    await settle();
+
+    host.querySelector<HTMLButtonElement>('button[title="Fuzzy match"]')!.click();
+    await settle();
+    await submitSearch(host, "order");
+    await vi.waitFor(() => expect(searchCall).toBe(125));
+    await settle();
+
+    const scansBeforeSelect = mocks.redisScanKeysBatch.mock.calls.length;
+    const bar = host.querySelector<HTMLElement>("[data-redis-selection-bar]")!;
+    expect(bar.textContent).toContain("Select loaded (2)");
+    expect(bar.textContent).toContain("More unloaded");
+    expect(bar.querySelector("[data-redis-select-all]")?.textContent).toContain("Scan all");
+
+    const toggle = host.querySelector<HTMLButtonElement>("[data-redis-select-loaded-toggle]")!;
+    toggle.click();
+    await settle();
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(scansBeforeSelect);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(bar.textContent).toContain("2 / 2 loaded");
+
+    host.querySelector<HTMLButtonElement>("[data-redis-load-more]")!.click();
+    await vi.waitFor(() => expect(searchCall).toBe(126));
+    await settle();
+    expect(mocks.redisScanKeysBatch.mock.calls[scansBeforeSelect]?.[2]).toBe(125);
+    expect(toggle.getAttribute("aria-checked")).toBe("mixed");
+    expect(bar.textContent).toContain("2 / 3 selected");
+    expect(bar.textContent).not.toContain("Scan all");
   });
 
   it("keeps filtered tree folder checkboxes synced during local fuzzy search after Fetch All", async () => {

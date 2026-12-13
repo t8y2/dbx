@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   listSchemas: vi.fn(),
   openFileDialog: vi.fn(),
   previewSqlFile: vi.fn(),
+  readExternalSqlFileSnapshot: vi.fn(),
   refreshSqlFilePreview: vi.fn(),
   inspectSqlFileTables: vi.fn(),
   progressHandler: undefined as undefined | ((progress: Record<string, unknown>) => void),
@@ -86,7 +87,10 @@ vi.mock("@/composables/useDatabaseOptions", () => ({
   namespaceOptionsAreSchemas: (connection: { db_type?: string } | undefined) => ["oracle", "dameng", "oceanbase-oracle"].includes(connection?.db_type ?? ""),
 }));
 vi.mock("@/lib/connection/connectionLevelDatabaseBootstrap", () => ({ requiresSqlFileTargetDatabaseSelection: () => false, supportsConnectionLevelDatabaseBootstrap: (connection: any) => connection?.db_type === "mysql" }));
-vi.mock("@/lib/database/productionSafety", () => ({ productionContextForDatabase: () => ({ active: false, databases: [] }) }));
+vi.mock("@/lib/database/productionSafety", () => ({
+  productionContextForDatabase: () => ({ active: false, databases: [] }),
+  assessProductionSql: () => ({ active: false, databases: [], isMutation: false }),
+}));
 vi.mock("@/lib/database/createDatabaseSql", () => ({ buildCreateDatabaseSql: mocks.buildCreateDatabaseSql }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionSqlGuard: (options: { execute: () => Promise<unknown> }) => options.execute() }));
 vi.mock("@/stores/productionSafetyStore", () => ({
@@ -120,6 +124,7 @@ vi.mock("@/lib/backend/api", () => ({
   executeSqlFiles: mocks.executeSqlFiles,
   listenSqlFileProgress: mocks.listenSqlFileProgress,
   previewSqlFile: mocks.previewSqlFile,
+  readExternalSqlFileSnapshot: mocks.readExternalSqlFileSnapshot,
   refreshSqlFilePreview: mocks.refreshSqlFilePreview,
   releaseSqlFilePreview: mocks.releaseSqlFilePreview,
   inspectSqlFileTables: mocks.inspectSqlFileTables,

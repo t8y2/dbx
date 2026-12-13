@@ -52,7 +52,7 @@ async function createHarness(overrides: Partial<QueryEditorProps> = {}, semantic
   const emit = vi.fn();
   const dismissHoverTooltip = vi.fn();
   const startEditorSelectionDrag = vi.fn(() => false);
-  const navigation = useQueryEditorObjectNavigation({ props, view, editorRef: shallowRef(host), settingsStore: settings, connectionStore, metadata, runtime, dismissHoverTooltip, startEditorSelectionDrag, emit, semanticCompletionEnabled, maxCompletionTables: 200 });
+  const navigation = useQueryEditorObjectNavigation({ props, view, editorRef: shallowRef(host), settingsStore: settings, connectionStore, metadata, runtime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag: vi.fn(), emit, semanticCompletionEnabled, maxCompletionTables: 200 });
   navigation.attach();
   cleanups.push(() => {
     navigation.dispose();
@@ -293,5 +293,73 @@ END BZ_EM_PRO;`;
     store.lookupLocalCompletionTables.mockReturnValue([{ name: "STR_ARY_TYPE", schema: "LLMES", type: "table" }]);
     await click();
     expect(emit).toHaveBeenCalledWith("clickTable", expect.objectContaining({ name: "STR_ARY_TYPE" }));
+  });
+});
+
+describe("Dameng Ctrl+click table navigation (#16649)", () => {
+  it("resolves unqualified Dameng tables before routine scans when database and toolbar schema are empty", async () => {
+    const sql = "SELECT * FROM sys_user";
+    const { store, position, emit, click } = await createHarness({
+      modelValue: sql,
+      databaseType: "dameng",
+      dialect: undefined,
+      database: "",
+      schema: undefined,
+    });
+    store.getConfig.mockReturnValue({ db_type: "dameng", username: "sysdba" } as never);
+    position.mockReturnValue(sql.indexOf("sys_user") + 2);
+    store.listCompletionTables.mockResolvedValue([
+      { name: "SYS_USER", schema: "OTHER", type: "table" },
+      { name: "SYS_USER", schema: "SYSDBA", type: "table" },
+    ]);
+
+    expect((await click()).handled).toBe(true);
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "", "sys_user", 200, undefined, false, undefined, undefined);
+    expect(store.listCompletionObjects).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith("clickTable", expect.objectContaining({ name: "SYS_USER", schema: "SYSDBA", type: "table" }));
+  });
+
+  it("falls back to dialect-folded referenced tables even when metadata lookups fail", async () => {
+    const sql = 'SELECT * FROM sys_user JOIN dmhr.employee ON 1=1 JOIN "mixed_tbl" ON 1=1';
+    const { store, position, emit, click } = await createHarness({
+      modelValue: sql,
+      databaseType: "dameng",
+      dialect: undefined,
+      database: "",
+      schema: undefined,
+    });
+    store.getConfig.mockReturnValue({ db_type: "dameng", username: "sysdba" } as never);
+    store.listCompletionTables.mockRejectedValue(new Error("metadata timeout"));
+    store.listCompletionObjects.mockRejectedValue(new Error("routine scan failed"));
+
+    position.mockReturnValue(sql.indexOf("sys_user") + 2);
+    await click();
+    expect(emit).toHaveBeenLastCalledWith("clickTable", { name: "SYS_USER", schema: "SYSDBA" });
+
+    position.mockReturnValue(sql.indexOf("employee") + 2);
+    await click();
+    expect(emit).toHaveBeenLastCalledWith("clickTable", { name: "EMPLOYEE", schema: "DMHR" });
+
+    position.mockReturnValue(sql.indexOf("mixed_tbl") + 2);
+    await click();
+    expect(emit).toHaveBeenLastCalledWith("clickTable", { name: "mixed_tbl", schema: "SYSDBA" });
+  });
+
+  it("preserves lowercase Dameng metadata schema casing for qualified table clicks", async () => {
+    const sql = "SELECT * FROM dmhr.employee";
+    const { store, position, emit, click } = await createHarness({
+      modelValue: sql,
+      databaseType: "dameng",
+      dialect: undefined,
+      database: "",
+      schema: undefined,
+    });
+    store.getConfig.mockReturnValue({ db_type: "dameng", username: "sysdba" } as never);
+    position.mockReturnValue(sql.indexOf("employee") + 2);
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "employee", schema: "dmhr", type: "table" }]);
+
+    await click();
+    expect(emit).toHaveBeenCalledWith("clickTable", { name: "employee", schema: "dmhr", type: "table" });
+    expect(store.listCompletionObjects).not.toHaveBeenCalled();
   });
 });

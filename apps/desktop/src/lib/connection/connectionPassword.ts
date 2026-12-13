@@ -1,4 +1,4 @@
-import type { ConnectionConfig, PluginFormField, PluginFormFieldValue } from "@/types/database";
+import type { ConnectionConfig, PluginFormField, PluginFormFieldValue, TransportLayerConfig } from "@/types/database";
 import type { MqttConnectionConfig } from "@/types/mqtt";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { pluginFieldIsRequired } from "@/lib/plugins/pluginFieldConditions";
@@ -64,4 +64,38 @@ export function pluginConnectionNeedsPasswordPrompt(fields: readonly PluginFormF
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeTransportLayerRoute(layer: TransportLayerConfig): string {
+  const profileId = (layer.profile_id || "").trim();
+  if (profileId) {
+    return JSON.stringify([layer.type, "profile", profileId]);
+  }
+  if (layer.type === "ssh") {
+    return JSON.stringify(["ssh", (layer.host || "").trim().toLowerCase(), Number(layer.port || 22), (layer.user || "").trim()]);
+  }
+  if (layer.type === "proxy") {
+    return JSON.stringify(["proxy", layer.proxy_type || "socks5", (layer.host || "").trim().toLowerCase(), Number(layer.port || 1080), (layer.username || "").trim()]);
+  }
+  return JSON.stringify(["http_tunnel", (layer.url || "").trim(), layer.protocol || "dbx_tcp"]);
+}
+
+function enabledTransportRouteSignature(config: Pick<ConnectionConfig, "transport_layers">): string {
+  const layers = (config.transport_layers ?? []).filter((layer) => layer.enabled !== false);
+  return JSON.stringify(layers.map(normalizeTransportLayerRoute));
+}
+
+/**
+ * Checks whether a draft connection config still targets the same database
+ * account as the saved connection config, so an in-dialog password reset may
+ * immediately sync back into the saved entry without overwriting a different
+ * account's stored credential if the user later cancels editing.
+ */
+export function isSameConnectionPasswordTarget(saved: ConnectionConfig, draft: ConnectionConfig): boolean {
+  if (saved.db_type !== draft.db_type) return false;
+  if ((saved.host || "").trim().toLowerCase() !== (draft.host || "").trim().toLowerCase()) return false;
+  if (Number(saved.port || 0) !== Number(draft.port || 0)) return false;
+  if ((saved.username || "").trim() !== (draft.username || "").trim()) return false;
+  if ((saved.connection_string || "").trim() !== (draft.connection_string || "").trim()) return false;
+  return enabledTransportRouteSignature(saved) === enabledTransportRouteSignature(draft);
 }

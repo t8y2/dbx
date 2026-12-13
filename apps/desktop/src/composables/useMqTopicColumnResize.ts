@@ -29,6 +29,9 @@ export function useMqTopicColumnResize(systemKind: MaybeRefOrGetter<MqSystemKind
     } else if (!rocket) {
       result.push({ key: "partitions", label: "mqTopics.partitions", minWidth: 80, track: "140px" });
     }
+    if (kind === "kafka") {
+      result.push({ key: "estimatedMessages", label: "mqTopics.messageCount", minWidth: 80, track: "110px" });
+    }
     result.push({ key: "actions", label: "mqTopics.actions", minWidth: rocket ? 560 : 150, track: rocket ? "minmax(560px, 2.2fr)" : "minmax(150px, 1fr)" });
     return result;
   });

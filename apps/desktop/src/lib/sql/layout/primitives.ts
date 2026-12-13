@@ -77,6 +77,15 @@ export interface SqlLayoutContext {
   logicalContext?: "where" | "on" | "expression";
   /** Same-level keyword width, never shared with a nested query block. */
   keywordWidth?: number;
+  /** Left margin column of the enclosing statement or subquery block. */
+  blockBaseColumn?: number;
+  /**
+   * Left margin column for top-level logical operators (`AND`/`OR`/`XOR`) in
+   * `WHERE`/`HAVING`/`ON` when `tabularRightFirstKeyword` is active. Cleared
+   * inside nested parentheses and sub-expressions so inner conditions stay
+   * aligned to their own group.
+   */
+  logicalKeywordBaseColumn?: number;
 }
 
 /**

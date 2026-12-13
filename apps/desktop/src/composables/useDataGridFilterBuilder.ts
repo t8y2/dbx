@@ -142,6 +142,11 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     if (!options.importFromWhere || (!replaceRules && !rulesArePristine())) return false;
     const where = toValue(options.currentWhere)?.trim() ?? "";
     if (!where) return false;
+    // An operator-only draft still owns the row when a cell filter changes WHERE.
+    if (!replaceRules && rules.value.length) {
+      const defaultMode = defaultRule().mode;
+      if (rules.value.some((rule) => rule.mode !== defaultMode)) return false;
+    }
     const parsed = options.importFromWhere(where, toValue(options.columns));
     if (!parsed?.length) return false;
     importedWhereInput.value = where;

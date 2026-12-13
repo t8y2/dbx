@@ -17,6 +17,7 @@ const backendMocks = vi.hoisted(() => ({
   saveEditorSettings: vi.fn().mockResolvedValue(undefined),
   buildDataGridContextFilterCondition: vi.fn(async ({ columnName, value, mode, values }: { columnName: string; value: unknown; mode?: string; values?: unknown[] }) => {
     if (mode === "in") return `\`${columnName}\` IN (${values?.join(", ")})`;
+    if (mode === "like") return `\`${columnName}\` LIKE '%${String(value)}%'`;
     return `\`${columnName}\` = ${String(value)}`;
   }),
 }));
@@ -27,6 +28,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     ...actual,
     buildTableSelectSql: backendMocks.buildTableSelectSql,
     buildDataGridContextFilterCondition: backendMocks.buildDataGridContextFilterCondition,
+    listPlugins: vi.fn().mockResolvedValue([]),
     loadEditorSettings: backendMocks.loadEditorSettings,
     saveEditorSettings: backendMocks.saveEditorSettings,
   };
@@ -212,7 +214,11 @@ function contextMenuButton(label: string): HTMLButtonElement {
   return button;
 }
 
-async function openCellCustomFilter(host: HTMLElement) {
+function openCellCustomFilter(host: HTMLElement) {
+  return chooseCellFilter(host, "Custom Filter");
+}
+
+async function chooseCellFilter(host: HTMLElement, label: string) {
   // Canvas rendering has no per-cell DOM, so switch to the DOM grid before
   // driving the cell context menu.
   useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom" });
@@ -223,7 +229,7 @@ async function openCellCustomFilter(host: HTMLElement) {
   await settle();
   contextMenuButton("Filter").dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
   await settle();
-  contextMenuButton("Custom Filter").click();
+  contextMenuButton(label).click();
   await settle();
 }
 
@@ -467,7 +473,7 @@ describe("DataGrid custom filter menu", () => {
   });
 });
 
-describe("DataGrid toolbar refresh with a typed WHERE", () => {
+describe("DataGrid toolbar refresh and context filters", () => {
   function whereInput(host: HTMLElement): HTMLTextAreaElement {
     const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
     if (!where) throw new Error("WHERE input not found");
@@ -489,6 +495,85 @@ describe("DataGrid toolbar refresh with a typed WHERE", () => {
   }
 
   const reloadedWhere = (onReload: ReturnType<typeof vi.fn>) => onReload.mock.calls.map((call) => call[2]);
+
+  it.each(["field", "operator"])("applies Contains Value after closing an unapplied %s selection (#16903)", async (draft) => {
+    const { host, onExecuteSql, onReload } = mountGrid("quick", false);
+    await settle();
+    const toggle = filterToggle(host);
+    toggle.click();
+    await settle();
+    const triggers = () => [...document.querySelectorAll('[data-filter-rule-item] [data-slot="select-trigger"]')];
+    const field = draft === "field";
+    triggers()[field ? 0 : 1].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await settle();
+    const option = [...document.querySelectorAll('[role="option"]')].find((item) => item.textContent?.trim() === (field ? "id" : "Contains"));
+    option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    toggle.click();
+    await settle();
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    await chooseCellFilter(host, "Contains Value");
+    const expected = "`id` LIKE '%1%'";
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith(`SELECT * FROM items WHERE ${expected}`));
+    expect(whereInput(host).value).toBe(expected);
+    await refresh(host);
+    expect(reloadedWhere(onReload)).toEqual([expected]);
+
+    whereInput(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledTimes(2));
+    toggle.click();
+    await settle();
+    expect(triggers().map((trigger) => trigger.textContent?.trim())).toEqual(field ? ["id", "Equals"] : ["Column", "Contains"]);
+    expect(document.querySelector<HTMLInputElement>("[data-filter-value-editor]")?.value).toBe("");
+  });
+
+  it.each(["before", "after"])("keeps the imported rule editable when changed %s a context filter (#16903)", async (when) => {
+    const { host, onExecuteSql } = mountGrid("quick", false, { initialWhereInput: "id = 1" });
+    await settle();
+    const toggle = filterToggle(host);
+    toggle.click();
+    await settle();
+    const editor = () => document.querySelector<HTMLInputElement>("[data-filter-value-editor]")!;
+    const changeRule = () => {
+      editor().value = "2";
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    if (when === "before") {
+      changeRule();
+      await vi.waitFor(() => expect(whereInput(host).value).toBe("`id` = 2"));
+    }
+    toggle.click();
+    await settle();
+
+    await chooseCellFilter(host, "Contains Value");
+    const expected = "(`id` LIKE '%1%') AND (id = 1)";
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith(`SELECT * FROM items WHERE ${expected}`));
+    expect(whereInput(host).value).toBe(expected);
+
+    toggle.click();
+    await settle();
+    expect(editor().value).toBe(when === "before" ? "2" : "1");
+    if (when === "after") {
+      changeRule();
+      await settle();
+    }
+    const apply = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Apply Filter");
+    apply!.click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenLastCalledWith("SELECT * FROM items WHERE (`id` LIKE '%1%') AND (`id` = 2)"));
+  });
+
+  it("uses the last applied WHERE when a cell filter interrupts a typed edit (#16903)", async () => {
+    const { host, onExecuteSql, onReload } = mountGrid("quick", false, { initialWhereInput: "id > 0" });
+    await settle();
+    await typeWhere(host, "id = ");
+    await chooseCellFilter(host, "Filter by This Value");
+    const expected = "(id > 0) AND (`id` = 1)";
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith(`SELECT * FROM items WHERE ${expected}`));
+    expect(whereInput(host).value).toBe(expected);
+    await refresh(host);
+    expect(reloadedWhere(onReload)).toEqual([expected]);
+  });
 
   it.each(["quick", "conditions", "text"] as const)("reloads with the text shown in the WHERE input in %s view", async (view) => {
     const { host, onReload } = mountGrid(view, false);
@@ -599,6 +684,18 @@ describe("DataGrid structured filter apply ordering", () => {
     conditions.release("1");
     await flushPendingWork();
 
+    expect(onExecuteSql).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a pending cell condition after clearing filters (#16903)", async () => {
+    const { host, onExecuteSql } = mountGrid("quick", false, { initialWhereInput: "id > 0" });
+    await settle();
+    const conditions = deferConditionsByValue();
+    await chooseCellFilter(host, "Filter by This Value");
+    await chooseCellFilter(host, "Clear Filter");
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items"));
+    conditions.release("1");
+    await flushPendingWork();
     expect(onExecuteSql).toHaveBeenCalledOnce();
   });
 });

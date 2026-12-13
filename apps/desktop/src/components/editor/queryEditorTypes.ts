@@ -45,6 +45,14 @@ export interface QueryEditorProps {
   autoFocus?: boolean;
   forceWordWrap?: boolean;
   hideExecutionControls?: boolean;
+  /**
+   * Baseline text the document is compared against to mark added/modified lines
+   * in the gutter. Object source tabs pass the text the object was loaded with;
+   * leaving it undefined disables the markers, which is what a plain query tab
+   * wants. The comparison is deferred off the typing path, and skipped entirely
+   * above the size budget in `sourceChangeMarkers`.
+   */
+  changeBaseline?: string;
   enableExplainShortcut?: boolean;
   canExplain?: boolean;
   isExecuting?: boolean;

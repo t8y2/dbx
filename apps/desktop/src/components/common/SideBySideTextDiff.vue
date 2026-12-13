@@ -17,10 +17,17 @@ const props = withDefaults(
     copyAfterTitle: string;
     beforeAvailable?: boolean;
     afterAvailable?: boolean;
+    /**
+     * Draw a change rail down each pane's right edge. Off by default: it pays
+     * off on long documents, where the change a reviewer is looking for can be
+     * far outside the visible rows, and is noise on a short one.
+     */
+    showChangeRail?: boolean;
   }>(),
   {
     beforeAvailable: true,
     afterAvailable: true,
+    showChangeRail: false,
   },
 );
 
@@ -56,6 +63,47 @@ const textContentStyle = computed<CSSProperties>(() => ({
   height: `${Math.max(1, diffRows.value.length * ROW_HEIGHT)}px`,
   width: `max(100%, ${Math.max(40, longestLineLength.value + 8)}ch)`,
 }));
+
+interface RailMark {
+  kind: Exclude<TextDiffKind, "equal">;
+  top: number;
+  height: number;
+}
+
+/**
+ * One rail per side, each showing only the kinds that side can express: the
+ * left pane is losing lines (removed red, modified ochre), the right pane is
+ * gaining them (added green, modified ochre). Adjacent rows of the same kind
+ * collapse into one mark, so a 200-line insertion stays one stripe.
+ */
+function buildRailMarks(side: TextDiffSide): RailMark[] {
+  const rows = diffRows.value;
+  const total = rows.length;
+  if (!props.showChangeRail || total === 0) return [];
+  const marks: RailMark[] = [];
+  let runStart = -1;
+  let runKind: RailMark["kind"] | null = null;
+  const flush = (endExclusive: number) => {
+    if (runKind === null || runStart < 0) return;
+    marks.push({ kind: runKind, top: (runStart / total) * 100, height: ((endExclusive - runStart) / total) * 100 });
+    runStart = -1;
+    runKind = null;
+  };
+  rows.forEach((row, index) => {
+    const kind: RailMark["kind"] | null = row.kind === "modified" ? "modified" : side === "after" ? (row.kind === "added" ? "added" : null) : row.kind === "removed" ? "removed" : null;
+    if (kind === runKind) return;
+    flush(index);
+    if (kind) {
+      runStart = index;
+      runKind = kind;
+    }
+  });
+  flush(total);
+  return marks;
+}
+
+const beforeRail = computed(() => buildRailMarks("before"));
+const afterRail = computed(() => buildRailMarks("after"));
 
 function rowClass(kind: TextDiffKind, side: TextDiffSide): string {
   if (kind === "modified") return "side-by-side-text-row-modified";
@@ -109,18 +157,23 @@ onUnmounted(() => {
         <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground" :title="beforeLabel">{{ beforeLabel }}</span>
         <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!beforeAvailable" :title="copyBeforeTitle" @click="emit('copy', 'before')"><Copy class="h-3 w-3" /></Button>
       </div>
-      <VirtualScrollArea ref="beforeScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-before-scroller" @scroll="syncScroll('before', $event)" @resize="onResize">
-        <div class="side-by-side-text-content" :style="textContentStyle">
-          <div v-for="visible in visibleRows" :key="`before-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'before')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
-            <span class="side-by-side-text-line-number">{{ visible.row.beforeLineNumber ?? "" }}</span>
-            <code class="side-by-side-text-code"
-              ><template v-for="(segment, index) in visible.row.beforeSegments" :key="index"
-                ><span :class="{ 'side-by-side-text-segment-changed': segment.changed }">{{ segment.text }}</span></template
-              >&nbsp;</code
-            >
+      <div class="relative min-h-0 flex-1">
+        <VirtualScrollArea ref="beforeScrollArea" class="h-full" scroller-class="side-by-side-text-before-scroller" @scroll="syncScroll('before', $event)" @resize="onResize">
+          <div class="side-by-side-text-content" :style="textContentStyle">
+            <div v-for="visible in visibleRows" :key="`before-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'before')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
+              <span class="side-by-side-text-line-number">{{ visible.row.beforeLineNumber ?? "" }}</span>
+              <code class="side-by-side-text-code"
+                ><template v-for="(segment, index) in visible.row.beforeSegments" :key="index"
+                  ><span :class="{ 'side-by-side-text-segment-changed': segment.changed }">{{ segment.text }}</span></template
+                >&nbsp;</code
+              >
+            </div>
           </div>
+        </VirtualScrollArea>
+        <div v-if="showChangeRail" class="side-by-side-change-rail" data-rail="before">
+          <span v-for="(mark, index) in beforeRail" :key="index" class="side-by-side-change-rail-mark" :class="`side-by-side-change-rail-mark--${mark.kind}`" :style="{ top: `${mark.top}%`, height: `${mark.height}%` }" />
         </div>
-      </VirtualScrollArea>
+      </div>
     </section>
 
     <section class="flex min-h-0 min-w-0 flex-col">
@@ -128,23 +181,61 @@ onUnmounted(() => {
         <span class="min-w-0 flex-1 truncate font-mono text-muted-foreground" :title="afterLabel">{{ afterLabel }}</span>
         <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!afterAvailable" :title="copyAfterTitle" @click="emit('copy', 'after')"><Copy class="h-3 w-3" /></Button>
       </div>
-      <VirtualScrollArea ref="afterScrollArea" class="min-h-0 flex-1" scroller-class="side-by-side-text-after-scroller" @scroll="syncScroll('after', $event)" @resize="onResize">
-        <div class="side-by-side-text-content" :style="textContentStyle">
-          <div v-for="visible in visibleRows" :key="`after-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'after')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
-            <span class="side-by-side-text-line-number">{{ visible.row.afterLineNumber ?? "" }}</span>
-            <code class="side-by-side-text-code"
-              ><template v-for="(segment, index) in visible.row.afterSegments" :key="index"
-                ><span :class="{ 'side-by-side-text-segment-changed': segment.changed }">{{ segment.text }}</span></template
-              >&nbsp;</code
-            >
+      <div class="relative min-h-0 flex-1">
+        <VirtualScrollArea ref="afterScrollArea" class="h-full" scroller-class="side-by-side-text-after-scroller" @scroll="syncScroll('after', $event)" @resize="onResize">
+          <div class="side-by-side-text-content" :style="textContentStyle">
+            <div v-for="visible in visibleRows" :key="`after-${visible.index}`" class="side-by-side-text-row" :class="rowClass(visible.row.kind, 'after')" :style="{ top: `${visible.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }">
+              <span class="side-by-side-text-line-number">{{ visible.row.afterLineNumber ?? "" }}</span>
+              <code class="side-by-side-text-code"
+                ><template v-for="(segment, index) in visible.row.afterSegments" :key="index"
+                  ><span :class="{ 'side-by-side-text-segment-changed': segment.changed }">{{ segment.text }}</span></template
+                >&nbsp;</code
+              >
+            </div>
           </div>
+        </VirtualScrollArea>
+        <div v-if="showChangeRail" class="side-by-side-change-rail" data-rail="after">
+          <span v-for="(mark, index) in afterRail" :key="index" class="side-by-side-change-rail-mark" :class="`side-by-side-change-rail-mark--${mark.kind}`" :style="{ top: `${mark.top}%`, height: `${mark.height}%` }" />
         </div>
-      </VirtualScrollArea>
+      </div>
     </section>
   </div>
 </template>
 
 <style scoped>
+/* Change rail: the whole document compressed into the pane height, so a change
+   far below the visible rows is still findable at a glance. Sits left of the
+   scrollbar and never takes pointer events. */
+.side-by-side-change-rail {
+  position: absolute;
+  top: 0;
+  right: 10px;
+  bottom: 0;
+  width: 6px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.side-by-side-change-rail-mark {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  border-radius: 1px;
+}
+
+.side-by-side-change-rail-mark--added {
+  background: rgb(22 163 74 / 0.85);
+}
+
+.side-by-side-change-rail-mark--modified {
+  background: rgb(217 119 6 / 0.85);
+}
+
+.side-by-side-change-rail-mark--removed {
+  background: rgb(220 38 38 / 0.75);
+}
+
 .side-by-side-text-content {
   position: relative;
   min-width: 100%;

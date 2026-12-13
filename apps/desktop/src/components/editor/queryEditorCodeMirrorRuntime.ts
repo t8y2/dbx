@@ -91,6 +91,7 @@ interface CodeMirrorBindings {
   buildResultSourceRangeExtension: (() => import("@codemirror/state").Extension) | null;
   buildRunStatementGutterExtension: (() => import("@codemirror/state").Extension) | null;
   indentComp: import("@codemirror/state").Compartment | null;
+  sourceChangeComp: import("@codemirror/state").Compartment | null;
   codeMirrorIndentUnit: typeof import("@codemirror/language").indentUnit | null;
   statementBoundariesRefreshEffect: import("@codemirror/state").StateEffectType<null> | null;
 }
@@ -125,6 +126,7 @@ type ReadyCodeMirrorBindings = CodeMirrorBindings & {
       | "diagnosticComp"
       | "previewRangeComp"
       | "indentComp"
+      | "sourceChangeComp"
       | "setSqlDiagnosticsEffect"
       | "statementBoundariesRefreshEffect"
       | "codeMirrorCompletionStatus"
@@ -242,6 +244,7 @@ export function createQueryEditorCodeMirrorRuntime() {
     buildResultSourceRangeExtension: null,
     buildRunStatementGutterExtension: null,
     indentComp: null,
+    sourceChangeComp: null,
     codeMirrorIndentUnit: null,
     statementBoundariesRefreshEffect: null,
   };
@@ -332,6 +335,7 @@ export function createQueryEditorCodeMirrorRuntime() {
       runtime.diagnosticComp = new Compartment();
       runtime.previewRangeComp = new Compartment();
       runtime.indentComp = new Compartment();
+      runtime.sourceChangeComp = new Compartment();
       runtime.setSqlDiagnosticsEffect = StateEffect.define<SqlSemanticDiagnostic[]>();
       runtime.statementBoundariesRefreshEffect = StateEffect.define<null>();
       runtime.codeMirrorCompletionStatus = completionStatus;

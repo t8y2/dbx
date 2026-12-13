@@ -171,6 +171,20 @@ describe("transferTaskStore", () => {
     expect(reloaded.getTask("legacy")?.config.targetColumnNameCase).toBe("preserve");
   });
 
+  it("reloads automatic and explicitly configured transfer batch sizes", async () => {
+    const store = useTransferTaskStore();
+    const automatic = await store.saveTask({ name: "automatic", config: makeConfig({ batchSize: 0 }) });
+    const manual = await store.saveTask({ name: "manual", config: makeConfig({ batchSize: 1000 }) });
+    vi.mocked(api.loadTransferTaskLibrary).mockResolvedValue({ version: 1, folders: [], tasks: [automatic, manual] });
+
+    setActivePinia(createPinia());
+    const reloaded = useTransferTaskStore();
+    await reloaded.initFromStorage();
+
+    expect(reloaded.getTask(automatic.id)?.config.batchSize).toBe(0);
+    expect(reloaded.getTask(manual.id)?.config.batchSize).toBe(1000);
+  });
+
   it("keeps legacy tasks on inherited timeouts and round-trips a custom timeout", async () => {
     const store = useTransferTaskStore();
     const inherited = await store.saveTask({ name: "inherited", config: makeConfig() });

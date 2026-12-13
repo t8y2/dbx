@@ -1,5 +1,5 @@
 import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
-import { normalizeCompletionAutoActivationDelay, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
+import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -13,6 +13,7 @@ import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { normalizeCsvNullMode } from "@/lib/export/csvNullMode";
 import { normalizeAiSqlApplyTargetMode } from "@/lib/ai/aiSqlTargetTab";
 import { normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { normalizeDdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
@@ -52,6 +53,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "wordWrap",
   "showWhitespace",
   "ddlOpenMode",
+  "ddlDisplayMode",
   "vimModeEnabled",
   "caretBrowsingEnabled",
   "doubleClickStringSelectionMode",
@@ -111,6 +113,10 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridStripedRows",
   "dataGridZebraRowBg",
   "dataGridResultBackground",
+  "dataGridPrimaryKeyColumnColorEnabled",
+  "dataGridPrimaryKeyColumnColor",
+  "dataGridNotNullColumnColorEnabled",
+  "dataGridNotNullColumnColor",
   "pageSize",
   "tableOpenPageSize",
   "tableOpenSortMode",
@@ -124,6 +130,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoCalculateTotalRows",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
+  "dataGridShowZeroWidthChars",
   "modelGenerationTemplates",
   "hideCommonColumns",
   "hiddenCommonColumnNames",
@@ -149,6 +156,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "rememberConnectionDatabaseOnDelete",
   "deepLinkConnectionConfirmMode",
   "duplicateTabTitleMode",
+  "connectionTabTitleFormat",
   "dataTabReuseMode",
   "openDataTabsNextToActive",
   "openTablesInDetachedWindow",
@@ -269,9 +277,11 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "backgroundImage") return normalizeBackgroundImageSettings(value);
   if (key === "snippetTriggerKey") return value === "space" || value === "both" ? value : "tab";
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
+  if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);
   if (key === "colorizeConnectionTabsScope") return value === "active" ? "active" : "all";
+  if (key === "ddlDisplayMode") return normalizeDdlDisplayMode(value);
   // 全局连接/查询超时与连接编辑对话框「全局」档共用同一落盘口径（1~300 / 0~3600，0=不限），
   // 草稿比较与回填都走同一 normalize，避免输入框残留越界值导致面板卡在“未保存”。
   if (key === "globalConnectTimeoutSecs") return normalizeConnectTimeoutSecs(value);

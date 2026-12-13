@@ -4,6 +4,7 @@ import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, me
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
+import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
 import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
@@ -100,6 +101,7 @@ import {
   type DeleteConnectionTabHandlingMode,
   type DeepLinkConnectionConfirmMode,
   type DuplicateTabTitleMode,
+  type ConnectionTabTitleFormat,
   type DataTabReuseMode,
   type DataGridFilterEditorView,
   type DataGridToolbarLayout,
@@ -280,7 +282,7 @@ import {
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
-import { eventToModifierOnlyShortcut, eventToShortcut } from "@/lib/editor/keyboardShortcuts";
+import { eventToModifierOnlyShortcut, eventToShortcut, tabSwitcherReverseShortcut } from "@/lib/editor/keyboardShortcuts";
 import { shortcutRecorderAction } from "@/lib/editor/shortcutRecorder";
 import {
   SHORTCUT_DEFINITIONS,
@@ -641,6 +643,36 @@ const emit = defineEmits<{
 }>();
 
 const hasAnyUpdate = computed(() => Boolean(props.appUpdateAvailable || (props.driverUpdateCount || 0) > 0 || props.jdbcUpdateAvailable || props.mcpUpdateAvailable || (props.pluginUpdateCount || 0) > 0));
+/**
+ * Text for the DBX tile. "unchecked" and "failed" must not read as up to date:
+ * the tile used to claim "已是最新" whenever no verified result existed, which is
+ * what #16630 reported next to a changelog that already listed the newer release.
+ */
+const appUpdateStatus = computed(() =>
+  deriveAppUpdateStatus({
+    updateAvailable: props.appUpdateAvailable === true,
+    latestVersion: props.appUpdateVersion,
+    ignoredVersion: settingsStore.editorSettings.ignoredUpdateVersion,
+    checkFailed: Boolean(appUpdateCheckError.value),
+    // App.vue passes the checked release for both "available" and "up to date"; only
+    // a failed or never-run check leaves it empty, and that must not claim up to date.
+    hasCheckResult: Boolean(props.appUpdateVersion),
+  }),
+);
+const appUpdateStatusText = computed(() => {
+  switch (appUpdateStatus.value) {
+    case "available":
+      return props.appUpdateVersion || t("settings.updateAvailable");
+    case "ignored":
+      return t("updates.versionIgnored", { version: props.appUpdateVersion || settingsStore.editorSettings.ignoredUpdateVersion || "" });
+    case "failed":
+      return appUpdateCheckError.value;
+    case "upToDate":
+      return t("settings.upToDate");
+    default:
+      return "";
+  }
+});
 const updateCheckItemKeys = ["app", "drivers", "jdbc", "mcp", "plugins"] as const;
 type UpdateCheckItem = (typeof updateCheckItemKeys)[number];
 const updateCheckLoading = ref<Record<UpdateCheckItem, boolean>>({ app: false, drivers: false, jdbc: false, mcp: false, plugins: false });
@@ -878,6 +910,7 @@ const completionTriggerModeDescription = computed(() => {
 const editWordWrap = ref(settingsStore.editorSettings.wordWrap);
 const editShowWhitespace = ref(settingsStore.editorSettings.showWhitespace);
 const editDdlOpenMode = ref<EditorSettings["ddlOpenMode"]>(settingsStore.editorSettings.ddlOpenMode);
+const editDdlDisplayMode = ref<EditorSettings["ddlDisplayMode"]>(settingsStore.editorSettings.ddlDisplayMode);
 const editVimModeEnabled = ref(settingsStore.editorSettings.vimModeEnabled);
 const editCaretBrowsingEnabled = ref(settingsStore.editorSettings.caretBrowsingEnabled);
 const editDoubleClickStringSelectionMode = ref<EditorSettings["doubleClickStringSelectionMode"]>(settingsStore.editorSettings.doubleClickStringSelectionMode);
@@ -951,6 +984,10 @@ const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dat
 const editDataGridCrosshairHighlight = ref(settingsStore.editorSettings.dataGridCrosshairHighlight);
 const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCrosshairRowBg);
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
+const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled);
+const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
+const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
+const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -967,6 +1004,7 @@ const editRegexMaxMatchCount = ref(settingsStore.editorSettings.regexMaxMatchCou
 const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculateTotalRows);
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
+const editDataGridShowZeroWidthChars = ref(settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const editModelGenerationTemplates = ref(settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template })));
 const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns);
 const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
@@ -1092,6 +1130,7 @@ const editDeleteConnectionTabHandlingMode = ref<DeleteConnectionTabHandlingMode>
 const editRememberConnectionDatabaseOnDelete = ref(settingsStore.editorSettings.rememberConnectionDatabaseOnDelete);
 const editDeepLinkConnectionConfirmMode = ref<DeepLinkConnectionConfirmMode>(settingsStore.editorSettings.deepLinkConnectionConfirmMode);
 const editDuplicateTabTitleMode = ref<DuplicateTabTitleMode>(settingsStore.editorSettings.duplicateTabTitleMode);
+const editConnectionTabTitleFormat = ref<ConnectionTabTitleFormat>(settingsStore.editorSettings.connectionTabTitleFormat);
 // 「记住的连接名 → 数据库」是累积数据而非偏好设置，不进弹窗草稿；这里直接读写 store，
 // 让清除操作立即生效，不受弹窗的保存/取消影响。
 const rememberedConnectionDatabaseCount = computed(() => Object.keys(settingsStore.editorSettings.rememberedConnectionDatabases).length);
@@ -1226,6 +1265,7 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
   return "deepLinkConnectionConfirmModeAlwaysDescription";
 });
 const duplicateTabTitleModeDescriptionKey = computed(() => (editDuplicateTabTitleMode.value === "connection" ? "duplicateTabTitleModeConnectionDescription" : "duplicateTabTitleModeOrdinalDescription"));
+const connectionTabTitleFormatDescriptionKey = computed(() => (editConnectionTabTitleFormat.value === "user-at-connection" ? "connectionTabTitleFormatUserAtConnectionDescription" : "connectionTabTitleFormatConnectionDescription"));
 const normalizedEditTableColumnTemplateFields = computed(() => tableColumnTemplateRowsToSettings(editTableColumnTemplateRows.value));
 const presetHiddenCommonColumnNames = computed(() => resolveHiddenCommonColumnNames({ tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value }).join("\n"));
 const visibleTableColumnTemplateRows = computed(() =>
@@ -1436,6 +1476,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     wordWrap: editWordWrap.value,
     showWhitespace: editShowWhitespace.value,
     ddlOpenMode: editDdlOpenMode.value,
+    ddlDisplayMode: editDdlDisplayMode.value,
     vimModeEnabled: editVimModeEnabled.value,
     caretBrowsingEnabled: editCaretBrowsingEnabled.value,
     doubleClickStringSelectionMode: editDoubleClickStringSelectionMode.value,
@@ -1493,11 +1534,16 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridCrosshairHighlight: editDataGridCrosshairHighlight.value,
     dataGridCrosshairRowBg: editDataGridCrosshairRowBg.value,
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
+    dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled.value,
+    dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
+    dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
+    dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
+    dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
     pageSize: editPageSize.value,
     tableOpenPageSize: editTableOpenPageSize.value,
@@ -1534,6 +1580,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete.value,
     deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode.value,
     duplicateTabTitleMode: editDuplicateTabTitleMode.value,
+    connectionTabTitleFormat: editConnectionTabTitleFormat.value,
     dataTabReuseMode: editDataTabReuseMode.value,
     openDataTabsNextToActive: editOpenDataTabsNextToActive.value,
     openTablesInDetachedWindow: editOpenTablesInDetachedWindow.value,
@@ -1604,8 +1651,8 @@ const hasEditorDraftChanges = computed(() => editorSettingsDraftChanged(currentE
 // open. Refresh untouched draft fields so both entry points stay consistent,
 // without overwriting an edit the user is actively making here.
 watch(
-  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize] as const,
-  ([pageSize, tableOpenPageSize]) => {
+  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize, settingsStore.editorSettings.queryResultMaxRows] as const,
+  ([pageSize, tableOpenPageSize, queryResultMaxRows]) => {
     if (editPageSize.value === editEditorSettingsBase.value.pageSize) {
       editPageSize.value = pageSize;
       editEditorSettingsBase.value.pageSize = pageSize;
@@ -1613,6 +1660,10 @@ watch(
     if (editTableOpenPageSize.value === editEditorSettingsBase.value.tableOpenPageSize) {
       editTableOpenPageSize.value = tableOpenPageSize;
       editEditorSettingsBase.value.tableOpenPageSize = tableOpenPageSize;
+    }
+    if (editQueryResultMaxRows.value === editEditorSettingsBase.value.queryResultMaxRows) {
+      editQueryResultMaxRows.value = queryResultMaxRows;
+      editEditorSettingsBase.value.queryResultMaxRows = queryResultMaxRows;
     }
   },
 );
@@ -2302,6 +2353,7 @@ function syncEditorSettingsDraftFromStore() {
   editWordWrap.value = settingsStore.editorSettings.wordWrap;
   editShowWhitespace.value = settingsStore.editorSettings.showWhitespace;
   editDdlOpenMode.value = settingsStore.editorSettings.ddlOpenMode;
+  editDdlDisplayMode.value = settingsStore.editorSettings.ddlDisplayMode;
   editVimModeEnabled.value = settingsStore.editorSettings.vimModeEnabled;
   editCaretBrowsingEnabled.value = settingsStore.editorSettings.caretBrowsingEnabled;
   editDoubleClickStringSelectionMode.value = settingsStore.editorSettings.doubleClickStringSelectionMode;
@@ -2360,11 +2412,16 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridCrosshairHighlight.value = settingsStore.editorSettings.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = settingsStore.editorSettings.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
+  editDataGridShowZeroWidthChars.value = settingsStore.editorSettings.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = settingsStore.editorSettings.pageSize;
   editTableOpenPageSize.value = settingsStore.editorSettings.tableOpenPageSize;
@@ -2402,6 +2459,7 @@ function syncEditorSettingsDraftFromStore() {
   editRememberConnectionDatabaseOnDelete.value = settingsStore.editorSettings.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = settingsStore.editorSettings.deepLinkConnectionConfirmMode;
   editDuplicateTabTitleMode.value = settingsStore.editorSettings.duplicateTabTitleMode;
+  editConnectionTabTitleFormat.value = settingsStore.editorSettings.connectionTabTitleFormat;
   editDataTabReuseMode.value = settingsStore.editorSettings.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = settingsStore.editorSettings.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = settingsStore.editorSettings.openTablesInDetachedWindow;
@@ -2510,6 +2568,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
   ddlOpenMode: editDdlOpenMode,
+  ddlDisplayMode: editDdlDisplayMode,
   vimModeEnabled: editVimModeEnabled,
   caretBrowsingEnabled: editCaretBrowsingEnabled,
   doubleClickStringSelectionMode: editDoubleClickStringSelectionMode,
@@ -2566,6 +2625,10 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridCrosshairHighlight: editDataGridCrosshairHighlight,
   dataGridCrosshairRowBg: editDataGridCrosshairRowBg,
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
+  dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled,
+  dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
+  dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
+  dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -2582,6 +2645,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   autoCalculateTotalRows: editAutoCalculateTotalRows,
   flatteningMultiLineText: editFlatteningMultiLineText,
   dataGridShowWhitespace: editDataGridShowWhitespace,
+  dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars,
   shortcuts: editShortcuts,
   sqlFormatter: editSqlFormatter,
   sidebarActivation: editSidebarActivation,
@@ -2603,6 +2667,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete,
   deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode,
   duplicateTabTitleMode: editDuplicateTabTitleMode,
+  connectionTabTitleFormat: editConnectionTabTitleFormat,
   dataTabReuseMode: editDataTabReuseMode,
   openDataTabsNextToActive: editOpenDataTabsNextToActive,
   openTablesInDetachedWindow: editOpenTablesInDetachedWindow,
@@ -2811,6 +2876,12 @@ const formatterEditorShortcutIds: ShortcutActionId[] = [
   "unfoldAll",
 ];
 const formatterEditorShortcutDefinitions = computed(() => formatterEditorShortcutIds.map((id) => SHORTCUT_DEFINITIONS.find((definition) => definition.id === id)).filter((definition): definition is (typeof SHORTCUT_DEFINITIONS)[number] => !!definition));
+function shortcutReverseHint(definition: ShortcutDefinition): string {
+  if (definition.id !== "tabSwitcher") return "";
+  const reverse = tabSwitcherReverseShortcut(editShortcuts.value.tabSwitcher);
+  return reverse ? formatShortcutPill(reverse) : "";
+}
+
 const filteredShortcutDefinitions = computed(() => {
   const query = shortcutSearchQuery.value.trim().toLowerCase();
   if (!query) return SHORTCUT_DEFINITIONS;
@@ -2821,6 +2892,8 @@ const filteredShortcutDefinitions = computed(() => {
     const scope = t(shortcutScopeLabelKey(definition.scope));
     const shortcut = formatShortcutPill(editShortcuts.value[definition.id]);
     if (normalizeShortcutSearch(shortcut).includes(shortcutQuery)) return true;
+    const reverseShortcut = shortcutReverseHint(definition);
+    if (reverseShortcut && normalizeShortcutSearch(reverseShortcut).includes(shortcutQuery)) return true;
     return [definition.id, t(definition.labelKey), scope].some((value) => value.toLowerCase().includes(query));
   });
 });
@@ -3196,6 +3269,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
     editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
     editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
+    editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
     editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
     editCaretBrowsingEnabled.value = DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled;
     editDoubleClickStringSelectionMode.value = DEFAULT_EDITOR_SETTINGS.doubleClickStringSelectionMode;
@@ -3271,6 +3345,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
     editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
     editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
+    editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
     editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
     editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -3328,11 +3403,16 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
+    editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
     editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
     editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -3432,6 +3512,7 @@ function resetAllDefaults() {
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
   editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
   editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
+  editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
   editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
   editCaretBrowsingEnabled.value = DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled;
   editDoubleClickStringSelectionMode.value = DEFAULT_EDITOR_SETTINGS.doubleClickStringSelectionMode;
@@ -3487,11 +3568,16 @@ function resetAllDefaults() {
   editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
+  editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
   editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -3529,6 +3615,7 @@ function resetAllDefaults() {
   editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
   editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
+  editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
   editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -3915,6 +4002,10 @@ function setRoutineSourceOpenMode(value: "query-tab" | "dialog") {
 
 function setDdlOpenMode(value: unknown) {
   if (value === "dialog" || value === "tab") editDdlOpenMode.value = value;
+}
+
+function setDdlDisplayMode(value: unknown) {
+  if (value === "formatted" || value === "original") editDdlDisplayMode.value = value;
 }
 
 function setDoubleClickStringSelectionMode(value: unknown) {
@@ -9460,6 +9551,22 @@ onUnmounted(() => {
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
+                    <Label for="editor-ddl-display-mode">{{ t("settings.ddlDisplayMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.ddlDisplayModeDescription") }}</p>
+                  </div>
+                  <Select :model-value="editDdlDisplayMode" @update:model-value="setDdlDisplayMode">
+                    <SelectTrigger id="editor-ddl-display-mode" class="h-8 min-w-36 max-w-[13rem] shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="formatted">{{ t("settings.ddlDisplayModeFormatted") }}</SelectItem>
+                      <SelectItem value="original">{{ t("settings.ddlDisplayModeOriginal") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
                     <Label for="editor-double-click-string">{{ t("settings.doubleClickStringSelectionMode") }}</Label>
                     <p class="text-xs text-muted-foreground">{{ t("settings.doubleClickStringSelectionModeDescription") }}</p>
                   </div>
@@ -10853,6 +10960,26 @@ onUnmounted(() => {
                   {{ t(`settings.${duplicateTabTitleModeDescriptionKey}`) }}
                 </p>
               </div>
+              <div data-settings-search-id="connection-tab-title-format" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('connection-tab-title-format')]">
+                <div class="flex items-center gap-2">
+                  <Label for="connection-tab-title-format">{{ t("settings.connectionTabTitleFormat") }}</Label>
+                  <HelpTooltip :label="t('settings.connectionTabTitleFormat')">
+                    {{ t("settings.connectionTabTitleFormatDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editConnectionTabTitleFormat" @update:model-value="(value) => (editConnectionTabTitleFormat = value as ConnectionTabTitleFormat)">
+                  <SelectTrigger id="connection-tab-title-format" class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="connection">{{ t("settings.connectionTabTitleFormatConnection") }}</SelectItem>
+                    <SelectItem value="user-at-connection">{{ t("settings.connectionTabTitleFormatUserAtConnection") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-muted-foreground">
+                  {{ t(`settings.${connectionTabTitleFormatDescriptionKey}`) }}
+                </p>
+              </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
                   <Label for="sidebar-object-info-mode">{{ t("settings.sidebarObjectInfoMode") }}</Label>
@@ -11718,6 +11845,48 @@ onUnmounted(() => {
                     <Switch id="data-grid-crosshair-highlight" v-model="editDataGridCrosshairHighlight" />
                   </div>
                 </div>
+                <div data-settings-search-id="data-grid-structural-column-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-primary-key-column-color-enabled">
+                      {{ t("settings.dataGridStructuralColumnColors") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridStructuralColumnColorsDescription") }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col items-end gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridPrimaryKeyColumnColorEnabled"
+                        id="data-grid-primary-key-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridPrimaryKeyColumnColor || '#eab308'"
+                        @input="editDataGridPrimaryKeyColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridPrimaryKeyColumnColorEnabled && editDataGridPrimaryKeyColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridPrimaryKeyColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-primary-key-column-color-enabled" v-model="editDataGridPrimaryKeyColumnColorEnabled" />
+                    </div>
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridNotNullColumnColorEnabled"
+                        id="data-grid-not-null-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridNotNullColumnColor || '#6b7280'"
+                        @input="editDataGridNotNullColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridNotNullColumnColorEnabled && editDataGridNotNullColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridNotNullColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-not-null-column-color-enabled" v-model="editDataGridNotNullColumnColorEnabled" />
+                    </div>
+                  </div>
+                </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-striped-rows">
@@ -11765,6 +11934,13 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowWhitespaceDescription") }}</p>
                   </div>
                   <Switch id="data-grid-show-whitespace" v-model="editDataGridShowWhitespace" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-show-zero-width-chars">{{ t("settings.dataGridShowZeroWidthChars") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowZeroWidthCharsDescription") }}</p>
+                  </div>
+                  <Switch id="data-grid-show-zero-width-chars" v-model="editDataGridShowZeroWidthChars" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -12393,6 +12569,9 @@ onUnmounted(() => {
                               </span>
                             </LightTooltip>
                           </div>
+                          <p v-if="shortcutReverseHint(definition)" class="mt-1 truncate text-[11px] text-muted-foreground" data-shortcut-reverse-hint>
+                            {{ t("settings.shortcutTabSwitcherReverseHint", { shortcut: shortcutReverseHint(definition) }) }}
+                          </p>
                         </div>
                         <div class="settings-shortcut-actions min-w-0 text-right">
                           <div class="settings-shortcut-controls flex items-center justify-end gap-1.5">
@@ -14811,7 +14990,7 @@ LIMIT 100;</pre>
                       <div class="font-medium">{{ t("settings.updateClient") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.app ? 'text-muted-foreground' : props.appUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
                         <Loader2 v-if="updateCheckLoading.app" class="h-3 w-3 animate-spin" />
-                        <span>{{ updateCheckLoading.app ? t("updates.checking") : props.appUpdateAvailable ? props.appUpdateVersion || t("settings.updateAvailable") : t("settings.upToDate") }}</span>
+                        <span>{{ updateCheckLoading.app ? t("updates.checking") : appUpdateStatusText }}</span>
                       </div>
                     </button>
                     <div class="flex shrink-0 items-center gap-2">

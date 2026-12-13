@@ -1,6 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DdlDisplayMode, DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -1998,6 +1999,8 @@ export interface BatchStatementExecutionItem {
   from: number;
   to: number;
   status: BatchStatementExecutionStatus;
+  /** Wall-clock time the statement started running; drives the live elapsed display while it is `running`. */
+  startedAt?: number;
   executionTimeMs?: number;
   affectedRows?: number;
   error?: string;
@@ -2014,6 +2017,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];
@@ -2090,6 +2095,7 @@ export interface QueryResultRun {
   resultPageOffset?: number;
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -2143,6 +2149,20 @@ export interface SqlTextSpan {
   start_column: number;
   end_line: number;
   end_column: number;
+}
+
+export interface SqlSyntaxDiagnostic {
+  message: string;
+  severity: "error" | "warning";
+  span: SqlTextSpan;
+  expected?: string[];
+  found?: string;
+}
+
+export interface SqlEditorAnalysis {
+  references?: SqlReferenceAnalysis;
+  parserError?: string;
+  syntax: SqlSyntaxDiagnostic[];
 }
 
 export interface SqlTableReference {
@@ -2806,6 +2826,7 @@ export interface QueryTab {
    */
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -2990,6 +3011,8 @@ export interface QueryTab {
     filter?: ObjectBrowserFilter;
     searchQuery?: string;
     viewport?: ObjectBrowserViewport;
+    /** Per-tab DDL switches for the structure preview; the editor settings only seed them. */
+    ddlPreferences?: DdlTextPreferences;
   };
   /** Opened to view object source, including objects without editable source metadata. */
   sourceView?: boolean;
@@ -3010,7 +3033,15 @@ export interface QueryTab {
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
+    /** Per-tab DDL display mode (#16751); the editor settings only seed it when the tab opens. */
+    displayMode?: DdlDisplayMode;
+    /** Runtime cache of the raw DDL returned by the backend so toggling display mode never re-queries the DB. */
+    originalSource?: string;
+    /** Runtime cache of the lazily formatted DDL for this tab. */
+    formattedSource?: string;
     separateIndexes?: boolean;
+    /** Per-tab DDL switches (#16698); the editor settings only seed them when the tab opens. */
+    preferences?: DdlTextPreferences;
   };
   /**
    * 「先出 tab 再加载」的中间态：DDL 新标签已经可见，但 DDL 还在路上
@@ -3154,6 +3185,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
     groupByColumns?: {
@@ -3163,6 +3195,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
   };
@@ -3312,6 +3345,7 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;

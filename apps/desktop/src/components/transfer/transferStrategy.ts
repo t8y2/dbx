@@ -17,9 +17,26 @@ export function transferStrategyOptions(strategy: TransferStrategy): Pick<Transf
 }
 
 const REBUILD_TARGET_TYPES = new Set<DatabaseType>(["mysql", "postgres", "sqlserver", "kingbase", "gaussdb", "opengauss", "kwdb", "goldendb", "sqlite", "duckdb", "cloudflare-d1"]);
+const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES = new Set(["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"]);
 
 export function supportsTransferUpsert(targetType: DatabaseType | undefined): boolean {
   return targetType !== "db2" && targetType !== "iris" && targetType !== "xugu";
+}
+
+/** Whether the target connection supports session-scoped foreign key check disabling during transfer. */
+export function supportsTransferTargetForeignKeyChecks(config: ConnectionConfig | undefined): boolean {
+  if (!config) return false;
+  if (config.db_type === "mysql") {
+    const profile = config.driver_profile?.trim().toLowerCase() ?? "";
+    const profileSupported = !profile || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.has(profile);
+    const statelessTunnel = config.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && (layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql")) ?? false;
+    return profileSupported && !statelessTunnel;
+  }
+  if (config.db_type === "sqlite") {
+    const remoteWorker = config.transport_layers?.some((layer) => layer.enabled !== false) ?? false;
+    return !remoteWorker;
+  }
+  return false;
 }
 
 export function rebuildUnavailableReason(content: TransferContent, targetType: DatabaseType | undefined): "dataOnly" | "unsupported" | undefined {

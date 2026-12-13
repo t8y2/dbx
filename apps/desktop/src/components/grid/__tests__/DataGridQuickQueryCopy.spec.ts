@@ -148,6 +148,23 @@ describe("quick-query SQL copy", () => {
     expect(errors).toEqual([]);
   });
 
+  // #16555: the executed page already carries the builder's `WHERE ( ... )` wrapper, so
+  // rebuilding it must hand the builder the bare predicate instead of nesting another layer.
+  it("does not nest the builder wrapper when rebuilding a filtered page", async () => {
+    const executed = "SELECT * FROM `app`.`orders` WHERE (status = 4) LIMIT 100;";
+    mocks.buildSelect.mockResolvedValue(executed);
+    const { settings, button, host, state, errors } = mountGrid("mysql", { showStatusSql: true });
+    state.result = result({ sqlPage: { sql: executed, executedSql: executed, limit: 100, offset: 0 } });
+    settings.updateEditorSettings({ generateSqlIncludeDatabaseName: true });
+    await settle();
+    expect(mocks.buildSelect).toHaveBeenLastCalledWith(expect.objectContaining({ includeDatabaseName: true, whereInput: "status = 4" }));
+    button().click();
+    footerCopy(host)!.click();
+    await settle();
+    expect(mocks.copy.mock.calls.slice(-2).map((call) => call[0])).toEqual([executed, executed]);
+    expect(errors).toEqual([]);
+  });
+
   it("never exposes an old page or a failed preview rebuild, and ignores late responses", async () => {
     const pending: Array<{ resolve: (sql: string) => void; reject: (error: Error) => void }> = [];
     mocks.buildSelect.mockImplementation(

@@ -9,6 +9,18 @@ MongoDB collections do not use this relational workflow. Import CSV/JSON documen
 
 <Callout type="warn">Import performs real database writes. Connection read-only protection blocks the operation, but database privileges remain the final boundary. Verify the target connection, target table, and backup plan before importing into production.</Callout>
 
+## Where to Start
+
+Import is reachable from three places. Each opens the same dialog; they differ only in which target is pre-filled.
+
+| Entry | Path | Pre-filled target |
+| --- | --- | --- |
+| Sidebar | Right-click a table in the object tree → **Import Data** | That table |
+| Table data page | **Data tools** dropdown in the data page toolbar → **Import Data** | The table whose data is open |
+| SQL editor | Right-click a table name in the editor → **Import Data** | The table named under the cursor |
+
+The SQL editor entry appears only when the context menu targets a table on a writable connection; a read-only connection or a right-click on another object type does not offer it. Right-clicking the tables group in the sidebar instead starts a batch import that creates new tables.
+
 ## Target Modes
 
 | Target mode | Behavior | Typical use |

@@ -1729,9 +1729,24 @@ impl Storage {
         Ok(resolved)
     }
 
+    /// Plain key absence (`KEY_PROVIDER_UNAVAILABLE`, `MISSING_MANAGED_KEY`,
+    /// `MISSING_EXTERNAL_KEY`) is cheap to re-check without triggering OS
+    /// keyring unlock prompts, and a sibling process (such as the desktop UI
+    /// saving the first credential while a background backup worker is already
+    /// running) can provision the OS credential-store entry without modifying
+    /// any file watched by `key_file_digests`. Only cache real provider or
+    /// key-file failures.
+    fn should_cache_secret_key_error(error: &str) -> bool {
+        !matches!(error, "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY" | "MISSING_EXTERNAL_KEY")
+    }
+
     fn cache_secret_key_error(&self, error: &str, key_files: Vec<(PathBuf, Option<[u8; 32]>)>) {
-        *self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(CachedSecretKeyError { error: error.to_string(), key_files });
+        let mut cache = self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if Self::should_cache_secret_key_error(error) {
+            *cache = Some(CachedSecretKeyError { error: error.to_string(), key_files });
+        } else {
+            *cache = None;
+        }
     }
 
     /// Resolution cost is dominated by the platform credential store, so the
@@ -11971,6 +11986,53 @@ mod tests {
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), "CACHED_KEYRING_LOCKED");
         storage.start_data_migration().await.unwrap();
         assert!(storage.secret_codec(false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn missing_key_provider_errors_are_not_cached_for_read_only_resolves() {
+        // A read-only startup probe before the first secret exists (for example
+        // in the background backup worker) returns an absence code. Caching it
+        // would keep serving the stale error even after the main UI process
+        // provisions the OS credential-store key without changing any key file.
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        for absence in ["KEY_PROVIDER_UNAVAILABLE", "MISSING_MANAGED_KEY", "MISSING_EXTERNAL_KEY"] {
+            cache_locked_keyring_error(&storage);
+            assert_eq!(storage.resolve_secret_key(false).err().unwrap(), "CACHED_KEYRING_LOCKED");
+
+            storage.cache_secret_key_error(absence, storage.key_file_digests());
+            assert!(
+                storage.resolve_secret_key(false).is_ok(),
+                "{absence} must not be cached or leave a stale cached error behind"
+            );
+            assert!(storage.secret_codec(false).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_migration_probe_allows_sibling_process_saved_connection_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let worker_storage =
+            Storage::open_unmigrated(&db_path).await.unwrap().with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+        let ui_storage =
+            Storage::open_unmigrated(&db_path).await.unwrap().with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+
+        // Worker starts before any secret has been saved; preflight reports ready.
+        let status = worker_storage.inspect_data_migration().await.unwrap();
+        assert!(status.is_ready());
+        assert_eq!(status.error_code.as_deref(), Some("MISSING_MANAGED_KEY"));
+        assert!(worker_storage.secret_key_error_cache.lock().unwrap().is_none());
+
+        // UI process later saves a MariaDB connection with credentials.
+        let mariadb = plain_connection("mariadb-backup", "mariadb-secret");
+        ui_storage.save_connections(std::slice::from_ref(&mariadb)).await.unwrap();
+
+        // Worker reads the saved connection without stale key-provider errors.
+        let loaded = worker_storage.load_connections().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, mariadb.id);
+        assert_eq!(loaded[0].password, "mariadb-secret");
     }
 
     #[tokio::test]

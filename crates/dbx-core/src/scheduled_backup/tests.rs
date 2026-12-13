@@ -422,6 +422,81 @@ async fn worker_waits_for_security_migration_and_resumes_without_restarting() {
 }
 
 #[tokio::test]
+async fn worker_decrypts_mariadb_connection_saved_by_sibling_storage_after_cold_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("dbx.db");
+    let worker_storage = crate::storage::Storage::open_unmigrated(&db_path)
+        .await
+        .unwrap()
+        .with_secret_key_policy(crate::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+    let ui_storage = crate::storage::Storage::open_unmigrated(&db_path)
+        .await
+        .unwrap()
+        .with_secret_key_policy(crate::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+    let service =
+        BackupService::new(Arc::new(crate::connection::AppState::new(worker_storage)), directory.path(), None);
+
+    let stop = CancellationToken::new();
+    let worker = service.start(stop.clone());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if service.store.snapshot().await.unwrap().heartbeat.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Reserve and immediately drop a loopback listener so the connection attempt
+    // fails deterministically at TCP connect after credential decryption succeeds.
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let connection: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+        "id": "mariadb-16786",
+        "name": "MariaDB 10.4",
+        "db_type": "mysql",
+        "host": "127.0.0.1",
+        "port": closed_port,
+        "username": "root",
+        "password": "mariadb-password",
+        "save_password": true,
+        "connect_timeout_secs": 2,
+        "query_timeout_secs": 5
+    }))
+    .unwrap();
+    ui_storage.save_connections(std::slice::from_ref(&connection)).await.unwrap();
+
+    let mut config = schedule(directory.path()).config;
+    config.connection_id = connection.id.clone();
+    let queued = service.store.enqueue(request(config)).await.unwrap();
+    let finished = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let snapshot = service.store.snapshot().await.unwrap();
+            let run = snapshot.runs.into_iter().find(|r| r.id == queued.id).unwrap();
+            if run.status != "queued" && run.status != "running" {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap();
+
+    // `connection_name` is populated only after `load_connections()` decrypts the saved credentials.
+    assert_eq!(finished.connection_name, "MariaDB 10.4");
+    let error = finished.error.as_deref().unwrap_or_default();
+    assert!(!error.contains("KEY_PROVIDER_UNAVAILABLE"), "unexpected key-provider error: {error}");
+    assert!(!error.contains("MISSING_MANAGED_KEY"), "unexpected managed-key error: {error}");
+}
+
+#[tokio::test]
 async fn stopped_or_drained_startup_does_not_consume_existing_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), None).await;

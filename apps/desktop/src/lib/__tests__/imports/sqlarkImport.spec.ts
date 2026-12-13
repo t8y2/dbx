@@ -164,6 +164,7 @@ describe("SQLark config backup import", () => {
 
     expect(result.connections).toHaveLength(2);
     expect(result.skippedCount).toBe(1);
+    expect(result.skippedSshConnections).toEqual([]);
     expect(result.passwordCount).toBe(1);
     expect(result.version).toBe("4.1");
 
@@ -221,6 +222,89 @@ describe("SQLark config backup import", () => {
       "sqlark_setting.bak": backupFile([insert("CONNECT_GROUP", ["ID", "PID", "USER_ID", "NAME", "CREATE_TIME", "UPDATE_TIME", "STATUS", "SORT", "REMARK"], ["g1", "0", "1", "空组", "2026-01-01", "2026-01-01", "1", "0", null])]),
     };
     await expect(parseSqlarkImport(payloadFor(onlyGroups))).rejects.toThrow("contains no database connections");
+  });
+
+  it("handles enabled SSH in ZIP backups: imports complete SSH, skips missing/incomplete/unreadable SSH, and imports SSH-disabled connections", async () => {
+    const sshPassword = encryptPassword("ssh-zip-secret", SALT);
+    const dbPassword = encryptPassword("db-zip-secret", SALT);
+    const connections = [
+      connectionRow({
+        id: "c-valid-ssh",
+        dbType: "DM",
+        name: "ZIP Complete SSH",
+        host: "10.1.0.1",
+        port: 5236,
+        user: "SYSDBA",
+        detail: {
+          dbType: "DM",
+          host: "10.1.0.1",
+          port: 5236,
+          user: "SYSDBA",
+          salt: SALT,
+          password: dbPassword,
+          rememberPassword: true,
+          sshOpen: true,
+          sshConnModel: { sshHost: "jump.internal", sshPort: 2222, sshUser: "ops", authWay: "password", salt: SALT, sshPassword, savePassword: true },
+        },
+      }),
+      connectionRow({
+        id: "c-missing-ssh",
+        dbType: "MYSQL",
+        name: "ZIP Missing SSH",
+        host: "10.1.0.2",
+        port: 3306,
+        user: "root",
+        detail: { dbType: "MYSQL", host: "10.1.0.2", port: 3306, user: "root", salt: SALT, password: dbPassword, rememberPassword: true, sshOpen: true },
+      }),
+      connectionRow({
+        id: "c-incomplete-ssh",
+        dbType: "POSTGRESQL",
+        name: "ZIP Incomplete SSH",
+        host: "10.1.0.3",
+        port: 5432,
+        user: "postgres",
+        detail: { dbType: "POSTGRESQL", host: "10.1.0.3", port: 5432, user: "postgres", sshOpen: true, sshConnModel: { sshHost: "bastion.internal", sshPort: 22 } },
+      }),
+      connectionRow({
+        id: "c-unreadable-ssh",
+        dbType: "ORACLE",
+        name: "ZIP Unreadable SSH",
+        host: "10.1.0.4",
+        port: 1521,
+        user: "system",
+        detail: { dbType: "ORACLE", host: "10.1.0.4", port: 1521, user: "system", sshOpen: true, sshConnModel: "{not-valid-json" },
+      }),
+      connectionRow({
+        id: "c-disabled-ssh",
+        dbType: "MYSQL",
+        name: "ZIP Disabled SSH",
+        host: "10.1.0.5",
+        port: 3306,
+        user: "root",
+        detail: { dbType: "MYSQL", host: "10.1.0.5", port: 3306, user: "root", sshOpen: false, sshConnModel: { sshHost: "" } },
+      }),
+    ];
+
+    const result = await parseSqlarkImport(payloadFor({ "sqlark_setting.bak": backupFile(connections) }));
+
+    expect(result.connections.map((c) => c.name)).toEqual(["ZIP Complete SSH", "ZIP Disabled SSH"]);
+    expect(result.passwordCount).toBe(1);
+    expect(result.connections[0]!.transport_layers).toHaveLength(1);
+    expect(result.connections[0]!.transport_layers![0]).toMatchObject({
+      type: "ssh",
+      enabled: true,
+      host: "jump.internal",
+      port: 2222,
+      user: "ops",
+      password: "ssh-zip-secret",
+      auth_method: "password",
+    });
+    expect(result.connections[1]!.transport_layers).toEqual([]);
+    expect(result.skippedSshConnections).toEqual([
+      { name: "ZIP Missing SSH", reason: "missing" },
+      { name: "ZIP Incomplete SSH", reason: "incomplete" },
+      { name: "ZIP Unreadable SSH", reason: "unreadable" },
+    ]);
   });
 
   it("recognises its own payload shape only", () => {
@@ -503,5 +587,71 @@ describe("SQLark connection-server.xml import", () => {
     await expect(parseSqlarkXmlImport("<CONNECTIONS><CONNECTION>")).rejects.toThrow("Invalid SQLark XML file");
     await expect(parseSqlarkXmlImport("<OTHER/>")).rejects.toThrow("<CONNECTIONS> root element is missing");
     await expect(parseSqlarkXmlImport('<CONNECTIONS version="2.0"></CONNECTIONS>')).rejects.toThrow("contains no database connections");
+  });
+
+  it("skips XML connections whose SSH tunnel is enabled with missing, incomplete, or unreadable details while importing SSH-disabled connections", async () => {
+    const partialSshDetail = encryptXmlDetail({ sshHost: "bastion.internal", sshPort: 2222 });
+    const xml = `<?xml version="1.0" standalone="yes"?>
+<CONNECTIONS version="2.0">
+  <CONNECTION>
+    <connectionName>XML Missing SSH</connectionName>
+    <host>10.20.0.1</host>
+    <port>5236</port>
+    <userName>SYSDBA</userName>
+    <dbType>DM8</dbType>
+    <openSsh>1</openSsh>
+  </CONNECTION>
+  <CONNECTION>
+    <connectionName>XML Incomplete SSH</connectionName>
+    <host>10.20.0.2</host>
+    <port>3306</port>
+    <userName>root</userName>
+    <dbType>MYSQL</dbType>
+    <openSsh>1</openSsh>
+    <sshDetail>${partialSshDetail}</sshDetail>
+  </CONNECTION>
+  <CONNECTION>
+    <connectionName>XML Unreadable SSH Detail</connectionName>
+    <host>10.20.0.3</host>
+    <port>5432</port>
+    <userName>postgres</userName>
+    <dbType>POSTGRESQL</dbType>
+    <openSsh>1</openSsh>
+    <sshDetail>not-valid-ciphertext-or-json</sshDetail>
+  </CONNECTION>
+  <CONNECTION>
+    <connectionName>XML Unreadable Sec SSH</connectionName>
+    <host>10.20.0.4</host>
+    <port>1521</port>
+    <dbType>ORACLE</dbType>
+    <openSsh>1</openSsh>
+    <sshDetail>${partialSshDetail}</sshDetail>
+    <sec>exp:v1:k:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</sec>
+  </CONNECTION>
+  <CONNECTION>
+    <connectionName>XML Direct SSH Off</connectionName>
+    <host>10.20.0.5</host>
+    <port>3306</port>
+    <userName>root</userName>
+    <dbType>MYSQL</dbType>
+    <openSsh>0</openSsh>
+  </CONNECTION>
+</CONNECTIONS>`;
+
+    const result = await parseSqlarkXmlImport(xml);
+    expect(result.connections).toHaveLength(1);
+    expect(result.connections[0]).toMatchObject({
+      name: "XML Direct SSH Off",
+      db_type: "mysql",
+      host: "10.20.0.5",
+      transport_layers: [],
+    });
+    expect(result.skippedCount).toBe(0);
+    expect(result.skippedSshConnections).toEqual([
+      { name: "XML Missing SSH", reason: "missing" },
+      { name: "XML Incomplete SSH", reason: "incomplete" },
+      { name: "XML Unreadable SSH Detail", reason: "unreadable" },
+      { name: "XML Unreadable Sec SSH", reason: "unreadable" },
+    ]);
   });
 });

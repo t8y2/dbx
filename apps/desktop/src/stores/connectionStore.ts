@@ -793,8 +793,12 @@ export const useConnectionStore = defineStore("connection", () => {
   /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
   const pendingPagedTreeRequests = new Map<string, Array<(node: TreeNode) => boolean>>();
   const lastDataGripFallbackUsernamesCount = ref(0);
-  /** Recovered SQLark passwords / skipped connection count from the last SQLark import. */
-  const lastSqlarkImportStats = ref({ passwords: 0, skipped: 0 });
+  /** Recovered SQLark passwords and skipped connection diagnostics from the last SQLark import. */
+  const lastSqlarkImportStats = ref<{
+    passwords: number;
+    skipped: number;
+    skippedSsh: Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }>;
+  }>({ passwords: 0, skipped: 0, skippedSsh: [] });
   const dirtyTableVGroupScopeKeys = new Set<string>();
   let tableVGroupPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionGroupPaths = computed(() => buildConnectionGroupPathMap(sidebarLayout.value));
@@ -12942,11 +12946,12 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function parseConnectionsImport(content: string, passphrase: string | null): Promise<ConnectionConfigBundle> {
+    lastSqlarkImportStats.value = { passwords: 0, skipped: 0, skippedSsh: [] };
     if (!passphrase && content.trimStart().startsWith("<")) {
       const { isSqlarkXmlDocument, parseSqlarkXmlImport } = await import("@/lib/imports/sqlarkImport");
       if (isSqlarkXmlDocument(content)) {
         const result = await parseSqlarkXmlImport(content);
-        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount };
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
         return { connections: result.connections, layout: result.layout };
       }
       const { parseNavicatConnections } = await import("@/lib/imports/navicatImport");
@@ -12968,7 +12973,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const { isSqlarkImportPayload, parseSqlarkImport } = await import("@/lib/imports/sqlarkImport");
       if (isSqlarkImportPayload(payload)) {
         const result = await parseSqlarkImport(payload);
-        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount };
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
         return { connections: result.connections, layout: result.layout };
       }
       const { isDbeaverImportPayload, parseDbeaverImport } = await import("@/lib/imports/dbeaverImport");

@@ -68,11 +68,20 @@ const typeMap: Record<string, Profile> = {
 
 export type SqlarkImportPayload = { format: "sqlark-import"; zipBase64: string } | { format: "sqlark-import"; xmlContent: string };
 
+export type SqlarkSshSkipReason = "missing" | "incomplete" | "unreadable";
+
+export type SqlarkSkippedSshConnection = {
+  name: string;
+  reason: SqlarkSshSkipReason;
+};
+
 export type SqlarkImportResult = ConnectionConfigBundle & {
   /** How many imported connections carry a recovered password. */
   passwordCount: number;
   /** Connections that were present but of an unsupported/unknown database type. */
   skippedCount: number;
+  /** Connections that enabled SSH in SQLark but were skipped because SSH details were missing, incomplete, or unreadable. */
+  skippedSshConnections: SqlarkSkippedSshConnection[];
   /** `-- VERSION:` from the backup header or `version` attribute from XML, for diagnostics. */
   version: string;
 };
@@ -255,12 +264,27 @@ async function unsealXmlExportPayload(sealed: string): Promise<Record<string, un
   }
 }
 
-async function decryptXmlDetailField(raw: string): Promise<Record<string, unknown>> {
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
-  if (!trimmed) return {};
-  if (trimmed.startsWith("{")) return parseDetailJson(trimmed);
+  if (!trimmed) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function decryptXmlDetailField(raw: string): Promise<{ data: Record<string, unknown>; unreadable: boolean }> {
+  const trimmed = raw.trim();
+  if (!trimmed) return { data: {}, unreadable: false };
+  if (trimmed.startsWith("{")) {
+    const parsed = tryParseJsonObject(trimmed);
+    return parsed ? { data: parsed, unreadable: false } : { data: {}, unreadable: true };
+  }
   const decrypted = await decryptAes128CbcBase64(trimmed, XML_DETAIL_AES_KEY);
-  return parseDetailJson(decrypted || trimmed);
+  const parsed = decrypted ? tryParseJsonObject(decrypted) : null;
+  return parsed ? { data: parsed, unreadable: false } : { data: {}, unreadable: true };
 }
 
 function isSealedCredentialToken(value: string): boolean {
@@ -420,17 +444,31 @@ async function resolveSqlarkSecret(rawValue: string, salt: string, allowPlaintex
   return allowPlaintextWhenUnsalted ? rawValue : "";
 }
 
-async function parseSqlarkSshTunnel(detail: Record<string, unknown>, sshOverride: Record<string, unknown>, openSshRaw: string, allowPlaintextWhenUnsalted: boolean): Promise<({ type: "ssh" } & SshTunnelConfig) | null> {
-  const enabled = openSshRaw ? truthyFlag(openSshRaw) : detailFlag(detail, "sshOpen");
-  if (!enabled) return null;
+type SqlarkSshParseResult = { status: "disabled" } | { status: "ok"; tunnel: { type: "ssh" } & SshTunnelConfig } | { status: "skipped"; reason: SqlarkSshSkipReason };
+
+async function parseSqlarkSshTunnel(options: { detail: Record<string, unknown>; sshOverride: Record<string, unknown>; openSshRaw: string; sshDetailUnreadable: boolean; allowPlaintextWhenUnsalted: boolean }): Promise<SqlarkSshParseResult> {
+  const { detail, sshOverride, openSshRaw, sshDetailUnreadable, allowPlaintextWhenUnsalted } = options;
+  const enabled = openSshRaw ? truthyFlag(openSshRaw) : detailFlag(detail, "sshOpen", "openSsh");
+  if (!enabled) return { status: "disabled" };
+
+  const rawDetailSsh = detail.sshConnModel;
+  const detailSshUnreadable =
+    (typeof rawDetailSsh === "string" && rawDetailSsh.trim().length > 0 && tryParseJsonObject(rawDetailSsh) === null) || (rawDetailSsh !== undefined && rawDetailSsh !== null && typeof rawDetailSsh !== "string" && (typeof rawDetailSsh !== "object" || Array.isArray(rawDetailSsh)));
 
   const sshModel: Record<string, unknown> = {
-    ...detailRecord(detail.sshConnModel),
+    ...detailRecord(rawDetailSsh),
     ...sshOverride,
   };
-  const host = detailString(sshModel, "sshHost", "host");
-  const user = detailString(sshModel, "sshUser", "user", "username");
-  if (!host || !user) return null;
+  const hasAnySshField = Object.keys(sshModel).length > 0;
+  if (!hasAnySshField) {
+    return { status: "skipped", reason: sshDetailUnreadable || detailSshUnreadable ? "unreadable" : "missing" };
+  }
+
+  const host = detailString(sshModel, "sshHost", "host").trim();
+  const user = detailString(sshModel, "sshUser", "user", "username").trim();
+  if (!host || !user) {
+    return { status: "skipped", reason: sshDetailUnreadable || detailSshUnreadable ? "unreadable" : "incomplete" };
+  }
 
   const port = normalizePort(detailString(sshModel, "sshPort", "port"), 22);
   const authWay = detailString(sshModel, "authWay").toLowerCase();
@@ -444,16 +482,19 @@ async function parseSqlarkSshTunnel(detail: Record<string, unknown>, sshOverride
   const keyPassphrase = usesKey && savePassphrase ? await resolveSqlarkSecret(detailString(sshModel, "passphrase"), sshSalt, allowPlaintextWhenUnsalted) : "";
 
   return {
-    type: "ssh",
-    id: uuid(),
-    enabled: true,
-    host,
-    port,
-    user,
-    password,
-    key_path: usesKey ? keyPath : "",
-    key_passphrase: keyPassphrase,
-    auth_method: usesKey ? "key" : "password",
+    status: "ok",
+    tunnel: {
+      type: "ssh",
+      id: uuid(),
+      enabled: true,
+      host,
+      port,
+      user,
+      password,
+      key_path: usesKey ? keyPath : "",
+      key_passphrase: keyPassphrase,
+      auth_method: usesKey ? "key" : "password",
+    },
   };
 }
 
@@ -746,6 +787,7 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
   const seen = new Set<string>();
   let passwordCount = 0;
   let skippedCount = 0;
+  const skippedSshConnections: SqlarkSkippedSshConnection[] = [];
 
   for (const element of connectionElements) {
     const fields: Record<string, string> = {};
@@ -758,8 +800,8 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
       }
     }
 
-    const baseDetail = fields.connectionDetail ? await decryptXmlDetailField(fields.connectionDetail) : {};
-    const baseSshDetail = fields.sshDetail ? await decryptXmlDetailField(fields.sshDetail) : {};
+    const baseDetailResult = fields.connectionDetail ? await decryptXmlDetailField(fields.connectionDetail) : { data: {}, unreadable: false };
+    const baseSshDetailResult = fields.sshDetail ? await decryptXmlDetailField(fields.sshDetail) : { data: {}, unreadable: false };
     const unsealed = sealedRaw ? await unsealXmlExportPayload(sealedRaw) : null;
     if (sealedRaw && !unsealed) {
       console.warn(`[SQLark Import] Could not unseal <sec> credentials for "${fields.connectionName || fields.host || "unnamed"}"; importing connection without saved credentials.`);
@@ -767,8 +809,8 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
 
     const sealedDetail = unsealed ? detailRecord(unsealed.connectionDetail) : {};
     const sealedSshDetail = unsealed ? detailRecord(unsealed.sshDetail) : {};
-    const detail: Record<string, unknown> = { ...baseDetail, ...sealedDetail };
-    const sshOverride: Record<string, unknown> = { ...baseSshDetail, ...sealedSshDetail };
+    const detail: Record<string, unknown> = { ...baseDetailResult.data, ...sealedDetail };
+    const sshOverride: Record<string, unknown> = { ...baseSshDetailResult.data, ...sealedSshDetail };
 
     const rawType = fields.dbType || detailString(detail, "dbType");
     const profile = inferProfile(rawType);
@@ -785,21 +827,34 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
     const rawName = fields.connectionName || "";
     const name = rawName || `${host}:${port}`;
 
+    const sshDetailUnreadable = baseSshDetailResult.unreadable || (Boolean(sealedRaw) && !unsealed) || (baseDetailResult.unreadable && Object.keys(sshOverride).length === 0);
+    const sshResult = await parseSqlarkSshTunnel({
+      detail,
+      sshOverride,
+      openSshRaw: fields.openSsh || "",
+      sshDetailUnreadable,
+      allowPlaintextWhenUnsalted: true,
+    });
+    if (sshResult.status === "skipped") {
+      skippedSshConnections.push({ name, reason: sshResult.reason });
+      console.warn(`[SQLark Import] Skipped connection "${name}" because SSH is enabled but SSH details are ${sshResult.reason}.`);
+      continue;
+    }
+
     const rememberPassword = fields.rememberPassword ? truthyFlag(fields.rememberPassword) : !("rememberPassword" in detail) || detailFlag(detail, "rememberPassword");
     const salt = detailString(detail, "salt");
     const rawPassword = detailString(detail, "password");
     // In SQLark 4.5+, `<sec>` carries revealed plaintext passwords (with `salt` stripped).
     // Legacy XML exports encrypt `password` with `salt` or omit `salt` for plaintext values.
     const password = rememberPassword ? await resolveSqlarkSecret(rawPassword, salt, true) : "";
-    if (password) passwordCount += 1;
 
     const dedupeKey = [name, profile.dbType, host, port, username].join("\u0000");
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
+    if (password) passwordCount += 1;
 
     const keepaliveSeconds = detailFlag(detail, "keepAlive", "needKeepAlive", "keepAliveEnabled") ? (detailNumber(detail, "keepAliveInterval") ?? detailNumber(detail, "keepAliveIntervalSeconds") ?? 0) : 0;
     const { database, oracleConnectionType } = resolveDatabaseAndOracleType(profile, detail);
-    const sshTunnel = await parseSqlarkSshTunnel(detail, sshOverride, fields.openSsh || "", true);
     const ssl = fields.openSsl ? truthyFlag(fields.openSsl) : detailFlag(detail, "sslOpen");
 
     const config: PartialConnection = {
@@ -814,7 +869,7 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
       password,
       database,
       color: fields.color || "",
-      transport_layers: sshTunnel ? [sshTunnel] : [],
+      transport_layers: sshResult.status === "ok" ? [sshResult.tunnel] : [],
       connect_timeout_secs: 10,
       query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
       keepalive_interval_secs: keepaliveSeconds,
@@ -838,7 +893,7 @@ export async function parseSqlarkXmlImport(xmlContent: string): Promise<SqlarkIm
     connectionFolderPaths,
   );
 
-  return { connections: configs, layout, passwordCount, skippedCount, version };
+  return { connections: configs, layout, passwordCount, skippedCount, skippedSshConnections, version };
 }
 
 // ---------------------------------------------------------------------------
@@ -916,9 +971,12 @@ async function parseSqlarkZipImport(zipBase64: string): Promise<SqlarkImportResu
   const seen = new Set<string>();
   let passwordCount = 0;
   let skippedCount = 0;
+  const skippedSshConnections: SqlarkSkippedSshConnection[] = [];
 
   for (const row of connections) {
     const id = rowText(row, "ID");
+    const rawDetail = rowText(row, "CONNECTION_DETAIL");
+    const detailUnreadable = rawDetail.trim().length > 0 && tryParseJsonObject(rawDetail) === null;
     const detail = (id ? connectionDetail.get(id) : undefined) ?? {};
     const rawType = rowText(row, "DB_TYPE") || detailString(detail, "dbType");
     const profile = inferProfile(rawType);
@@ -932,18 +990,33 @@ async function parseSqlarkZipImport(zipBase64: string): Promise<SqlarkImportResu
     const port = normalizePort(rowText(row, "PORT") || detailString(detail, "port"), profile.port);
     const username = rowText(row, "USER_NAME") || detailString(detail, "user") || profile.user;
     const name = rowText(row, "CONNECTION_NAME") || `${host}:${port}`;
+
+    const rawRowSsh = rowText(row, "SSH_DETAIL");
+    const rowSshResult = rawRowSsh ? await decryptXmlDetailField(rawRowSsh) : { data: {}, unreadable: false };
+    const sshResult = await parseSqlarkSshTunnel({
+      detail,
+      sshOverride: rowSshResult.data,
+      openSshRaw: rowText(row, "OPEN_SSH"),
+      sshDetailUnreadable: rowSshResult.unreadable || (detailUnreadable && Object.keys(rowSshResult.data).length === 0),
+      allowPlaintextWhenUnsalted: false,
+    });
+    if (sshResult.status === "skipped") {
+      skippedSshConnections.push({ name, reason: sshResult.reason });
+      console.warn(`[SQLark Import] Skipped connection "${name}" because SSH is enabled but SSH details are ${sshResult.reason}.`);
+      continue;
+    }
+
     const rememberPassword = !("rememberPassword" in detail) || detailFlag(detail, "rememberPassword");
     const salt = detailString(detail, "salt");
     const password = rememberPassword ? await decryptConnectionPassword(detailString(detail, "password"), salt) : "";
-    if (password) passwordCount += 1;
 
     const dedupeKey = [name, profile.dbType, host, port, username].join("\u0000");
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
+    if (password) passwordCount += 1;
 
     const keepaliveSeconds = detailFlag(detail, "keepAlive", "needKeepAlive", "keepAliveEnabled") ? (detailNumber(detail, "keepAliveInterval") ?? detailNumber(detail, "keepAliveIntervalSeconds") ?? 0) : 0;
     const { database, oracleConnectionType } = resolveDatabaseAndOracleType(profile, detail);
-    const sshTunnel = await parseSqlarkSshTunnel(detail, {}, "", false);
     const ssl = detailFlag(detail, "sslOpen");
 
     const config: PartialConnection = {
@@ -958,7 +1031,7 @@ async function parseSqlarkZipImport(zipBase64: string): Promise<SqlarkImportResu
       password,
       database,
       color: rowText(row, "COLOR"),
-      transport_layers: sshTunnel ? [sshTunnel] : [],
+      transport_layers: sshResult.status === "ok" ? [sshResult.tunnel] : [],
       connect_timeout_secs: 10,
       query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
       keepalive_interval_secs: keepaliveSeconds,
@@ -983,7 +1056,7 @@ async function parseSqlarkZipImport(zipBase64: string): Promise<SqlarkImportResu
     connectionFolderPaths,
   );
 
-  return { connections: configs, layout, passwordCount, skippedCount, version };
+  return { connections: configs, layout, passwordCount, skippedCount, skippedSshConnections, version };
 }
 
 export async function parseSqlarkImport(payload: SqlarkImportPayload): Promise<SqlarkImportResult> {

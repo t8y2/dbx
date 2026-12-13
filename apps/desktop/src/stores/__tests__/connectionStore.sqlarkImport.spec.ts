@@ -54,7 +54,34 @@ describe("SQLark native file import pipeline", () => {
       username: "SYSDBA",
     });
     expect(preview.layout?.groups.map((g) => g.name)).toEqual(["生产"]);
-    expect(store.lastSqlarkImportStats).toEqual({ passwords: 0, skipped: 0 });
+    expect(store.lastSqlarkImportStats).toEqual({ passwords: 0, skipped: 0, skippedSsh: [] });
+  });
+
+  it("records skipped SSH connections in lastSqlarkImportStats instead of importing them as direct connections", async () => {
+    const xmlWithMissingSsh = `<?xml version="1.0" standalone="yes"?>
+<CONNECTIONS version="2.0">
+  <CONNECTION>
+    <connectionName>SSH Only Prod</connectionName>
+    <host>10.9.8.7</host>
+    <port>5236</port>
+    <userName>SYSDBA</userName>
+    <dbType>DM8</dbType>
+    <openSsh>1</openSsh>
+  </CONNECTION>
+</CONNECTIONS>`;
+    mocks.open.mockResolvedValue("/Users/tester/Downloads/connection-server.xml");
+    mocks.readFile.mockResolvedValue(new TextEncoder().encode(xmlWithMissingSsh));
+
+    const store = useConnectionStore();
+    const file = await store.readImportFile("sqlark");
+    const preview = await store.parseConnectionsImport(file!.content, null);
+
+    expect(preview.connections).toEqual([]);
+    expect(store.lastSqlarkImportStats).toEqual({
+      passwords: 0,
+      skipped: 0,
+      skippedSsh: [{ name: "SSH Only Prod", reason: "missing" }],
+    });
   });
 
   it("routes raw SQLark XML passed directly to parseConnectionsImport", async () => {

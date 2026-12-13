@@ -4820,6 +4820,10 @@ export default withEnglishFallback({
     noConnections: "ไม่มีการเชื่อมต่อที่ใช้ได้",
     importSqlarkSuccess: "นำเข้า {count} การเชื่อมต่อ SQLark แล้ว และกู้คืนรหัสผ่าน {passwords} รายการ",
     importSqlarkSkipped: "มีการเชื่อมต่อ SQLark {count} รายการที่เป็นประเภทฐานข้อมูลซึ่งยังไม่รองรับ จึงข้ามไปแล้ว",
+    importSqlarkSkippedSsh: "ข้ามการเชื่อมต่อ SQLark ที่เปิดใช้ SSH จำนวน {count} รายการเพื่อไม่ให้ลดระดับเป็นการเชื่อมต่อโดยตรง: {connections} กรุณากรอกโฮสต์และชื่อผู้ใช้ SSH ให้ครบใน SQLark แล้วส่งออกใหม่ หรือกำหนดค่า SSH tunnel ด้วยตนเองใน DBX",
+    importSqlarkSshReason_missing: "ไม่มีข้อมูล SSH",
+    importSqlarkSshReason_incomplete: "ขาดโฮสต์หรือชื่อผู้ใช้ SSH",
+    importSqlarkSshReason_unreadable: "ไม่สามารถอ่านข้อมูล SSH ได้",
   },
   ai: {
     noConfig: "ยังไม่ได้กำหนดค่า AI ตั้งค่า AI Provider ใน Settings > AI",

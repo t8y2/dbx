@@ -136,7 +136,7 @@ DBX can import connections from other database tools, saving you from manually r
   </Step>
 </Steps>
 
-For `.zip` configuration archives, DBX reads the SQLark 4.x layout: a backup from another major version fails with an explicit message instead of importing partial data, and an archive exported without the database-connections category has nothing to import. Driver files and user preferences stored in the archive are not imported.
+For `.zip` configuration archives, DBX reads the SQLark 4.x layout: a backup from another major version fails with an explicit message instead of importing partial data, and an archive exported without the database-connections category has nothing to import. If a connection enables SSH in SQLark but its SSH tunnel details are missing, incomplete (missing host or username), or unreadable, DBX skips it instead of silently downgrading it to a direct connection and lists the affected connections in the import notice. Driver files and user preferences stored in the archive are not imported.
 
 ## Import RedisDesktopManager Connections
 

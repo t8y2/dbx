@@ -2,6 +2,7 @@
 import QueryTimingDetails from "./QueryTimingDetails.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -15024,11 +15025,18 @@ const rawDdlContent = ref("");
 // #16698: the table-info DDL page owns its switches; the editor settings only seed them.
 // The grid is remounted when the user leaves the tab, so the choice rides along in
 // the drawer's own UI state instead of the shared editor settings.
-const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(tableInfoState.initialState.ddlPreferences ?? settingsStore.editorSettings));
 if (props.context === "table-data") {
   tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
 }
-const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
+const ddlContent = computed(() =>
+  applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value, {
+    dialect: sqlFormatDialectForDbType(resolvedDatabaseType.value),
+    schema: props.tableMeta?.schema || props.schema || undefined,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierQuote: props.connectionId ? connectionStore.connectionIdentifierQuote?.(props.connectionId) : undefined,
+  }),
+);
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);

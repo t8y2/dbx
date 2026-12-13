@@ -14,6 +14,7 @@ import {
   hasTransferSqlPreview,
   rebuildUnavailableReason,
   resolveTransferStrategy,
+  supportsTransferTargetForeignKeyChecks,
   supportsTransferUpsert,
   transferPlanReviewText,
   transferPreviewSql,
@@ -409,10 +410,7 @@ function requestedTableFilters(): Record<string, string> | undefined {
 const sourceTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)));
 const targetTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value)));
 const showTargetForeignKeyChecks = computed(() => {
-  const config = store.getConfig(targetConnectionId.value);
-  const profile = config?.driver_profile?.trim().toLowerCase();
-  const statelessTunnel = config?.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && layer.protocol === "navicat_mysql");
-  return config?.db_type === "mysql" && (!profile || profile === "mysql") && !statelessTunnel && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
+  return supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
 });
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
@@ -1305,6 +1303,7 @@ watch(
   { flush: "sync" },
 );
 watch(activeTaskId, cancelPendingTransfer, { flush: "sync" });
+watch(skipTargetForeignKeyChecks, cancelPendingTransfer, { flush: "sync" });
 watch(
   open,
   (isOpen) => {

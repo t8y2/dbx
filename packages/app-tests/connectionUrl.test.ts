@@ -843,6 +843,32 @@ test("parses HTTPS ClickHouse URLs with selected profile", () => {
   assert.equal(parsed.ssl, true);
 });
 
+test("uses the selected Rqlite profile for HTTP and HTTPS URLs", () => {
+  const https = parseConnectionUrl("https://rqlite.example.com:4001", "rqlite");
+  assert.equal(https.dbType, "rqlite");
+  assert.equal(https.driverProfile, "rqlite");
+  assert.equal(https.driverLabel, "RQLite");
+  assert.equal(https.host, "rqlite.example.com");
+  assert.equal(https.port, 4001);
+  assert.equal(https.ssl, true);
+
+  const http = parseConnectionUrl("http://rqlite.example.com:4001", "rqlite");
+  assert.equal(http.dbType, "rqlite");
+  assert.equal(http.ssl, false);
+
+  const scheme = parseConnectionUrl("rqlite://rqlite.example.com:4001");
+  assert.equal(scheme.dbType, "rqlite");
+  assert.equal(scheme.ssl, false);
+});
+
+test("uses the URL protocol default port for public Rqlite endpoints", () => {
+  assert.equal(parseConnectionUrl("https://rqlite.example.com", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com:443", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("http://rqlite.example.com", "rqlite").port, 80);
+  assert.equal(parseConnectionUrl("rqlite://rqlite.example.com").port, 4001);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com?insecure=true", "rqlite").urlParams, "insecure=true");
+});
+
 test("parses MongoDB multi-host replica set URL", () => {
   const source = "mongodb://test:test@1.1.1.1:27017,1.1.1.2:27017,1.1.1.3:27017/admin?authMechanism=SCRAM-SHA-256&authSource=admin&replicaSet=testRS0";
   const parsed = parseConnectionUrl(source);

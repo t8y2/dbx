@@ -523,6 +523,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
 
   return {
     initializeDocument,
+    isSyncingDocument: () => changingDocument,
     normalizedEditorSelection,
     restoreEditorSelection,
     performEditorReveal,

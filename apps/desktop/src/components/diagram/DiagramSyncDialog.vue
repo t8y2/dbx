@@ -21,6 +21,7 @@ const props = defineProps<{
   database: string;
   schema: string;
   databaseType?: DatabaseType;
+  identifierQuote?: string;
 }>();
 
 const emit = defineEmits<{
@@ -83,16 +84,17 @@ async function rebuildSql() {
     }
     const allStatements: string[] = [];
     const allWarnings: string[] = [];
+    const quoteOption = props.identifierQuote !== undefined ? { identifierQuote: props.identifierQuote } : {};
     // Same SQL APIs as TableStructureEditor — do not generate dialect SQL in the diagram layer.
     for (const table of draftTables.value) {
-      const result = await api.buildCreateTableSql(draftTableToCreateSqlOptions(table, props.databaseType, props.schema || undefined));
+      const result = await api.buildCreateTableSql({ ...draftTableToCreateSqlOptions(table, props.databaseType, props.schema || undefined), ...quoteOption });
       allStatements.push(...result.statements);
       allWarnings.push(...result.warnings);
     }
     for (const table of liveAlterTables.value) {
       // Live ER sync only maps ADD/DROP COLUMN. Existing-column type changes stay in TableStructureEditor
       // (including SQLite rebuild via previewSqliteTableStructureChange).
-      const result = await api.buildTableStructureChangeSql(liveTableToAlterSqlOptions(table, props.databaseType, props.schema || undefined));
+      const result = await api.buildTableStructureChangeSql({ ...liveTableToAlterSqlOptions(table, props.databaseType, props.schema || undefined), ...quoteOption });
       allStatements.push(...result.statements);
       allWarnings.push(...result.warnings);
     }
@@ -102,6 +104,7 @@ async function rebuildSql() {
         schema: props.schema || undefined,
         tableName: table.name,
         cascade: false,
+        ...quoteOption,
       });
       if (sql.trim()) allStatements.push(sql.trim());
     }
@@ -115,8 +118,8 @@ async function rebuildSql() {
 }
 
 watch(
-  () => props.open,
-  (open) => {
+  () => [props.open, props.identifierQuote] as const,
+  ([open]) => {
     if (open) void rebuildSql();
   },
 );

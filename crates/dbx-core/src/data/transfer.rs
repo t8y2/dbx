@@ -19,6 +19,10 @@ use futures::{SinkExt, StreamExt};
 mod rebuild_tests;
 
 #[cfg(test)]
+#[path = "transfer/foreign_key_checks_tests.rs"]
+mod foreign_key_checks_tests;
+
+#[cfg(test)]
 #[path = "transfer/iris_tests.rs"]
 mod iris_tests;
 
@@ -43,7 +47,7 @@ use crate::connection::{config_for_pool_key, AppState, PoolKind};
 use crate::db;
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::db::mongo_driver::MongoDocumentResult;
-use crate::models::connection::{ConnectionConfig, DatabaseType};
+use crate::models::connection::{ConnectionConfig, DatabaseType, HttpTunnelProtocol, TransportLayerConfig};
 use crate::object_source_sql::{
     build_executable_object_source_statements, build_mysql_routine_replacement_statements, EditableObjectSourceSqlInput,
 };
@@ -68,14 +72,46 @@ pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
     static TRANSFER_OPERATION_TIMEOUT_SECS: Option<u64>;
-    static MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
+    static TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
 }
+
+const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES: &[&str] =
+    &["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"];
 
 pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
     target_pool_key: Option<String>,
     future: impl std::future::Future<Output = T>,
 ) -> T {
-    MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+    TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+}
+
+pub(super) fn target_foreign_key_checks_disabled_for_pool(pool_key: &str) -> bool {
+    TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+        .try_with(|target_key| target_key.as_deref() == Some(pool_key))
+        .unwrap_or(false)
+}
+
+/// Returns whether a transfer target supports temporarily disabling session-scoped
+/// foreign key checks with guaranteed restoration on the pinned connection.
+pub fn supports_transfer_target_foreign_key_checks(config: &ConnectionConfig) -> bool {
+    match config.db_type {
+        DatabaseType::Mysql => {
+            let profile_supported = config.driver_profile.as_deref().is_none_or(|profile| {
+                let normalized = profile.trim().to_ascii_lowercase();
+                normalized.is_empty() || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.contains(&normalized.as_str())
+            });
+            let stateless_http_tunnel = config.effective_transport_layers().iter().any(|layer| {
+                matches!(
+                    layer,
+                    TransportLayerConfig::HttpTunnel(tunnel)
+                        if matches!(tunnel.protocol, HttpTunnelProtocol::NavicatMysql | HttpTunnelProtocol::SqlyogMysql)
+                )
+            });
+            profile_supported && !stateless_http_tunnel
+        }
+        DatabaseType::Sqlite => !config.has_effective_transport_layers(),
+        _ => false,
+    }
 }
 
 pub async fn validate_transfer_target_foreign_key_checks(
@@ -90,15 +126,12 @@ pub async fn validate_transfer_target_foreign_key_checks(
     if request.content == TransferContent::StructureOnly
         || request.tables.is_empty()
         || request.drop_target_before_create
-        || !configs.get(&request.target_connection_id).is_some_and(|config| {
-            config.db_type == DatabaseType::Mysql
-                && config
-                    .driver_profile
-                    .as_deref()
-                    .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("mysql"))
-        })
+        || !configs.get(&request.target_connection_id).is_some_and(supports_transfer_target_foreign_key_checks)
     {
-        return Err("Skipping foreign key checks requires a native MySQL target and a transfer with data without rebuilding tables".into());
+        return Err(
+            "Skipping foreign key checks requires a supported MySQL-compatible or local SQLite target and a transfer with data without rebuilding tables"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -9740,9 +9773,7 @@ async fn execute_on_pool_once(
             // resets for every row the server delivers, so a large table is no
             // longer cancelled just for taking longer than the timeout overall.
             let progress_clock = Arc::new(StreamProgressClock::new());
-            let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
-                .try_with(|target_key| target_key.as_deref() == Some(pool_key))
-                .unwrap_or(false);
+            let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(pool_key);
             if skip_foreign_key_checks && p.is_stateless_http_tunnel() {
                 return Err("Skipping foreign key checks requires a persistent MySQL session".into());
             }
@@ -9771,7 +9802,16 @@ async fn execute_on_pool_once(
         PoolKind::Sqlite(p) => {
             let p = p.clone();
             let progress_clock = Arc::new(StreamProgressClock::new());
-            db::sqlite::execute_query_with_max_rows_progress(&p, sql, max_rows, progress_clock, query_timeout).await
+            let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(pool_key);
+            db::sqlite::execute_query_with_max_rows_progress_and_foreign_key_policy(
+                &p,
+                sql,
+                max_rows,
+                progress_clock,
+                query_timeout,
+                skip_foreign_key_checks,
+            )
+            .await
         }
         PoolKind::ClickHouse(client) => {
             let client = client.clone();
@@ -14428,9 +14468,7 @@ where
         table_filter.is_some(),
         &col_names,
     ) {
-        let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
-            .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
-            .unwrap_or(false);
+        let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
         if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
             state,
             request,
@@ -14637,9 +14675,7 @@ where
     } else {
         None
     };
-    let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
-        .try_with(|target_key| target_key.as_deref() == Some(target_pool_key))
-        .unwrap_or(false);
+    let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
     if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
         if expected_rows >= 40_000
             && source.binary_utf8()
@@ -15578,13 +15614,13 @@ where
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(TRANSFER_PROGRESS_CHANNEL_CAPACITY);
     let (source_count_tx, mut source_count_rx) = tokio::sync::mpsc::channel(1);
     let operation_timeout_secs = current_transfer_operation_timeout_secs();
-    let checks_disabled_pool = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
+    let checks_disabled_pool = TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
 
     let transfer_table = async move {
         let mut task_pending_fk_alters = Vec::new();
         let result = with_transfer_operation_timeout(
             operation_timeout_secs,
-            transfer_table_inner(
+            Box::pin(transfer_table_inner(
                 &state,
                 &request,
                 &table,
@@ -15603,7 +15639,7 @@ where
                 move |source_count| {
                     let _ = source_count_tx.try_send(source_count);
                 },
-            ),
+            )),
         )
         .await;
         (result, task_pending_fk_alters)

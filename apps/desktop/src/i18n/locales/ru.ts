@@ -11899,6 +11899,10 @@ export default withEnglishFallback({
     restoreSqlFromSourcePasteDescription:
       "При вставке SQL, собранного из строковых литералов в Java, JavaScript, Python и подобных исходниках (кавычки, знаки плюс, экранированные переводы строк), он восстанавливается в обычный SQL. Переписываются только явные конкатенации, остальное вставляется как есть.",
     autoCloseBracketsDescription: "Автоматически вставлять закрывающие скобки и кавычки при вводе открывающих",
+    ddlDisplayMode: "Отображение DDL по умолчанию",
+    ddlDisplayModeDescription: "Выберите, показывать ли при просмотре DDL таблицы форматированный или исходный DDL по умолчанию; переключение в окне или вкладке действует только локально",
+    ddlDisplayModeFormatted: "Форматированный (по умолчанию)",
+    ddlDisplayModeOriginal: "Исходный",
     doubleClickStringSelectionMode: "Двойной щелчок внутри строки",
     doubleClickStringSelectionModeDescription: "Выберите, что выделять двойным щелчком внутри строкового литерала: всё значение целиком или только слово под курсором",
     doubleClickStringSelectionModeContent: "Выделять всё значение",

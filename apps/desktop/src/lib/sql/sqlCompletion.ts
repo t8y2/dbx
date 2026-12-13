@@ -37,6 +37,7 @@ import { DUCKDB_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/duckdb"
 import { HIVE_SPARK_FUNCTION_APPLY_TEMPLATES, HIVE_SPARK_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/hiveSpark";
 import { ORACLE_FUNCTION_APPLY_TEMPLATES, ORACLE_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/oracle";
 import { POSTGRES_FUNCTION_APPLY_TEMPLATES, POSTGRES_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/postgres";
+import { SAPHANA_FUNCTION_APPLY_TEMPLATES, SAPHANA_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/saphana";
 import { TRINO_FUNCTION_APPLY_TEMPLATES, TRINO_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/trino";
 import { rejectsAliasReferenceInHaving } from "@/lib/database/databaseFeatureSupport";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
@@ -569,6 +570,38 @@ const MYSQL_SQL_KEYWORDS = [
   "PROCESSLIST",
   "REGEXP",
   "RLIKE",
+  "WINDOW",
+];
+
+const SAPHANA_SQL_KEYWORDS = [
+  "TOP",
+  "DUMMY",
+  "UPSERT",
+  "WITHIN GROUP",
+  "WINDOW",
+  "LIKE_REGEXPR",
+  "CURRENT_DATE",
+  "CURRENT_TIME",
+  "CURRENT_TIMESTAMP",
+  "CURRENT_UTCDATE",
+  "CURRENT_UTCTIME",
+  "CURRENT_UTCTIMESTAMP",
+  "CURRENT_SCHEMA",
+  "CURRENT_USER",
+  "SESSION_USER",
+  "SYSUUID",
+  "NVARCHAR",
+  "SECONDDATE",
+  "SMALLDECIMAL",
+  "ALPHANUM",
+  "CLOB",
+  "NCLOB",
+  "BLOB",
+  "VARBINARY",
+  "TINYINT",
+  "BOOLEAN",
+  "ST_GEOMETRY",
+  "ST_POINT",
 ];
 
 const MANTICORESEARCH_SQL_KEYWORDS = ["FACET", "MATCH", "SHOW", "SHOW META", "SHOW TABLES", "CALL", "CALL PQ", "PQ", "META", "TABLES", "OPTION", "WITHIN GROUP ORDER BY"];
@@ -933,6 +966,7 @@ const DATABASE_SQL_KEYWORDS: Partial<Record<DatabaseType, string[]>> = {
   dameng: ["COMMENT"],
   spark: ["COMMENT"],
   iotdb: ["COMMENT"],
+  saphana: SAPHANA_SQL_KEYWORDS,
 };
 
 // Keywords that appear in nearly every SQL query — boosted so frequency beats length tie-breaking.
@@ -1136,11 +1170,37 @@ const DATA_TYPE_KEYWORDS = new Set([
   "TINYBLOB",
   "MEDIUMBLOB",
   "LONGBLOB",
+  "ALPHANUM",
+  "SECONDDATE",
+  "SMALLDECIMAL",
+  "ST_GEOMETRY",
+  "ST_POINT",
   ...ORACLE_SQL_TYPES,
 ]);
 
-// Window functions that should use OVER() completion
-const WINDOW_FUNCTIONS = new Set(["ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTILE"]);
+// Window functions that should use OVER() completion (with signature help metadata)
+const WINDOW_FUNCTION_SIGNATURES = new Map<string, string[]>([
+  ["ROW_NUMBER", []],
+  ["RANK", []],
+  ["DENSE_RANK", []],
+  ["CUME_DIST", []],
+  ["PERCENT_RANK", []],
+  ["LAG", ["expr", "offset", "default"]],
+  ["LEAD", ["expr", "offset", "default"]],
+  ["FIRST_VALUE", ["expr"]],
+  ["LAST_VALUE", ["expr"]],
+  ["NTH_VALUE", ["expr", "n"]],
+  ["NTILE", ["n"]],
+]);
+const WINDOW_FUNCTION_REQUIRED_PARAMS = new Map<string, string[]>([
+  ["LAG", ["expr"]],
+  ["LEAD", ["expr"]],
+  ["FIRST_VALUE", ["expr"]],
+  ["LAST_VALUE", ["expr"]],
+  ["NTH_VALUE", ["expr", "n"]],
+  ["NTILE", ["n"]],
+]);
+const WINDOW_FUNCTIONS = new Set(WINDOW_FUNCTION_SIGNATURES.keys());
 
 function getFunctionDescriptions(t?: SqlCompletionTranslations): Map<string, string> {
   const d = t?.functionDescriptions ?? {};
@@ -1388,13 +1448,37 @@ const MYSQL_FUNCTION_SIGNATURES = new Map<string, string[]>([
   ["PERIOD_ADD", ["period", "months"]],
   ["PERIOD_DIFF", ["period1", "period2"]],
   ["TO_SECONDS", ["expr"]],
+  ["MICROSECOND", ["expr"]],
+  ["TIME_FORMAT", ["time", "format"]],
+  ["TIMESTAMP", ["expr", "expr2"]],
+  ["GET_FORMAT", ["type", "format"]],
   ["IFNULL", ["expression", "fallback"]],
+  ["ISNULL", ["expr"]],
   ["IF", ["condition", "true_value", "false_value"]],
   ["CONCAT_WS", ["separator", "...values"]],
   ["LEFT", ["string", "length"]],
   ["RIGHT", ["string", "length"]],
   ["SUBSTRING_INDEX", ["string", "delimiter", "count"]],
   ["CHAR_LENGTH", ["string"]],
+  ["CHARACTER_LENGTH", ["string"]],
+  ["BIT_LENGTH", ["string"]],
+  ["OCTET_LENGTH", ["string"]],
+  ["ASCII", ["str"]],
+  ["CHAR", ["...codes"]],
+  ["ORD", ["str"]],
+  ["MID", ["str", "pos", "len"]],
+  ["LCASE", ["str"]],
+  ["UCASE", ["str"]],
+  ["SPACE", ["n"]],
+  ["FORMAT", ["x", "d"]],
+  ["QUOTE", ["str"]],
+  ["SOUNDEX", ["str"]],
+  ["WEIGHT_STRING", ["str"]],
+  ["EXPORT_SET", ["bits", "on", "off", "separator", "number_of_bits"]],
+  ["TO_BASE64", ["str"]],
+  ["FROM_BASE64", ["str"]],
+  ["COMPRESS", ["string_to_compress"]],
+  ["UNCOMPRESS", ["string_to_uncompress"]],
   ["INSTR", ["string", "substring"]],
   ["LOCATE", ["substring", "string"]],
   ["LPAD", ["string", "length", "pad"]],
@@ -1422,6 +1506,7 @@ const MYSQL_FUNCTION_SIGNATURES = new Map<string, string[]>([
   ["PI", []],
   ["COS", ["number"]],
   ["TAN", ["number"]],
+  ["COT", ["number"]],
   ["ASIN", ["number"]],
   ["ACOS", ["number"]],
   ["ATAN", ["number"]],
@@ -1434,32 +1519,84 @@ const MYSQL_FUNCTION_SIGNATURES = new Map<string, string[]>([
   ["OCT", ["number"]],
   ["CONV", ["number", "from_base", "to_base"]],
   ["TRUNCATE", ["number", "decimals"]],
+  ["CRC32", ["expr"]],
   ["MD5", ["string"]],
+  ["SHA", ["string"]],
   ["SHA1", ["string"]],
   ["SHA2", ["string", "bit_length"]],
+  ["RANDOM_BYTES", ["len"]],
   ["JSON_EXTRACT", ["json", "path"]],
+  ["JSON_VALUE", ["json_doc", "path"]],
   ["JSON_UNQUOTE", ["json"]],
   ["JSON_OBJECT", ["key", "value", "...pairs"]],
   ["JSON_ARRAY", ["...values"]],
+  ["JSON_ARRAY_APPEND", ["json_doc", "path", "val"]],
+  ["JSON_ARRAY_INSERT", ["json_doc", "path", "val"]],
+  ["JSON_ARRAYAGG", ["col_or_expr"]],
+  ["JSON_OBJECTAGG", ["key", "value"]],
   ["JSON_SET", ["json", "path", "value", "...path_value_pairs"]],
   ["JSON_INSERT", ["json", "path", "value", "...path_value_pairs"]],
   ["JSON_REPLACE", ["json", "path", "value", "...path_value_pairs"]],
   ["JSON_REMOVE", ["json", "path", "...paths"]],
   ["JSON_CONTAINS", ["target", "candidate"]],
+  ["JSON_CONTAINS_PATH", ["json_doc", "one_or_all", "path"]],
+  ["JSON_DEPTH", ["json_doc"]],
+  ["JSON_KEYS", ["json_doc", "path"]],
   ["JSON_LENGTH", ["json"]],
+  ["JSON_MERGE_PATCH", ["json_doc1", "json_doc2"]],
+  ["JSON_MERGE_PRESERVE", ["json_doc1", "json_doc2"]],
+  ["JSON_OVERLAPS", ["json_doc1", "json_doc2"]],
+  ["JSON_PRETTY", ["json_val"]],
+  ["JSON_QUOTE", ["string"]],
+  ["JSON_SCHEMA_VALID", ["schema", "document"]],
+  ["JSON_SCHEMA_VALIDATION_REPORT", ["schema", "document"]],
+  ["JSON_SEARCH", ["json_doc", "one_or_all", "search_str"]],
+  ["JSON_STORAGE_FREE", ["json_val"]],
+  ["JSON_STORAGE_SIZE", ["json_val"]],
+  ["JSON_TYPE", ["json_val"]],
+  ["JSON_VALID", ["val"]],
+  ["ANY_VALUE", ["arg"]],
+  ["GROUPING", ["...exprs"]],
   ["GROUP_CONCAT", ["expression"]],
+  ["STD", ["expr"]],
+  ["STDDEV", ["expr"]],
+  ["STDDEV_POP", ["expr"]],
+  ["STDDEV_SAMP", ["expr"]],
+  ["VARIANCE", ["expr"]],
+  ["VAR_POP", ["expr"]],
+  ["VAR_SAMP", ["expr"]],
+  ["BIT_AND", ["expr"]],
+  ["BIT_OR", ["expr"]],
+  ["BIT_XOR", ["expr"]],
+  ["BIT_COUNT", ["n"]],
   ["PASSWORD", ["string"]],
   ["DATABASE", []],
   ["SCHEMA", []],
   ["USER", []],
   ["CURRENT_USER", []],
+  ["SESSION_USER", []],
+  ["SYSTEM_USER", []],
+  ["CONNECTION_ID", []],
   ["COLLATION", ["string"]],
   ["FOUND_ROWS", []],
+  ["ROW_COUNT", []],
   ["LAST_INSERT_ID", []],
   ["BENCHMARK", ["count", "expression"]],
   ["SLEEP", ["seconds"]],
   ["UUID", []],
   ["UUID_SHORT", []],
+  ["UUID_TO_BIN", ["string_uuid", "swap_flag"]],
+  ["BIN_TO_UUID", ["binary_uuid", "swap_flag"]],
+  ["IS_UUID", ["string_uuid"]],
+  ["INET_ATON", ["expr"]],
+  ["INET_NTOA", ["expr"]],
+  ["INET6_ATON", ["expr"]],
+  ["INET6_NTOA", ["expr"]],
+  ["GET_LOCK", ["str", "timeout"]],
+  ["RELEASE_LOCK", ["str"]],
+  ["IS_FREE_LOCK", ["str"]],
+  ["FORMAT_BYTES", ["count"]],
+  ["FORMAT_PICO_TIME", ["time_val"]],
   ["NOW", []],
 ]);
 
@@ -1559,6 +1696,7 @@ const DATABASE_FUNCTION_SIGNATURES: Partial<Record<DatabaseType, Map<string, str
   doris: DORIS_COMPAT_FUNCTION_SIGNATURES,
   starrocks: DORIS_COMPAT_FUNCTION_SIGNATURES,
   duckdb: DUCKDB_FUNCTION_SIGNATURES,
+  saphana: SAPHANA_FUNCTION_SIGNATURES,
 };
 
 // 方言族注册：MySQL 兼容库、PostgreSQL 兼容库、Oracle 兼容库、Hive/Spark 兼容库、Trino/Presto
@@ -1579,6 +1717,7 @@ for (const [databaseTypes, signatures] of [
  */
 function functionApplyTemplate(databaseType: DatabaseType | undefined, name: string): string | undefined {
   if (!databaseType) return undefined;
+  if (databaseType === "saphana") return SAPHANA_FUNCTION_APPLY_TEMPLATES.get(name);
   if (ORACLE_COMPAT_FUNCTION_DATABASES.has(databaseType)) return ORACLE_FUNCTION_APPLY_TEMPLATES.get(name);
   if (databaseType === "duckdb" || POSTGRES_COMPAT_FUNCTION_DATABASES.has(databaseType)) return POSTGRES_FUNCTION_APPLY_TEMPLATES.get(name);
   if (HIVE_SPARK_COMPAT_FUNCTION_DATABASES.has(databaseType)) return HIVE_SPARK_FUNCTION_APPLY_TEMPLATES.get(name);
@@ -1883,6 +2022,8 @@ export interface SqlCompletionContext {
   afterTableReference?: boolean;
   /** The cursor follows a complete `JOIN … ON` predicate, where a clause keyword is the next expected word. */
   afterJoinCondition?: boolean;
+  /** The cursor follows a complete WHERE/HAVING condition expression, where a clause keyword is expected next. */
+  afterConditionExpression?: boolean;
 }
 
 const SQL_COMPLETION_CLOSING_QUOTES: Readonly<Record<string, SqlCompletionClosingQuote>> = {
@@ -2204,7 +2345,7 @@ class SqlCompletionProvider {
     }
 
     if (context.suggestKeywords && !context.exclusiveRoutineSuggestions && !pendingJoinKeyword) {
-      this.items.push(...buildJoinModifierKeywordItems(context.prefix, this.input.keywordCase, context.followingKeyword, this.matchMode));
+      this.items.push(...buildJoinModifierKeywordItems(context.prefix, this.input.keywordCase, context.followingKeyword, this.matchMode, isTableReferenceClauseKeywordContext(context)));
       this.items.push(...buildKeywordItems(context.prefix, context, this.databaseType, this.input.keywordCase, this.input.driverProfile, this.matchMode));
     } else if (shouldOfferKeywordPrefixContinuations(context, pendingJoinKeyword)) {
       this.items.push(...buildKeywordPrefixContinuationItems(context.prefix, context, this.databaseType, this.input.keywordCase, this.input.driverProfile, this.matchMode));
@@ -2276,6 +2417,8 @@ class SqlCompletionProvider {
       }
       if (isOracleLikeDatabase(this.databaseType)) {
         this.items.push(...buildOracleTableFunctionItems(context.prefix, this.input.keywordCase, this.input.functionCase, this.input.functionCompletionIncludeParams, this.matchMode));
+      } else if (supportsJsonTableFunction(this.databaseType) && context.inSelectQuery && !context.qualifier && !context.showCreateTableTarget) {
+        this.items.push(...buildJsonTableFunctionItems(context.prefix, context.openingParenAfterCursor, this.input.keywordCase, this.input.functionCase, this.input.functionCompletionIncludeParams, this.matchMode));
       }
       if (!context.showCreateTableTarget && this.input.schemas && this.input.schemas.length > 0) {
         this.items.push(...buildSchemaItems(context.prefix, this.input.schemas, this.dialect, this.matchMode));
@@ -2300,7 +2443,12 @@ class SqlCompletionProvider {
     }
 
     if (context.prefix) {
+      const demoteFunctionsForClause = isClauseKeywordExpectedContext(context) && !context.exclusiveRoutineSuggestions;
       for (const item of this.items) {
+        if (demoteFunctionsForClause && item.type === "function") {
+          item.boost -= TABLE_REFERENCE_FUNCTION_PENALTY;
+          continue;
+        }
         // Alias snippets reuse the prefix as a label while applying alias SQL, so they are not exact name matches.
         const isAliasSnippet = item.type === "snippet" && item.apply === formatAliasCompletionApply(item.label);
         const isExactLabelMatch = !isAliasSnippet && item.label.toLowerCase() === context.prefix.toLowerCase();
@@ -3116,7 +3264,11 @@ export function getSqlFunctionSignatureHelp(sql: string, cursor: number, databas
   const observedParameter = countTopLevelCommas(call.groupText);
   if (databaseType !== "clickhouse") {
     const lookupName = call.name.toUpperCase();
-    const parameters = activeFunctionSignatures(databaseType, driverProfile).get(lookupName) ?? driverProfileRoutineSignatures(driverProfile).get(lookupName);
+    const parameters =
+      activeFunctionSignatures(databaseType, driverProfile).get(lookupName) ??
+      WINDOW_FUNCTION_SIGNATURES.get(lookupName) ??
+      (lookupName === "JSON_TABLE" && (supportsJsonTableFunction(databaseType) || isOracleLikeDatabase(databaseType)) ? ["expr", "path COLUMNS (...)"] : undefined) ??
+      driverProfileRoutineSignatures(driverProfile).get(lookupName);
     if (!parameters) return null;
     const activeParameter = Math.min(observedParameter, Math.max(0, parameters.length - 1));
     const signature = `${lookupName}(${parameters.join(", ")})`;
@@ -3671,6 +3823,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     dataTypeContext,
     afterTableReference: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !suggestColumns && !insertInfo && isAfterSelectBodyExpression(beforeToken, options.databaseType, options.parameterOptions),
     afterJoinCondition: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !insertInfo && isAfterJoinOnCondition(beforeToken, options.databaseType, options.parameterOptions),
+    afterConditionExpression: !dataTypeContext && !qualifier && !exclusiveTableSuggestions && !insertInfo && isAfterSelectBodyExpression(beforeToken, options.databaseType, options.parameterOptions) && isAfterConditionExpression(beforeToken, options.databaseType, options.parameterOptions),
   };
 }
 
@@ -4047,9 +4200,11 @@ function isInColumnContext(beforeCursor: string, databaseType?: DatabaseType): b
 
   // Get all words/tokens
   const lastWords = cleaned.trimEnd().split(/\s+/);
+  // Do not treat an incomplete trailing identifier prefix (e.g. `FROM users or` while typing `ORDER BY`) as a completed column-introducing keyword.
+  const lastCompleteWordIndex = /[A-Za-z_][\w$]*$/.test(cleaned) ? lastWords.length - 2 : lastWords.length - 1;
 
   // Check the last 3 words for column-context keywords
-  for (let i = lastWords.length - 1; i >= Math.max(0, lastWords.length - 3); i--) {
+  for (let i = lastCompleteWordIndex; i >= Math.max(0, lastWords.length - 3); i--) {
     const rawWord = lastWords[i]?.toLowerCase() ?? "";
     if (/^[=<>!+\-/(,]$/.test(rawWord)) return true;
     const word = rawWord.replace(/[^a-z0-9.]/g, "");
@@ -6645,6 +6800,25 @@ function buildOracleTableFunctionItems(prefix: string, keywordCase?: SqlKeywordC
     }));
 }
 
+function supportsJsonTableFunction(databaseType?: DatabaseType): boolean {
+  return !!databaseType && (databaseType === "saphana" || MYSQL_COMPAT_FUNCTION_DATABASES.has(databaseType));
+}
+
+function buildJsonTableFunctionItems(prefix: string, omitOpeningParen = false, keywordCase?: SqlKeywordCase, functionCase?: SqlKeywordCase, includeParams = true, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+  if (!matchesPrefix("JSON_TABLE", prefix, matchMode)) return [];
+  const label = applySqlFunctionCase("JSON_TABLE", functionCase);
+  const apply = omitOpeningParen ? label : includeParams ? applyGeneratedSqlTemplateKeywordCase(`${label}(\${expr}, \${path} COLUMNS (\${column} \${type} PATH \${column_path}))`, keywordCase) : `${label}(\${})`;
+  return [
+    {
+      label,
+      type: "function",
+      detail: "JSON to relational rows",
+      apply,
+      boost: computeBoost("JSON_TABLE", prefix, matchMode) + 600,
+    },
+  ];
+}
+
 function applySqlKeywordCase(value: string, keywordCase?: SqlKeywordCase): string {
   if (keywordCase === "lower") return value.toLowerCase();
   return value.toUpperCase();
@@ -6656,7 +6830,7 @@ function applySqlFunctionCase(value: string, functionCase?: SqlKeywordCase): str
   return value;
 }
 
-const GENERATED_SQL_TEMPLATE_KEYWORDS_RE = /\b(?:AS|INTERVAL|OVER|PARTITION|BY|ORDER)\b/g;
+const GENERATED_SQL_TEMPLATE_KEYWORDS_RE = /\b(?:AS|INTERVAL|OVER|PARTITION|BY|ORDER|FROM|IN|FOR|WITHIN|GROUP|COLUMNS|PATH|WITH|PLACING)\b/g;
 
 /**
  * Applies the keyword preference to syntax embedded in built-in completion
@@ -8059,7 +8233,10 @@ function buildFunctionSnippetItems(
   for (const name of WINDOW_FUNCTIONS) {
     if (!matchesPrefix(name, prefix, matchMode)) continue;
     const functionName = applySqlFunctionCase(name, functionCase);
-    const apply = omitOpeningParen ? functionName : includeParams ? applyGeneratedSqlTemplateKeywordCase(`${functionName}() OVER (PARTITION BY \${col} ORDER BY \${col})`, keywordCase) : applyGeneratedSqlTemplateKeywordCase(`${functionName}() OVER (\${})`, keywordCase);
+    const requiredParams = WINDOW_FUNCTION_REQUIRED_PARAMS.get(name) ?? [];
+    const paramStr = requiredParams.map((p) => `\${${p}}`).join(", ");
+    const callPrefix = !includeParams ? (requiredParams.length > 0 ? `${functionName}(\${})` : `${functionName}()`) : `${functionName}(${paramStr})`;
+    const apply = omitOpeningParen ? functionName : includeParams ? applyGeneratedSqlTemplateKeywordCase(`${callPrefix} OVER (PARTITION BY \${col} ORDER BY \${col})`, keywordCase) : applyGeneratedSqlTemplateKeywordCase(`${callPrefix} OVER (\${})`, keywordCase);
     items.push({
       label: functionName,
       type: "function" as const,
@@ -8206,20 +8383,22 @@ function supportsTableAliases(databaseType?: DatabaseType): boolean {
   return databaseType !== "cassandra";
 }
 
-function buildJoinModifierKeywordItems(prefix: string, keywordCase?: SqlKeywordCase, followingKeyword?: string, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+function buildJoinModifierKeywordItems(prefix: string, keywordCase?: SqlKeywordCase, followingKeyword?: string, matchMode: SqlCompletionMatchMode = "fuzzy", boostPrefixMatches = false): SqlCompletionItem[] {
   if (!prefix) return [];
+  const normalizedPrefix = prefix.toLowerCase();
   const phrases = followingKeyword === "JOIN" ? JOIN_MODIFIER_KEYWORD_PHRASES.filter((keyword) => keyword.endsWith(" JOIN")).map((keyword) => keyword.slice(0, -" JOIN".length)) : JOIN_MODIFIER_KEYWORD_PHRASES;
 
   return phrases
     .filter((keyword) => matchesPrefix(keyword, prefix, matchMode))
     .map((keyword) => {
       const label = applySqlKeywordCase(keyword, keywordCase);
+      const clauseBoost = boostPrefixMatches && keyword.toLowerCase().startsWith(normalizedPrefix) ? TABLE_REFERENCE_CLAUSE_KEYWORD_BOOST : 0;
       return {
         label,
         type: "keyword" as const,
         apply: followingKeyword === "JOIN" ? undefined : `${label} `,
         detail: "join keyword",
-        boost: computeBoost(keyword, prefix, matchMode) + 1300,
+        boost: computeBoost(keyword, prefix, matchMode) + 1300 + clauseBoost,
       };
     });
 }
@@ -8228,16 +8407,26 @@ function isPendingJoinKeywordContext(context: SqlCompletionContext): boolean {
   return !context.prefix && context.preferredKeywords.includes("JOIN") && !!context.tableTriggerWord && JOIN_MODIFIERS.has(context.tableTriggerWord);
 }
 
+function isTableReferenceClauseKeywordContext(context: SqlCompletionContext): boolean {
+  return !!context.prefix && !context.suggestTables && (!!context.afterTableReference || !!context.afterJoinCondition);
+}
+
+function isClauseKeywordExpectedContext(context: SqlCompletionContext): boolean {
+  return isTableReferenceClauseKeywordContext(context) || (!!context.prefix && !context.suggestTables && !!context.afterConditionExpression);
+}
+
 function buildKeywordItems(prefix: string, context: SqlCompletionContext, databaseType?: DatabaseType, keywordCase?: SqlKeywordCase, driverProfile?: string, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
   const isDml = context.statementKind === "select" || context.statementKind === "insert" || context.statementKind === "update" || context.statementKind === "delete";
   const showDdl = !isDml || context.suggestTables || context.dataTypeContext;
   const functionSignatures = activeFunctionSignatures(databaseType, driverProfile);
-  // After `FROM t`, a routine name cannot come next, but a clause keyword can.
-  // Without this, initials and fuzzy matches on hundreds of procedures pushed
-  // WHERE out of the list for `wh`, `whe` and `wher` (#13120).
+  // After `FROM t`, a routine or scalar function cannot come next, but a clause keyword can.
+  // Without this, initials/exact matches on functions and routines pushed
+  // WHERE / ORDER BY / GROUP BY / LEFT JOIN down the list (#13120, #16951).
   // `afterJoinCondition` implies a finished predicate, so `suggestColumns` being
   // true there only reflects the `=` the predicate already used.
-  const clauseKeywordExpected = !!prefix && !context.suggestTables && (!!context.afterTableReference || !!context.afterJoinCondition);
+  const tableClauseKeywordExpected = isTableReferenceClauseKeywordContext(context);
+  const postConditionClauseKeywordExpected = !tableClauseKeywordExpected && !!prefix && !context.suggestTables && !!context.afterConditionExpression;
+  const boostedClauseKeywords = tableClauseKeywordExpected ? TABLE_REFERENCE_CLAUSE_KEYWORDS : postConditionClauseKeywordExpected ? POST_CONDITION_CLAUSE_KEYWORDS : undefined;
   const normalizedPrefix = prefix.toLowerCase();
   const profileDataTypes = driverProfileDataTypes(driverProfile);
   const dataTypeKeywords = profileDataTypes.length > 0 ? new Set([...DATA_TYPE_KEYWORDS, ...profileDataTypes]) : DATA_TYPE_KEYWORDS;
@@ -8258,7 +8447,7 @@ function buildKeywordItems(prefix: string, context: SqlCompletionContext, databa
       const freqBoost = !context.dataTypeContext && HIGH_FREQUENCY_KEYWORDS.has(keyword) ? 100 : 0;
       const typeBoost = context.dataTypeContext && isDataType ? 2500 : 0;
       const followingBoost = context.followingKeyword && isPairPrefixKeywordForFollowing(keyword, context.followingKeyword) ? 1300 : 0;
-      const clauseBoost = clauseKeywordExpected && TABLE_REFERENCE_CLAUSE_KEYWORDS.has(keyword) && keyword.toLowerCase().startsWith(normalizedPrefix) ? TABLE_REFERENCE_CLAUSE_KEYWORD_BOOST : 0;
+      const clauseBoost = boostedClauseKeywords?.has(keyword) && keyword.toLowerCase().startsWith(normalizedPrefix) ? TABLE_REFERENCE_CLAUSE_KEYWORD_BOOST : 0;
       return {
         label: applySqlKeywordCase(keyword, keywordCase),
         type: "keyword" as const,
@@ -8271,10 +8460,12 @@ function buildKeywordItems(prefix: string, context: SqlCompletionContext, databa
 // MySQL index hints that follow a table reference (#14431, #14598).
 const MYSQL_INDEX_HINT_KEYWORDS = new Set(["FORCE INDEX", "IGNORE INDEX", "USE INDEX"]);
 const SELECT_TABLE_CLAUSE_KEYWORDS = ["WHERE", "GROUP", "GROUP BY", "ORDER", "ORDER BY", "HAVING", "UNION", "INTERSECT", "EXCEPT"];
-const TABLE_REFERENCE_CLAUSE_KEYWORDS = new Set([...SELECT_TABLE_CLAUSE_KEYWORDS, ...MYSQL_INDEX_HINT_KEYWORDS]);
+const POST_CONDITION_CLAUSE_KEYWORDS = new Set(["GROUP", "GROUP BY", "ORDER", "ORDER BY", "HAVING", "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT", "WINDOW", "QUALIFY", "FOR UPDATE"]);
+const TABLE_REFERENCE_CLAUSE_KEYWORDS = new Set([...SELECT_TABLE_CLAUSE_KEYWORDS, "JOIN", "LEFT", "RIGHT", "INNER", "CROSS", "FULL", "NATURAL", "OFFSET", "FETCH", "WINDOW", "QUALIFY", "FOR UPDATE", "START WITH", "CONNECT BY", "ORDER SIBLINGS BY", ...MYSQL_INDEX_HINT_KEYWORDS]);
 const SQLSERVER_TABLE_REFERENCE_CONTINUATIONS = ["AS", "JOIN", ...JOIN_MODIFIER_KEYWORD_PHRASES.filter((keyword) => keyword !== "NATURAL JOIN"), "CROSS APPLY", "OUTER APPLY", "ON", "WITH", "TABLESAMPLE", "PIVOT", "UNPIVOT", "FOR", "OPTION", ...SELECT_TABLE_CLAUSE_KEYWORDS];
 // Enough to outrank a routine's initials match plus the procedure type boost.
 const TABLE_REFERENCE_CLAUSE_KEYWORD_BOOST = 3000;
+const TABLE_REFERENCE_FUNCTION_PENALTY = 1000;
 
 function shouldOfferKeywordPrefixContinuations(context: SqlCompletionContext, pendingJoinKeyword: boolean): boolean {
   return !!context.prefix && !pendingJoinKeyword && !context.qualifier && !context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions;

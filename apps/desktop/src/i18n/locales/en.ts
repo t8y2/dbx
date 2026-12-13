@@ -7638,7 +7638,7 @@ export default {
     function: "Function",
     routineBackupTitle: "Back Up {type}",
     routineBackupNameLabel: "Backup Name",
-    routineBackupHint: "Creates a new object from the original definition, keeping DEFINER and the body for an exact restore.",
+    routineBackupHint: "Creates a new object from the original definition, keeping the body. DEFINER is kept for an exact restore within the same connection and removed when pasting across connections, where the account may not exist.",
     routineBackupNameRequired: "Enter a valid backup name",
     routineBackupUnsupported: "Routine backup is not supported for this database",
     routineBackupSourceUnavailable: 'Could not read the definition of "{name}"',

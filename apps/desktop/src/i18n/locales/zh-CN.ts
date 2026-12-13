@@ -7605,7 +7605,7 @@ export default withEnglishFallback({
     function: "函数",
     routineBackupTitle: "备份{type}",
     routineBackupNameLabel: "备份名称",
-    routineBackupHint: "按原定义创建新对象，保留 DEFINER 与过程体，便于原样恢复。",
+    routineBackupHint: "按原定义创建新对象并保留过程体；同一连接内保留 DEFINER 便于原样恢复，跨连接粘贴时移除 DEFINER 以避免目标库缺少该账号。",
     routineBackupNameRequired: "请输入有效的备份名称",
     routineBackupUnsupported: "当前数据库不支持过程备份",
     routineBackupSourceUnavailable: "无法读取「{name}」的定义",

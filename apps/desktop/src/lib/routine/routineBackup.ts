@@ -5,7 +5,7 @@ export type RoutineBackupObjectType = Extract<ObjectSourceKind, "PROCEDURE" | "F
 /** MySQL-compatible engines share the SHOW CREATE / CREATE routine semantics. */
 const MYSQL_FAMILY_DATABASE_TYPES = new Set<DatabaseType>(["mysql", "goldendb"]);
 
-export function supportsRoutineBackup(databaseType: DatabaseType | undefined): boolean {
+export function supportsRoutineBackup(databaseType: DatabaseType | undefined): databaseType is DatabaseType {
   return !!databaseType && MYSQL_FAMILY_DATABASE_TYPES.has(databaseType);
 }
 
@@ -33,21 +33,13 @@ export function chooseRoutineBackupName(name: string, exists: (candidate: string
   return exists(base) ? withRoutineBackupMillis(base, now) : base;
 }
 
-// Mirrors the backend MySQL routine declaration parser:
-// `CREATE [DEFINER = account] {PROCEDURE|FUNCTION} name (`.
-const mysqlRoutineDeclaration = /^(\s*CREATE\s+(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|\S+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|\S+)|CURRENT_USER(?:\(\))?)\s+)?)(PROCEDURE|FUNCTION)(\s+)(`(?:``|[^`])+`|[A-Za-z_][\w$]*)(\s*\()/i;
+// Mirrors `strip_mysql_definer` in crates/dbx-core/src/data/transfer.rs so a
+// cross-connection paste does not carry an account that cannot be created there.
+const mysqlDefinerClause = /\bDEFINER\s*=\s*`(?:``|[^`])*`@`(?:``|[^`])*`\s*/gi;
 
-/**
- * Rewrite only the routine name in a `SHOW CREATE` result. DEFINER, parameters,
- * characteristics and the whole body stay byte-for-byte identical so the
- * backup can be restored exactly like the original (no self-reference rewrite).
- */
-export function rewriteRoutineCreateName(source: string, newName: string, objectType: RoutineBackupObjectType): string | null {
-  const match = mysqlRoutineDeclaration.exec(source);
-  if (!match || match[2].toUpperCase() !== objectType) return null;
-  const quotedName = `\`${newName.replaceAll("`", "``")}\``;
-  const end = match.index + match[0].length;
-  return source.slice(0, match.index) + match[1] + match[2] + match[3] + quotedName + match[5] + source.slice(end);
+/** Remove `DEFINER=`user`@`host`` from a routine definition for cross-connection paste. */
+export function stripRoutineDefiner(source: string): string {
+  return source.replace(mysqlDefinerClause, "");
 }
 
 export function isValidRoutineBackupName(name: string): boolean {

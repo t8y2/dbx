@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseRoutineBackupName, rewriteRoutineCreateName, routineBackupName, supportsRoutineBackup } from "@/lib/routine/routineBackup";
-
-const SHOW_CREATE = "CREATE DEFINER=`root`@`localhost` PROCEDURE `sync_users`()\nBEGIN\n  CALL `sync_users`();\nEND";
+import { chooseRoutineBackupName, routineBackupName, stripRoutineDefiner, supportsRoutineBackup } from "@/lib/routine/routineBackup";
 
 describe("routineBackupName", () => {
   it("uses a 14-digit local timestamp by default", () => {
@@ -21,25 +19,20 @@ describe("routineBackupName", () => {
   });
 });
 
-describe("rewriteRoutineCreateName", () => {
-  it("replaces only the declaration name and keeps DEFINER, parameters and body verbatim", () => {
-    const rewritten = rewriteRoutineCreateName(SHOW_CREATE, "sync_users_20261213143025007", "PROCEDURE");
-    expect(rewritten).toBe("CREATE DEFINER=`root`@`localhost` PROCEDURE `sync_users_20261213143025007`()\nBEGIN\n  CALL `sync_users`();\nEND");
+describe("stripRoutineDefiner", () => {
+  it("removes a DEFINER account clause and keeps the rest verbatim", () => {
+    const source = "CREATE DEFINER=`root`@`localhost` PROCEDURE `sync_users`()\nBEGIN\n  CALL `sync_users`();\nEND";
+    expect(stripRoutineDefiner(source)).toBe("CREATE PROCEDURE `sync_users`()\nBEGIN\n  CALL `sync_users`();\nEND");
   });
 
-  it("escapes backticks in a custom backup name", () => {
-    const rewritten = rewriteRoutineCreateName(SHOW_CREATE, "we`ird", "PROCEDURE");
-    expect(rewritten).toContain("PROCEDURE `we``ird`()");
+  it("handles escaped backticks and is case-insensitive", () => {
+    const source = "CREATE definer=`u``ser`@`host``name` FUNCTION `f`(x INT) RETURNS INT RETURN x";
+    expect(stripRoutineDefiner(source)).toBe("CREATE FUNCTION `f`(x INT) RETURNS INT RETURN x");
   });
 
-  it("handles CREATE FUNCTION with a definer", () => {
-    const source = "CREATE DEFINER= CURRENT_USER FUNCTION `f`(x INT) RETURNS INT RETURN x";
-    expect(rewriteRoutineCreateName(source, "f_backup", "FUNCTION")).toBe("CREATE DEFINER= CURRENT_USER FUNCTION `f_backup`(x INT) RETURNS INT RETURN x");
-  });
-
-  it("rejects a mismatched object type or an unparseable source", () => {
-    expect(rewriteRoutineCreateName(SHOW_CREATE, "backup", "FUNCTION")).toBeNull();
-    expect(rewriteRoutineCreateName("SELECT 1", "backup", "PROCEDURE")).toBeNull();
+  it("leaves a definition without DEFINER untouched", () => {
+    const source = "CREATE PROCEDURE p() BEGIN END";
+    expect(stripRoutineDefiner(source)).toBe(source);
   });
 });
 

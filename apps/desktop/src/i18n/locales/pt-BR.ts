@@ -3211,7 +3211,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "Arraste ou use as setas para reordenar a condição",
     filterModeOrderCustom: "Personalizar ordem dos operadores…",
     filterModeOrderTitle: "Personalizar ordem dos operadores",
-    filterModeOrderDescription: "Escolha a ordem dos operadores para este tipo de banco de dados.",
+    filterModeOrderDescription: "Escolha a ordem dos operadores para este tipo de banco de dados. Novos filtros de tabela usam o primeiro operador por padrão.",
     filterModeOrderDatabase: "Tipo de banco de dados: {database}",
     filterModeOrderUnknownDatabase: "Banco de dados desconhecido",
     filterModeOrderMoveUp: "Mover operador para cima",

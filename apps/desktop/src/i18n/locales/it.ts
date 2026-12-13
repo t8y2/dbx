@@ -3112,7 +3112,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "Trascina o usa i tasti freccia per riordinare la condizione",
     filterModeOrderCustom: "Personalizza l’ordine degli operatori…",
     filterModeOrderTitle: "Personalizza l’ordine degli operatori",
-    filterModeOrderDescription: "Scegli l’ordine degli operatori per questo tipo di database.",
+    filterModeOrderDescription: "Scegli l’ordine degli operatori per questo tipo di database. I nuovi filtri della tabella usano il primo operatore per impostazione predefinita.",
     filterModeOrderDatabase: "Tipo di database: {database}",
     filterModeOrderUnknownDatabase: "Database sconosciuto",
     filterModeOrderMoveUp: "Sposta operatore su",

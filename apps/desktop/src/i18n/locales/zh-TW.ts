@@ -3902,7 +3902,7 @@ export default withEnglishFallback({
     cut: "已剪下",
     filterModeOrderCustom: "自訂運算子排序…",
     filterModeOrderTitle: "自訂運算子排序",
-    filterModeOrderDescription: "設定目前資料庫類型下運算子的顯示順序。",
+    filterModeOrderDescription: "調整目前資料庫類型的運算子順序。新增表格篩選條件時，預設選取第一項。",
     filterModeOrderDatabase: "資料庫類型：{database}",
     filterModeOrderUnknownDatabase: "未知資料庫",
     filterModeOrderMoveUp: "上移運算子",

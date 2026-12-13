@@ -4153,7 +4153,7 @@ export default withEnglishFallback({
     cut: "ตัด",
     filterModeOrderCustom: "จัดเรียงตัวดำเนินการแบบกำหนดเอง…",
     filterModeOrderTitle: "จัดเรียงตัวดำเนินการแบบกำหนดเอง",
-    filterModeOrderDescription: "ตั้งค่าลำดับการแสดงผลของตัวดำเนินการสำหรับประเภทฐานข้อมูลปัจจุบัน",
+    filterModeOrderDescription: "กำหนดลำดับตัวดำเนินการสำหรับฐานข้อมูลประเภทนี้ ตัวกรองตารางใหม่จะใช้ตัวดำเนินการแรกเป็นค่าเริ่มต้น",
     filterModeOrderDatabase: "ประเภทฐานข้อมูล: {database}",
     filterModeOrderUnknownDatabase: "ฐานข้อมูลที่ไม่รู้จัก",
     filterModeOrderMoveUp: "เลื่อนตัวดำเนินการขึ้น",

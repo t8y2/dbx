@@ -3591,7 +3591,7 @@ export default withEnglishFallback({
     filterBuilderReorderRule: "拖拽或使用方向键排序条件",
     filterModeOrderCustom: "自定义运算符排序…",
     filterModeOrderTitle: "自定义运算符排序",
-    filterModeOrderDescription: "设置当前数据库类型下运算符的显示顺序。",
+    filterModeOrderDescription: "调整当前数据库类型的运算符顺序。新建表格筛选条件时默认选中第一项。",
     filterModeOrderDatabase: "数据库类型：{database}",
     filterModeOrderUnknownDatabase: "未知数据库",
     filterModeOrderMoveUp: "上移运算符",

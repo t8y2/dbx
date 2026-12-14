@@ -10958,7 +10958,7 @@ watch(
               {{ t("common.loading") }}
             </div>
             <template v-else>
-              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
                 <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
@@ -10970,7 +10970,9 @@ watch(
                 </Button>
               </div>
               <p v-if="ddlLoadError" role="alert" class="pt-10 text-sm text-destructive">{{ ddlLoadError }}</p>
-              <div v-else ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-full min-w-0 w-full"></div>
+              <div v-else :class="['h-full min-h-full min-w-0', ddlSearchOpen ? '' : 'pt-11']">
+                <div ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-0 min-w-0 w-full"></div>
+              </div>
               <EditorSearchPanel v-if="ddlEditorView && !ddlLoadError" ref="ddlSearchPanelRef" :view="ddlEditorView" @open="ddlSearchOpen = true" @close="ddlSearchOpen = false" />
             </template>
           </TabsContent>

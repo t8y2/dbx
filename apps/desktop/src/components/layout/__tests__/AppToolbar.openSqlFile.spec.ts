@@ -85,8 +85,8 @@ function mount(props: Record<string, unknown> = {}) {
   return host;
 }
 
-function buttonWithText(root: ParentNode, text: string): HTMLButtonElement | undefined {
-  return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === text);
+function buttonWithName(root: ParentNode, name: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((button) => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === name);
 }
 
 async function flushLayout() {
@@ -135,11 +135,11 @@ describe("AppToolbar opens SQL files in the editor", () => {
     const host = mount({ onOpenSqlEditorFile: openEditor, onOpenSqlFile: executeFile });
     await flushLayout();
 
-    expect(buttonWithText(host, "New query")).toBeUndefined();
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    buttonWithText(host, "More")!.click();
+    expect(buttonWithName(host, "New query")).toBeUndefined();
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    buttonWithName(host, "More")!.click();
     await nextTick();
-    const openButton = buttonWithText(document.body, "Open SQL file");
+    const openButton = buttonWithName(document.body, "Open SQL file");
     expect(openButton).toBeDefined();
     expect(openButton?.disabled).toBe(false);
     openButton!.click();
@@ -152,18 +152,18 @@ describe("AppToolbar opens SQL files in the editor", () => {
     const openEditor = vi.fn();
     const host = mount({ onOpenSqlEditorFile: openEditor });
     await flushLayout();
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    const moreTrigger = buttonWithText(host, "More");
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    const moreTrigger = buttonWithName(host, "More");
 
     toolbarWidth = 400;
     window.dispatchEvent(new Event("resize"));
     await flushLayout();
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    expect(buttonWithText(host, "More")).toBe(moreTrigger);
-    buttonWithText(host, "More")!.click();
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    expect(buttonWithName(host, "More")).toBe(moreTrigger);
+    buttonWithName(host, "More")!.click();
     await nextTick();
 
-    const openItem = buttonWithText(document.body, "Open SQL file");
+    const openItem = buttonWithName(document.body, "Open SQL file");
     expect(openItem?.getAttribute("role")).toBe("menuitem");
     expect(openItem?.disabled).toBe(false);
     openItem!.click();
@@ -178,12 +178,12 @@ describe("AppToolbar opens SQL files in the editor", () => {
     const host = mount({ hasConnections: true, canNewQuery: true, onOpenSqlEditorFile: openEditor });
     await flushLayout();
 
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    expect(buttonWithText(host, "Data transfer")).toBeDefined();
-    buttonWithText(host, "More")!.click();
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    expect(buttonWithName(host, "Data transfer")).toBeDefined();
+    buttonWithName(host, "More")!.click();
     await nextTick();
 
-    const openItem = buttonWithText(document.body, "Open SQL file");
+    const openItem = buttonWithName(document.body, "Open SQL file");
     expect(openItem?.disabled).toBe(false);
     openItem!.click();
     expect(openEditor).toHaveBeenCalledOnce();
@@ -191,8 +191,8 @@ describe("AppToolbar opens SQL files in the editor", () => {
     toolbarWidth = 1200;
     window.dispatchEvent(new Event("resize"));
     await flushLayout();
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    buttonWithText(host, "More")!.click();
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    buttonWithName(host, "More")!.click();
     await nextTick();
     const menuItems = document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]');
     expect(Array.from(menuItems).filter((item) => item.textContent?.trim() === "Open SQL file")).toHaveLength(1);
@@ -206,15 +206,15 @@ describe("AppToolbar opens SQL files in the editor", () => {
     const host = mount({ hasConnections: true, canNewQuery: true, onOpenSqlEditorFile: openEditor });
     await flushLayout();
 
-    expect(buttonWithText(host, "Open SQL file")).toBeUndefined();
-    expect(buttonWithText(host, "Data transfer")).toBeDefined();
-    const moreButton = buttonWithText(host, "More");
+    expect(buttonWithName(host, "Open SQL file")).toBeUndefined();
+    expect(buttonWithName(host, "Data transfer")).toBeDefined();
+    const moreButton = buttonWithName(host, "More");
     expect(moreButton).toBeDefined();
     moreButton!.click();
     await nextTick();
 
-    expect(buttonWithText(document.body, "Data transfer")).toBeDefined();
-    const openItem = buttonWithText(document.body, "Open SQL file");
+    expect(buttonWithName(document.body, "Data transfer")).toBeDefined();
+    const openItem = buttonWithName(document.body, "Open SQL file");
     expect(openItem?.disabled).toBe(false);
     openItem!.click();
     expect(openEditor).toHaveBeenCalledOnce();
@@ -226,10 +226,10 @@ describe("AppToolbar opens SQL files in the editor", () => {
     const executeFile = vi.fn();
     const host = mount({ hasConnections: true, hasSqlFileConnections: true, onOpenSqlEditorFile: openEditor, onOpenSqlFile: executeFile });
     await flushLayout();
-    buttonWithText(host, "More")!.click();
+    buttonWithName(host, "More")!.click();
     await nextTick();
 
-    const executeItem = buttonWithText(document.body, "Execute SQL file");
+    const executeItem = buttonWithName(document.body, "Execute SQL file");
     expect(executeItem?.disabled).toBe(false);
     executeItem!.click();
     expect(executeFile).toHaveBeenCalledOnce();

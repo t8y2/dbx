@@ -54,6 +54,20 @@ afterEach(() => {
 });
 
 describe("SQL library search scopes", () => {
+  it("shows TODO comments without requiring a query and opens on the matching line", async () => {
+    const { host, store, load } = await mountPanel();
+    store.files[0]!.sql = "SELECT 'TODO: not a task'";
+    load.mockImplementation(async () => {
+      store.files[1] = { ...store.files[1]!, sql: "SELECT 1;\n-- TODO: check the plan", sqlLoaded: true };
+    });
+    const opened = vi.spyOn(useQueryStore(), "openSavedSql");
+    await changeSearchMode(host, "todo");
+    await vi.waitFor(() => expect(visibleFiles(host)).toEqual(["body"]));
+    expect(host.querySelector("mark")?.textContent).toBe("TODO");
+    host.querySelector("mark")!.click();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ id: "body" }), expect.objectContaining({ reveal: { line: 2, column: 4 } })));
+  });
+
   it("defaults to filenames without loading content, even on focus", async () => {
     const { host, load } = await mountPanel();
     host.querySelector<HTMLInputElement>("[data-sql-library-search]")!.focus();

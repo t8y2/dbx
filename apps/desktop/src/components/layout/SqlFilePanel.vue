@@ -139,7 +139,8 @@ const fileFilterRegexExample = "(?i)[.](sql|ddl|sh|py)$";
 const searchInput = ref<InstanceType<typeof SqlPanelSearch> | null>(null);
 const searchInputPending = ref(false);
 const searchMode = useSqlPanelSearchMode("file");
-const searchQuery = ref("");
+const typedSearchQuery = ref("");
+const searchQuery = computed(() => (searchMode.value === "todo" ? "todo" : typedSearchQuery.value));
 const {
   searching: scanning,
   error: searchError,
@@ -150,9 +151,10 @@ const {
   skippedFiles,
   truncated: searchTruncated,
 } = useSqlFileContentSearch(
-  () => (searchMode.value === "content" ? searchQuery.value : ""),
+  () => (searchMode.value !== "name" ? searchQuery.value : ""),
   () => folders.value,
   () => searchInputPending.value,
+  () => searchMode.value === "todo",
 );
 const searching = computed(() => searchInputPending.value || scanning.value);
 const searchIncompleteHelp = computed(() => {
@@ -269,6 +271,7 @@ async function locateFileTarget(path: string) {
         ? expandedConnectionRows.value.some((item) => item.folder === target.folder && normalizeExternalSqlPath(item.entry.path) === target.path)
         : visibleItems.value.some((item) => item.folder === target.folder && item.type === "file" && normalizeExternalSqlPath(item.path) === target.path);
     if (searchInputPending.value || !isVisibleNow) {
+      if (searchMode.value === "todo") searchMode.value = "name";
       searchInput.value?.clear();
       await nextTick();
     }
@@ -1687,7 +1690,7 @@ function clearContextTarget() {
     </div>
 
     <div v-if="folders.length > 0" class="border-b shrink-0 px-2 py-1">
-      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="file" @query="searchQuery = $event" @pending="searchInputPending = $event" />
+      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="file" @query="typedSearchQuery = $event" @pending="searchInputPending = $event" />
       <p v-if="searching" class="mt-1 text-xs text-muted-foreground" role="status" aria-live="polite">{{ t("sqlFileTree.searching") }}</p>
       <p v-else-if="searchError" class="mt-1 text-xs text-destructive" role="status">{{ t("sqlFileTree.searchFailed", { message: translateBackendError(t, searchError) }) }}</p>
       <p v-else-if="searchIncomplete" class="mt-1 text-xs text-muted-foreground" role="status">
@@ -1780,7 +1783,7 @@ function clearContextTarget() {
                     </LightTooltip>
                   </div>
                   <SqlSearchMatchSnippet
-                    v-if="searchMode === 'content' && matchesByPath.has(normalizeExternalSqlPath(row.entry.path))"
+                    v-if="searchMode !== 'name' && matchesByPath.has(normalizeExternalSqlPath(row.entry.path))"
                     :data-sql-file-content-snippet="row.entry.path"
                     :matches="matchesByPath.get(normalizeExternalSqlPath(row.entry.path))!.matches"
                     :total-matches="matchesByPath.get(normalizeExternalSqlPath(row.entry.path))!.totalMatches"
@@ -1951,7 +1954,7 @@ function clearContextTarget() {
                       </template>
                     </div>
                     <SqlSearchMatchSnippet
-                      v-if="searchMode === 'content' && !entry.is_dir && matchesByPath.has(normalizeExternalSqlPath(entry.path))"
+                      v-if="searchMode !== 'name' && !entry.is_dir && matchesByPath.has(normalizeExternalSqlPath(entry.path))"
                       :data-sql-file-content-snippet="entry.path"
                       :matches="matchesByPath.get(normalizeExternalSqlPath(entry.path))!.matches"
                       :total-matches="matchesByPath.get(normalizeExternalSqlPath(entry.path))!.totalMatches"

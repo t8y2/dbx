@@ -106,6 +106,7 @@ beforeEach(() => {
   mocks.search.mockReset();
   mocks.search.mockResolvedValue({ files: [], skippedFiles: [], truncated: false });
   mocks.readSnapshot.mockClear();
+  mocks.readSnapshot.mockResolvedValue({ content: "SELECT 1;", version: { mtimeMs: 1, size: 9 } });
 });
 
 afterEach(() => {
@@ -114,6 +115,23 @@ afterEach(() => {
     host.remove();
   }
   vi.restoreAllMocks();
+});
+
+it("filters TODO candidates to actual comments and opens the verified location", async () => {
+  const todoPath = "/sql/queries/02_orders.sql";
+  const literalPath = "/sql/alpha.sql";
+  const { host, queryStore } = await mountPanel();
+  const open = vi.spyOn(queryStore, "openExternalSqlFile");
+  mocks.search.mockResolvedValue({ files: [...result(todoPath).files, ...result(literalPath).files], skippedFiles: [], truncated: false });
+  mocks.readSnapshot.mockResolvedValueOnce({ content: "SELECT 1;\n-- TODO: check orders", version: { mtimeMs: 1, size: 30 } });
+  mocks.readSnapshot.mockResolvedValueOnce({ content: "SELECT 'TODO';", version: { mtimeMs: 1, size: 14 } });
+  mocks.readSnapshot.mockResolvedValue({ content: "SELECT 1;\n-- TODO: check orders", version: { mtimeMs: 1, size: 30 } });
+  await changeSearchMode(host, "todo");
+  await vi.waitFor(() => expect(host.querySelector("mark")?.textContent).toBe("TODO"));
+  expect(host.textContent).not.toContain("alpha.sql");
+  expect(mocks.search).toHaveBeenCalledWith(["/sql"], "todo", "*.sql");
+  host.querySelector("mark")!.click();
+  await vi.waitFor(() => expect(open.mock.calls[0]?.[7]).toEqual({ line: 2, column: 4 }));
 });
 
 describe("SqlFilePanel content search", () => {

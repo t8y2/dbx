@@ -83,3 +83,13 @@ test("round-trips the persisted CSV quote mode through the editor settings draft
   assert.deepEqual(patch, { csvQuoteMode: "necessary" });
   assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).csvQuoteMode, "necessary");
 });
+
+test("round-trips the default DDL display mode through the editor settings draft (#16751)", () => {
+  const base = editorSettingsDraftFromSettings(DEFAULT_EDITOR_SETTINGS);
+  assert.equal(base.ddlDisplayMode, "formatted");
+
+  const patch = editorSettingsPatchFromDraft({ ...base, ddlDisplayMode: "original" }, base);
+
+  assert.deepEqual(patch, { ddlDisplayMode: "original" });
+  assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).ddlDisplayMode, "original");
+});

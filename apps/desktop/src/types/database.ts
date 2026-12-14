@@ -1,7 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import type { DdlDisplayMode, DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -3085,6 +3085,12 @@ export interface QueryTab {
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
+    /** Per-tab DDL display mode (#16751); the editor settings only seed it when the tab opens. */
+    displayMode?: DdlDisplayMode;
+    /** Runtime cache of the raw DDL returned by the backend so toggling display mode never re-queries the DB. */
+    originalSource?: string;
+    /** Runtime cache of the lazily formatted DDL for this tab. */
+    formattedSource?: string;
     separateIndexes?: boolean;
     /** Per-tab DDL switches (#16698); the editor settings only seed them when the tab opens. */
     preferences?: DdlTextPreferences;
@@ -3107,6 +3113,13 @@ export interface QueryTab {
     name: string;
     objectType: ObjectSourceKind;
     signature?: string;
+    /**
+     * 对象草稿：标签页来自侧边栏的「新建」模板，数据库里还没有这个对象。此时 `name`
+     * 只是模板的占位名（`new_procedure`），不代表任何已有对象——用户从没选中过它。
+     * 草稿只创建、不替换：保存只发 CREATE，运行前也不做替换准备；保存成功后
+     * `saveObjectSourceTab` 把标签页改绑到刚创建的对象并去掉本标记。
+     */
+    draft?: boolean;
   };
   /**
    * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，

@@ -65,8 +65,8 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
   alignedCommentLeadingWidth,
+  canSidebarTreeNodeShowExpander,
   canTreeNodePin,
-  canTreeNodeShowExpander,
   isSidebarCommentSupportedType,
   sidebarTreeNodeComment,
   trailingCommentAvailableWidth,
@@ -130,7 +130,6 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
-import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue, sidebarTreeObjectCountText } from "@/lib/sidebar/sidebarTreeLabel";
 import { oracleNavigationAuxiliaryText } from "@/lib/sidebar/oracleObjectNavigation";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
@@ -325,12 +324,12 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "linked-server-catalog":
       return { icon: Database, colorClass: "text-yellow-500" };
     case "linked-server-schema":
-      return { icon: FolderOpen, colorClass: "text-sky-400" };
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
     case "schema": {
       const databaseType = node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined;
       if (isXuguPublicSynonymTreeNode(databaseType, node.type, node.schema)) return { icon: Link2, colorClass: "text-sky-500" };
       if (isXuguSchedulerJobTreeNode(databaseType, node.type, node.schema)) return { icon: CalendarClock, colorClass: "text-primary" };
-      return { icon: FolderOpen, colorClass: "text-amber-500" };
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-amber-500" };
     }
     case "table":
       if (externalTableKind(node)) return { icon: Link2, colorClass: "text-cyan-500" };
@@ -914,19 +913,13 @@ async function cancelConnectionAttempt() {
   }
 }
 
-const canExpand = computed(() => {
-  // PostgreSQL-family custom types: only show the expander when the type has
-  // loadable members; types without members (enum/domain/range/base) do not
-  // expand even if the catalog row lists child metadata.
-  if (activeNode.value.type === "type" && customTypeCapabilities(currentDatabaseType()).details) {
-    return activeNode.value.hasMembers === true || (activeNode.value.hasMembers === undefined && supportsOracleTypeAttributeExpansion(currentDatabaseType()));
-  }
-  return canTreeNodeShowExpander({
-    type: activeNode.value.type,
-    childCount: activeNode.value.children?.length ?? 0,
-    explicitContainer: activeNode.value.type === "oracle-db-links" || (activeNode.value.type === "package" && activeNode.value.children !== undefined) || activeNode.value.xuguTypeMembersExpandable === true,
-  });
-});
+const canExpand = computed(() =>
+  canSidebarTreeNodeShowExpander(activeNode.value, {
+    databaseType: currentDatabaseType(),
+    childrenLoaded: connectionStore.isTreeNodeChildrenLoaded(activeNode.value.id),
+    hasActiveChildSearch: Boolean(connectionStore.sidebarTableSearchQueries?.[activeNode.value.id]?.trim()),
+  }),
+);
 
 const isPinned = computed(() => activeNode.value.pinned || connectionStore.isTreeNodePinned(activeNode.value));
 

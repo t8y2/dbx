@@ -97,6 +97,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   iris: { type: "iris", profile: "iris", label: "IRIS", defaultPort: 1972 },
   victoriametrics: { type: "victoriametrics", profile: "victoriametrics", label: "VictoriaMetrics", defaultPort: 8428 },
   salesforce: { type: "salesforce", profile: "salesforce", label: "Salesforce", defaultPort: 443 },
+  rqlite: { type: "rqlite", profile: "rqlite", label: "RQLite", defaultPort: 4001 },
 };
 
 const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
@@ -128,6 +129,7 @@ const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   "r-nacos": SCHEME_PROFILES["r-nacos"],
   nacos: SCHEME_PROFILES.nacos,
   rnacos: SCHEME_PROFILES.rnacos,
+  rqlite: SCHEME_PROFILES.rqlite,
 };
 
 function decodeUrlPart(value: string): string {
@@ -945,7 +947,8 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : isMeilisearch && scheme === "http" ? 80 : isMeilisearch && scheme === "https" ? 443 : profile.defaultPort);
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
+  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);
   // InfluxDB 3 authenticates with a single token that DBX keeps in the

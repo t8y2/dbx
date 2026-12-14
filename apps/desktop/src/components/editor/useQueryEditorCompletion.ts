@@ -887,7 +887,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const trigger = prefix.toLowerCase();
     const matches = settings.snippets.filter((snippet) => snippet.enabled !== false && snippet.prefix.toLowerCase() === trigger);
     if (matches.length !== 1) return null;
-    const items = buildSnippetItems(prefix, matches, settings.sqlFormatter.keywordCase, snippetDatabaseType.value);
+    const items = buildSnippetItems(prefix, matches, settings.sqlFormatter.keywordCase, snippetDatabaseType.value, settings.completionMatchMode, settings.snippetCompletionSingleLine);
     return buildCompletionResult(items, from)?.options[0] ?? null;
   }
 
@@ -1065,6 +1065,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
         return buildSqlCompletionResult(items, completionContext, fullDoc, position);
@@ -1136,6 +1137,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
           sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+          snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
           completionMatchMode: settingsStore.editorSettings.completionMatchMode,
         });
         return buildSqlCompletionResult(items, completionContext, fullDoc, position);
@@ -1560,6 +1562,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
 
@@ -2173,6 +2176,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
+      snippetSingleLine: settingsStore.editorSettings.snippetCompletionSingleLine,
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
 

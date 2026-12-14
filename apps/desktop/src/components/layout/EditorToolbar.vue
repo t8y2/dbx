@@ -369,7 +369,8 @@ const explainPlanTooltip = computed(() => formatShortcutTooltip(t("toolbar.expla
 const formatSqlTooltip = computed(() => formatShortcutTooltip(t("toolbar.formatSql"), settingsStore.editorSettings.shortcuts.formatSql));
 const lineCommentTooltip = computed(() => formatShortcutTooltip(t("settings.shortcutToggleLineComment"), settingsStore.editorSettings.shortcuts.toggleLineComment));
 const exPasteSqlInConditionTooltip = computed(() => formatShortcutTooltip(t("toolbar.exPasteSqlInCondition"), settingsStore.editorSettings.shortcuts.exPasteSqlInCondition));
-const isObjectSourceTab = computed(() => !!props.activeTab.objectSource || !!props.activeTab.sourceLoad);
+// A draft has nothing in the database to reload; the button returns once the first save binds the tab to a real object.
+const isObjectSourceTab = computed(() => (!!props.activeTab.objectSource && !props.activeTab.objectSource.draft) || !!props.activeTab.sourceLoad);
 const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
 
 function refreshObjectSource() {

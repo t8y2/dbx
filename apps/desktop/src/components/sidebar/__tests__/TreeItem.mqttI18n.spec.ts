@@ -117,11 +117,13 @@ describe("TreeItem MQTT console i18n", () => {
     expect(row.textContent).not.toContain("MQTT Console");
   });
 
-  it("translates the native Job entry in an existing tree", async () => {
+  it("translates the native Job entry in an existing tree without rendering an expand chevron", async () => {
     await setLocale("zh-CN");
     const row = await mountMqttConsoleNode({ id: "ob-1:__native_jobs", type: "database-job-admin", label: "tree.nativeJobs" });
     expect(row.textContent).toContain("原生作业");
     expect(row.textContent).not.toContain("tree.nativeJobs");
+    // Leaf admin entry: should render only the CalendarClock icon SVG, no expand chevron SVG.
+    expect(row.querySelectorAll("svg")).toHaveLength(1);
     await setLocale("en");
     await nextTick();
     expect(row.textContent).not.toContain("tree.nativeJobs");

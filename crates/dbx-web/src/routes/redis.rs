@@ -1010,14 +1010,25 @@ pub async fn execute_command(
             )));
         }
     }
-    let result = dbx_core::redis_ops::redis_execute_command_core(
-        &state.app,
-        &req.connection_id,
-        req.db,
-        &req.command,
-        if is_mcp_request { centrally_approved_high_risk } else { req.skip_safety_check.unwrap_or(false) },
-    )
-    .await
+    let result = if is_mcp_request {
+        dbx_core::redis_ops::redis_execute_mcp_command_core(
+            &state.app,
+            &req.connection_id,
+            req.db,
+            &req.command,
+            centrally_approved_high_risk,
+        )
+        .await
+    } else {
+        dbx_core::redis_ops::redis_execute_command_core(
+            &state.app,
+            &req.connection_id,
+            req.db,
+            &req.command,
+            req.skip_safety_check.unwrap_or(false),
+        )
+        .await
+    }
     .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }

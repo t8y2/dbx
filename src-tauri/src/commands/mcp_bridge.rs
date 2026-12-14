@@ -2949,7 +2949,7 @@ async fn handle_redis_execute_command_data(state: &Arc<AppState>, body: &str, st
             return;
         }
     }
-    match dbx_core::redis_ops::redis_execute_command_core(
+    match dbx_core::redis_ops::redis_execute_mcp_command_core(
         state,
         &config.id,
         req.db,

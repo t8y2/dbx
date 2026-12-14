@@ -159,6 +159,7 @@ import {
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
 import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
@@ -1378,6 +1379,7 @@ function indexChanged(index: EditableStructureIndex): boolean {
   return (
     index.name !== original.name ||
     !sameList(index.columns, original.columns) ||
+    mysqlOrderChanged(index) ||
     index.isUnique !== original.is_unique ||
     !sameText(index.filter, original.filter) ||
     !sameStructureIndexType(index.indexType, original.index_type) ||
@@ -2399,8 +2401,17 @@ function columnIndexIndicators(column: EditableStructureColumn): { kind: Structu
   });
 }
 
+function displayedKeyDirections(index: EditableStructureIndex) {
+  if (!supportsMysqlEngine.value) return undefined;
+  return index.keyDirections ?? (index.original && sameList(index.columns, index.original.columns) ? (index.original.key_directions ?? undefined) : undefined);
+}
+
+function indexSummary(index: EditableStructureIndex) {
+  return formatIndexKeys(index.columns, displayedKeyDirections(index));
+}
+
 function indexTitle(index: EditableStructureIndex): string {
-  return `${index.isPrimary ? "PRIMARY" : index.isUnique ? "UNIQUE" : index.indexType || "INDEX"} ${index.name} (${index.columns.join(", ")})`;
+  return `${index.isPrimary ? "PRIMARY" : index.isUnique ? "UNIQUE" : index.indexType || "INDEX"} ${index.name} (${indexSummary(index)})`;
 }
 
 function columnIndexTitle(column: EditableStructureColumn): string {
@@ -2908,6 +2919,27 @@ const canEditPrimaryKeyName = computed(() => canNamePrimaryKey.value && willCrea
 const canEditMysqlAutoIncrement = computed(() => canEditMysqlAutoIncrementCounter(connection.value, isCreateMode.value, columns.value));
 const canBuildMysqlAutoIncrement = computed(() => !isCreateMode.value && canEditMysqlAutoIncrement.value && !mysqlAutoIncrementLoading.value && !mysqlAutoIncrementLoadError.value && originalMysqlAutoIncrementValue.value !== undefined);
 const supportsMysqlEngine = computed(() => supportsMysqlTableEngine(connection.value));
+const mysqlIndexContext = computed(() => {
+  const engine = mysqlTableEngine.value;
+  const ready = !mysqlTableEngineLoading.value && !mysqlTableEngineLoadError.value && (isCreateMode.value || engine.toLowerCase() === originalMysqlTableEngine.value.toLowerCase());
+  return mysqlOrderContext(connection.value, ready ? engine : "");
+});
+
+function needsMysqlOrder(index: EditableStructureIndex): boolean {
+  if (index.markedForDrop || index.isPrimary || !indexChanged(index)) return false;
+  if (index.keyDirections?.includes("DESC") || (supportsMysqlEngine.value && index.original?.key_directions?.includes("DESC"))) return true;
+  if (!mysqlIndexContext.value) return false;
+  if (index.original) return index.original.index_type?.toUpperCase() === "BTREE" && (!mysqlIndexContext.value.engine || mysqlIndexContext.value.engine.toLowerCase() === "innodb");
+  return mysqlOrderEditable(index, mysqlIndexContext.value);
+}
+
+function indexForSql(index: EditableStructureIndex): EditableStructureIndex {
+  // Never trust a context from a persisted draft. Engine and connection may have changed.
+  if (needsMysqlOrder(index)) return { ...index, keyDirections: mysqlDraftDirections(index), mysqlOrderContext: mysqlIndexContext.value };
+  if (!index.keyDirections && !index.mysqlOrderContext) return index;
+  const { keyDirections: _order, mysqlOrderContext: _context, ...plain } = index;
+  return plain;
+}
 const hasPersistedMysqlAutoIncrementColumn = computed(() => columns.value.some((column) => !column.markedForDrop && (column.original?.extra ?? "").toLowerCase().includes("auto_increment")));
 function isMysqlAutoIncrementCounterColumn(column: EditableStructureColumn): boolean {
   return canEditMysqlAutoIncrement.value && !column.markedForDrop && column.extra.autoIncrement === true;
@@ -3411,6 +3443,8 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   // saved in a restored draft must not be submitted or deadlock the save.
   indexes.value = cloneDraftValue(draft.indexes || []).map((index) => {
     if (index.original) index.concurrently = false;
+    delete index.mysqlOrderContext;
+    if (supportsMysqlEngine.value && index.original && !index.keyDirections && sameList(index.columns, index.original.columns)) index.keyDirections = originalMysqlDirections(index.original);
     // Older drafts have no naming seed. Preserve their saved names until regeneration.
     if (index.autoNameColumn === undefined) {
       if (index.name) index.nameEdited = true;
@@ -3797,7 +3831,7 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
       }
       return normalized;
     }),
-    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value),
+    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value).map(indexForSql),
     foreignKeys: foreignKeys.value,
     triggers: triggers.value.map((trigger) => {
       const metadata = exactOracleTriggerMetadata(trigger.original);
@@ -4170,6 +4204,11 @@ async function refreshSqlPreview() {
       partitionResultPromise,
     ]);
     if (requestId !== sqlPreviewRequestId) return;
+    if (options.indexes.some((index) => index.mysqlOrderContext)) {
+      if (result.warnings.length) throw new Error(result.warnings.join("\n"));
+      // A previous SQL provider silently deserializes away the new fields.
+      if (!("mysqlIndexOrderContract" in result) || result.mysqlIndexOrderContract !== 1) throw new Error(t("structureEditor.indexOrderUnavailable"));
+    }
     const statements = [...result.statements, ...ownerResult.statements, ...(mysqlAutoIncrementStatement ? [mysqlAutoIncrementStatement] : []), ...partitionResult.statements];
     // SQLite type-change apply regenerates this revision-checked plan, so its preview must stay byte-for-byte aligned.
     const triggerOperations = "triggerOperations" in result ? result.triggerOperations : undefined;
@@ -4807,10 +4846,20 @@ async function loadStructure(
       if (nextIndexes) {
         // An empty lazy load changes no draft data and should not trigger another save.
         const indexRefreshGuard = oracleIndexRefreshGuard.value;
+        let staleMysqlOrder = false;
         if (options.preserveIndexEdits) {
           // Keep the pre-edit baseline of each pending index while incorporating new metadata.
           const edits = indexes.value.filter(indexChanged);
-          const refreshed = createIndexDrafts(nextIndexes).map((draft) => {
+          staleMysqlOrder = edits.some(
+            (edit) =>
+              edit.original &&
+              needsMysqlOrder(edit) &&
+              mysqlIndexBaselineChanged(
+                edit.original,
+                nextIndexes.find((current) => current.name === edit.original?.name),
+              ),
+          );
+          const refreshed = createIndexDrafts(nextIndexes, supportsMysqlEngine.value).map((draft) => {
             const position = edits.findIndex((edit) => edit.original && edit.original.name === draft.original?.name && edit.original.owner === draft.original?.owner);
             return position < 0 ? draft : edits.splice(position, 1)[0]!;
           });
@@ -4818,10 +4867,10 @@ async function loadStructure(
         } else if (options.preserveDraft && (props.exactIdentity || indexRefreshGuard?.target === loadTargetIdentity)) {
           indexes.value = mergeOracleIndexDraftsAfterRefresh(indexes.value, nextIndexes, indexRefreshGuard?.target === loadTargetIdentity ? indexRefreshGuard.completedCreates : []);
         } else if (nextIndexes.length || indexes.value.length) {
-          indexes.value = createIndexDrafts(nextIndexes);
+          indexes.value = createIndexDrafts(nextIndexes, supportsMysqlEngine.value);
         }
         loadedMetadataFacets.add("indexes");
-        indexMetadataReadError.value = "";
+        indexMetadataReadError.value = staleMysqlOrder ? t("structureEditor.indexOrderUnavailable") : "";
         if (indexRefreshToken && forceMetadata) {
           if (tableMetadataCapabilities.value.ddl) {
             // Discard the old fetch, but keep the displayed DDL baseline while a draft is being edited.
@@ -6281,9 +6330,14 @@ function setColumnsPrimaryKey(targets: EditableStructureColumn[]) {
 function createIndexFromColumns(targets: EditableStructureColumn[], isUnique: boolean, indexType = "") {
   if (!canUseColumnIndexActions(targets) || !structureCapabilities.value.createIndex || specialIndexColumnIssue(structureDialect.value, indexType, targets, isUnique)) return;
   const index = newIndexDraft();
-  index.columns = targets.map((column) => column.name.trim());
   index.isUnique = isUnique;
   index.indexType = indexType;
+  if (mysqlOrderEditable(index, mysqlIndexContext.value))
+    updateMysqlIndexKeys(
+      index,
+      targets.map((column) => draftColumnNameForSql(column.name, column.original?.name)),
+    );
+  else index.columns = targets.map((column) => column.name.trim());
   refreshAutoIndexName(index);
   indexes.value.push(index);
   sqlPreviewCollapsed.value = false;
@@ -6293,6 +6347,10 @@ function addColumnsToIndex(index: EditableStructureIndex, targets: EditableStruc
   if (!canUseColumnIndexActions(targets) || !canEditIndexDraft(index) || !canAddColumnsToIndex(index, targets)) return;
   for (const column of targets) {
     if (indexContainsColumn(index, column)) continue;
+    if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+      updateMysqlIndexKeys(index, [...index.columns, draftColumnNameForSql(column.name, column.original?.name)]);
+      continue;
+    }
     // Operator classes are positional; preserve existing entries when extending a key.
     index.columnOpclasses = index.columns.map((_, position) => index.columnOpclasses?.[position] ?? null);
     index.columns.push(column.name.trim());
@@ -6347,7 +6405,7 @@ function columnIndexContextMenuItems(targets: EditableStructureColumn[]): Contex
   const addItems: ContextMenuItem[] = indexes.value
     .filter((index) => !index.markedForDrop && !index.isPrimary)
     .map((index) => ({
-      label: `${index.name || t("structureEditor.addIndex")} (${index.columns.join(", ")})`,
+      label: `${index.name || t("structureEditor.addIndex")} (${indexSummary(index)})`,
       icon: KeyRound,
       iconClass: indexIconClass(structureIndexKind(index)),
       disabled: () => disabled() || !canEditIndexDraft(index) || !canAddColumnsToIndex(index, targets) || targets.every((column) => indexContainsColumn(index, column)),
@@ -6549,9 +6607,22 @@ function indexColumnPickerOptions(index: EditableStructureIndex, included = fals
   });
 }
 
+function toggleKeyOrder(index: EditableStructureIndex, name: string) {
+  if (!canEditIndexDraft(index) || !mysqlOrderEditable(index, mysqlIndexContext.value)) return;
+  const position = index.columns.indexOf(name);
+  const directions = mysqlDraftDirections(index);
+  if (position < 0 || !directions) return;
+  index.keyDirections = directions.map((direction, i) => (i === position ? (direction === "ASC" ? "DESC" : "ASC") : direction));
+}
+
 function toggleIndexColumn(index: EditableStructureIndex, col: string) {
   if (!canEditIndexDraft(index) || !canToggleIndexColumn(index, col)) return;
   const i = index.columns.indexOf(col);
+  if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+    updateMysqlIndexKeys(index, i < 0 ? [...index.columns, col] : index.columns.filter((_, position) => position !== i));
+    refreshAutoIndexName(index);
+    return;
+  }
   index.columnOpclasses = index.columns.map((_, position) => index.columnOpclasses?.[position] ?? null);
   if (i >= 0) {
     index.columns.splice(i, 1);
@@ -6568,6 +6639,12 @@ function moveIndexColumn(index: EditableStructureIndex, name: string, direction:
   const from = index.columns.indexOf(name);
   const to = from + direction;
   if (from < 0 || to < 0 || to >= index.columns.length) return;
+  if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+    const reordered = [...index.columns];
+    [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
+    updateMysqlIndexKeys(index, reordered);
+    return;
+  }
   [index.columns[from], index.columns[to]] = [index.columns[to], index.columns[from]];
   if (index.columnOpclasses?.length) {
     [index.columnOpclasses[from], index.columnOpclasses[to]] = [index.columnOpclasses[to], index.columnOpclasses[from]];
@@ -6740,6 +6817,7 @@ function schemaIndexDraftIsReadOnly(index: EditableStructureIndex): boolean {
 
 function schemaIndexWriteWarning(): string | undefined {
   if (!isCreateMode.value && !ddlDirty.value && indexMetadataReadError.value && indexes.value.some(indexChanged)) return indexMetadataReadError.value;
+  if (indexes.value.some((index) => needsMysqlOrder(index) && !mysqlOrderEditable(index, mysqlIndexContext.value))) return t("structureEditor.indexOrderUnavailable");
   const blocked = indexes.value.find((index) => schemaIndexDraftIsReadOnly(index) && indexChanged(index));
   if (!blocked) return undefined;
   return blocked.original?.owner == null ? t("schemaIndex.targetMissing", { name: blocked.original?.name }) : t("schemaIndex.crossOwnerReadOnly", { owner: blocked.original.owner, name: blocked.original.name });
@@ -8715,7 +8793,7 @@ watch([() => props.connectionId, () => props.database, () => props.schema, () =>
   pasteColumnsDialogOpen.value = false;
 });
 
-watch(() => connection.value?.database_info?.productVersion, scheduleSqlPreviewRefresh);
+watch([() => connection.value?.database_info?.productVersion, mysqlIndexContext], scheduleSqlPreviewRefresh);
 
 watch(indexMetadataReadError, () => {
   if (schemaIndexWriteWarning()) clearSqlPreviewState();
@@ -10217,7 +10295,10 @@ watch(
                       :reorderable="databaseType === 'mysql'"
                       :selected="index.columns"
                       :options="indexColumnPickerOptions(index)"
+                      :directions="displayedKeyDirections(index) ?? (mysqlOrderEditable(index, mysqlIndexContext) ? mysqlDraftDirections(index) : undefined)"
+                      :editable-order="mysqlOrderEditable(index, mysqlIndexContext)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"
+                      @toggle-order="toggleKeyOrder(index, $event)"
                       :trigger-class="structureMonoControlClass"
                       @toggle="toggleIndexColumn(index, $event)"
                       @move="(name, direction) => moveIndexColumn(index, name, direction)"
@@ -10226,7 +10307,7 @@ watch(
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
                     </StructureIndexColumnPicker>
-                    <span v-else class="font-mono text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
+                    <span v-else class="font-mono text-[length:var(--structure-font-size)] text-muted-foreground">{{ indexSummary(index) }}</span>
                   </td>
                   <td :class="[structureCellClass, 'text-center']">
                     <input
@@ -11041,7 +11122,7 @@ watch(
               <Button type="button" variant="ghost" :class="structureIconButtonClass" :disabled="saving" :title="t('structureEditor.regenerateIndexName')" :aria-label="t('structureEditor.regenerateIndexName')" @click="regenerateIndexName(index)">
                 <RefreshCw :class="structureIconClass" />
               </Button>
-              <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="toColumnNames(index.columns)">{{ toColumnNames(index.columns) }}</span>
+              <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="indexSummary(index)">{{ indexSummary(index) }}</span>
             </div>
           </div>
           <pre v-if="pendingStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />

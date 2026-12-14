@@ -77,6 +77,10 @@ fn build_create_table_sql_impl(
     server_version: Option<&str>,
     dialect_options: CreateTableDialectOptions,
 ) -> TableStructureSqlPlan {
+    let mysql_index_order_contract = match super::mysql_index_order::prepare_mysql_index_order(&mut options, true) {
+        Ok(contract) => contract,
+        Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
+    };
     let native_mysql = options.database_type == Some(DatabaseType::Mysql)
         && !options.is_gaussdb_m_mode
         && options
@@ -575,5 +579,6 @@ fn build_create_table_sql_impl(
         sql: TableStructureSqlResult { statements, warnings },
         trigger_operations,
         oracle_trigger_contract,
+        mysql_index_order_contract,
     }
 }

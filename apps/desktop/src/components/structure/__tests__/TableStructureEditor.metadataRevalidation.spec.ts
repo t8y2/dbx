@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     db_type: "mysql",
     driver_label: "MySQL",
     driver_profile: "",
+    database_info: undefined as { productVersion: string; serverComment?: string } | undefined,
     query_timeout_secs: 30,
   },
   ensureConnected: vi.fn(),
@@ -667,6 +668,7 @@ beforeEach(() => {
   mocks.connection.query_timeout_secs = 30;
   mocks.connection.db_type = "mysql";
   mocks.connection.driver_profile = "";
+  mocks.connection.database_info = undefined;
   mocks.ensureConnected.mockResolvedValue(undefined);
   mocks.executeQuery.mockResolvedValue({ columns: [], rows: [] });
   mocks.executeBatch.mockResolvedValue({ rowsAffected: 0 });
@@ -1271,6 +1273,57 @@ describe("TableStructureEditor column index actions", () => {
     menuButton("structureEditor.createNormalIndex").click();
     await expectIndexName(root, "users_email_idx");
     expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  function mixedIndexMetadata() {
+    mocks.connection.database_info = { productVersion: "8.4.6", serverComment: "MySQL Community Server - GPL" };
+    mocks.executeQuery.mockImplementation(async (_id, _db, sql: string) => {
+      if (sql === "SHOW ENGINES") return { columns: ["Engine", "Support"], rows: [["InnoDB", "DEFAULT"]] };
+      if (sql.includes("ENGINE AS engine")) return { columns: ["engine"], rows: [["InnoDB"]] };
+      return { columns: [], rows: [] };
+    });
+    loadMetadata([{ name: "ix_mix", columns: ["region", "email"], index_type: "BTREE", is_unique: false, is_primary: false, key_directions: ["ASC", "DESC"], key_is_expression: [false, false], key_metadata_complete: true, visibility: "VISIBLE" }]);
+  }
+
+  it("tracks direction-only changes and moves the direction with a MySQL key without editing the baseline", async () => {
+    mixedIndexMetadata();
+    const { root, drafts, applyButton } = await mountIndexSafetyEditor();
+    const button = (attr: string) => indexRow(root).querySelector<HTMLButtonElement>(`[data-index-${attr}="email"]`)!;
+    const trigger = () => indexRow(root).querySelector("[data-index-column-trigger]")!;
+    await vi.waitFor(() => expect(button("key-order")?.textContent?.trim()).toBe("DESC"));
+    expect(trigger().getAttribute("title")).toBe("region, email DESC");
+    expect(applyButton().disabled).toBe(true);
+    mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: ["ALTER TABLE `users` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` (`region`, `email`);"], warnings: [], mysqlIndexOrderContract: 1 });
+    button("key-order").click();
+    await vi.waitFor(() => expect(latestDraft()?.indexes[0]).toMatchObject({ keyDirections: ["ASC", "ASC"], mysqlOrderContext: { engine: "InnoDB", version: "8.4.6" }, original: { key_directions: ["ASC", "DESC"] } }));
+    expect(latestDraft().mysqlEngine).toBeUndefined();
+    await vi.waitFor(() => expect(applyButton().disabled).toBe(false));
+    button("key-order").click();
+    await vi.waitFor(() => expect(drafts.at(-1)?.dirty).toBe(false));
+    button("column-move-up").click();
+    await vi.waitFor(() => expect(latestDraft()?.indexes[0]).toMatchObject({ columns: ["email", "region"], keyDirections: ["DESC", "ASC"] }));
+    expect(trigger().getAttribute("title")).toBe("email DESC, region");
+    button("column-move-down").click();
+    await settle();
+    button("column").click();
+    await settle();
+    button("column").click();
+    await vi.waitFor(() => expect(drafts.at(-1)).toMatchObject({ dirty: false, indexes: [{ columns: ["region", "email"], keyDirections: ["ASC", "DESC"] }] }));
+    expect(applyButton().disabled).toBe(true);
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps DESC on comment-only payloads and blocks an older SQL provider that ignores the direction", async () => {
+    mixedIndexMetadata();
+    const { root, applyButton } = await mountIndexSafetyEditor();
+    mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: ["ALTER TABLE users DROP INDEX ix_mix;"], warnings: [] });
+    const comment = indexRow(root).querySelector<HTMLInputElement>("td:nth-child(7) input")!;
+    comment.value = "probe";
+    comment.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(latestDraft()?.indexes[0]).toMatchObject({ comment: "probe", keyDirections: ["ASC", "DESC"] }));
+    await vi.waitFor(() => expect(root.textContent).toContain("structureEditor.indexOrderUnavailable"));
+    expect(root.textContent).not.toContain("DROP INDEX ix_mix");
+    expect(applyButton().disabled).toBe(true);
   });
 
   it("previews a MySQL index column reorder and clears the draft change when the order is restored", async () => {

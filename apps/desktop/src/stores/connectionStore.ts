@@ -211,6 +211,7 @@ import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildr
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
 import { supportsMysqlTablePartitions } from "@/lib/database/mysqlBrowserLoading";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -9532,7 +9533,7 @@ export const useConnectionStore = defineStore("connection", () => {
         targetNode,
         indexes.map((idx) => ({
           id: `${parentId}:${idx.name}`,
-          label: `${idx.name} (${idx.columns.join(", ")})`,
+          label: `${idx.name} (${formatIndexKeys(idx.columns, idx.key_directions)})`,
           type: "index" as const,
           connectionId,
           database,

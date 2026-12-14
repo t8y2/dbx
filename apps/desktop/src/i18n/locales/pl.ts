@@ -5944,6 +5944,8 @@ export default withEnglishFallback({
     manageIndexes: "Edytuj indeksy",
     regenerateIndexName: "Wygeneruj ponownie nazwę indeksu",
     indexSelectedColumns: "Wybrane kolumny: {count}",
+    toggleKeyOrder: "{name}: {order}. Zmień kierunek sortowania indeksu",
+    indexOrderUnavailable: "Nie można bezpiecznie zachować kolejności indeksu. Odśwież indeksy i sprawdź obsługę MySQL 8 InnoDB oraz wersje klienta i serwera.",
     noMatchingIndexColumns: "Brak pasujących kolumn",
     clearColumnSearch: "Wyczyść wyszukiwanie kolumn",
     specialIndexUnique: "Indeksy pełnotekstowe i przestrzenne nie mogą być unikalne.",

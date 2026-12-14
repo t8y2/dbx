@@ -3,7 +3,8 @@ import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueN
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
-import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan } from "@/types/database";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/errorPosition";
+import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
   span: SqlTextSpan;
@@ -542,6 +543,64 @@ function codePointColumn(line: string, units: number): number {
     column += 1;
   }
   return column;
+}
+/**
+ * Semantic diagnostics carry the editor's coordinate system, where a column is
+ * a UTF-16 code unit inside the line, not the parser's Unicode scalar column.
+ * Everything that reads `SqlSemanticDiagnostic.span` (`lineColumnToOffset`,
+ * `sqlTextSpanToDocRange`) assumes UTF-16 units, so parser spans are converted
+ * once here. `sqlTextSpanToOffsetRange` is the opposite helper: it only serves
+ * spans that are still in parser coordinates (analysis results, parser errors).
+ */
+function syntaxSpanToUtf16(sql: string, span: SqlTextSpan): SqlTextSpan {
+  const start = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.start_line, span.start_column));
+  const end = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.end_line, span.end_column));
+  return { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+}
+
+function utf16PositionAtOffset(sql: string, offset: number): { line: number; column: number } {
+  let line = 1;
+  let column = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (sql[index] === "\n") {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+}
+export function sqlSyntaxDiagnosticToSemantic(diagnostic: SqlSyntaxDiagnostic, sql?: string): SqlSemanticDiagnostic {
+  const mapped: SqlSemanticDiagnostic = { message: diagnostic.message, span: sql ? syntaxSpanToUtf16(sql, diagnostic.span) : diagnostic.span, severity: diagnostic.severity };
+  if (!sql || sqlTextSpanToOffsetRange(sql, mapped.span)) return mapped;
+  const lines = sql.split(/\r?\n/);
+  const line = Math.max(1, Math.min(mapped.span.start_line, lines.length));
+  const lineStart = lines.slice(0, line - 1).reduce((sum, value) => sum + value.length + 1, 0);
+  const requested = lineStart + Math.max(0, mapped.span.start_column - 1);
+  const from = Math.max(0, Math.min(requested, sql.length - 1));
+  const start = offsetToSqlTextStartPosition(sql, from);
+  const end = offsetToSqlTextEndPosition(sql, from + 1);
+  if (start && end) mapped.span = { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+  return mapped;
+}
+
+export function appendUniqueSqlSemanticDiagnostics(target: SqlSemanticDiagnostic[], additions: readonly SqlSemanticDiagnostic[]): void {
+  for (const diagnostic of additions) {
+    if (
+      target.some(
+        (existing) =>
+          existing.message === diagnostic.message &&
+          existing.severity === diagnostic.severity &&
+          existing.span.start_line === diagnostic.span.start_line &&
+          existing.span.start_column === diagnostic.span.start_column &&
+          existing.span.end_line === diagnostic.span.end_line &&
+          existing.span.end_column === diagnostic.span.end_column,
+      )
+    )
+      continue;
+    target.push(diagnostic);
+  }
 }
 
 export function buildSqlParserErrorDiagnostic(error: unknown, sql: string): SqlSemanticDiagnostic | null {

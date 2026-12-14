@@ -73,15 +73,49 @@ describe("DataGridColumnFilterPopover sort toggles", () => {
     mounted.unmount();
   });
 
-  it("renders plain labels without sort controls outside the local draft mode", async () => {
+  it("keeps the same sortable headers in the server draft mode", async () => {
     const onSort = vi.fn();
-    const mounted = mountPopover({ field: "value", direction: "asc" }, onSort);
+    const mounted = mountPopover({ field: "count", direction: "desc" }, onSort);
 
     await mounted.setProps({ draftMode: "server" });
 
+    const countButton = findOne(mounted.root, (node) => node.props["aria-label"] === "grid.count: grid.sortDescending");
+    expect(countButton).toBeTruthy();
+    expect(findOne(mounted.root, (node) => node.props["aria-label"] === "grid.value: grid.sortAscending")).toBeTruthy();
+
+    const valueButton = findOne(mounted.root, (node) => node.props["aria-label"] === "grid.value: grid.sortAscending");
+    dispatch(valueButton, "click");
+    expect(onSort).toHaveBeenCalledExactlyOnceWith("value");
+    mounted.unmount();
+  });
+
+  it("renders plain labels when no sort state is provided", async () => {
+    const onSort = vi.fn();
+    const mounted = mountComponent(DataGridColumnFilterPopover, {
+      open: true,
+      compactHeaderActions: false,
+      canUseServerFilter: false,
+      active: false,
+      serverModeActive: false,
+      panelTitle: "status",
+      search: "",
+      popoverWidth: 280,
+      popoverOffsetX: 0,
+      draftMode: "server",
+      draftValues: new Set(),
+      options,
+      allOptionsCount: options.length,
+      canApplyTypedValue: false,
+      typedValue: "",
+      serverLoading: false,
+      serverError: "",
+      serverLimited: false,
+      serverValueLimit: 1000,
+      onSort,
+    });
+
     expect(findAll(mounted.root, (node) => node.type === "button" && typeof node.props["aria-label"] === "string" && node.props["aria-label"].startsWith("grid.value: "))).toHaveLength(0);
     expect(findAll(mounted.root, (node) => node.type === "button" && typeof node.props["aria-label"] === "string" && node.props["aria-label"].startsWith("grid.count: "))).toHaveLength(0);
-    expect(onSort).not.toHaveBeenCalled();
     mounted.unmount();
   });
 

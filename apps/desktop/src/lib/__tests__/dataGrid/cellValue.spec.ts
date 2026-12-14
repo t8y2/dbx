@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayCellValue, firstLineCellDisplayValue } from "@/lib/dataGrid/cellValue";
+import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, gridCellMeasureDisplayValue } from "@/lib/dataGrid/cellValue";
 
 describe("displayCellValue", () => {
   it("renders 64-bit integer strings beyond the JS safe range verbatim (issue #7832)", () => {
@@ -50,5 +50,20 @@ describe("firstLineCellDisplayValue", () => {
     expect(firstLineCellDisplayValue("", true)).toBe("");
     expect(firstLineCellDisplayValue("   ", true)).toBe("   ");
     expect(firstLineCellDisplayValue("\n\r\n  \r", true)).toBe("¶¶  ¶");
+  });
+
+  it("preserves a leading BOM-only line when zero-width visualization is enabled", () => {
+    expect(firstLineCellDisplayValue("\uFEFF\nsecond", false, false)).toBe("second");
+    expect(firstLineCellDisplayValue("\uFEFF\nsecond", false, true)).toBe("\uFEFF");
+  });
+});
+
+describe("gridCellDisplayValue and gridCellMeasureDisplayValue", () => {
+  it("combines whitespace markers and zero-width measurement markers without mutating raw values", () => {
+    const raw = " a\u200B\tb ";
+    expect(gridCellDisplayValue(raw, false, true, true)).toBe("·a\u200B→b·");
+    expect(gridCellMeasureDisplayValue(raw, false, false, true)).toBe(" a[U+200B]\tb ");
+    expect(gridCellMeasureDisplayValue(raw, false, true, true)).toBe("·a[U+200B]→b·");
+    expect(gridCellMeasureDisplayValue(raw, false, false, false)).toBe(raw);
   });
 });

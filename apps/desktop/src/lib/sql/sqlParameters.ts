@@ -1,5 +1,6 @@
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
+import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sql/sqlBracedParameter";
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
@@ -56,10 +57,14 @@ interface DuckDbStructLiteralContext {
 type ComplexTypeDeclarationKind = "struct" | "variant";
 type TriggerPseudoRecordName = "new" | "old" | "parent" | "eventinfo";
 
+export type SqlStatementSyntaxDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
+
 export interface SqlParameterOptions {
   databaseType?: DatabaseType;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  /** The editor syntax dialect used when databaseType is a generic JDBC connection. */
+  syntaxDialect?: SqlStatementSyntaxDialect;
   // Which placeholder syntaxes are recognized. Undefined enables all of them.
   enabledSyntaxes?: readonly SqlParameterSyntax[];
   preserveQuotedBracedParameters?: boolean;
@@ -184,16 +189,7 @@ const POSTGRES_QUESTION_OPERATOR_TRAILING_KEYWORDS = new Set([
 ]);
 
 export function readSqlBracedParameterAt(sql: string, start: number, options?: SqlParameterOptions): SqlBracedParameter | null {
-  const open = sql.slice(start, start + 2);
-  const syntax: SqlParameterSyntax | null = open === "${" ? "shell" : open === "#{" ? "mybatis" : null;
-  if (!syntax || (options?.enabledSyntaxes && !options.enabledSyntaxes.includes(syntax))) return null;
-
-  const closeBrace = sql.indexOf("}", start + 2);
-  if (closeBrace === -1) return null;
-  const name = sql.slice(start + 2, closeBrace).trim();
-  if (!PARAMETER_NAME_RE.test(name)) return null;
-
-  return { key: name, name, syntax, token: sql.slice(start, closeBrace + 1), start, end: closeBrace + 1 };
+  return readSqlBracedParameterCore(sql, start, options);
 }
 
 export function extractSqlParameters(sql: string, options?: SqlParameterOptions): string[] {

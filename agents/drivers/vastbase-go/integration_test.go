@@ -172,6 +172,132 @@ func TestVastbaseIntegration(t *testing.T) {
 	}
 }
 
+// TestVastbasePackageIntegration covers the #15359 flow end to end against a
+// real kernel: the package scan itself, the A-mode object tree request, the
+// rebuilt DDL (which has to stay runnable), and the routine list excluding
+// package members. Only Oracle-compatible databases run it; other modes skip
+// because gs_package objects cannot exist there.
+func TestVastbasePackageIntegration(t *testing.T) {
+	host := os.Getenv("VASTBASE_TEST_HOST")
+	portText := os.Getenv("VASTBASE_TEST_PORT")
+	username := os.Getenv("VASTBASE_TEST_USERNAME")
+	password := os.Getenv("VASTBASE_TEST_PASSWORD")
+	if host == "" || portText == "" || username == "" || password == "" {
+		t.Skip("Vastbase integration environment is not configured")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := os.Getenv("VASTBASE_TEST_DATABASE")
+	if database == "" {
+		database = "postgres"
+	}
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	pkg := "dbx_go_pkg_" + suffix
+
+	server := newServer()
+	cp := connectParams{
+		Host: host, Port: port, Database: database, Username: username, Password: password,
+		ConnectionString: fmt.Sprintf("jdbc:vastbase://%s:%d/%s", host, port, database),
+	}
+	if err := server.connect(cp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.disconnect() })
+	t.Cleanup(func() {
+		_, _ = server.executeQuery(queryOptions{SQL: "DROP PACKAGE IF EXISTS public." + pkg})
+	})
+	if server.mode.compatibilityMode != "oracle" {
+		t.Skipf("packages only exist in Oracle-compatible databases, mode=%q", server.mode.compatibilityModeRaw)
+	}
+
+	// The package name is spelled unquoted on purpose: the A-compatibility
+	// CREATE PACKAGE parser rejects quoted package names, and the generated
+	// suffix is lowercase-safe. The trailing semicolon is likewise required by
+	// the package grammar — the driver has to preserve it through trimming.
+	mustExecute(t, server, "CREATE OR REPLACE PACKAGE public."+pkg+" AS "+
+		"FUNCTION add1(n INTEGER) RETURN INTEGER; "+
+		"g_const CONSTANT INTEGER := 42; "+
+		"END "+pkg+";")
+	mustExecute(t, server, "CREATE OR REPLACE PACKAGE BODY public."+pkg+" AS "+
+		"FUNCTION add1(n INTEGER) RETURN INTEGER IS BEGIN RETURN n + g_const; END add1; "+
+		"BEGIN NULL; END "+pkg+";")
+
+	// Package scan: both the PACKAGE node and the stored PACKAGE_BODY node must
+	// come back from gs_package with the schema attached.
+	objects, err := server.listPackages("public")
+	if err != nil {
+		t.Fatalf("list packages failed: %v", err)
+	}
+	var spec, body bool
+	for _, item := range objects {
+		if item.Name != pkg || item.Schema != "public" {
+			continue
+		}
+		switch item.ObjectType {
+		case "PACKAGE":
+			spec = true
+		case "PACKAGE_BODY":
+			body = true
+		}
+	}
+	if !spec || !body {
+		t.Fatalf("expected PACKAGE and PACKAGE_BODY nodes for %s, got %#v", pkg, objects)
+	}
+
+	// The sidebar requests packages as their own group: a package-only request
+	// must return the nodes without scanning relations or routines.
+	packageOnly, err := server.listObjects("public", metadataListConstraints{ObjectTypes: []string{"PACKAGE", "PACKAGE_BODY"}, Filter: pkg})
+	if err != nil {
+		t.Fatalf("package-only object request failed: %v", err)
+	}
+	if len(packageOnly) != 2 {
+		t.Fatalf("expected the package and its body from a package-only request, got %#v", packageOnly)
+	}
+
+	// Routine scan must not duplicate package members at the top level.
+	routines, err := server.listRoutines("public")
+	if err != nil {
+		t.Fatalf("list routines failed: %v", err)
+	}
+	for _, routine := range routines {
+		if routine.Name == "add1" {
+			t.Fatalf("package member add1 leaked into the top-level routine list: %#v", routine)
+		}
+	}
+
+	// Source rebuild: the kernel stores fragments, the driver has to emit
+	// runnable CREATE OR REPLACE statements.
+	specSource, err := server.getObjectSource("public", pkg, "PACKAGE")
+	if err != nil {
+		t.Fatalf("get package source failed: %v", err)
+	}
+	specDDL, _ := specSource["source"].(string)
+	if !strings.Contains(specDDL, "CREATE OR REPLACE PACKAGE public."+pkg+" ") {
+		t.Fatalf("package source was not rebuilt: %q", specDDL)
+	}
+	bodySource, err := server.getObjectSource("public", pkg, "PACKAGE_BODY")
+	if err != nil {
+		t.Fatalf("get package body source failed: %v", err)
+	}
+	bodyDDL, _ := bodySource["source"].(string)
+	if !strings.Contains(bodyDDL, "CREATE OR REPLACE PACKAGE BODY public."+pkg+" ") {
+		t.Fatalf("package body source was not rebuilt: %q", bodyDDL)
+	}
+
+	// Round-trip: the rebuilt DDL has to execute on a real kernel.
+	mustExecute(t, server, specDDL)
+	mustExecute(t, server, bodyDDL)
+	result, err := server.executeQuery(queryOptions{SQL: "SELECT public." + pkg + ".add1(1)", MaxRows: 1})
+	if err != nil {
+		t.Fatalf("call package function failed: %v", err)
+	}
+	if len(result.Rows) != 1 || len(result.Rows[0]) != 1 || fmt.Sprint(result.Rows[0][0]) != "43" {
+		t.Fatalf("package function returned %#v, want 43", result.Rows)
+	}
+}
+
 func TestVastbaseConstraintsIntegration(t *testing.T) {
 	host := os.Getenv("VASTBASE_TEST_HOST")
 	portText := os.Getenv("VASTBASE_TEST_PORT")

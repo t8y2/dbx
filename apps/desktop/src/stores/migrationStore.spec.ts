@@ -257,12 +257,13 @@ describe("migration store", () => {
     expect(store.blocking.value).toBe(false);
   });
   it("retries a failed migration and completes without losing the error report", async () => {
-    const failed = { ...pending(), state: "failed" as const, errorCode: "BACKUP_FAILED", errorMessage: "Cannot create backup" };
+    const failed = { ...pending(), state: "failed" as const, errorCode: "BACKUP_FAILED", errorMessage: "Cannot create backup", failedStage: "backup" };
     const retry = vi.fn().mockResolvedValue(report);
     const store = useMigrationStore({ migrationStatus: vi.fn().mockResolvedValueOnce(failed).mockResolvedValue(done()), migrationStart: vi.fn().mockRejectedValue(new Error("failure")), migrationRetry: retry, migrationCleanupBackups: vi.fn() });
     await store.start();
     expect(store.state.errorCode).toBe("BACKUP_FAILED");
     expect(store.diagnostic().actionError).toBe("migrationFailed");
+    expect(store.diagnostic().failedStage).toBe("backup");
     await store.retry();
     expect(retry).toHaveBeenCalledOnce();
     expect(store.state.step).toBe(3);

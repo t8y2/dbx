@@ -61,6 +61,8 @@ pub const GAUSSDB_M_JDBC_DRIVER_PROFILE: &str = "gaussdb-m";
 pub const GAUSSDB_M_JDBC_DRIVER_CLASS: &str = "com.huawei.gaussdb.jdbc.Driver";
 const SQLSERVER_LEGACY_DRIVER_INSTALL_HINT: &str =
     "Install the SQL Server legacy compatibility component from Driver Manager, or open the connection settings and enable SQL Server legacy compatibility mode again.";
+const DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED: &str =
+    "SQL Server Windows authentication is only available in the Windows desktop app; this runtime cannot use the host process identity.";
 const DEFAULT_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 const ACCESS_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const POOL_CLOSE_TIMEOUT_SECS: u64 = 3;
@@ -333,7 +335,10 @@ fn postgres_family_product_name(server_version: &str) -> Option<&str> {
     if lower.contains("greenplum") {
         return Some("Greenplum");
     }
-    if lower.contains("gaussdb") || lower.contains("hologres") {
+    if lower.contains("hologres") {
+        return Some("Hologres");
+    }
+    if lower.contains("gaussdb") {
         return Some("GaussDB");
     }
     lower.contains("postgresql").then_some("PostgreSQL")
@@ -570,6 +575,7 @@ pub struct AppState {
     pub agent_manager: crate::agent_manager::AgentManager,
     pub pl_debug: Arc<crate::query::pl_debug::PlDebugRegistry>,
     pub nacos_registry: crate::nacos::NacosAdminRegistry,
+    desktop_process_identity_authentication: AtomicBool,
     duckdb_worker_process_isolation: AtomicBool,
     duckdb_worker_max_processes: AtomicUsize,
     /// Whether a saved connection's fixed SSH `local_port` is bound. Off by
@@ -617,6 +623,7 @@ pub struct AppState {
     /// caller's own `COUNT` stores nothing. Dropped together with the
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
+    pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
     /// frontend, so DBX core never needs a UI handle of its own.
@@ -1216,10 +1223,17 @@ impl PoolRoutingControl {
                 return false;
             }
             if replace_agent_runtime {
+                // `shares_runtime_with` is false for every client without a shared runtime, the
+                // failed one included. A dedicated Agent process is its own runtime, so its route
+                // has to match too: `fail_stop()` below kills the process either way, and a route
+                // left in place fails every later call with `Agent stdin not available`.
+                let uses_replaced_runtime = |client: &Arc<db::agent_driver::PooledAgentClient>| {
+                    Arc::ptr_eq(client, expected_client) || expected_client.shares_runtime_with(client)
+                };
                 let runtime_keys = connections
                     .iter()
                     .filter_map(|(key, pool)| match pool {
-                        PoolKind::Agent(client) if expected_client.shares_runtime_with(client) => Some(key.clone()),
+                        PoolKind::Agent(client) if uses_replaced_runtime(client) => Some(key.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>();
@@ -1558,6 +1572,9 @@ pub fn sqlserver_legacy_agent_config(config: &ConnectionConfig) -> ConnectionCon
     let mut legacy_config = config.clone();
     legacy_config.driver_profile = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE.to_string());
     legacy_config.driver_label = Some(db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL.to_string());
+    // The agent only runs the init batches carried by this config, so it needs
+    // the same session options the native driver applies (error 1934 on 2008).
+    legacy_config.init_script = Some(db::sqlserver::sqlserver_session_init_script(config.init_script.as_deref()));
     legacy_config
 }
 
@@ -1625,6 +1642,9 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
+                if db::mysql::is_mysql_password_expired_error(&err) {
+                    return Err(err);
+                }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
                     log::info!(
@@ -1676,6 +1696,9 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
+            if db::mysql::is_mysql_password_expired_error(&err) {
+                return Err(err);
+            }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
                 log::info!(
@@ -2294,6 +2317,7 @@ impl AppState {
             ),
             pl_debug: Arc::new(crate::query::pl_debug::PlDebugRegistry::default()),
             nacos_registry: crate::nacos::NacosAdminRegistry::new(),
+            desktop_process_identity_authentication: AtomicBool::new(false),
             duckdb_worker_process_isolation: AtomicBool::new(false),
             duckdb_worker_max_processes: AtomicUsize::new(DUCKDB_WORKER_MAX_PROCESSES_DEFAULT),
             honor_fixed_ssh_local_ports: AtomicBool::new(false),
@@ -2308,6 +2332,7 @@ impl AppState {
             native_jobs: crate::schema::native_jobs::NativeJobRegistry::default(),
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
+            redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
             // dropping events here is safe.
@@ -2429,6 +2454,36 @@ impl AppState {
             Ok(None) => JDBC_PLUGIN_NOT_INSTALLED.to_string(),
             Err(err) => format!("Failed to inspect JDBC plugin: {err}"),
         }
+    }
+
+    /// Desktop startup may enable authentication as its own process identity.
+    /// Standalone Web/MCP/core runtimes keep this disabled; a Web session is not
+    /// authorization to use the account running the service. Set before use.
+    pub fn set_desktop_process_identity_authentication_enabled(&self, enabled: bool) {
+        self.desktop_process_identity_authentication.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Check runtime capabilities as well as URL options before opening any transport.
+    pub fn validate_connection_runtime_options(&self, config: &ConnectionConfig) -> Result<(), String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_sqlserver_runtime_authentication(config)
+        } else {
+            validate_connection_url_params(config)
+        }
+    }
+
+    fn validate_sqlserver_runtime_authentication(&self, config: &ConnectionConfig) -> Result<(), String> {
+        let config = config.canonicalized();
+        db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        )?;
+        if db::sqlserver::sqlserver_uses_windows_authentication(config.url_params.as_deref())?
+            && !self.desktop_process_identity_authentication.load(Ordering::Relaxed)
+        {
+            return Err(DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED.to_string());
+        }
+        Ok(())
     }
 
     pub fn set_duckdb_worker_process_isolation_enabled(&self, enabled: bool) {
@@ -2592,6 +2647,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<ConnectionTestResult, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -2617,18 +2673,21 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        self.http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(ConnectionTestResult::success("Connection successful"))
     }
 
@@ -2639,6 +2698,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<PoolKind, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -2659,18 +2719,22 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        let client = self
+            .http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(PoolKind::SqlServer(Arc::new(tokio::sync::Mutex::new(client))))
     }
 
@@ -3789,7 +3853,7 @@ impl AppState {
             configs.get(connection_id).ok_or("Connection config not found")?.clone()
         };
         let observation_started = Instant::now();
-        validate_connection_url_params(&config)?;
+        self.validate_connection_runtime_options(&config)?;
         let validate_existing_pool = should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
@@ -3982,13 +4046,13 @@ impl AppState {
                         self.connect_redis_cluster(connection_id, &db_config).await?,
                     )
                 } else if db_config.uses_redis_sentinel() {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         self.connect_redis_sentinel(connection_id, &db_config).await?,
-                    ))
+                    )
                 } else {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         db::redis_driver::connect_standalone(&db_config, &host, port, connect_timeout).await?,
-                    ))
+                    )
                 };
                 PoolKind::Redis(Arc::new(con))
             }
@@ -4517,7 +4581,9 @@ impl AppState {
             }
             #[cfg(feature = "mq-admin")]
             DatabaseType::Mqtt => {
-                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&config)?;
+                let mut mqtt_source = config.clone();
+                self.hydrate_persisted_mqtt_saved_topics(&mut mqtt_source).await?;
+                let mqtt_config = crate::mqtt::types::MqttConnectionConfig::from_connection(&mqtt_source)?;
                 let client = crate::mqtt::client::MqttClient::connect(mqtt_config).await?;
                 PoolKind::Mqtt(client)
             }
@@ -4771,6 +4837,59 @@ impl AppState {
         result.map(|_| "SSH tunnel connection successful".to_string())
     }
 
+    /// Resets an expired MySQL account password using a single non-pooled sandbox
+    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
+    /// connection's configured transport layers, then cleans up any temporary
+    /// tunnel immediately.
+    pub async fn change_expired_mysql_password(
+        &self,
+        config: &ConnectionConfig,
+        new_password: &str,
+        credential_owner: Option<&str>,
+    ) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mysql {
+            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        }
+        if new_password.is_empty() {
+            return Err("New password cannot be empty".to_string());
+        }
+
+        let mut effective_config = config.clone();
+        if effective_config.password.is_empty() && !effective_config.save_password {
+            if let Some(session_password) =
+                self.session_credentials.get(credential_owner.unwrap_or(""), &effective_config.id)
+            {
+                effective_config.password = session_password;
+            }
+        }
+
+        let has_transport_layers = effective_config.has_effective_transport_layers();
+        let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
+        let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
+        let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let result = async {
+            let endpoint = prepared.endpoint?;
+            let (host, port) = (endpoint.host, endpoint.port);
+            let url = connection_url_for_endpoint(&effective_config, &host, port);
+            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+            let old_password = Some(effective_config.password.as_str());
+            db::mysql::change_expired_password(
+                &url,
+                Some(&effective_config.ca_cert_path),
+                old_password,
+                new_password,
+                connect_timeout,
+            )
+            .await
+        }
+        .await;
+
+        if has_transport_layers {
+            self.reset_connection_transport_for_config(connection_id, &effective_config).await;
+        }
+        result
+    }
+
     pub async fn connection_host_port(
         &self,
         connection_id: &str,
@@ -4856,6 +4975,9 @@ impl AppState {
         config: &ConnectionConfig,
         claimant: Option<&crate::query::pl_debug::PlDebugPreparation>,
     ) -> Result<ConnectionTransportPlan, String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_connection_runtime_options(config)?;
+        }
         let layers = config.effective_transport_layers();
         let mut source_profile_ids =
             layers.iter().map(|layer| layer.profile_id().to_owned()).filter(|id| !id.is_empty()).collect::<Vec<_>>();
@@ -5056,14 +5178,18 @@ impl AppState {
             }
         }
 
-        let (remote_host, remote_port) = connection_remote_endpoint(config);
+        let (remote_host, remote_port) = if config.db_type == DatabaseType::Plugin {
+            self.plugin_host.resolve_remote_endpoint(config)?.unwrap_or_else(|| (String::new(), 0))
+        } else {
+            connection_remote_endpoint(config)
+        };
         // Plugin providers commonly declare no host/port binding (Kafka keeps
         // its endpoints in provider fields instead), so a static tunnel would
         // silently forward to an empty target and every downstream dial would
         // time out with no actionable hint. Fail here instead.
-        if config.db_type == DatabaseType::Plugin && remote_host.is_empty() {
+        if config.db_type == DatabaseType::Plugin && (remote_host.is_empty() || remote_port == 0) {
             return Err(
-                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
+                "Transport layers for this plugin connection need a remote host and port. The connection provider must declare host/port fields, an endpoint URL/host field, or support proxy_route (SOCKS5 routing); otherwise remove the SSH/proxy/HTTP tunnel layer."
                     .to_string(),
             );
         }
@@ -5411,7 +5537,7 @@ impl AppState {
         &self,
         connection_id: &str,
         config: &ConnectionConfig,
-    ) -> Result<redis::aio::MultiplexedConnection, String> {
+    ) -> Result<db::redis_driver::RedisDirectConnection, String> {
         let transport_layers = self.resolved_transport_layers(config).await?;
         if transport_layers.is_empty() {
             return db::redis_driver::connect_sentinel(config).await;
@@ -7388,6 +7514,22 @@ impl AppState {
         Ok(())
     }
 
+    /// Reconcile a caller-provided MQTT `ConnectionConfig` against the persisted
+    /// `savedTopics` in storage so reconnecting with a stale frontend snapshot
+    /// never loses saved subscriptions or resurrects deleted ones.
+    pub async fn hydrate_persisted_mqtt_saved_topics(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if config.db_type != DatabaseType::Mqtt {
+            return Ok(());
+        }
+        let Some(saved_topics) = self.storage.load_connection_mqtt_saved_topics(&config.id).await? else {
+            return Ok(());
+        };
+        if let Some(external_object) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+            external_object.insert("savedTopics".to_string(), saved_topics);
+        }
+        Ok(())
+    }
+
     pub async fn reset_connection_transport(&self, connection_id: &str) {
         if let Err(error) = self.reset_connection_transport_checked(connection_id).await {
             log::warn!("Transport reset is waiting for original debugger cleanup: {error}");
@@ -8726,6 +8868,10 @@ fn connection_remote_endpoint(config: &ConnectionConfig) -> (String, u16) {
         if let Some(endpoint) = parse_rabbitmq_amqp_host_port(config) {
             return endpoint;
         }
+        #[cfg(feature = "mq-admin")]
+        if let Some(endpoint) = parse_kafka_primary_endpoint(config) {
+            return endpoint;
+        }
         parse_mq_admin_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
     } else if config.db_type == DatabaseType::Mqtt {
         parse_mqtt_broker_host_port(config).unwrap_or_else(|| (config.host.clone(), config.port))
@@ -8753,6 +8899,15 @@ fn parse_rabbitmq_amqp_host_port(config: &ConnectionConfig) -> Option<(String, u
         return None;
     }
     crate::mq::adapters::rabbitmq::primary_amqp_endpoint(&mqc).ok()
+}
+
+#[cfg(feature = "mq-admin")]
+fn parse_kafka_primary_endpoint(config: &ConnectionConfig) -> Option<(String, u16)> {
+    let mqc = crate::mq::config::MqAdminConfig::from_connection(config).ok()?;
+    if mqc.system_kind != crate::mq::types::MqSystemKind::Kafka {
+        return None;
+    }
+    crate::mq::adapters::kafka::primary_endpoint(&mqc)
 }
 
 fn parse_mq_admin_host_port(config: &ConnectionConfig) -> Option<(String, u16)> {
@@ -9037,6 +9192,16 @@ fn normalize_rocketmq_runtime_credentials(config: &mut ConnectionConfig) {
     }
 }
 
+fn strip_mqtt_saved_topics(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Mqtt {
+        return;
+    }
+    if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
+        external.remove("savedTopics");
+        external.remove("saved_topics");
+    }
+}
+
 /// 两个运行态连接配置是否视为同一连接（用于决定是否销毁连接池）。
 ///
 /// 忽略展示配置与 no-save 连接的临时密码，包括 RocketMQ auth.password。
@@ -9049,6 +9214,8 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     let mut b = b.clone();
     normalize_rocketmq_runtime_credentials(&mut a);
     normalize_rocketmq_runtime_credentials(&mut b);
+    strip_mqtt_saved_topics(&mut a);
+    strip_mqtt_saved_topics(&mut b);
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9110,6 +9277,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.production_databases.clear();
         config.database_info = None;
 
+        strip_mqtt_saved_topics(&mut config);
         if config.db_type == DatabaseType::Nacos {
             if let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) {
                 external.remove("managedNamespaces");
@@ -9549,7 +9717,15 @@ fn native_postgres_url_config(config: &ConnectionConfig) -> Option<ConnectionCon
     }
 }
 
+/// Validate connection options before opening a transport or probing an endpoint.
 fn validate_connection_url_params(config: &ConnectionConfig) -> Result<(), String> {
+    if config.db_type == DatabaseType::SqlServer {
+        let config = config.canonicalized();
+        return db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        );
+    }
     db::mysql::data_charset_for_config(config)?;
     if matches!(config.db_type, DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::ManticoreSearch)
         && db::mysql::data_charset_from_params(config.url_params.as_deref().unwrap_or(""))?.is_some()
@@ -10047,6 +10223,89 @@ mod tests {
     }
 
     #[test]
+    fn connection_configs_pool_equivalent_and_session_credentials_ignore_mqtt_saved_topics() {
+        let mut a = mysql_config(None);
+        a.db_type = DatabaseType::Mqtt;
+        a.host = "127.0.0.1".to_string();
+        a.port = 1883;
+        a.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut b = a.clone();
+        b.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [{
+                "topic": "sensors/temp",
+                "alias": "温度",
+                "qos": "atleastonce",
+                "noLocal": false,
+                "enabled": true,
+            }],
+        }));
+
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+        assert!(connection_configs_session_credentials_compatible(&a, &b));
+
+        let mut changed_host = b.clone();
+        changed_host.external_config.as_mut().unwrap()["host"] = serde_json::json!("broker.internal");
+        assert!(!connection_configs_pool_equivalent(&a, &changed_host));
+        assert!(!connection_configs_session_credentials_compatible(&a, &changed_host));
+    }
+
+    #[tokio::test]
+    async fn hydrate_persisted_mqtt_saved_topics_reconciles_stale_snapshots_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+
+        let mut saved = mysql_config(None);
+        saved.id = "mqtt-hydrate".to_string();
+        saved.db_type = DatabaseType::Mqtt;
+        saved.host = "127.0.0.1".to_string();
+        saved.port = 1883;
+        saved.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-hydrate",
+            "savedTopics": [],
+        }));
+        state.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+
+        let persisted_topics = serde_json::json!([{
+            "topic": "sensors/temp",
+            "alias": "Temp",
+            "qos": "atleastonce",
+            "noLocal": false,
+            "enabled": true,
+        }]);
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, persisted_topics.clone()).await.unwrap();
+
+        let mut stale_empty = saved.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_empty).await.unwrap();
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+        assert_eq!(stale_empty.external_config.as_ref().unwrap()["clientId"], "dbx-mqtt-hydrate");
+
+        // Deleting all saved topics must clear stale client-side savedTopics on reconnect.
+        state.storage.save_connection_mqtt_saved_topics(&saved.id, serde_json::json!([])).await.unwrap();
+        let mut stale_non_empty = stale_empty.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut stale_non_empty).await.unwrap();
+        assert_eq!(stale_non_empty.external_config.as_ref().unwrap()["savedTopics"], serde_json::json!([]));
+
+        // Unsaved/ephemeral MQTT configs keep their inline savedTopics untouched.
+        let mut unsaved = saved.clone();
+        unsaved.id = "mqtt-unsaved".to_string();
+        unsaved.external_config.as_mut().unwrap()["savedTopics"] = persisted_topics.clone();
+        state.hydrate_persisted_mqtt_saved_topics(&mut unsaved).await.unwrap();
+        assert_eq!(unsaved.external_config.as_ref().unwrap()["savedTopics"], persisted_topics);
+    }
+
+    #[test]
     fn connection_configs_pool_equivalent_detects_saved_password_change() {
         let mut a = mysql_config(None);
         a.save_password = true;
@@ -10468,6 +10727,22 @@ mod tests {
         assert_eq!(legacy.driver_profile.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE));
         assert_eq!(legacy.driver_label.as_deref(), Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_LABEL));
         assert!(sqlserver_uses_legacy_driver(&legacy));
+    }
+
+    #[test]
+    fn sqlserver_legacy_agent_config_carries_session_options_before_user_script() {
+        let mut config = mysql_config(Some("master"));
+        config.db_type = DatabaseType::SqlServer;
+        config.init_script = Some("SET LANGUAGE us_english;".to_string());
+
+        let legacy = sqlserver_legacy_agent_config(&config);
+        let script = legacy.init_script.as_deref().unwrap_or_default();
+
+        assert!(script.contains("SET ARITHABORT ON;"), "{script}");
+        assert!(script.contains("SET CONCAT_NULL_YIELDS_NULL ON;"), "{script}");
+        assert!(script.ends_with("SET LANGUAGE us_english;"), "user script must run last: {script}");
+        // The user's own connection config is not mutated.
+        assert_eq!(config.init_script.as_deref(), Some("SET LANGUAGE us_english;"));
     }
 
     #[test]
@@ -13093,6 +13368,99 @@ sleep 30
             validate_connection_url_params(&config).unwrap_err(),
             "Unsupported value for PostgreSQL stringtype parameter: text. Expected 'unspecified' or 'varchar'."
         );
+    }
+
+    #[test]
+    fn sqlserver_url_validation_preserves_sql_authentication_and_rejects_windows_legacy() {
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        for profile in [None, Some("sqlserver"), Some("sqlserver-legacy")] {
+            config.driver_profile = profile.map(str::to_owned);
+            for params in [None, Some("sqlserverAuth=sql"), Some("applicationName=dbx;integratedSecurity=true")] {
+                config.url_params = params.map(str::to_owned);
+                assert!(validate_connection_url_params(&config).is_ok());
+            }
+        }
+
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows;sqlserverEncryption=disabled".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+    }
+
+    #[tokio::test]
+    async fn sqlserver_authentication_rejected_before_pool_endpoint_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        // Without early authentication validation this fails with an endpoint error.
+        config.host.clear();
+        config.port = 0;
+        let mut cases = vec![
+            ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
+            ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+        ];
+        if !cfg!(windows) {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
+        }
+        for (profile, params, expected) in cases {
+            config.driver_profile = Some(profile.to_owned());
+            config.url_params = Some(params.to_owned());
+            state.configs.write().await.insert(config.id.clone(), config.clone());
+            let error = state.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected error before endpoint resolution: {error}");
+            assert!(state.pool_handle(&config.id).await.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sqlserver_windows_authentication_requires_explicit_desktop_process_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let desktop = AppState::new_with_plugin_dir(storage.clone(), dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        config.host.clear();
+        config.port = 0;
+        let expected = super::DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED;
+
+        assert_eq!(desktop.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        assert_eq!(desktop.connection_host_port(&config.id, &config).await.unwrap_err(), expected);
+        assert_eq!(
+            desktop
+                .test_sqlserver_connection_with_info(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct connection tests must enforce the runtime capability"),
+            expected
+        );
+        assert_eq!(
+            desktop
+                .connect_sqlserver_pool(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct pool creation must enforce the runtime capability"),
+            expected
+        );
+        desktop.configs.write().await.insert(config.id.clone(), config.clone());
+        assert_eq!(desktop.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err(), expected);
+        assert!(desktop.pool_handle(&config.id).await.is_none());
+
+        desktop.set_desktop_process_identity_authentication_enabled(true);
+        assert!(desktop.validate_connection_runtime_options(&config).is_ok());
+
+        // Enabling the desktop instance must not enable a separate Web/core runtime,
+        // even if both instances load the same storage and connection configuration.
+        let web = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        assert_eq!(web.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        config.url_params = Some("sqlserverAuth=sql".to_owned());
+        assert!(web.validate_connection_runtime_options(&config).is_ok());
     }
 
     #[test]
@@ -16266,6 +16634,108 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn runtime_replacement_detaches_the_current_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A dedicated Agent process is its own runtime: the route goes with the process.
+        assert!(state.detach_agent_pool_if_current(pool_key, &client, true).await);
+
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn runtime_replacement_keeps_a_newer_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let stale_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let current_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(current_client.clone()));
+
+        assert!(!state.detach_agent_pool_if_current(pool_key, &stale_client, true).await);
+
+        let connections = state.connections.read().await;
+        let PoolKind::Agent(routed_client) = connections.get(pool_key).expect("newer route must remain") else {
+            panic!("current route must remain an Agent pool");
+        };
+        assert!(std::sync::Arc::ptr_eq(routed_client, &current_client));
+        drop(connections);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn health_probe_replaces_a_dedicated_agent_pool_abandoned_mid_call() {
+        let (state, dir) = test_app_state().await;
+        let script_path = dir.join("abandoned-dedicated-agent.py");
+        let started_path = dir.join("abandoned-dedicated-request-started");
+        let started = serde_json::to_string(&started_path.to_string_lossy()).unwrap();
+        std::fs::write(
+            &script_path,
+            format!(
+                r#"import json, pathlib, sys, time
+started = pathlib.Path({started})
+print(json.dumps({{'ready': True}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'list_databases':
+        started.write_text('started')
+        time.sleep(30)
+        result = []
+    elif req['method'] == 'handshake':
+        result = {{'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': []}}
+    else:
+        result = {{}}
+    print(json.dumps({{'jsonrpc': '2.0', 'id': req['id'], 'result': result}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::spawn(
+                crate::db::agent_driver::AgentLaunchSpec::new(python)
+                    .with_args([script_path.to_string_lossy().to_string()]),
+            )
+            .await
+            .unwrap(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A cancelled query drops its call while the Agent is still working on the request.
+        let pending_client = client.clone();
+        let pending =
+            tokio::spawn(async move { pending_client.lock().await.list_databases::<Vec<String>>(None).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+
+        // The probe must retire the route, so the next request acquires a fresh Agent.
+        assert!(state.remove_stale_connection_pool(pool_key).await);
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn stale_metadata_error_preserves_newer_session_generation() {
         let (state, dir) = test_app_state().await;
         let (current_runtime, current_client, _current_sibling) =
@@ -17046,6 +17516,108 @@ for line in sys.stdin:
         assert_eq!(connection_remote_endpoint(&config), ("broker.internal".to_string(), 8443));
     }
 
+    #[tokio::test]
+    async fn s3_plugin_transport_plan_targets_endpoint_and_rejects_missing_or_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.bin"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "plugin.bin"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "label": "S3 connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+
+        let mut config = config_of_type(DatabaseType::Plugin);
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.transport_layers = vec![TransportLayerConfig::Ssh(ssh_layer("ssh", ""))];
+
+        // Explicit host:port with HTTP protocol targets the exact S3 endpoint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        let plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 9000, .. } if host == "minio.internal"
+        ));
+
+        // Schemeless HTTPS endpoint defaults to port 443.
+        config.external_config = Some(serde_json::json!({
+            "endpoint_protocol": "https",
+            "endpoint": "s3.internal"
+        }));
+        let https_plan = state.prepare_connection_transport("s3-conn", &config).await.unwrap();
+        assert!(matches!(
+            https_plan.route,
+            super::ConnectionTransportRoute::Static { ref host, port: 443, .. } if host == "s3.internal"
+        ));
+
+        // Invalid scheme fails with a clear endpoint error rather than dialing garbage.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": "ftp://s3.internal:21"
+        }));
+        let invalid_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(invalid_err.contains("unsupported URL scheme"), "err={invalid_err}");
+
+        // Explicitly blank endpoint still fails with the actionable transport-layer hint.
+        config.external_config = Some(serde_json::json!({
+            "endpoint": ""
+        }));
+        let missing_err = state.prepare_connection_transport("s3-conn", &config).await.err().unwrap();
+        assert!(
+            missing_err.contains("Transport layers for this plugin connection need a remote host and port"),
+            "err={missing_err}"
+        );
+    }
+
     #[test]
     fn sqlserver_connection_remote_endpoint_parses_comma_and_colon_port() {
         let mut config = mysql_config(None);
@@ -17348,6 +17920,112 @@ for line in sys.stdin:
                 assert_eq!(admin, rejected, "{label}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn kafka_remote_endpoint_resolves_bootstrap_and_zookeeper_when_host_is_empty() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), ("10.20.30.40".to_string(), 9092)),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.20.30.40:9092" }),
+                ("10.20.30.40".to_string(), 9092),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092,10.20.30.41:9092" }),
+                ("2001:db8::1".to_string(), 19092),
+            ),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                ("zk-1".to_string(), 2181),
+            ),
+        ] {
+            let mut config = mysql_config(None);
+            config.db_type = DatabaseType::MessageQueue;
+            config.host = String::new();
+            config.port = 0;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "kafka",
+                "adminUrl": "",
+                "auth": { "kind": "none" },
+                "extra": extra
+            }));
+            assert_eq!(connection_remote_endpoint(&config), expected);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_transport_sets_connect_override_and_reuses_prestarted_tunnel() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "proxied-kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = String::new();
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![TransportLayerConfig::Proxy(ProxyTunnelConfig {
+            profile_id: String::new(),
+            id: "proxy".to_string(),
+            name: String::new(),
+            enabled: true,
+            proxy_type: ProxyType::Socks5,
+            host: "127.0.0.1".to_string(),
+            port: 65000,
+            username: String::new(),
+            password: String::new(),
+            test_target: None,
+        })];
+
+        assert_eq!(connection_remote_endpoint(&config), ("10.20.30.40".to_string(), 9092));
+
+        let (prestarted_host, prestarted_port) = state.connection_host_port(&config.id, &config).await.unwrap();
+        assert_eq!(prestarted_host, "127.0.0.1");
+
+        let mqc = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap();
+        let connect_override = mqc.connect_override.expect("Kafka transport should set a connect override");
+        assert_eq!(connect_override.host, "127.0.0.1");
+        assert_eq!(connect_override.port, prestarted_port);
+        assert_eq!(mqc.extra.get("bootstrapServers").and_then(|v| v.as_str()), Some("10.20.30.40:9092"));
+
+        state.reset_connection_transport_for_config(&config.id, &config).await;
+        assert!(state.proxy_tunnels.local_port("proxied-kafka:transport:0").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn kafka_non_loopback_ssh_tunnel_honors_fixed_local_port_for_primary_only() {
+        let (state, dir) = test_app_state().await;
+        state.set_honor_fixed_ssh_local_ports(true);
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let mut config = mysql_config(None);
+        config.id = "fixed-kafka-remote".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.host = "10.20.30.40".to_string();
+        config.port = 9092;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "auth": { "kind": "none" },
+            "extra": { "bootstrapServers": "10.20.30.40:9092" }
+        }));
+        config.transport_layers = vec![unreachable_ssh_layer(fixed_port)];
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let primary = state.mq_admin_config_for_connection(&config.id, &config).await.unwrap_err();
+        assert!(primary.contains(&bind_error), "{primary}");
+
+        let probe = state.mq_admin_config_for_connection("fixed-kafka-remote:test", &config).await.unwrap_err();
+        assert!(!probe.contains(&bind_error), "{probe}");
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -17931,6 +18609,11 @@ for line in sys.stdin:
             ),
             Some("Greenplum")
         );
+        assert_eq!(
+            postgres_family_product_name("PostgreSQL 11.12 (Hologres 2.1.18) on x86_64-pc-linux-gnu"),
+            Some("Hologres")
+        );
+        assert_eq!(postgres_family_product_name("PostgreSQL 9.2.4 (GaussDB 8.2.1)"), Some("GaussDB"));
         assert_eq!(postgres_family_product_name("PostgreSQL 16.2 on aarch64"), Some("PostgreSQL"));
         // Unrelated engines report their own strings; without a PostgreSQL
         // marker there is no product name to claim.

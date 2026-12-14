@@ -4,6 +4,15 @@ import { createApp, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const TABLE_DDL = "CREATE TABLE `users` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `email` varchar(255) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB";
+const DORIS_DDL = `CREATE TABLE \`demo\`.\`orders\` (
+  \`order_id\` BIGINT NOT NULL,
+  \`dt\` DATE NOT NULL
+) ENGINE=OLAP
+AGGREGATE KEY(\`order_id\`, \`dt\`)
+PARTITION BY RANGE(\`dt\`)
+(PARTITION p202401 VALUES [('2024-01-01'), ('2024-02-01')))
+DISTRIBUTED BY HASH(\`order_id\`) BUCKETS 10
+PROPERTIES ("replication_num" = "3");`;
 
 const mocks = vi.hoisted(() => ({
   connection: {
@@ -23,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   buildTableOwnerChangeSql: vi.fn(),
   getTablePartitionStatus: vi.fn(),
   getTablePartitioning: vi.fn(),
+  listDorisPartitions: vi.fn(),
   getTableOwner: vi.fn(),
   updateEditorSettings: vi.fn(),
   loadObjectDdl: vi.fn(),
@@ -285,6 +295,7 @@ vi.mock("@/lib/backend/api", () => ({
   buildTableOwnerChangeSql: mocks.buildTableOwnerChangeSql,
   getTablePartitionStatus: mocks.getTablePartitionStatus,
   getTablePartitioning: mocks.getTablePartitioning,
+  listDorisPartitions: mocks.listDorisPartitions,
   buildTablePartitionOperationSql: mocks.buildTablePartitionOperationSql,
   buildCreatePartitionedTableSql: mocks.buildCreatePartitionedTableSql,
   getTableOwner: mocks.getTableOwner,
@@ -374,7 +385,7 @@ beforeEach(() => {
   mocks.loadObjectDdl.mockResolvedValue({ ddl: TABLE_DDL, cacheStatus: "remote" });
   mocks.loadObjectMetadataFacet.mockImplementation(async (_request: unknown, facet: string) => ({
     value:
-      facet === "comment"
+      facet === "comment" || facet === "owner"
         ? ""
         : facet === "columns"
           ? [
@@ -389,6 +400,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
+  mocks.connection.db_type = "postgres";
 });
 
 describe("TableStructureEditor partitions tab", () => {
@@ -404,6 +416,35 @@ describe("TableStructureEditor partitions tab", () => {
     expect(text).toContain("sales_2024");
     expect(text).toContain("sales_default");
     expect(text).toContain("structureEditor.partitionsDefault");
+  });
+
+  it("renders the Doris layout tab and loads SHOW PARTITIONS for a Doris connection", async () => {
+    mocks.connection.db_type = "doris";
+    mocks.loadObjectDdl.mockResolvedValue({ ddl: DORIS_DDL, cacheStatus: "remote" });
+    mocks.listDorisPartitions.mockResolvedValue({
+      supported: true,
+      partitions: [
+        {
+          partitionId: 1,
+          name: "p202401",
+          range: "[types: [DATE]; keys: [2024-01-01]; ..types: [DATE]; keys: [2024-02-01]; )",
+          buckets: 10,
+          replicationNum: 3,
+          state: "NORMAL",
+          dataSize: "1.2 GB",
+          visibleVersion: 5,
+        },
+      ],
+    });
+    const root = await mountStructureEditor({ initialTab: "layout", initialTabRequestId: 1 });
+    await settle();
+
+    expect(root.querySelector('[data-tab-trigger="layout"]')).not.toBeNull();
+    expect(mocks.listDorisPartitions).toHaveBeenCalledWith(mocks.connection.id, "test", "test", "users", undefined);
+    const text = root.textContent ?? "";
+    expect(text).toContain("dorisLayout.modelAggregate");
+    expect(text).toContain("p202401");
+    expect(text).toContain("1.2 GB");
   });
 
   it("shows the empty state for a table that is not partitioned", async () => {
@@ -590,6 +631,42 @@ describe("TableStructureEditor partitions tab", () => {
     };
     expect(options.operations).toHaveLength(1);
     expect(options.operations[0]).toMatchObject({ kind: "detach", name: "sales_2024" });
+  });
+
+  it.each([
+    { databaseType: "goldendb", schema: "app_db", owner: "app_db", childSchema: "app_db", kind: "truncate", icon: "partitionTruncate", parentSchema: "", parentTable: "", sql: "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025sp0`;" },
+    { databaseType: "postgres", schema: "public", owner: "shards", childSchema: "archive", kind: "detach", icon: "partitionDetach", parentSchema: "shards", parentTable: "p2025", sql: 'ALTER TABLE "shards"."p2025" DETACH PARTITION "archive"."p2025sp0";' },
+  ] as const)("previews and queues the $databaseType $kind on the selected subpartition", async ({ databaseType, schema, owner, childSchema, kind, icon, parentSchema, parentTable, sql }) => {
+    const previousType = mocks.connection.db_type;
+    mocks.connection.db_type = databaseType;
+    try {
+      mocks.getTablePartitioning.mockResolvedValue({
+        isPartitioned: true,
+        isPartition: false,
+        strategy: "range",
+        keyDefinition: "RANGE (sold_on)",
+        keyColumns: ["sold_on"],
+        partitions: [{ schema: owner, name: "p2025", isLeaf: false, children: [{ schema: childSchema, name: "p2025sp0", isLeaf: true, children: [] }] }],
+      });
+      mocks.buildTablePartitionOperationSql.mockResolvedValue({ statements: [sql], warnings: [] });
+      const root = await mountStructureEditor({ database: schema, schema, tableName: "sales", initialTab: "partitions", initialTabRequestId: 1 });
+      const childRow = root.querySelector('[data-partition-depth="1"]')?.parentElement;
+      expect(childRow?.textContent).toContain("p2025sp0");
+      const button = childRow?.querySelector<HTMLButtonElement>(`button[title="structureEditor.${icon}"]`);
+      expect(button).not.toBeNull();
+      button!.click();
+
+      const operation = { kind, name: "p2025sp0", schema: childSchema, parentSchema, parentTable };
+      await vi.waitFor(() => expect(root.querySelector('[data-dialog="open"]')?.textContent).toContain(sql), { timeout: 3000 });
+      expect(mocks.buildTablePartitionOperationSql).toHaveBeenLastCalledWith(expect.objectContaining({ databaseType, schema, tableName: "sales", operations: [expect.objectContaining({ ...operation, id: "partition-preview" })] }));
+
+      buttonWithText(root.querySelector<HTMLElement>('[data-dialog="open"]')!, "common.confirm").click();
+      await vi.waitFor(() => expect(mocks.buildTablePartitionOperationSql).toHaveBeenLastCalledWith(expect.objectContaining({ databaseType, schema, tableName: "sales", operations: [expect.objectContaining({ ...operation, id: expect.stringMatching(/^partition-op:/) })] })), { timeout: 3000 });
+      expect(root.textContent).toContain("structureEditor.partitionPendingOperations");
+      expect(mocks.executeBatch).not.toHaveBeenCalled();
+    } finally {
+      mocks.connection.db_type = previousType;
+    }
   });
 
   it("surfaces a load failure instead of an empty state", async () => {

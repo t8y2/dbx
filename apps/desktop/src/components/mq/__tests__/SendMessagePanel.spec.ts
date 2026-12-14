@@ -5,6 +5,7 @@ import { createApp, nextTick, type App } from "vue";
 
 const backend = vi.hoisted(() => ({
   mqListTopics: vi.fn(),
+  mqGetTopicMessageCounts: vi.fn(),
   mqPeekMessages: vi.fn(),
   mqSendMessage: vi.fn(),
 }));
@@ -15,6 +16,7 @@ vi.mock("vue-i18n", () => ({
 
 vi.mock("@/lib/backend/api", () => ({
   mqListTopics: backend.mqListTopics,
+  mqGetTopicMessageCounts: backend.mqGetTopicMessageCounts,
   mqPeekMessages: backend.mqPeekMessages,
   mqSendMessage: backend.mqSendMessage,
 }));
@@ -111,6 +113,7 @@ async function loadMessages(container: ParentNode) {
 
 beforeEach(() => {
   backend.mqListTopics.mockReset();
+  backend.mqGetTopicMessageCounts.mockReset();
   backend.mqPeekMessages.mockReset();
   backend.mqSendMessage.mockReset();
   backend.mqListTopics.mockResolvedValue([TOPIC]);
@@ -135,6 +138,14 @@ afterEach(() => {
 });
 
 describe("SendMessagePanel post-send browsing", () => {
+  it("loads the Kafka topic selector without requesting message estimates", async () => {
+    await mountPanel("kafka");
+
+    expect(backend.mqListTopics).toHaveBeenCalledExactlyOnceWith("mq-1", { tenant: "_kafka", namespace: "default" }, { includeNonPersistent: false });
+    expect(backend.mqGetTopicMessageCounts).not.toHaveBeenCalled();
+    expect(backend.mqPeekMessages).not.toHaveBeenCalled();
+  });
+
   it("sends RabbitMQ standard properties separately from headers and preserves zero values", async () => {
     const panel = await mountPanel("rabbitmq");
     buttonByText(panel, "mqMessages.messageProperties").click();

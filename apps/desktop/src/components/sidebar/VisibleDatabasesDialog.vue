@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Asterisk, CheckSquare, Loader2, Search, Square } from "@lucide/vue";
+import { Asterisk, Loader2, Search } from "@lucide/vue";
+import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -35,8 +36,10 @@ const connectionStore = useConnectionStore();
 
 type FilterMode = "database" | "schema";
 
-const objectNames = ref<string[]>([]);
-const selectedNames = ref<Set<string>>(new Set());
+// Replaced wholesale, never mutated: shallow refs keep tens of thousands of
+// names (ProxySQL) out of deep reactivity.
+const objectNames = shallowRef<string[]>([]);
+const selectedNames = shallowRef<Set<string>>(new Set());
 const patternInput = ref("");
 const searchText = ref("");
 const showSystemDatabases = ref(false);
@@ -264,35 +267,18 @@ async function saveSelection() {
         <span>{{ t(showSystemObjectsKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-y-auto rounded-md border bg-background/50 p-1">
+      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoading" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
         </div>
-        <div v-else-if="errorMessage" class="p-3 text-sm text-destructive">
+        <div v-else-if="errorMessage" class="h-full overflow-auto p-3 text-sm text-destructive">
           {{ t(loadFailedKey, { message: errorMessage }) }}
         </div>
         <div v-else-if="!filteredObjectNames.length" class="p-3 text-sm text-muted-foreground">
           {{ t("grid.noSearchResults") }}
         </div>
-        <template v-else>
-          <button
-            v-for="name in filteredObjectNames"
-            :key="name"
-            type="button"
-            class="flex h-8 w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-default"
-            :aria-disabled="patternMatchedNames.has(name) || undefined"
-            :title="patternMatchedNames.has(name) ? t('visibleDatabases.patternsHint') : undefined"
-            :data-visible-database-row="name"
-            @click="toggleObject(name)"
-          >
-            <CheckSquare v-if="patternMatchedNames.has(name)" class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <CheckSquare v-else-if="selectedNames.has(name)" class="h-4 w-4 shrink-0 text-primary" />
-            <Square v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span class="truncate">{{ name }}</span>
-            <Asterisk v-if="patternMatchedNames.has(name)" class="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          </button>
-        </template>
+        <VisibleNameChecklist v-else :names="filteredObjectNames" :selected="selectedNames" :locked="patternMatchedNames" :locked-title="t('visibleDatabases.patternsHint')" @toggle="toggleObject" />
       </div>
 
       <DialogFooter>

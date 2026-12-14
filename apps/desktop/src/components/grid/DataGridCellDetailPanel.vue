@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
+import DataGridLargeValuePreviewHint from "@/components/grid/DataGridLargeValuePreviewHint.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import GeometryRawPopover from "@/components/grid/GeometryRawPopover.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { computed, ref, toRef } from "vue";
-import { Code2, Copy, Download, Eye, FileDiff, FileUp, Pencil, X } from "@lucide/vue";
+import { Code2, Copy, Download, Eye, FileDiff, FileUp, Pencil, RotateCcw, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -11,13 +13,16 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { TabsContent } from "@/components/ui/tabs";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import { useDataGridCellDetail } from "@/composables/useDataGridCellDetail";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { BINARY_CELL_DOWNLOAD_MODES, isBinaryCellColumnType, binaryCellUtf8Text, isBinaryCellTextEditable, type BinaryCellDownloadMode } from "@/lib/dataGrid/binaryCellDownload";
 import { canPreviewCellGeometry, cellDetailPreviewText } from "@/lib/dataGrid/cellDetailPresentation";
+import { hasZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
 import type { DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
 import type { TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import type { DatabaseType } from "@/types/database";
 
 const { t } = useI18n();
+const settingsStore = useSettingsStore();
 
 const props = defineProps<{
   detail: DataGridCellDetail;
@@ -39,6 +44,8 @@ const props = defineProps<{
   importBinaryValue: (detail: DataGridCellDetail | null) => void | Promise<void>;
   openImagePreview: (src: string, title: string) => void;
   canCopySqlCondition: () => boolean;
+  canRevert?: boolean;
+  revertDisabled?: boolean;
   /** BLOB / BYTEA 文本预览与编辑写回一致，在 MySQL / Oracle（含 OceanBase-Oracle）或 PostgreSQL 连接开启。 */
   databaseType?: DatabaseType;
 }>();
@@ -57,6 +64,7 @@ const emit = defineEmits<{
   close: [];
   save: [];
   setNull: [];
+  revertCell: [];
   copyColumnName: [];
   copySqlCondition: [];
 }>();
@@ -79,6 +87,7 @@ void sideJsonPreviewContainer;
 
 const binaryTextPreview = computed(() => (isBinaryCellTextEditable(props.detail.type, props.databaseType) ? binaryCellUtf8Text(props.detail.value, props.detail.type, props.databaseType) : null));
 const presentedValuePreview = computed(() => (binaryTextPreview.value === null ? cellDetailPreviewText(props.detail, props.databaseType) : props.detail.displayValuePreview));
+const showZeroWidthPreview = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars && !(props.detail.isNull ?? props.detail.value === null) && hasZeroWidthCharacters(presentedValuePreview.value));
 const transformOpen = ref(false);
 // 底部面板横向空间充足：有图片预览时与值文本左右并排，侧栏窄面板保持上下堆叠。
 const valueBesideImage = computed(() => props.panelIsBottom && !props.editing && !!props.detail.imagePreviewUrl);
@@ -238,8 +247,8 @@ defineExpose({ openSearch });
             valueFillsHeight && !detail.imagePreviewUrl ? 'min-h-0 flex-1' : '',
           ]"
           @dblclick="emit('startEdit')"
-          >{{ presentedValuePreview }}</pre>
-        <div v-if="detail.isValuePreviewTruncated && !sideJsonView" :style="transformOpen ? { display: 'none' } : null" :class="valueBesideImage ? 'col-start-1' : ''" class="text-[11px] text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: detail.rawValuePreview.length }) }}</div>
+        ><DataGridZeroWidthText v-if="showZeroWidthPreview" :text="presentedValuePreview" /><template v-else>{{ presentedValuePreview }}</template></pre>
+        <DataGridLargeValuePreviewHint v-if="detail.isValuePreviewTruncated && !sideJsonView" :detail="detail" :style="transformOpen ? { display: 'none' } : null" :class="valueBesideImage ? 'col-start-1' : ''" />
       </div>
     </div>
     <div class="flex min-w-0 flex-wrap gap-1 overflow-hidden border-t bg-background p-1.5" :class="panelIsBottom ? 'shrink-0 items-center' : 'shrink-0 flex-col'">
@@ -249,6 +258,7 @@ defineExpose({ openSearch });
       </div>
       <div class="min-w-0 flex flex-wrap gap-1" :class="panelIsBottom ? 'ml-auto justify-end' : 'flex-col'">
         <Button v-if="detail.isEditable && !(detail.isNull ?? detail.value === null)" variant="ghost" size="sm" class="h-6 justify-start text-xs" @click="emit('setNull')"><X class="w-3 h-3 mr-2" />{{ t("grid.setNull") }}</Button
+        ><Button v-if="detail.isEditable && canRevert" variant="ghost" size="sm" class="h-6 justify-start text-xs" :disabled="revertDisabled" @click="emit('revertCell')"><RotateCcw class="w-3 h-3 mr-2" />{{ t("grid.revertCell") }}</Button
         ><Button variant="ghost" size="sm" class="h-6 justify-start text-xs" @click="emit('copyColumnName')"><Copy class="w-3 h-3 mr-2" />{{ t("grid.copyColumnName") }}</Button
         ><Button variant="ghost" size="sm" class="h-6 justify-start text-xs" :disabled="!canCopySqlCondition()" @click="emit('copySqlCondition')"><Code2 class="w-3 h-3 mr-2" />{{ t("grid.copySqlCondition") }}</Button>
       </div>

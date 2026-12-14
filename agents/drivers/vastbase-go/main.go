@@ -1424,7 +1424,49 @@ func errorResponse(id json.RawMessage, method, agentSessionID string, err error)
 }
 
 func trimStatementSQL(sqlText string) string {
-	return strings.TrimRight(strings.TrimSpace(sqlText), "; \t\r\n")
+	trimmed := strings.TrimSpace(sqlText)
+	if vastbasePackageDDLNeedsTerminator(trimmed) {
+		return strings.TrimRight(trimmed, " \t\r\n")
+	}
+	return strings.TrimRight(trimmed, "; \t\r\n")
+}
+
+// vastbasePackageDDLNeedsTerminator reports whether the statement is a
+// A-compatibility CREATE PACKAGE [BODY]. The kernel grammar only finishes the
+// package after the `END <name>;` terminator, so the trailing semicolon is part
+// of the statement and must survive trimming — stripping it makes the server
+// reject the statement with "package variable/function/procedure is not
+// terminated at end of input". The Oracle driver keeps terminators for PL/SQL
+// blocks for the same reason.
+func vastbasePackageDDLNeedsTerminator(sqlText string) bool {
+	start := strings.ToUpper(strings.TrimSpace(sqlText))
+	for {
+		if strings.HasPrefix(start, "--") {
+			newline := strings.IndexAny(start, "\r\n")
+			if newline < 0 {
+				return false
+			}
+			start = strings.ToUpper(strings.TrimSpace(start[newline:]))
+			continue
+		}
+		if strings.HasPrefix(start, "/*") {
+			end := strings.Index(start, "*/")
+			if end < 0 {
+				return false
+			}
+			start = strings.ToUpper(strings.TrimSpace(start[end+2:]))
+			continue
+		}
+		break
+	}
+	fields := strings.Fields(start)
+	if len(fields) < 2 || fields[0] != "CREATE" {
+		return false
+	}
+	if fields[1] == "PACKAGE" {
+		return true
+	}
+	return len(fields) > 3 && fields[1] == "OR" && fields[2] == "REPLACE" && fields[3] == "PACKAGE"
 }
 
 func isQuerySQL(sqlText string) bool {

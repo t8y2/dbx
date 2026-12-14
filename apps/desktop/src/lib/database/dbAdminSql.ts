@@ -96,6 +96,9 @@ export interface DatabaseNameSqlOptions {
    * database type alone (Cloud Spanner's two dialects differ). Mirrors `identifierQuote` on the
    * table-data SQL options. */
   identifierQuote?: string;
+  /** Evict other sessions before dropping. SQL Server refuses `DROP DATABASE` while any other
+   * session sits in the database (Msg 3702); see `supportsDropDatabaseCloseConnections`. */
+  closeExistingConnections?: boolean;
 }
 
 export interface SchemaNameSqlOptions {
@@ -456,6 +459,15 @@ export function buildTruncateTableSql(options: TableAdminSqlOptions): Promise<st
   return api.buildTruncateTableSql(options);
 }
 
+/**
+ * TRUNCATE statement for text the frontend assembles itself (data generation).
+ * Mirrors the backend builder: Db2 requires IMMEDIATE for row-organized tables
+ * (the default) and rejects the bare form with SQLCODE=-104.
+ */
+export function truncateTableStatement(databaseType: DatabaseType | undefined, qualifiedTable: string): string {
+  return `TRUNCATE TABLE ${qualifiedTable}${databaseType === "db2" ? " IMMEDIATE" : ""};`;
+}
+
 export function buildVacuumTableSql(options: VacuumTableSqlOptions): Promise<string> {
   return api.buildVacuumTableSql(options);
 }
@@ -521,6 +533,16 @@ export function supportsTruncateTableCascade(databaseType?: DatabaseType): boole
 
 export function buildDropDatabaseSql(options: DatabaseNameSqlOptions): Promise<string> {
   return api.buildDropDatabaseSql(options);
+}
+
+/**
+ * SQL Server refuses `DROP DATABASE` with `Msg 3702` while any other session references the
+ * database, so dropping one that still has connections requires an explicit eviction step
+ * (`SET SINGLE_USER WITH ROLLBACK IMMEDIATE`). Other engines either drop regardless (MySQL) or
+ * have their own force syntax, so the option is offered for SQL Server only.
+ */
+export function supportsDropDatabaseCloseConnections(databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlserver";
 }
 
 export function buildCreateSchemaSql(options: SchemaNameSqlOptions): Promise<string> {

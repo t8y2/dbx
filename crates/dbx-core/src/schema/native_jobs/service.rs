@@ -328,6 +328,7 @@ fn resolve_engine(
         DatabaseType::Oracle => Ok(NativeJobEngine::Oracle),
         DatabaseType::OceanbaseOracle => Ok(NativeJobEngine::OceanbaseOracle),
         DatabaseType::Dameng => Ok(NativeJobEngine::Dameng),
+        DatabaseType::Gaussdb | DatabaseType::OpenGauss => Ok(NativeJobEngine::Gaussdb),
         DatabaseType::Jdbc if product == "oracle" || product.starts_with("oracle database") => {
             Ok(NativeJobEngine::Oracle)
         }
@@ -418,6 +419,33 @@ pub(super) async fn runtime_identity_in_session(
                 client.lock().await.connection_info(timeout).await.ok().and_then(|info| info.database_info)
             }
         }
+        PoolKind::Postgres(pool)
+            if matches!(config.db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss) =>
+        {
+            crate::db::postgres::execute_query_with_max_rows(
+                pool,
+                "SELECT current_user::text AS dbx_user, current_database()::text AS dbx_db, version()::text AS dbx_version",
+                Some(1),
+            )
+            .await
+            .ok()
+            .and_then(|result| {
+                let row = result.rows.first()?;
+                let text = |index: usize| row.get(index).and_then(Value::as_str).map(str::to_string);
+                Some(DatabaseConnectionInfo {
+                    product_name: text(2).map(|version| {
+                        if version.to_ascii_lowercase().contains("opengauss") {
+                            "openGauss".to_string()
+                        } else {
+                            "GaussDB".to_string()
+                        }
+                    }),
+                    product_version: text(2),
+                    current_database: text(1),
+                    ..Default::default()
+                })
+            })
+        }
         PoolKind::ExternalDriver { config: driver_config, session, .. } => {
             let mut params = serde_json::json!({ "connection": driver_config.as_ref() });
             if let Some(physical) = physical {
@@ -459,6 +487,7 @@ pub(super) async fn runtime_identity_in_session(
         NativeJobEngine::Dameng => {
             &["SELECT CURRENT_USER AS DBX_SESSION_USER FROM DUAL", "SELECT USER AS DBX_SESSION_USER FROM DUAL"]
         }
+        NativeJobEngine::Gaussdb => &["SELECT CURRENT_USER AS DBX_SESSION_USER"],
         _ => &["SELECT USER AS DBX_SESSION_USER FROM DUAL"],
     };
     let mut rows = None;
@@ -597,13 +626,17 @@ fn summaries(
         }
         let legacy = matches!(job_ref, NativeJobRef::Legacy { .. });
         let scheduler = matches!(job_ref, NativeJobRef::Scheduler { .. });
-        let name = text(if scheduler {
-            "JOB_NAME"
-        } else if engine == NativeJobEngine::Dameng {
-            "NAME"
+        let name = if engine == NativeJobEngine::Gaussdb {
+            text("NAME").filter(|name| !name.is_empty()).or_else(|| text("DBX_JOB_ID"))
         } else {
-            "DBX_JOB_ID"
-        })
+            text(if scheduler {
+                "JOB_NAME"
+            } else if engine == NativeJobEngine::Dameng {
+                "NAME"
+            } else {
+                "DBX_JOB_ID"
+            })
+        }
         .unwrap_or_default();
         let enabled = if legacy && engine != NativeJobEngine::Dameng {
             match text("BROKEN").as_deref() {

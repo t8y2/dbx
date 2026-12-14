@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { AlertTriangle, ChevronDown, Download, Upload } from "@lucide/vue";
+import { AlertTriangle, ChevronDown, Download } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -73,7 +73,7 @@ function onKeydown(event: KeyboardEvent) {
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
       <button type="button" :aria-label="label" :title="label" class="inline-flex h-6 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs leading-none text-foreground/80 hover:bg-accent hover:text-accent-foreground" :class="compact ? 'w-6' : 'px-2'">
-        <Upload class="h-3.5 w-3.5" /><span v-if="!compact">{{ label }}</span
+        <Download class="h-3.5 w-3.5" /><span v-if="!compact">{{ label }}</span
         ><ChevronDown v-if="!compact" class="h-3 w-3 opacity-50" />
       </button>
     </PopoverTrigger>

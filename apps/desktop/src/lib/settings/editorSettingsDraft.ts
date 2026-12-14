@@ -18,6 +18,9 @@ import { normalizeDdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
   "fontSize",
+  "aiFontFamily",
+  "aiFontSize",
+  "tableFontSize",
   "sqlLineHeight",
   "tableFontFamily",
   "uiFontFamily",

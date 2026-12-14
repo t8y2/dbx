@@ -229,13 +229,13 @@ onBeforeUnmount(() => {
       <div class="flex min-w-0 items-center gap-2">
         <Activity class="h-4 w-4 text-primary" />
         <span class="truncate text-sm font-semibold">{{ t("sqlServerTrace.title") }}</span>
-        <Badge variant="outline" class="h-5 max-w-48 rounded-md px-1.5 text-[11px]"
+        <Badge variant="outline" class="h-5 max-w-48 rounded-md px-1.5 text-px-11"
           ><span class="truncate">{{ connection.name }}</span></Badge
         >
-        <Badge :variant="traceActive ? 'default' : 'secondary'" class="h-5 rounded-md px-1.5 text-[11px]">{{ statusLabel }}</Badge>
+        <Badge :variant="traceActive ? 'default' : 'secondary'" class="h-5 rounded-md px-1.5 text-px-11">{{ statusLabel }}</Badge>
       </div>
       <div class="ml-auto flex items-center gap-1.5">
-        <span v-if="traceActive || status === 'stopped'" class="text-[11px] tabular-nums text-muted-foreground">{{ t("sqlServerTrace.elapsed", { seconds: elapsedSeconds }) }}</span>
+        <span v-if="traceActive || status === 'stopped'" class="text-px-11 tabular-nums text-muted-foreground">{{ t("sqlServerTrace.elapsed", { seconds: elapsedSeconds }) }}</span>
         <Button v-if="!traceSessionOpen" size="sm" class="h-7 gap-1.5 px-2.5 text-xs" :disabled="!canStart" @click="startTrace">
           <Loader2 v-if="status === 'starting'" class="h-3.5 w-3.5 animate-spin" />
           <Play v-else class="h-3.5 w-3.5" />
@@ -259,7 +259,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="grid shrink-0 grid-cols-[minmax(150px,1.1fr)_minmax(130px,0.9fr)_minmax(130px,0.9fr)_100px_auto] items-end gap-2 border-b px-3 py-2">
-      <label class="grid min-w-0 gap-1 text-[11px] text-muted-foreground">
+      <label class="grid min-w-0 gap-1 text-px-11 text-muted-foreground">
         <span>{{ t("sqlServerTrace.database") }}</span>
         <Select v-model="selectedDatabase" :disabled="traceActive || busy || loadingDatabases">
           <SelectTrigger class="h-7 min-w-0 text-xs"><SelectValue :placeholder="loadingDatabases ? t('common.loading') : t('sqlServerTrace.selectDatabase')" /></SelectTrigger>
@@ -268,11 +268,11 @@ onBeforeUnmount(() => {
           >
         </Select>
       </label>
-      <label class="grid gap-1 text-[11px] text-muted-foreground">
+      <label class="grid gap-1 text-px-11 text-muted-foreground">
         <span>{{ t("sqlServerTrace.maxEvents") }}</span>
         <Input v-model.number="maxEvents" type="number" min="100" max="5000" step="100" class="h-7 text-xs" :disabled="traceActive || busy" @blur="maxEvents = normalizeSqlServerTraceMaxEvents(maxEvents)" />
       </label>
-      <label class="grid gap-1 text-[11px] text-muted-foreground">
+      <label class="grid gap-1 text-px-11 text-muted-foreground">
         <span>{{ t("sqlServerTrace.duration") }}</span>
         <Input v-model.number="durationMinutes" type="number" min="1" max="60" class="h-7 text-xs" :disabled="traceActive || busy" @blur="durationMinutes = normalizeSqlServerTraceDurationMinutes(durationMinutes)" />
       </label>
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
         <Switch v-model="includeStatements" :disabled="traceActive || busy" />
         <span class="whitespace-nowrap">{{ t("sqlServerTrace.statements") }}</span>
       </label>
-      <span class="pb-1 text-[11px] text-amber-700 dark:text-amber-300">{{ includeStatements ? t("sqlServerTrace.highCost") : "" }}</span>
+      <span class="pb-1 text-px-11 text-amber-700 dark:text-amber-300">{{ includeStatements ? t("sqlServerTrace.highCost") : "" }}</span>
     </div>
 
     <div class="grid shrink-0 grid-cols-[minmax(180px,2fr)_minmax(110px,0.8fr)_minmax(140px,1fr)_minmax(120px,0.75fr)] gap-2 overflow-x-auto border-b bg-muted/10 px-3 py-2">
@@ -299,7 +299,7 @@ onBeforeUnmount(() => {
     <div class="relative flex min-h-0 flex-1 flex-col">
       <div ref="tableScroller" class="sqlserver-trace-table-scroller min-h-0 flex-1" @scroll="syncHorizontalScrollbar" @wheel="scrollTableHorizontally">
         <table ref="tableElement" class="w-full min-w-[1180px] table-fixed border-collapse text-xs">
-          <thead class="sticky top-0 z-10 bg-muted/95 text-left text-[11px] text-muted-foreground backdrop-blur">
+          <thead class="sticky top-0 z-10 bg-muted/95 text-left text-px-11 text-muted-foreground backdrop-blur">
             <tr>
               <th class="w-40 border-b px-2 py-1.5 font-medium">{{ t("sqlServerTrace.columns.time") }}</th>
               <th class="w-32 border-b px-2 py-1.5 font-medium">{{ t("sqlServerTrace.columns.event") }}</th>
@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
       </dl>
     </div>
 
-    <div class="flex h-7 shrink-0 items-center justify-between border-t px-3 text-[11px] text-muted-foreground">
+    <div class="flex h-7 shrink-0 items-center justify-between border-t px-3 text-px-11 text-muted-foreground">
       <span>{{ t("sqlServerTrace.eventCount", { visible: filteredEvents.length, total: events.length }) }}</span>
       <span>{{ t("sqlServerTrace.permissionHint") }}</span>
     </div>

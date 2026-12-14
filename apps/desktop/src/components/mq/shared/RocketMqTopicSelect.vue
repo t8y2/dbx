@@ -400,7 +400,7 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-tertiary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   line-height: 1;
   user-select: none;
   pointer-events: none;
@@ -422,7 +422,7 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .committed-placeholder {
@@ -431,7 +431,7 @@ defineExpose({
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-tertiary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .topic-combobox-input {
@@ -442,7 +442,7 @@ defineExpose({
   border: none;
   background: transparent;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   outline: none;
 }
 
@@ -476,7 +476,7 @@ defineExpose({
   border: none;
   background: transparent;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   text-align: left;
   cursor: pointer;
 }
@@ -489,11 +489,11 @@ defineExpose({
 .topic-combobox-empty {
   padding: 10px 12px;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .topic-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   color: var(--color-text-tertiary);
 }
 </style>

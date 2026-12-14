@@ -1910,6 +1910,7 @@ describe("plugin SDK source", () => {
       };
     };
     document: {
+      documentElement: { style: { setProperty: ReturnType<typeof vi.fn> } };
       dispatchEvent: ReturnType<typeof vi.fn>;
     };
     receiveHostMessage: (message: unknown) => void;
@@ -1997,9 +1998,11 @@ describe("plugin SDK source", () => {
 
   it("boots successfully when the host provides the initial theme", () => {
     const posted: unknown[] = [];
-    const { dbxPlugin } = loadSdk(posted, { appearance: "dark", tokens: { "--color-background": "#131416" } });
+    const font = '"Fira Code", monospace';
+    const { dbxPlugin, document } = loadSdk(posted, { appearance: "dark", tokens: { "--color-background": "#131416", "--dbx-code-font-family": font } });
 
     expect(dbxPlugin).toBeDefined();
+    expect(document.documentElement.style.setProperty).toHaveBeenCalledWith("--dbx-code-font-family", font);
     expect(posted[0]).toMatchObject({ source: "dbx-plugin", type: "ready" });
   });
 

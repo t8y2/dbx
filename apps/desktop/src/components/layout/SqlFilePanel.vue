@@ -1630,7 +1630,7 @@ function clearContextTarget() {
 <template>
   <div class="h-full flex flex-col overflow-hidden isolate">
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
-      <span class="text-[13px] font-medium">{{ t("sqlFileTree.title") }}</span>
+      <span class="text-px-13 font-medium">{{ t("sqlFileTree.title") }}</span>
       <HelpTooltip :label="t('sqlFileTree.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
         {{ t("sqlFileTree.storageHelp") }}
       </HelpTooltip>
@@ -1732,7 +1732,7 @@ function clearContextTarget() {
               <button
                 type="button"
                 data-sql-file-row="true"
-                class="flex w-full items-center gap-1 px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] select-none focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                class="flex w-full items-center gap-1 px-2 py-1.5 text-left text-px-11 font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] select-none focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 :data-sql-file-connection="group.connectionId || 'unassociated'"
                 :aria-expanded="isConnectionExpanded(group.connectionId)"
                 @click.stop="toggleConnection(group.connectionId)"
@@ -1767,7 +1767,7 @@ function clearContextTarget() {
                     <span class="w-3.5 shrink-0" />
                     <FileCode class="h-4 w-4 shrink-0 text-blue-500" />
                     <span class="truncate ml-1 flex-1" :title="row.entry.path">{{ row.entry.name }}</span>
-                    <span class="max-w-[45%] truncate text-[10px] text-muted-foreground" :title="row.folder.path">{{ row.folder.path }}</span>
+                    <span class="max-w-[45%] truncate text-px-10 text-muted-foreground" :title="row.folder.path">{{ row.folder.path }}</span>
                     <LightTooltip :text="t('sqlFileTree.renameFile')" side="bottom" :delay="0" :close-delay="0" nowrap>
                       <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="openRenameDialog({ kind: 'file', folderPath: row.folder.path, entry: row.entry })">
                         <Pencil class="h-3 w-3" />
@@ -1800,7 +1800,7 @@ function clearContextTarget() {
                 data-sql-file-row="true"
                 :data-sql-file-drop-path="folder.path"
                 :data-sql-file-drop-root="folder.path"
-                class="flex cursor-default items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] sticky top-0 z-10 select-none"
+                class="flex cursor-default items-center gap-1 px-2 py-1.5 text-px-11 font-medium text-muted-foreground bg-[color-mix(in_oklab,var(--muted)_10%,var(--background))] sticky top-0 z-10 select-none"
                 :class="[
                   fileDropTarget?.root === folder.path && fileDropTarget.path === folder.path && fileDropTarget.position === 'inside' ? 'ring-2 ring-inset ring-primary' : '',
                   isPathHighlighted(folder.path, 'folderHeader', folder.path) ? 'bg-accent text-accent-foreground' : 'hover:bg-[color-mix(in_oklab,var(--accent)_40%,var(--background))]',
@@ -1826,7 +1826,7 @@ function clearContextTarget() {
                 <ChevronDown v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <FolderOpen class="h-3.5 w-3.5 shrink-0 text-amber-500" />
                 <span class="truncate shrink-0" :title="folder.path">{{ folderName(folder.path) }}</span>
-                <span class="truncate flex-1 text-[10px] text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
+                <span class="truncate flex-1 text-px-10 text-muted-foreground/50" :title="folder.path">{{ folder.path }}</span>
                 <LightTooltip :text="t('sqlFileTree.refreshFolder')" side="bottom" :delay="0" :close-delay="0" nowrap>
                   <Button variant="ghost" size="icon" class="h-4 w-4 shrink-0 text-muted-foreground hover:text-foreground" @click.stop="refreshFolder(folder.path)">
                     <RefreshCw class="h-3 w-3" :class="folder.loading || folder.refreshing ? 'animate-spin' : ''" />

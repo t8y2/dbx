@@ -18,13 +18,12 @@ import {
 
 const globalStylesSource = readFileSync(new URL("../../../styles/globals.css", import.meta.url), "utf8");
 
-function cssBlockVariables(selector: string): Record<string, string> {
-  const start = globalStylesSource.indexOf(`${selector} {`);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const block = globalStylesSource.slice(start, globalStylesSource.indexOf("}", start));
+function cssBlockVariables(selectorBlocks: RegExp): Record<string, string> {
   const found: Record<string, string> = {};
-  for (const [, name, value] of block.matchAll(/(--data-grid-type-[\w-]+):\s*([^;]+);/g)) {
-    found[name] = value.trim();
+  for (const [, block] of globalStylesSource.matchAll(selectorBlocks)) {
+    for (const [, name, value] of block.matchAll(/(--data-grid-type-[\w-]+):\s*([^;]+);/g)) {
+      found[name] = value.trim();
+    }
   }
   return found;
 }
@@ -41,8 +40,8 @@ describe("data grid type color keys", () => {
 
   it("keeps the built-in palettes in sync with globals.css", () => {
     // The stylesheet cannot import the TS defaults, so drift has to be caught here.
-    const light = cssBlockVariables(":root");
-    const dark = cssBlockVariables(":root.dark");
+    const light = cssBlockVariables(/^:root\s*\{([^{}]*)\}/gm);
+    const dark = cssBlockVariables(/^:root\.dark\s*\{([^{}]*)\}/gm);
 
     for (const key of DATA_GRID_TYPE_COLOR_KEYS) {
       expect(light[dataGridTypeColorCssVar(key)]).toBe(DEFAULT_DATA_GRID_TYPE_COLORS_LIGHT[key]);

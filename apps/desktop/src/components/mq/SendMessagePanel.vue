@@ -425,7 +425,7 @@ watch(
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -433,7 +433,7 @@ watch(
   padding: 40px 24px;
   text-align: center;
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
 }
 
 .send-form {
@@ -450,7 +450,7 @@ watch(
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-warning-alpha);
   color: var(--color-warning);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .panel-error {
@@ -458,7 +458,7 @@ watch(
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-error-bg);
   color: var(--color-error);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .panel-success {
@@ -471,7 +471,7 @@ watch(
   border-radius: var(--dbx-radius-fixed-6);
   background: color-mix(in srgb, var(--color-success) 13%, var(--color-background));
   color: var(--color-success);
-  font-size: 15px;
+  font-size: calc(15px * var(--dbx-text-scale, 1));
   font-weight: 700;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
 }
@@ -486,7 +486,7 @@ watch(
   border-radius: 999px;
   background: var(--color-success);
   color: #fff;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   line-height: 1;
 }
 
@@ -517,7 +517,7 @@ watch(
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .label-row {
@@ -529,7 +529,7 @@ watch(
 
 .form-group label {
   font-weight: 500;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   color: var(--color-text-secondary);
 }
 
@@ -550,7 +550,7 @@ watch(
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   min-width: 0;
 }
 
@@ -581,7 +581,7 @@ input[type="number"] {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   box-sizing: border-box;
 }
 
@@ -601,7 +601,7 @@ input[type="number"]:focus {
   background: var(--color-background);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   resize: vertical;
   box-sizing: border-box;
   line-height: 1.5;
@@ -619,7 +619,7 @@ input[type="number"]:focus {
 }
 
 .form-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   color: var(--color-text-tertiary);
   line-height: 1.4;
 }
@@ -632,14 +632,14 @@ input[type="number"]:focus {
   border: none;
   background: none;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   font-weight: 500;
   cursor: pointer;
   user-select: none;
 }
 
 .collapse-arrow {
-  font-size: 10px;
+  font-size: calc(10px * var(--dbx-text-scale, 1));
   transition: transform 0.15s;
   display: inline-block;
 }

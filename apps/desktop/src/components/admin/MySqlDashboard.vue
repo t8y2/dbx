@@ -202,8 +202,8 @@ onUnmounted(stopAutoRefresh);
     <!-- Header toolbar: server identity on the left, refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
       <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
-      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
-      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-px-11" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-px-11" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
           <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
@@ -253,7 +253,7 @@ onUnmounted(stopAutoRefresh);
             <button type="button" class="flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left text-xs font-medium hover:bg-accent/40" @click="showStatusTable = !showStatusTable">
               <ChevronRight class="h-3.5 w-3.5 transition-transform" :class="{ 'rotate-90': showStatusTable }" />
               {{ t("serverDashboard.rawStatus") }}
-              <Badge variant="secondary" class="ml-1 h-4 rounded px-1 text-[10px]">{{ statusRows.length }}</Badge>
+              <Badge variant="secondary" class="ml-1 h-4 rounded px-1 text-px-10">{{ statusRows.length }}</Badge>
             </button>
             <div v-if="showStatusTable" class="flex flex-col border-t">
               <div class="flex h-9 shrink-0 items-center gap-1.5 border-b px-3">

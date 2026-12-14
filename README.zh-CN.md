@@ -151,6 +151,17 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
+        <img src="docs/public/sponsors/shengsuanyun-card.png" alt="胜算云" width="175" />
+      </a>
+    </td>
+    <td>
+      胜算云（Shengsuanyun）是 AI 规模化执行平台，企业级网关一站式接入全球 300+ 主流大模型，兼容 OpenAI、Anthropic、Gemini 协议。通过 DBX 专属渠道注册，即享 7 元新人体验额度。
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">访问胜算云</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://www.trustasia.com/ssl/trustasia/code-signing" target="_blank">
         <img src="docs/public/sponsors/trustasia-card.png" alt="TrustAsia" width="175" />
       </a>

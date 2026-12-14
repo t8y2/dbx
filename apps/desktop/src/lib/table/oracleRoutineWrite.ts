@@ -59,12 +59,17 @@ export class OracleRoutineWriteError extends Error {
    * While a write is pending, the next Save is only a status check for that write
    * (see `prepareOracleRoutineSourceSave`), so its outcome says nothing about the
    * draft the operator has in front of them now -- which was never sent.
+   *
+   * `reconciledDraftChanged` refines that: the reconciliation also noticed the
+   * draft differs from the text it checked, so the earlier operation's compiler
+   * messages describe text the editor no longer holds.
    */
   constructor(
     public readonly operationId: string,
     public readonly operation: OracleRoutineOperation | null,
     message: string,
     public readonly reconciled = false,
+    public readonly reconciledDraftChanged = false,
   ) {
     super(message);
     this.name = "OracleRoutineWriteError";
@@ -87,7 +92,7 @@ export function oracleRoutineWriteWasCommitted(error: unknown): boolean {
   return error instanceof OracleRoutineWriteError && !error.reconciled && !!error.operation && error.operation.dispatched && error.operation.acknowledged;
 }
 
-export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, options: { reconciled?: boolean } = {}): void {
+export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, options: { reconciled?: boolean; reconciledDraftChanged?: boolean } = {}): void {
   if (oracleRoutineOperationVerified(operation)) return;
   const pending = operation.lifecycle === "running" || operation.lifecycle === "unproven";
   // A committed write leaves the tab clean, so "the draft is kept" would describe
@@ -107,7 +112,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, 
   ]
     .filter(Boolean)
     .join("\n");
-  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`, options.reconciled === true);
+  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`, options.reconciled === true, options.reconciledDraftChanged === true);
 }
 
 /** Prepare BEFORE production confirmation, execute the exact approved draft
@@ -152,9 +157,10 @@ export async function prepareOracleRoutineSourceSave(input: OracleRoutineSaveInp
           pendingSaves.delete(key);
           await releaseOracleRoutineOperations([pending.operation.operationId]);
         }
-        requireVerifiedOracleRoutine(observed.operation, { reconciled: true });
+        const draftChanged = input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind;
+        requireVerifiedOracleRoutine(observed.operation, { reconciled: true, reconciledDraftChanged: draftChanged });
         // Reconciliation of the previous SQL must never mark a newer draft clean.
-        if (input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"), true);
+        if (draftChanged) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"), true, true);
         return observed.operation;
       };
     }

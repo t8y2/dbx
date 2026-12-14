@@ -115,7 +115,11 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
       const readback = error.operation.readback;
       const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
-      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      // A reconciliation that noticed the draft changed reports on text the editor no
+      // longer holds; its line numbers would point at the wrong lines here.
+      if (!(error.reconciled && error.reconciledDraftChanged)) {
+        queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      }
       // Oracle commits the DDL and only then reports the compilation errors, so the
       // database holds exactly this draft: the tab is no longer unsaved, it is just
       // an object that still does not verify. A read-back that is missing or does not

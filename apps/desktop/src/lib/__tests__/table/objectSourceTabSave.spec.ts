@@ -194,6 +194,62 @@ describe("App object source tab Save handler", () => {
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
   });
 
+  /** First Save stays in flight; the next one is only a status check of it. */
+  function pendingFirstSave(draft: ReturnType<typeof openDraft>) {
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      const inFlight = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      inFlight.lifecycle = "unproven";
+      inFlight.acknowledged = false;
+      inFlight.readback = null;
+      return inFlight;
+    });
+    vi.mocked(api.observeOracleRoutineOperation).mockImplementation(async () => {
+      const earlier = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      earlier.readback!.state = "invalid";
+      earlier.readback!.compilerMessages = [{ attribute: "ERROR", line: 3, position: 12, text: "missing identifier" }];
+      return { operation: earlier };
+    });
+  }
+
+  it("keeps the earlier write's diagnostics off a draft that changed since it was sent", async () => {
+    const draft = openDraft("ReconciledEditedDraft");
+    pendingFirstSave(draft);
+    const safety = useProductionSafetyStore();
+    const first = draft.save();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(first).resolves.toBe(false);
+
+    const newer = draft.sql.replace("RETURN 2", "RETURN 3");
+    draft.queryStore.updateSql(draft.tab.id, newer);
+    const second = draft.save();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(second).resolves.toBe(false);
+
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    // The diagnostics describe the earlier text, so they must not point at this one.
+    expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("keeps the earlier write's diagnostics when the draft still matches what was sent", async () => {
+    const draft = openDraft("ReconciledSameDraft");
+    pendingFirstSave(draft);
+    const safety = useProductionSafetyStore();
+    const first = draft.save();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(first).resolves.toBe(false);
+
+    const second = draft.save();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(second).resolves.toBe(false);
+
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.tab.objectSourceCompileErrors?.messages).toEqual([{ attribute: "ERROR", line: 3, position: 12, text: "missing identifier" }]);
+  });
+
   it("does not attach compiler locations to source edited after the save started", async () => {
     const draft = openDraft("EditedBeforeInvalidReadback");
     const newer = draft.sql.replace("RETURN 2", "RETURN 3");

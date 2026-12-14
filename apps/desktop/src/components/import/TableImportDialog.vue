@@ -2239,6 +2239,7 @@ watch(rawProgressPercent, (percent) => {
                 <span class="truncate">{{ targetSchema || props.prefillSchema || "-" }}</span>
               </div>
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-else
                 data-testid="target-schema-select"
                 :model-value="selectedSchema"
@@ -2265,6 +2266,7 @@ watch(rawProgressPercent, (percent) => {
                 <span class="truncate">{{ props.prefillTable }}</span>
               </div>
               <SearchableSelect
+                object-kind="TABLE"
                 v-else
                 data-testid="target-table-select"
                 :model-value="selectedExistingTable"

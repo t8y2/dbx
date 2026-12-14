@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { ObjectIconKind } from "@/components/icons/objectIcons";
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import type { ComponentPublicInstance, HTMLAttributes } from "vue";
 import { Check, ChevronDown, Search, X } from "@lucide/vue";
@@ -25,6 +27,7 @@ const props = withDefaults(
     disabled?: boolean;
     allowCustom?: boolean;
     triggerId?: string;
+    objectKind?: ObjectIconKind;
     triggerVariant?: ButtonVariants["variant"];
     triggerClass?: HTMLAttributes["class"];
     triggerIconClass?: HTMLAttributes["class"];
@@ -378,8 +381,9 @@ defineExpose({
         keeps Reka's bubble-phase trigger onClick (onOpenToggle) from opening the dropdown.
       -->
       <Button :id="triggerId" ref="triggerButton" type="button" :variant="triggerVariant" :disabled="disabled" :title="selectedLabel" :class="cn('relative', triggerBaseClass, triggerClass)" @keydown="handleTriggerKeydown">
+        <ObjectIcon v-if="objectKind" :kind="objectKind" />
         <slot name="trigger-label" :value="modelValue" :label="selectedLabel" :loading="loading">
-          <span class="truncate">{{ loading ? loadingText : selectedLabel }}</span>
+          <span class="truncate" :class="{ 'flex-1 text-left': objectKind }">{{ loading ? loadingText : selectedLabel }}</span>
         </slot>
         <ChevronDown :class="cn('shrink-0 opacity-60', clearable && !disabled && modelValue && 'invisible', triggerIconClass)" />
         <span
@@ -425,6 +429,7 @@ defineExpose({
                     <Check :class="cn('absolute inset-0 h-3.5 w-3.5', option !== modelValue ? 'opacity-0' : clearSelectedOption ? 'opacity-100 group-hover:opacity-0 group-focus-visible:opacity-0' : 'opacity-100')" />
                     <X v-if="clearSelectedOption && option === modelValue" class="absolute inset-0 h-3.5 w-3.5 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
                   </span>
+                  <ObjectIcon v-if="objectKind" :kind="objectKind" />
                   <!-- Keep custom labels inside the flex row so long content cannot overlap adjacent UI. -->
                   <div class="dbx-searchable-select-option-label min-w-0 flex-1 overflow-hidden">
                     <slot name="option-label" :option="option" :label="displayName?.(option)">

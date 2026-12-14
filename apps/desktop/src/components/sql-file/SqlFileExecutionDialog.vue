@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
@@ -11,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SearchableSelect from "@/components/ui/searchable-select/SearchableSelect.vue";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
 import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.vue";
 import { useToast } from "@/composables/useToast";
 import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
@@ -469,11 +470,6 @@ function previewIsTruncated(item: SqlFilePreview) {
 function previewLineSummary(item: SqlFilePreview) {
   const count = previewLineCount(item);
   return previewIsTruncated(item) ? t("sqlFile.previewingFirstLines", { count }) : t("sqlFile.previewingLines", { count });
-}
-
-function connectionIconType(id: string) {
-  const config = store.getConfig(id);
-  return config?.driver_profile || config?.db_type || "mysql";
 }
 
 function formatBytes(bytes: number) {
@@ -1295,7 +1291,7 @@ watch(
               <Select v-model="connectionId" :disabled="executionLocked" data-sql-file-connection>
                 <SelectTrigger class="h-8 text-xs">
                   <div v-if="connectionId" class="flex items-center gap-1.5 min-w-0">
-                    <DatabaseIcon :db-type="connectionIconType(connectionId)" class="w-3.5 h-3.5 shrink-0" />
+                    <ConnectionPickerIcon :connection="selectedConnection" class="w-3.5 h-3.5 shrink-0" />
                     <span class="truncate">{{ selectedConnection?.name ?? connectionId }}</span>
                   </div>
                   <SelectValue v-else :placeholder="t('sqlFile.selectConnection')" />
@@ -1303,7 +1299,7 @@ watch(
                 <SelectContent position="popper">
                   <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id">
                     <div class="flex min-w-0 items-center gap-1.5">
-                      <DatabaseIcon :db-type="c.driver_profile || c.db_type" class="w-3.5 h-3.5 shrink-0" />
+                      <ConnectionPickerIcon :connection="c" class="w-3.5 h-3.5 shrink-0" />
                       <ConnectionGroupBadge :connection-id="c.id" />
                       <span class="min-w-0 flex-1 truncate">{{ c.name }}</span>
                     </div>
@@ -1320,6 +1316,7 @@ watch(
                 </Button>
               </div>
               <SearchableSelect
+                :object-kind="namespacePickerListsSchemas ? 'SCHEMA' : 'DATABASE'"
                 v-if="databaseOptions.length"
                 v-model="targetNamespace"
                 :options="databaseOptions"
@@ -1382,7 +1379,7 @@ watch(
               <div class="max-h-44 overflow-y-auto border rounded-md p-2 text-xs">
                 <label v-for="table in filteredBackupTables" :key="tableKey(table)" class="flex min-w-0 items-center gap-2 py-1">
                   <input type="checkbox" :checked="selectedTableKeys.has(tableKey(table))" :disabled="executionLocked" @change="toggleTable(table)" />
-                  <span class="min-w-0 break-all">{{ tableLabel(table) }}</span>
+                  <ObjectIcon kind="TABLE" /><span class="min-w-0 break-all">{{ tableLabel(table) }}</span>
                 </label>
                 <p v-if="filteredBackupTables.length === 0" class="text-muted-foreground">{{ t("sqlFile.noBackupTables") }}</p>
               </div>

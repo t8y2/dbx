@@ -279,7 +279,7 @@ function tableCellText(value: unknown): string {
     <div v-else-if="error" class="flex-1 min-h-0 flex items-center justify-center">
       <div class="flex max-w-xl items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
         <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
-        <span>{{ error }}</span>
+        <span>{{ error === "unsafe" ? t("explain.unsafe") : error }}</span>
       </div>
     </div>
 

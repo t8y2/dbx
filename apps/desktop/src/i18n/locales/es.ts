@@ -1287,6 +1287,9 @@ export default withEnglishFallback({
     openDefaultQuery: "Abrir consulta predeterminada",
     saveToLibrary: "Guardar en biblioteca SQL",
     saveToFile: "Guardar localmente",
+    saveTo: "Guardar en...",
+    localFile: "Archivo local",
+    sqlLibrary: "Biblioteca SQL",
     save: "Guardar",
     saved: "SQL guardado",
     saveFailed: "Error al guardar el SQL: {message}",
@@ -4520,7 +4523,7 @@ export default withEnglishFallback({
     catOther: "Otro",
     unsupported: "El plan de ejecución aún no está disponible para esta base de datos",
     emptySql: "No hay SQL para analizar",
-    unsafe: "Esta versión solo analiza sentencias SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecciona una sola sentencia SQL compatible. La compatibilidad depende de la base de datos y del modo del plan de ejecución.",
   },
   profile: {
     title: "Perfil",
@@ -6551,6 +6554,7 @@ export default withEnglishFallback({
     updatedAt: "Actualizado",
     source: "Código fuente",
     saveSource: "Guardar",
+    writeToDatabase: "Escribir en la base de datos",
     cancelEdit: "Cancelar",
     sourceSaved: "Código fuente guardado",
     typeManagementTitle: "Cambios de TYPE",
@@ -8419,6 +8423,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Conservar los marcadores de posición de plantilla en cadenas entre comillas simples",
   },
   transfer: {
+    selectOrCreateDatabase: "Selecciona una base o introduce un nombre nuevo",
+    createDatabaseHint: "Al confirmar se creará la base antes de la vista previa. Se conservará si cancelas la transferencia.",
     preparingReview: "Preparando el plan de transferencia",
     reviewBeforeStart: "Selecciona Iniciar transferencia para revisar el plan y confirmar antes de escribir datos.",
     log: {
@@ -8487,6 +8493,9 @@ export default withEnglishFallback({
     targetTableNameCase: "Mayúsculas/minúsculas de tabla destino",
     targetColumnNameCase: "Mayúsculas/minúsculas de columna destino",
     quoteTargetColumnNames: "Citar columnas de destino",
+    stripNotNull: "Eliminar restricciones NOT NULL",
+    stripNotNullHint:
+      "Solo para creación de tablas entre dialectos distintos: omite las restricciones NOT NULL en columnas que no son clave primaria (p. ej., para dialectos como Oracle que tratan las cadenas vacías como NULL). Las transferencias del mismo dialecto conservan el DDL nativo sin cambios.",
     tableNameCasePreserve: "Conservar",
     tableNameCaseLower: "Convertir a minúsculas",
     tableNameCaseUpper: "Convertir a mayúsculas",

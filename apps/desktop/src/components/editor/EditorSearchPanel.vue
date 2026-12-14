@@ -37,6 +37,8 @@ const wholeWord = ref(false);
 const matchCount = ref(0);
 const currentMatchIndex = ref(0);
 const searchInputRef = ref<HTMLInputElement>();
+const replaceInputRef = ref<HTMLInputElement>();
+const caseButtonRef = ref<HTMLButtonElement>();
 const selectionLimitReached = ref(false);
 
 // Scoped search: restrict find/replace to the original selection range
@@ -477,6 +479,14 @@ function doReplaceAll() {
   updateMatchInfo();
 }
 
+// Visit the second-row input before the search options, skipping it later in DOM order.
+function focusReplaceInput(e: KeyboardEvent) {
+  if (!replaceInputRef.value) return;
+  e.preventDefault();
+  replaceInputRef.value.focus();
+  replaceInputRef.value.select();
+}
+
 function onSearchKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault();
@@ -557,11 +567,14 @@ defineExpose({
             class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
             :placeholder="t('editor.search.find')"
             @keydown="onSearchKeydown"
+            @keydown.tab.exact="focusReplaceInput"
           />
           <button
             class="flex h-6 min-w-7 items-center justify-center rounded px-1.5 text-xs font-medium transition-colors hover:bg-accent hover:text-foreground"
             :class="caseSensitive ? 'bg-accent text-foreground' : 'text-muted-foreground'"
             :title="t('editor.search.caseSensitive')"
+            ref="caseButtonRef"
+            @keydown.shift.tab.exact="focusReplaceInput"
             @click="caseSensitive = !caseSensitive"
           >
             Aa
@@ -615,6 +628,8 @@ defineExpose({
         <div class="h-7 w-7 shrink-0" />
         <div class="flex h-8 w-64 items-center rounded-md border border-input bg-background focus-within:bg-background-solid focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
           <input
+            ref="replaceInputRef"
+            tabindex="-1"
             v-model="replaceText"
             v-naming-style-support
             autocapitalize="off"
@@ -623,6 +638,11 @@ defineExpose({
             class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
             :placeholder="t('editor.search.replace')"
             @keydown="onReplaceKeydown"
+            @keydown.tab.exact.prevent="caseButtonRef?.focus()"
+            @keydown.shift.tab.exact.prevent="
+              searchInputRef?.focus();
+              searchInputRef?.select();
+            "
           />
         </div>
         <button class="flex h-7 items-center justify-center rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.replace')" @click="doReplace">

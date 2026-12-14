@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -340,7 +341,7 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
          放在列表上方（而不是浮层）以避免与传输对话框的滚动/层级互相干扰。 -->
     <div v-if="showBulkInput" data-test="bulk-panel" class="shrink-0 rounded-md border border-border/80 bg-muted/10 p-2">
       <div class="mb-1 flex items-center gap-2">
-        <span class="flex-1 text-xs font-semibold text-foreground/90">{{ t("transfer.bulkSelectTitle") }}</span>
+        <span class="flex flex-1 items-center gap-1.5 text-xs font-semibold text-foreground/90">{{ t("transfer.bulkSelectTitle") }}</span>
         <button data-test="bulk-close" type="button" class="shrink-0 p-0.5 text-muted-foreground hover:text-foreground" @click="toggleBulkInput">
           <X class="h-3.5 w-3.5" />
         </button>
@@ -394,7 +395,8 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
             <MinusSquare v-else-if="groupSelectionState(group.kind, group.items) === 'partial'" class="h-4 w-4 text-primary" />
             <Square v-else class="h-4 w-4 text-muted-foreground" />
           </button>
-          <span class="flex-1 text-xs font-semibold text-foreground/90 cursor-pointer" @click="toggleGroup(group.kind)">
+          <span class="flex flex-1 items-center gap-1.5 text-xs font-semibold text-foreground/90 cursor-pointer" @click="toggleGroup(group.kind)">
+            <ObjectIcon :kind="group.kind" />
             {{ group.label }}
           </span>
           <span class="text-px-10 px-1 py-0.5 rounded-full bg-muted/60 text-muted-foreground font-mono shrink-0"> {{ (modelValue[group.kind] ?? []).length }}/{{ group.items.length }} </span>
@@ -411,6 +413,7 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
             <div v-for="item in group.items" :key="item" class="flex min-w-0 items-center gap-2">
               <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/70 transition-colors" :class="{ 'pointer-events-none opacity-50': isGroupDisabled(group.kind) }" :data-test="`item-${group.kind}-${item}`">
                 <input type="checkbox" class="h-3.5 w-3.5 shrink-0" :checked="selectedSet(group.kind).has(item)" :disabled="isGroupDisabled(group.kind)" @change="toggleItem(group.kind, item)" />
+                <ObjectIcon :kind="group.kind" />
                 <span class="truncate text-foreground/80">{{ item }}</span>
               </label>
               <slot name="item-actions" :kind="group.kind" :item="item" :selected="selectedSet(group.kind).has(item)" :disabled="isGroupDisabled(group.kind)" />
@@ -422,6 +425,7 @@ function groupSelectionState(kind: TransferObjectKind, items: string[]): "none" 
               <div class="flex h-7 min-w-0 items-center gap-2">
                 <label class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded px-1.5 text-xs hover:bg-muted/70 transition-colors" :class="{ 'pointer-events-none opacity-50': isGroupDisabled(group.kind) }" :data-test="`item-${group.kind}-${item}`">
                   <input type="checkbox" class="h-3.5 w-3.5 shrink-0" :checked="selectedSet(group.kind).has(item)" :disabled="isGroupDisabled(group.kind)" @change="toggleItem(group.kind, item)" />
+                  <ObjectIcon :kind="group.kind" />
                   <span class="truncate text-foreground/80">{{ item }}</span>
                 </label>
                 <slot name="item-actions" :kind="group.kind" :item="item" :selected="selectedSet(group.kind).has(item)" :disabled="isGroupDisabled(group.kind)" />

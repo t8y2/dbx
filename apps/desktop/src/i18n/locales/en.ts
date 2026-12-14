@@ -1790,6 +1790,8 @@ export default {
     elasticsearchIndexGroupingPattern: "Index grouping regex",
     elasticsearchIndexGroupingPatternPlaceholder: "off by default; enter a regex to enable",
     elasticsearchIndexGroupingPatternHint: "Off by default (naming schemes vary). Enter a regular expression to enable: matched rolling or time-series indices are aggregated into one queryable wildcard pattern, hiding per-day detail.",
+    elasticsearchSkipVerify: "Skip certificate verification",
+    elasticsearchSkipVerifyHint: "When on, TLS certificates are not verified — use it for a self-signed or private-CA endpoint (e.g. an http entry that redirects to https). Only enable on trusted networks.",
     version: "Version",
     influxdbApiPath: "API Path",
     influxdbApiPathHint: "Set this when a reverse proxy such as Nginx serves InfluxDB under a sub path, for example /influxdb. Leave it empty to reach the server at the root. A trailing slash is ignored.",

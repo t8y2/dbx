@@ -175,7 +175,7 @@ impl EsClient {
             &base_url,
             username,
             password,
-            elasticsearch_accept_invalid_certs(tls_enabled, url_params),
+            elasticsearch_accept_invalid_certs(tls_enabled, url_params) || elasticsearch_skip_verify(external_config),
             timeout,
             transport_mode,
             connectivity_check_path,
@@ -344,6 +344,23 @@ pub fn elasticsearch_connectivity_check_path(external_config: Option<&Value>) ->
 pub fn elasticsearch_connectivity_check_disabled(external_config: Option<&Value>) -> bool {
     let Some(value) = external_config.and_then(Value::as_object).and_then(|c| c.get("connectivityCheckDisabled"))
     else {
+        return false;
+    };
+    match value {
+        Value::Bool(b) => *b,
+        Value::String(s) => {
+            let s = s.trim();
+            s.eq_ignore_ascii_case("true") || s == "1" || s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("on")
+        }
+        _ => false,
+    }
+}
+
+/// 是否跳过 TLS 证书校验。读取配置 `skipVerify`（布尔），也兼容字符串
+/// "true"/"1"/"yes"/"on"。与 `ssl` 开关独立：用于 http 入口被 30x 重定向到
+/// https 自签证书、又不想强制启用加密连接的场景（#17013）。
+pub fn elasticsearch_skip_verify(external_config: Option<&Value>) -> bool {
+    let Some(value) = external_config.and_then(Value::as_object).and_then(|c| c.get("skipVerify")) else {
         return false;
     };
     match value {
@@ -3274,8 +3291,9 @@ fn parse_aggregations(aggs: &serde_json::Map<String, serde_json::Value>) -> (Vec
 mod tests {
     use super::{
         build_count_documents_body, build_find_documents_body, elasticsearch_accept_invalid_certs,
-        elasticsearch_base_url_fallbacks, elasticsearch_index_grouping, group_index_names, merge_index_entries,
-        normalize_index_names, redact_elasticsearch_url, ElasticsearchIndexEntry, EsClient, SearchResponse,
+        elasticsearch_base_url_fallbacks, elasticsearch_index_grouping, elasticsearch_skip_verify, group_index_names,
+        merge_index_entries, normalize_index_names, redact_elasticsearch_url, ElasticsearchIndexEntry, EsClient,
+        SearchResponse,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -3654,6 +3672,15 @@ mod tests {
     #[test]
     fn tls_checkbox_keeps_legacy_insecure_elasticsearch_behavior() {
         assert!(elasticsearch_accept_invalid_certs(true, None));
+    }
+
+    #[test]
+    fn external_config_skip_verify_disables_tls_verification() {
+        assert!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": true }))));
+        assert!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": "yes" }))));
+        assert!(!elasticsearch_skip_verify(Some(&json!({ "skipVerify": false }))));
+        assert!(!elasticsearch_skip_verify(Some(&json!({ "skipVerify": "0" }))));
+        assert!(!elasticsearch_skip_verify(None));
     }
 
     #[test]

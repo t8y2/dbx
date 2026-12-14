@@ -211,6 +211,15 @@ describe("settingsTransfer", () => {
     expect(result.error.detail).toContain("updateDownloadSource");
   });
 
+  it("imports the single-line snippet preference only as a boolean editor setting", () => {
+    const result = parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: true }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.editorSettings.snippetCompletionSingleLine).toBe(true);
+    expect(result.value.categories).toEqual(["editor"]);
+    expect(parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: "true" })).ok).toBe(false);
+  });
+
   it("round-trips table completion schema qualification as an editor setting", () => {
     const result = parseSettingsTransferFile(fileWith({ tableCompletionSchemaQualification: "always" }));
     expect(result.ok).toBe(true);
@@ -404,6 +413,7 @@ describe("settingsTransfer", () => {
       expect(transferCategoryForKey(key), key).toBeDefined();
     }
     expect(transferCategoryForKey("ddlOpenMode")).toBe("editor");
+    expect(transferCategoryForKey("ddlDisplayMode")).toBe("editor");
     expect(transferCategoryForKey("notARealSetting")).toBeUndefined();
   });
 
@@ -711,6 +721,13 @@ describe("settingsTransfer", () => {
 
   it("preserves tabularRightFirstKeyword indent style in application backups", () => {
     const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, indentStyle: "tabularRightFirstKeyword" as const };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("preserves clauseNewline layout style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "clauseNewline" as const };
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);

@@ -30,7 +30,9 @@ pub async fn clear_foreign_key_linked_overwrite_targets(
     target_pool_key: &str,
 ) -> Result<HashSet<String>, String> {
     super::check_data_charset_transfer(state, request).await?;
-    if !overwrite_clear_prepass_enabled(request, tables.len(), &target_db_type) {
+    if !overwrite_clear_prepass_enabled(request, tables.len(), &target_db_type)
+        || target_foreign_key_checks_disabled_for_pool(target_pool_key)
+    {
         return Ok(HashSet::new());
     }
 

@@ -1127,6 +1127,10 @@ async function refreshPartitionDialogSql() {
   }
   const requestId = ++partitionDialogSqlRequestId;
   try {
+    if (databaseType.value === "kingbase" && props.connectionId && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+      await ensureStructureIdentifierQuote();
+      if (requestId !== partitionDialogSqlRequestId) return;
+    }
     const result = await api.buildTablePartitionOperationSql({ ...partitionSqlOptions(), operations: [operation] });
     if (requestId !== partitionDialogSqlRequestId) return;
     partitionDialogSql.value = result.statements.join("\n");
@@ -3745,10 +3749,29 @@ function scheduleSqlPreviewRefresh() {
   }, SQL_PREVIEW_DEBOUNCE_MS);
 }
 
+function structureIdentifierQuote(): string | undefined {
+  if (!props.connectionId) return undefined;
+  if (databaseType.value === "kingbase") {
+    return store.connectionIdentifierQuote?.(props.connectionId, props.database) ?? store.connectionIdentifierQuote?.(props.connectionId);
+  }
+  return store.connectionIdentifierQuote?.(props.connectionId);
+}
+
+async function ensureStructureIdentifierQuote(): Promise<string | undefined> {
+  if (!props.connectionId) return undefined;
+  if (databaseType.value === "kingbase" && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+    const quote = await store.ensureConnectionIdentifierQuote?.(props.connectionId, props.database);
+    if (quote !== undefined) return quote;
+  }
+  return structureIdentifierQuote();
+}
+
 function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
+  const identifierQuote = structureIdentifierQuote();
   return {
     databaseType: databaseType.value,
     driverProfile: connection.value?.driver_profile,
+    ...(identifierQuote !== undefined ? { identifierQuote } : {}),
     schema: props.schema,
     tableName: isCreateMode.value ? newTableName.value.trim() : props.tableName || "",
     // User-entered names are normalized here so the preview and the executed
@@ -3802,9 +3825,11 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
 }
 
 function partitionSqlOptions(): TablePartitionSqlOptions {
+  const identifierQuote = structureIdentifierQuote();
   return {
     databaseType: databaseType.value,
     driverProfile: connection.value?.driver_profile,
+    ...(identifierQuote !== undefined ? { identifierQuote } : {}),
     // `metadataSchema` normalizes the fallback (database as schema, empty → public
     // on the backend), so DDL stays schema-qualified like every other statement.
     schema: metadataSchema.value,
@@ -4077,6 +4102,10 @@ async function refreshSqlPreview() {
     return;
   }
   sqlPreviewLoading.value = true;
+  if (databaseType.value === "kingbase" && props.connectionId && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+    await ensureStructureIdentifierQuote();
+    if (requestId !== sqlPreviewRequestId) return;
+  }
   const options = structureChangeOptions();
   const tableCharsetChange = mysqlTableCharsetChange.value;
   const partitionResultPromise = partitionOperations.value.length > 0 ? api.buildTablePartitionOperationSql(partitionSqlOptions()) : Promise.resolve({ statements: [], warnings: [] });
@@ -4120,6 +4149,7 @@ async function refreshSqlPreview() {
       supportsTableOwner.value
         ? api.buildTableOwnerChangeSql({
             databaseType: databaseType.value,
+            ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
             schema: metadataSchema.value,
             tableName: props.tableName || "",
             owner: tableOwner.value,
@@ -6132,6 +6162,7 @@ function canCopyColumnDdl(targets: EditableStructureColumn[]): boolean {
 
 async function copyColumnDdl(targets: EditableStructureColumn[]) {
   if (!canCopyColumnDdl(targets)) return;
+  await ensureStructureIdentifierQuote();
   const options = structureChangeOptions();
   const selectedIds = new Set(targets.map((column) => column.id));
   const drafts = options.columns.filter((column) => selectedIds.has(column.id));
@@ -6141,6 +6172,7 @@ async function copyColumnDdl(targets: EditableStructureColumn[]) {
         api.buildSingleColumnAlterSql({
           databaseType: options.databaseType,
           driverProfile: options.driverProfile,
+          ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
           schema: options.schema,
           tableName: options.tableName,
           // Retain original metadata for generated column definitions.

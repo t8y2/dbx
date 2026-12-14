@@ -26,6 +26,7 @@ use crate::transfer::{
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
+use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
 use super::database_export_files::{
     object_kind, plan_export_files, ExportFileOptions, ExportFileRole, PlannedExportFile,
@@ -1320,10 +1321,9 @@ fn format_postgres_bytea_export_literal(value: &Value) -> String {
         return "NULL".to_string();
     }
     if let Some(text) = value.as_str() {
-        if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            if hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return format!("decode('{hex}','hex')");
-            }
+        // The text protocol returns PostgreSQL's own \x prefix instead of DBX's 0x.
+        if let Some(hex) = strip_postgres_bytea_hex_prefix(text).filter(|hex| is_postgres_bytea_hex_payload(hex)) {
+            return format!("decode('{hex}','hex')");
         }
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
@@ -11064,6 +11064,33 @@ CREATE TABLE "child" PARTITION OF "root" FOR VALUES FROM (0) TO (10);"#
             vec![format!(
                 "INSERT INTO \"public\".\"attachments\" (\"zip_content\", \"empty_content\", \"uppercase_content\", \"nullable_content\", \"plain_text\") VALUES (decode('{ZIP_HEX}','hex'), decode('','hex'), decode('ABcd','hex'), NULL, '0xABcd');"
             )]
+        );
+    }
+
+    #[test]
+    fn postgres_bytea_export_decodes_text_protocol_hex_values() {
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            schema: Some("public".to_string()),
+            table_name: Some("attachments".to_string()),
+            qualified_table_name: None,
+            columns: vec!["payload".to_string(), "odd_hex".to_string(), "plain_text".to_string()],
+            column_types: vec![Some("bytea".to_string()), Some("bytea".to_string()), Some("text".to_string())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(r"\x48656c6c6f"), json!(r"\xabc"), json!(r"\x48656c6c6f")]],
+            batch_size: Some(10),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                r#"INSERT INTO "public"."attachments" ("payload", "odd_hex", "plain_text") VALUES (decode('48656c6c6f','hex'), E'\\xabc', E'\\x48656c6c6f');"#
+            ]
         );
     }
 

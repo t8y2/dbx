@@ -1302,3 +1302,50 @@ describe("auto-alias column prefix acceptance (#16222)", () => {
     expect(currentView.state.doc.toString()).toBe("SELECT t.id, t.user_id, t.user_name, t.created_at FROM user_detail t");
   });
 });
+
+describe("multi-table UPDATE prefix completion acceptance (#16787)", () => {
+  beforeEach(() => vi.useRealTimers());
+
+  const ordersColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "orders", dataType: "bigint" },
+    { name: "user_id", table: "orders", dataType: "bigint" },
+    { name: "status", table: "orders", dataType: "varchar(32)" },
+    { name: "amount", table: "orders", dataType: "decimal(10,2)" },
+  ];
+
+  const usersColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "users", dataType: "bigint" },
+    { name: "email", table: "users", dataType: "varchar(128)" },
+    { name: "status", table: "users", dataType: "varchar(32)" },
+  ];
+
+  function setupMultiTableUpdate(markedSql: string, databaseType: "mysql" | "postgres" = "mysql") {
+    const cursor = markedSql.indexOf("|");
+    const modelValue = markedSql.replace("|", "");
+    const harness = createHarness({ databaseType, dialect: databaseType, modelValue }, undefined, true);
+    harness.settings.editorSettings.autoAliasTables = true;
+    (harness.settings.editorSettings as Record<string, unknown>).qualifyColumnCompletions = true;
+    const byTable = (table: string) => (table === "orders" ? ordersColumns : table === "users" ? usersColumns : []);
+    harness.store.lookupLocalCompletionColumns.mockImplementation((_connId: string, _db: string, table: string) => byTable(table));
+    harness.store.listCompletionColumns.mockImplementation(async (_connId: string, _db: string, table: string) => byTable(table));
+    harness.currentView.dispatch({ selection: { anchor: cursor } });
+    return { ...harness, cursor };
+  }
+
+  it.each([
+    ["mysql", "MySQL JOIN SET LHS", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET a|", "o.amount", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET o.amount"],
+    ["mysql", "MySQL comma SET RHS", "UPDATE orders o, users u SET o.status = e|", "u.email", "UPDATE orders o, users u SET o.status = u.email"],
+    ["mysql", "MySQL comma SET 2nd LHS", "UPDATE orders o, users u SET o.status = u.status, a|", "o.amount", "UPDATE orders o, users u SET o.status = u.status, o.amount"],
+    ["mysql", "MySQL comma WHERE", "UPDATE orders o, users u SET o.status = u.status WHERE e|", "u.email", "UPDATE orders o, users u SET o.status = u.status WHERE u.email"],
+    ["postgres", "PostgreSQL UPDATE FROM SET LHS stays bare", "UPDATE orders o SET a| FROM users u WHERE o.user_id = u.id", "amount", "UPDATE orders o SET amount FROM users u WHERE o.user_id = u.id"],
+    ["postgres", "PostgreSQL UPDATE FROM SET RHS qualifies", "UPDATE orders o SET status = e| FROM users u WHERE o.user_id = u.id", "u.email", "UPDATE orders o SET status = u.email FROM users u WHERE o.user_id = u.id"],
+  ] as const)("applies the expected prefix when accepting a completion in %s (%s)", async (databaseType, _label, markedSql, displayLabel, expectedDoc) => {
+    const { currentView, provide, cursor } = setupMultiTableUpdate(markedSql, databaseType);
+    const result = await provide(true);
+    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+    expect(option).toBeDefined();
+    expect(typeof option?.apply).toBe("function");
+    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe(expectedDoc);
+  });
+});

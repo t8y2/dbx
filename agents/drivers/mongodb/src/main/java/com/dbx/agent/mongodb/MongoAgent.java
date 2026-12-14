@@ -120,6 +120,7 @@ public final class MongoAgent {
     private static final int MAX_SESSIONS = 256;
     /** MongoDB error code 13 (Unauthorized), returned when the account may not run listDatabases. */
     private static final int LIST_DATABASES_UNAUTHORIZED_CODE = 13;
+    private static final int NAMESPACE_NOT_FOUND_CODE = 26;
     private static final int MAX_SERVER_SELECTION_TIMEOUT_SECS = 20;
     private static final String TLS_DISABLED_ALGORITHMS_KEY = "jdk.tls.disabledAlgorithms";
     private static final String TLS_LEGACY_ALGORITHMS_KEY = "jdk.tls.legacyAlgorithms";
@@ -1478,11 +1479,43 @@ public final class MongoAgent {
     }
 
     private static Object dropCollection(JsonObject params) {
-        MongoClient c = requireClient();
-        String database = params.get("database").getAsString();
+        MongoClient client = requireClient();
+        MongoDatabase database = client.getDatabase(params.get("database").getAsString());
         String collection = params.get("collection").getAsString();
-        c.getDatabase(database).getCollection(collection).drop();
+        // Driver 3.12's collection.drop() also swallows permission errors when the
+        // collection name quoted in the error contains "ns not found".
+        Document command = new Document("drop", collection);
+        // Match the driver's write concern handling for pre-3.4 servers.
+        if (!database.getWriteConcern().isServerDefault()
+                && client.getClusterDescription().getPrimaries().stream().noneMatch(s -> s.getMaxWireVersion() < 5)) {
+            command.append("writeConcern", database.getWriteConcern().asDocument());
+        }
+        try {
+            Document result = database.runCommand(command);
+            if (result.containsKey("writeConcernError")) {
+                throw new IllegalStateException("Drop write concern failed: " + result.get("writeConcernError"));
+            }
+        } catch (MongoCommandException error) {
+            if (!isNamespaceNotFound(error)) {
+                throw error;
+            }
+        }
         return Collections.singletonMap("ok", true);
+    }
+
+    static boolean isNamespaceNotFound(MongoCommandException error) {
+        if (error.getResponse().containsKey("writeConcernError")) {
+            return false;
+        }
+        if (error.getErrorCode() == NAMESPACE_NOT_FOUND_CODE) {
+            return true;
+        }
+        // Older servers may omit the numeric code. Match only the complete server message.
+        if (error.getErrorCode() > 0 || !error.getErrorCodeName().isEmpty()) {
+            return false;
+        }
+        String message = error.getErrorMessage().trim();
+        return "ns not found".equalsIgnoreCase(message) || "namespace not found".equalsIgnoreCase(message);
     }
 
     /**

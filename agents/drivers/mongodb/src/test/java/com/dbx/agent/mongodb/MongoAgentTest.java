@@ -170,6 +170,8 @@ class MongoAgentTest {
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_RUN_COMMAND));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_INSERT_DOCUMENTS));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_FIND_CURSOR));
+        assertTrue(containsCapability(result.getAsJsonArray("capabilities"),
+            AgentProtocol.CAPABILITY_MONGO_STRICT_DROP_COLLECTION));
     }
 
     @Test
@@ -193,6 +195,8 @@ class MongoAgentTest {
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_RUN_COMMAND));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_INSERT_DOCUMENTS));
         assertTrue(containsCapability(result.getAsJsonArray("capabilities"), AgentProtocol.CAPABILITY_MONGO_FIND_CURSOR));
+        assertTrue(containsCapability(result.getAsJsonArray("capabilities"),
+            AgentProtocol.CAPABILITY_MONGO_STRICT_DROP_COLLECTION));
     }
 
     @Test
@@ -890,6 +894,20 @@ class MongoAgentTest {
         assertEquals("Not connected", json.getAsJsonObject("error").get("message").getAsString());
         assertFalse(json.getAsJsonObject("error").get("message").getAsString().contains("Unknown method"));
         assertTrue(AgentProtocol.MONGO_LEGACY_METHODS.contains(AgentProtocol.MONGO_METHOD_DROP_COLLECTION));
+    }
+
+    @Test
+    void dropCollectionOnlySuppressesExplicitNamespaceNotFoundErrors() {
+        assertTrue(MongoAgent.isNamespaceNotFound(mongoCommandError(26, "NamespaceNotFound", "collection gone")));
+        assertTrue(MongoAgent.isNamespaceNotFound(new MongoCommandException(
+            BsonDocument.parse("{ok: 0, errmsg: 'ns not found'}"), new ServerAddress())));
+        assertTrue(MongoAgent.isNamespaceNotFound(mongoCommandError(0, "", "ns not found")));
+        assertFalse(MongoAgent.isNamespaceNotFound(mongoCommandError(13, "Unauthorized", "ns not found")));
+        assertFalse(MongoAgent.isNamespaceNotFound(
+            mongoCommandError(13, "Unauthorized", "not authorized to drop ns not found.files")));
+        assertFalse(MongoAgent.isNamespaceNotFound(new MongoCommandException(
+            BsonDocument.parse("{ok: 0, code: 26, writeConcernError: {code: 64}}"), new ServerAddress())));
+        assertFalse(MongoAgent.isNamespaceNotFound(mongoCommandError(0, "", "host not found")));
     }
 
     @Test

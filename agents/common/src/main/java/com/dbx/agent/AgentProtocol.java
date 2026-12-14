@@ -197,6 +197,7 @@ public final class AgentProtocol {
     public static final String CAPABILITY_MONGO_BULK_WRITE = "mongo_bulk_write";
     public static final String CAPABILITY_MONGO_RENAME_COLLECTION = "mongo_rename_collection";
     public static final String CAPABILITY_MONGO_FIND_CURSOR = "mongo_find_cursor";
+    public static final String CAPABILITY_MONGO_STRICT_DROP_COLLECTION = "mongo_strict_drop_collection";
     public static final String CAPABILITY_MULTI_SESSION = "multi_session";
     public static final String CAPABILITY_STRUCTURED_ERROR_V1 = "structured_error_v1";
     public static final String CAPABILITY_BLOB_BIND_STATEMENTS_V1 = "blob_bind_statements_v1";
@@ -243,6 +244,7 @@ public final class AgentProtocol {
         CAPABILITY_MONGO_BULK_WRITE,
         CAPABILITY_MONGO_RENAME_COLLECTION,
         CAPABILITY_MONGO_FIND_CURSOR,
+        CAPABILITY_MONGO_STRICT_DROP_COLLECTION,
         CAPABILITY_NATIVE_JOB_LEGACY_V1,
         CAPABILITY_NATIVE_JOB_SESSION_V1,
         CAPABILITY_EXACT_METADATA_IDENTITY_V1
@@ -327,6 +329,7 @@ public final class AgentProtocol {
         mongoCapabilities.add(CAPABILITY_MONGO_BULK_WRITE);
         mongoCapabilities.add(CAPABILITY_MONGO_RENAME_COLLECTION);
         mongoCapabilities.add(CAPABILITY_MONGO_FIND_CURSOR);
+        mongoCapabilities.add(CAPABILITY_MONGO_STRICT_DROP_COLLECTION);
         MONGO_LEGACY_CAPABILITIES = Collections.unmodifiableList(mongoCapabilities);
 
         List<String> mongoMultiSessionCapabilities = new java.util.ArrayList<>(MULTI_SESSION_CAPABILITIES);
@@ -338,6 +341,7 @@ public final class AgentProtocol {
         mongoMultiSessionCapabilities.add(CAPABILITY_MONGO_BULK_WRITE);
         mongoMultiSessionCapabilities.add(CAPABILITY_MONGO_RENAME_COLLECTION);
         mongoMultiSessionCapabilities.add(CAPABILITY_MONGO_FIND_CURSOR);
+        mongoMultiSessionCapabilities.add(CAPABILITY_MONGO_STRICT_DROP_COLLECTION);
         MONGO_LEGACY_MULTI_SESSION_CAPABILITIES = Collections.unmodifiableList(mongoMultiSessionCapabilities);
 
         List<String> jdbcCapabilities = new java.util.ArrayList<>(MULTI_SESSION_CAPABILITIES);

@@ -1384,6 +1384,7 @@ pub enum AgentCapability {
     MongoBulkWrite,
     MongoRenameCollection,
     MongoFindCursor,
+    MongoStrictDropCollection,
     NativeJobLegacyV1,
     NativeJobSessionV1,
     NativeJobLegacyObV1,
@@ -1469,7 +1470,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1497,6 +1498,7 @@ impl AgentCapability {
         Self::MongoBulkWrite,
         Self::MongoRenameCollection,
         Self::MongoFindCursor,
+        Self::MongoStrictDropCollection,
         Self::NativeJobLegacyV1,
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
@@ -1540,6 +1542,7 @@ impl AgentCapability {
             Self::MongoBulkWrite => "mongo_bulk_write",
             Self::MongoRenameCollection => "mongo_rename_collection",
             Self::MongoFindCursor => "mongo_find_cursor",
+            Self::MongoStrictDropCollection => "mongo_strict_drop_collection",
             Self::MultiSession => "multi_session",
             Self::StructuredErrorV1 => "structured_error_v1",
         }
@@ -3861,6 +3864,7 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoBulkWrite
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
+            | AgentCapability::MongoStrictDropCollection
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -6772,6 +6776,7 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::MongoBulkWrite.as_str(), "mongo_bulk_write");
         assert_eq!(AgentCapability::MongoRenameCollection.as_str(), "mongo_rename_collection");
         assert_eq!(AgentCapability::MongoFindCursor.as_str(), "mongo_find_cursor");
+        assert_eq!(AgentCapability::MongoStrictDropCollection.as_str(), "mongo_strict_drop_collection");
         assert_eq!(AgentCapability::MultiSession.as_str(), "multi_session");
         assert_eq!(AgentCapability::StructuredErrorV1.as_str(), "structured_error_v1");
         assert_eq!(AgentCapability::BlobBindStatementsV1.as_str(), "blob_bind_statements_v1");
@@ -6779,7 +6784,7 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobSessionV1.as_str(), "native_job_session_v1");
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
-        assert_eq!(AgentCapability::ALL.len(), 34);
+        assert_eq!(AgentCapability::ALL.len(), 35);
     }
 
     #[test]
@@ -7208,6 +7213,8 @@ for line in sys.stdin:
         assert!(!agent_supports_capability(Some(&handshake), AgentCapability::MongoInsertDocuments));
         assert!(!agent_supports_capability(None, AgentCapability::MongoFindCursor));
         assert!(!agent_supports_capability(Some(&handshake), AgentCapability::MongoFindCursor));
+        assert!(!agent_supports_capability(None, AgentCapability::MongoStrictDropCollection));
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::MongoStrictDropCollection));
 
         let mongo_handshake =
             AgentHandshake { capabilities: vec![AgentCapability::MongoDropDatabase.as_str().to_string()], ..handshake };
@@ -7239,6 +7246,15 @@ for line in sys.stdin:
             ..mongo_insert_documents_handshake
         };
         assert!(agent_supports_capability(Some(&mongo_find_cursor_handshake), AgentCapability::MongoFindCursor));
+
+        let mongo_strict_drop_handshake = AgentHandshake {
+            capabilities: vec![AgentCapability::MongoStrictDropCollection.as_str().to_string()],
+            ..mongo_find_cursor_handshake
+        };
+        assert!(agent_supports_capability(
+            Some(&mongo_strict_drop_handshake),
+            AgentCapability::MongoStrictDropCollection
+        ));
     }
 
     #[test]

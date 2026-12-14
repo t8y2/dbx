@@ -1,5 +1,7 @@
 use crate::connection::{AppState, PoolKind};
-use crate::db::agent_driver::{mongo_document_id_params, AgentDriverClient};
+use crate::db::agent_driver::{
+    append_legacy_error_context, mongo_collection_params, mongo_document_id_params, AgentCapability, AgentDriverClient,
+};
 use crate::db::document_result::DocumentQueryResult;
 use crate::db::{
     couchdb_driver, dynamodb_driver, easysearch_driver, elasticsearch_driver, mongo_driver, solr_driver, vector_driver,
@@ -487,18 +489,45 @@ async fn mongo_agent_delete_gridfs_bucket(
     bucket: &str,
 ) -> Result<(), String> {
     let bucket = mongo_driver::normalized_gridfs_bucket_name(bucket)?;
-    let _ = client
-        .mongo_drop_collection::<serde_json::Value>(serde_json::json!({
-            "database": database,
-            "collection": format!("{bucket}.files"),
-        }))
-        .await;
-    let _ = client
-        .mongo_drop_collection::<serde_json::Value>(serde_json::json!({
-            "database": database,
-            "collection": format!("{bucket}.chunks"),
-        }))
-        .await;
+    // Driver 3.12's collection.drop() treats any error containing this substring as
+    // success, including permission errors quoting the name. Check before either drop.
+    if (bucket.contains("ns not found") || database.contains("ns not found"))
+        && !client.supports_capability(AgentCapability::MongoStrictDropCollection)
+    {
+        return Err(format!(
+            "Upgrade the MongoDB Legacy Agent before deleting GridFS bucket '{bucket}' in '{database}'. \
+             The installed driver can misinterpret this name as a missing collection."
+        ));
+    }
+    let files = format!("{bucket}.files");
+    let chunks = format!("{bucket}.chunks");
+    // Only drop the data after the Agent confirms the metadata is gone.
+    mongo_agent_drop_gridfs_collection(client, database, &files)
+        .await
+        .map_err(|error| append_legacy_error_context(&error, &format!("Failed to drop {files}. Skipped {chunks}.")))?;
+    mongo_agent_drop_gridfs_collection(client, database, &chunks).await.map_err(|error| {
+        append_legacy_error_context(
+            &error,
+            &format!(
+                "GridFS bucket partially deleted. {files} was dropped or already absent. Failed to drop {chunks}."
+            ),
+        )
+    })
+}
+
+async fn mongo_agent_drop_gridfs_collection(
+    client: &mut AgentDriverClient,
+    database: &str,
+    collection: &str,
+) -> Result<(), String> {
+    // The Agent handles NamespaceNotFound before serializing the RPC result.
+    let result: serde_json::Value = client.mongo_drop_collection(mongo_collection_params(database, collection)).await?;
+    if let Some(error) = result.get("writeConcernError") {
+        return Err(format!("Drop write concern failed: {error}"));
+    }
+    if result["ok"] != true {
+        return Err("MongoDB Legacy Agent did not confirm the collection drop".to_string());
+    }
     Ok(())
 }
 
@@ -1807,6 +1836,59 @@ mod tests {
         ]);
 
         assert_eq!(sorted, vec!["Comments", "embedded_movies", "movies", "users"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gridfs_bucket_delete_stops_at_the_first_failed_drop() {
+        use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec};
+
+        let script = r#"import json, sys
+print('{"ready":true}')
+for line in sys.stdin:
+    request = json.loads(line)
+    assert request["method"] == "drop_collection"
+    assert request["params"]["database"] == "app"
+    collection = request["params"]["collection"]
+    with open(sys.argv[1], "a") as calls:
+        print(collection, file=calls)
+    response = json.loads(sys.argv[3]) if collection == sys.argv[2] else {"result": {"ok": True}}
+    response.update(jsonrpc="2.0", id=request["id"])
+    print(json.dumps(response))
+"#;
+        let denied = r#"{"error":{"code":-1,"message":"not authorized"}}"#;
+        for (collection, response, cause) in [
+            ("assets.files", denied, "not authorized"),
+            ("assets.chunks", denied, "not authorized"),
+            ("assets.files", r#"{"result":{}}"#, "did not confirm"),
+            ("assets.files", r#"{"result":{"ok":false}}"#, "did not confirm"),
+            ("assets.files", r#"{"result":{"ok":true,"writeConcernError":{"errmsg":"timeout"}}}"#, "timeout"),
+            (
+                "assets.files",
+                r#"{"error":{"code":-1,"message":"Command failed with error 26 (NamespaceNotFound): writeConcernError"}}"#,
+                "writeConcernError",
+            ),
+        ] {
+            let calls = tempfile::NamedTempFile::new().unwrap();
+            let mut client = AgentDriverClient::spawn(AgentLaunchSpec::new("python3").with_args([
+                "-u",
+                "-c",
+                script,
+                &calls.path().to_string_lossy(),
+                collection,
+                response,
+            ]))
+            .await
+            .unwrap();
+            let error = super::mongo_agent_delete_gridfs_bucket(&mut client, "app", "assets").await.unwrap_err();
+            let (expected_calls, context) = if collection == "assets.files" {
+                ("assets.files\n", "Skipped assets.chunks")
+            } else {
+                ("assets.files\nassets.chunks\n", "partially deleted")
+            };
+            assert_eq!(std::fs::read_to_string(calls.path()).unwrap(), expected_calls);
+            assert!(error.contains(context) && error.contains(collection) && error.contains(cause), "{error}");
+        }
     }
 
     #[test]

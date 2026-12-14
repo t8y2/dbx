@@ -1434,7 +1434,7 @@ async fn unavailable_dba_views_are_cached_per_context_and_reprobed_on_context_re
     let job_a = NativeJobRef::Scheduler { scope: ctx.scope.clone(), owner: "Owner".into(), name: "JobA".into() };
     let job_b = NativeJobRef::Scheduler { scope: ctx.scope.clone(), owner: "Owner".into(), name: "JobB".into() };
 
-    let mut run_read = |target: &NativeJobRef| {
+    let run_read = |target: &NativeJobRef| {
         let mut called_sources = Vec::new();
         let target = target.clone();
         let state_ref = &state;

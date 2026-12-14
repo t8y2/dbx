@@ -154,14 +154,28 @@ export async function promptExportDirectory(options: { title?: string; preferred
 /**
  * File names for exporting several queries at once, one file per query.
  *
- * The shared timestamp keeps the files of one batch together and avoids
- * silently overwriting an earlier batch in the same folder.
+ * The shared timestamp keeps the files of one batch together. The batch token
+ * combines the millisecond and a per-process sequence so two batches started
+ * in the same second still resolve to distinct paths instead of replacing the
+ * earlier files.
  */
-export function multiQueryExportFileNames(count: number, format: string, now: Date = new Date()): string[] {
+let exportBatchSequence = 0;
+
+function defaultExportBatchToken(now: Date): string {
+  exportBatchSequence = (exportBatchSequence + 1) % 1_000_000;
+  return `${String(now.getMilliseconds()).padStart(3, "0")}${String(exportBatchSequence).padStart(4, "0")}`;
+}
+
+export function multiQueryExportFileNames(
+  count: number,
+  format: string,
+  now: Date = new Date(),
+  batchToken: string = defaultExportBatchToken(now),
+): string[] {
   const pad = (value: number, length = 2) => String(value).padStart(length, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const width = String(count).length;
-  return Array.from({ length: count }, (_, index) => `query-result-${stamp}-${pad(index + 1, width)}.${format}`);
+  return Array.from({ length: count }, (_, index) => `query-result-${stamp}-${batchToken}-${pad(index + 1, width)}.${format}`);
 }
 
 let lastRevealedPath = "";

@@ -90,14 +90,22 @@ describe("exportPath", () => {
   });
 
   describe("multiQueryExportFileNames", () => {
-    it("numbers the files of one batch under a shared timestamp", () => {
-      expect(multiQueryExportFileNames(2, "csv", new Date(2026, 0, 2, 3, 4, 5))).toEqual(["query-result-20260102-030405-1.csv", "query-result-20260102-030405-2.csv"]);
+    it("numbers the files of one batch under a shared timestamp and token", () => {
+      expect(multiQueryExportFileNames(2, "csv", new Date(2026, 0, 2, 3, 4, 5), "0000001")).toEqual([
+        "query-result-20260102-030405-0000001-1.csv",
+        "query-result-20260102-030405-0000001-2.csv",
+      ]);
     });
 
     it("pads the index so the files sort in statement order", () => {
-      const names = multiQueryExportFileNames(10, "xlsx", new Date(2026, 10, 12, 13, 14, 15));
-      expect(names[0]).toBe("query-result-20261112-131415-01.xlsx");
-      expect(names[9]).toBe("query-result-20261112-131415-10.xlsx");
+      const names = multiQueryExportFileNames(10, "xlsx", new Date(2026, 10, 12, 13, 14, 15), "0000002");
+      expect(names[0]).toBe("query-result-20261112-131415-0000002-01.xlsx");
+      expect(names[9]).toBe("query-result-20261112-131415-0000002-10.xlsx");
+    });
+
+    it("does not reuse paths for two batches started in the same second", () => {
+      const now = new Date(2026, 0, 2, 3, 4, 5);
+      expect(multiQueryExportFileNames(2, "csv", now)).not.toEqual(multiQueryExportFileNames(2, "csv", now));
     });
   });
 

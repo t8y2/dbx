@@ -1,5 +1,11 @@
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
+    // The bundled UXDB JDBC jar only *references* com.ongres.scram.* for
+    // SCRAM-SHA-256 authentication; it does not ship those classes. Without
+    // this dependency the JVM fails to link ScramException and the driver
+    // reports a message-less ScramException / NoClassDefFoundError on any
+    // scram-protected server (#16616). scram-client pulls scram-common in.
+    implementation 'com.ongres.scram:client:2.1'
 }
 
 tasks.named('shadowJar') {

@@ -5,11 +5,23 @@ import com.dbx.agent.test.JdbcMetadataSqlFake;
 import com.dbx.agent.test.TestSupport;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UxdbAgentTest {
+    @Test
+    void scramAuthenticationClassesAreBundled() {
+        // #16616: the UXDB driver delegates SCRAM-SHA-256 to ongres scram at
+        // runtime. The agent shadowJar must ship that dependency, otherwise
+        // scram-protected servers fail with a message-less ScramException.
+        // On the pre-fix build these lookups throw ClassNotFoundException.
+        assertDoesNotThrow(() -> Class.forName("com.ongres.scram.client.ScramClient"));
+        assertDoesNotThrow(() -> Class.forName("com.ongres.scram.common.ScramMechanism"));
+        assertDoesNotThrow(() -> Class.forName("com.ongres.scram.common.exception.ScramException"));
+    }
+
     @Test
     void profileUsesOfficialJdbcSettings() {
         assertEquals("com.uxsino.uxdb.Driver", UxdbAgent.UXDB_PROFILE.getDriverClass());

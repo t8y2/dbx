@@ -1925,6 +1925,46 @@ describe("useDataGridActions", () => {
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
   });
 
+  it("retries a failed DataGrid WHERE/ORDER BY execute-sql query without the locator and remembers Hologres connection-wide (#15066)", async () => {
+    const { rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    const keylessColumn = { name: "payload", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null };
+    const tab = tableDataTab({
+      whereInput: "payload = 'a'",
+      resultPageLimit: 100,
+      tableMeta: {
+        schema: "public",
+        tableName: "holo_events",
+        tableType: "TABLE",
+        columns: [keylessColumn],
+        primaryKeys: [],
+      },
+    });
+    mocks.tabs.push(tab);
+    const locatorSql = `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    const fallbackSql = `SELECT * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    mocks.buildTableSelectSql.mockResolvedValue(fallbackSql);
+    mocks.executeTabSql.mockImplementation(async (_id: string, sql: string) => {
+      tab.result = sql.includes("__DBX_ROWID")
+        ? ({
+            columns: ["Error"],
+            rows: [["ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation"]],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            execution_error: true,
+          } as QueryTab["result"])
+        : ({ columns: ["payload"], rows: [["a"]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"]);
+    });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onExecuteSql(tab.id, locatorSql);
+
+    expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(2, "tab-1", fallbackSql, expect.objectContaining({ preserveResultDuringExecution: true }));
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: false, whereInput: "payload = 'a'" }));
+    expect(tab.result?.execution_error).toBeUndefined();
+    expect(rowIdLocatorUnsupported("postgres-1")).toBe(true);
+  });
+
   it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {
     mocks.infiniteScroll = false;
     mocks.queryResultMaxRowsEnabled = true;

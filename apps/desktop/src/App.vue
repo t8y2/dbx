@@ -251,7 +251,8 @@ import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversa
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { formatSqlSnapshotForSave } from "@/lib/sql/sqlFormatOnSave";
@@ -1331,6 +1332,8 @@ function promptActiveConnectionSelection(tabId?: string) {
 
 const {
   dangerSql,
+  dangerDialogMode,
+  dangerBlockedOperations,
   showResultChangesDialog,
   onResultChangesConfirm,
   confirmReplaceResultGroupChanges,
@@ -1341,6 +1344,7 @@ const {
   doExecute,
   cancelActiveExecution,
   requestDangerConfirmation,
+  openDdlBlockedDialog,
   tryExplain,
   onDangerConfirm,
   showSqlParameterDialog,
@@ -2236,7 +2240,7 @@ function currentGlobalNavigationEntry(): GlobalNavigationEntry | null {
       ? "special"
       : tab?.ddlViewer
         ? "ddl"
-        : tab?.sourceView || tab?.objectSource
+        : tab?.sourceView || (tab?.objectSource && !tab.objectSource.draft)
           ? "objectSource"
           : tab?.mode === "data" || (tab?.mode === "mongo" && tab.tableMeta?.tableName && connectionStore.getConfig(tab.connectionId)?.db_type === "mongodb")
             ? "data"
@@ -4613,6 +4617,14 @@ function onAiRequestAutoExecuteSql(sql: string, target: AiConversationBinding) {
   queryStore.updateSql(tabId, buildAppendedEditorSql(aiTargetTabSql(tabId), sql));
   selectedSql.value = "";
 
+  if (isInteractiveDdlBlockingEnabled(settingsStore.editorSettings.confirmDangerousSqlExecution, settingsStore.editorSettings.blockDdlExecution)) {
+    const ddlAssessment = detectBlockedDdl(sql, kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type);
+    if (ddlAssessment.blocked) {
+      openDdlBlockedDialog(sql, ddlAssessment.operations);
+      return;
+    }
+  }
+
   const productionAssessment = assessProductionSql(sql, connection, target.database);
   if (productionAssessment.active && productionAssessment.isMutation) {
     toast(t("production.aiReviewRequired"), 5000);
@@ -6644,6 +6656,8 @@ onUnmounted(() => {
           :connection-initial-tab="connectionDialogInitialTab"
           :show-danger-dialog="showDangerDialog"
           :danger-sql="dangerSql"
+          :danger-dialog-mode="dangerDialogMode"
+          :danger-blocked-operations="dangerBlockedOperations"
           :suppress-danger-confirm="suppressDangerConfirm"
           :active-database-type="activeConnection?.db_type"
           :show-sql-parameter-dialog="showSqlParameterDialog"
@@ -6676,6 +6690,7 @@ onUnmounted(() => {
             setConnectionDialogOpen(false, { restoreFocus: false });
             openSettings('tunnels');
           "
+          @open-editor-settings="(section?: string) => openSettings('editor', section)"
           @open-connection-settings="
             setConnectionDialogOpen(false, { restoreFocus: false });
             openConnectionSettings($event, 'advanced');

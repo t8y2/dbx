@@ -366,7 +366,8 @@ const hasDefaultDatabaseOption = computed(() => activeDatabaseOptions.value.incl
 const schemaDatabaseKey = computed(() => props.activeTab.database || (isSingleDb.value ? "_" : ""));
 const objectSourceTarget = computed(() => resolveObjectSourceTabTarget(props.activeTab));
 const isObjectSourceTab = computed(() => !!objectSourceTarget.value);
-const canRefreshObjectSource = computed(() => !!props.activeTab.objectSource || !!props.activeTab.sourceLoad);
+// A draft has no persisted source to reload until the first save.
+const canRefreshObjectSource = computed(() => (!!props.activeTab.objectSource && !props.activeTab.objectSource.draft) || !!props.activeTab.sourceLoad);
 const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
 const isEditableObjectSourceTab = computed(() => !!props.activeTab.objectSource);
 const isReadOnlyObjectSourceDbSave = computed(() => isEditableObjectSourceTab.value && connectionIsEffectivelyReadOnly(props.activeConnection));

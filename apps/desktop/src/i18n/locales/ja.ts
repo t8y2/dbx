@@ -8644,6 +8644,8 @@ export default withEnglishFallback({
     targetTableNameCase: "対象テーブル名の大小文字",
     targetColumnNameCase: "対象列名の大小文字",
     quoteTargetColumnNames: "対象列名を引用",
+    transactionPerTable: "テーブルごとにトランザクションを使用",
+    transactionPerTableHint: "外部キー検査を有効にした MySQL InnoDB の追加のみ。失敗や中止時は現在の表の書き込みだけを取り消し、確定済みの表と新規構造を保持します。",
     stripNotNull: "NOT NULL 制約を除去",
     stripNotNullHint: "異種方言間のテーブル作成のみ対象：主キー以外の列から NOT NULL 制約を除外します（空文字を NULL として扱う Oracle などへの移行向け）。同一方言のコピーではネイティブ DDL をそのまま保持します。",
     tableNameCasePreserve: "そのまま",

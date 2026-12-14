@@ -7573,6 +7573,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Kapitalisasi nama tabel target",
     targetColumnNameCase: "Kapitalisasi nama kolom target",
     quoteTargetColumnNames: "Beri tanda kutip pada nama kolom target",
+    transactionPerTable: "Satu transaksi per tabel",
+    transactionPerTableHint: "Hanya penambahan MySQL InnoDB dengan pemeriksaan kunci asing. Kegagalan atau pembatalan mengurungkan penulisan pada tabel aktif. Tabel yang sudah dikomit dan struktur baru tetap ada.",
     stripNotNull: "Hapus batasan NOT NULL",
     stripNotNullHint: "Khusus pembuatan tabel lintas dialek: menghilangkan batasan NOT NULL pada kolom non-primary key (mis. untuk Oracle yang memperlakukan string kosong sebagai NULL). Transfer dalam dialek yang sama mempertahankan DDL asli tanpa perubahan.",
     tableNameCasePreserve: "Pertahankan",

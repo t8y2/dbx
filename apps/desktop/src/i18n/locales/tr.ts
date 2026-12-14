@@ -6798,6 +6798,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Hedef tablo adı harf durumu",
     targetColumnNameCase: "Hedef sütun adı harf durumu",
     quoteTargetColumnNames: "Hedef sütun adlarını tırnak içine al",
+    transactionPerTable: "Her tablo için ayrı işlem",
+    transactionPerTableHint: "Yalnızca yabancı anahtar denetimli MySQL InnoDB ekleme. Hata veya iptalde geçerli tablonun yazıları geri alınır. Onaylanmış tablolar ve yeni yapılar korunur.",
     stripNotNull: "NOT NULL kısıtlamalarını kaldır",
     stripNotNullHint: "Yalnızca farklı veritabanı lehçeleri arasında tablo oluştururken geçerlidir: birincil anahtar olmayan sütunlardaki NOT NULL kısıtlamalarını kaldırır (boş dizeleri NULL olarak işleyen Oracle gibi sistemler için). Aynı lehçedeki aktarımlar yerel DDL'i değiştirmeden korur.",
     tableNameCasePreserve: "Koru",

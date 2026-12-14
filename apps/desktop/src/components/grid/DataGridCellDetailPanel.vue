@@ -2,7 +2,6 @@
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
 import DataGridLargeValuePreviewHint from "@/components/grid/DataGridLargeValuePreviewHint.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
-import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { computed, ref, toRef, watch } from "vue";
 import { Code2, Copy, Download, Eye, FileDiff, FileUp, Pencil, RotateCcw, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -12,16 +11,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { TabsContent } from "@/components/ui/tabs";
 import TemporalCellEditor from "@/components/grid/TemporalCellEditor.vue";
 import { useDataGridCellDetail } from "@/composables/useDataGridCellDetail";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { BINARY_CELL_DOWNLOAD_MODES, isBinaryCellColumnType, binaryCellUtf8Text, isBinaryCellTextEditable, type BinaryCellDownloadMode } from "@/lib/dataGrid/binaryCellDownload";
 import { canPreviewCellGeometry, cellDetailPreviewText } from "@/lib/dataGrid/cellDetailPresentation";
-import { hasZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
 import type { DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
 import type { TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
 import type { DatabaseType } from "@/types/database";
 
 const { t } = useI18n();
-const settingsStore = useSettingsStore();
 
 const props = defineProps<{
   detail: DataGridCellDetail;
@@ -87,7 +83,6 @@ void sideJsonPreviewContainer;
 
 const binaryTextPreview = computed(() => (isBinaryCellTextEditable(props.detail.type, props.databaseType) ? binaryCellUtf8Text(props.detail.value, props.detail.type, props.databaseType) : null));
 const presentedValuePreview = computed(() => (binaryTextPreview.value === null ? cellDetailPreviewText(props.detail, props.databaseType) : props.detail.displayValuePreview));
-const showZeroWidthPreview = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars && !(props.detail.isNull ?? props.detail.value === null) && hasZeroWidthCharacters(presentedValuePreview.value));
 const transformOpen = ref(false);
 const canPreviewGeometry = computed(() => !props.editing && !(props.panelPinned && transformOpen.value) && canPreviewCellGeometry(props.detail.value, props.detail.type));
 // The inline toggle must not open a floating popover when the panel is unpinned.
@@ -277,7 +272,7 @@ defineExpose({ openSearch });
             valueFillsHeight && !detail.imagePreviewUrl ? 'min-h-0 flex-1' : '',
           ]"
           @dblclick="emit('startEdit')"
-        ><DataGridZeroWidthText v-if="showZeroWidthPreview" :text="presentedValuePreview" /><template v-else>{{ presentedValuePreview }}</template></pre>
+          >{{ presentedValuePreview }}</pre>
         <DataGridLargeValuePreviewHint v-if="detail.isValuePreviewTruncated && !sideJsonView" :detail="detail" :style="transformOpen ? { display: 'none' } : null" :class="valueBesideImage ? 'col-start-1' : ''" />
       </div>
     </div>

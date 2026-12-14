@@ -8157,7 +8157,7 @@ where
                 conn.reset_connection(true);
                 conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0").await.map_err(|error| error.to_string())?;
             }
-            execute_query_on_conn_with_limits_progress_with_data_charset(
+            let result = execute_query_on_conn_with_limits_progress_with_data_charset(
                 &mut conn,
                 sql,
                 bare,
@@ -8170,7 +8170,19 @@ where
                 data_charset,
             )
             .await
-            .map(|result| result.result)
+            .map(|result| result.result);
+            if skip_foreign_key_checks {
+                // Restore explicitly on the same pinned connection in addition to
+                // `reset_connection(true)` so proxies or MySQL-compatible engines
+                // that ignore COM_RESET_CONNECTION never retain FOREIGN_KEY_CHECKS = 0.
+                if let Err(error) = conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 1").await {
+                    disconnect_conn_best_effort(conn).await;
+                    if result.is_ok() {
+                        return Err(format!("Failed to restore MySQL FOREIGN_KEY_CHECKS: {error}"));
+                    }
+                }
+            }
+            result
         },
         timeout,
         progress_clock,

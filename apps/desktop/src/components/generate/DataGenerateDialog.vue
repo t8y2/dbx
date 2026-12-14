@@ -55,9 +55,8 @@ const configs = reactive<Record<string, TableGenerateConfig>>({});
 const checkedTables = reactive<Record<string, boolean>>({});
 const checkedColumns = reactive<Record<string, boolean>>({});
 
-// Right panel state — explicitly set by activation functions
+// Selecting a column replaces the table list with its generator settings.
 const panelTableKey = ref<string | null>(null);
-const panelMode = ref<"table" | "column" | null>(null);
 const panelColumnName = ref<string | null>(null);
 
 // Step state: config -> preview
@@ -99,13 +98,9 @@ function isTdengineTagColumn(column: ColumnInfo): boolean {
 }
 
 // Derived state for template
-const activeCfg = computed(() => {
-  const k = panelTableKey.value;
-  return k ? (configs[k] ?? null) : null;
-});
 const activeCol = computed(() => {
-  if (panelMode.value !== "column" || !panelColumnName.value || !activeCfg.value) return null;
-  return activeCfg.value.columns.find((c) => c.columnName === panelColumnName.value) ?? null;
+  if (!panelTableKey.value || !panelColumnName.value) return null;
+  return configs[panelTableKey.value]?.columns.find((c) => c.columnName === panelColumnName.value) ?? null;
 });
 
 async function loadSchemas() {
@@ -136,52 +131,8 @@ async function loadSchemas() {
         try {
           const tables = await api.listTables(cid, db, targetSchema);
           schemaTables[targetSchema] = tables;
-          const prefillTableInfo = tables.find((table) => table.name === props.prefillTable);
-          if (prefillTableInfo) {
-            const cols = await api.getColumns(cid, db, targetSchema, props.prefillTable);
-            const uniqueColumns = await singleColumnUniqueConstraints(cid, db, targetSchema, props.prefillTable);
-            const key = tableKey(targetSchema, props.prefillTable);
-            configs[key] = {
-              tableName: props.prefillTable,
-              tableType: prefillTableInfo.table_type,
-              schema: targetSchema,
-              database: db,
-              rowCount: 1000,
-              columns: cols.map((c: ColumnInfo) => {
-                const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
-                const gKey = findGeneratorKey(c.name, c.data_type, isAI);
-                return {
-                  columnName: c.name,
-                  dataType: c.data_type,
-                  rowCount: 1000,
-                  generatorKey: gKey,
-                  generatorParams: defaultGeneratorParams(
-                    c.name,
-                    {
-                      dataType: c.data_type,
-                      isPrimaryKey: c.is_primary_key,
-                      isAutoIncrement: isAI,
-                      columnDefault: c.column_default,
-                      numericPrecision: c.numeric_precision,
-                      numericScale: c.numeric_scale,
-                      characterMaximumLength: c.character_maximum_length,
-                      uniqueConstraint: uniqueColumns.has(c.name),
-                    },
-                    gKey,
-                  ),
-                  isAutoIncrement: isAI,
-                  isTag: isTdengineTagColumn(c),
-                  columnDefault: c.column_default,
-                };
-              }),
-            };
-            checkedTables[key] = true;
-            for (const c of cols) {
-              checkedColumns[colKey(targetSchema, props.prefillTable, c.name)] = true;
-            }
-            panelTableKey.value = key;
-            panelMode.value = "table";
-            panelColumnName.value = null;
+          if (tables.some((table) => table.name === props.prefillTable)) {
+            await updateTableSelection(targetSchema, props.prefillTable, true);
             break;
           }
         } catch {
@@ -255,8 +206,9 @@ async function loadColumns(schema: string, table: string) {
   const key = tableKey(schema, table);
   if (configs[key]) return configs[key];
   if (!props.prefillConnectionId || !props.prefillDatabase) return null;
-  const cols = await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table);
+  const cols = tableColumnsExt[key] ?? (await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table));
   const uniqueColumns = await singleColumnUniqueConstraints(props.prefillConnectionId, props.prefillDatabase, schema, table);
+  tableColumnsExt[key] = cols;
   const cfg: TableGenerateConfig = {
     tableName: table,
     tableType: tableInfo(schema, table)?.table_type,
@@ -266,89 +218,77 @@ async function loadColumns(schema: string, table: string) {
     columns: cols.map((c: ColumnInfo) => {
       const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
       const gKey = findGeneratorKey(c.name, c.data_type, isAI);
-      return {
-        columnName: c.name,
+      const attrs = {
         dataType: c.data_type,
+        isAutoIncrement: isAI,
+        columnDefault: c.column_default,
+        numericPrecision: c.numeric_precision,
+        numericScale: c.numeric_scale,
+        characterMaximumLength: c.character_maximum_length,
+      };
+      return {
+        ...attrs,
+        columnName: c.name,
         rowCount: 1000,
         generatorKey: gKey,
-        generatorParams: defaultGeneratorParams(
-          c.name,
-          {
-            dataType: c.data_type,
-            isPrimaryKey: c.is_primary_key,
-            isAutoIncrement: isAI,
-            columnDefault: c.column_default,
-            numericPrecision: c.numeric_precision,
-            numericScale: c.numeric_scale,
-            characterMaximumLength: c.character_maximum_length,
-            uniqueConstraint: uniqueColumns.has(c.name),
-          },
-          gKey,
-        ),
-        isAutoIncrement: isAI,
+        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey, dbType.value),
         isTag: isTdengineTagColumn(c),
-        columnDefault: c.column_default,
       };
     }),
   };
   configs[key] = cfg;
   for (const c of cols) {
     const ck = colKey(schema, table, c.name);
-    if (checkedColumns[ck] === undefined) checkedColumns[ck] = true;
+    if (checkedColumns[ck] === undefined) checkedColumns[ck] = false;
   }
   return cfg;
 }
 
-async function selectTable(schema: string, table: string, checked: boolean) {
+async function updateTableSelection(schema: string, table: string, checked: boolean) {
   const key = tableKey(schema, table);
+  panelColumnName.value = null;
   if (checked) {
+    panelTableKey.value = key;
     checkedTables[key] = true;
-    if (!configs[key]) {
+    try {
       await loadColumns(schema, table);
+    } catch (error) {
+      delete checkedTables[key];
+      generationError.value = generationErrorMessage(error);
+      return;
     }
-    const cols = tableColumnsExt[key] ?? configs[key]?.columns;
-    if (cols) {
-      for (const c of cols) {
-        checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)] = true;
-      }
-    }
+    if (!checkedTables[key]) return;
   } else {
     delete checkedTables[key];
-    const cols = tableColumnsExt[key] ?? configs[key]?.columns;
-    if (cols) {
-      for (const c of cols) {
-        checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)] = false;
-      }
-    }
+    if (panelTableKey.value === key) panelTableKey.value = null;
+  }
+  for (const col of configs[key]?.columns ?? []) {
+    checkedColumns[colKey(schema, table, col.columnName)] = checked;
   }
 }
 
 async function activateTable(schema: string, table: string) {
   const key = tableKey(schema, table);
-  if (!checkedTables[key]) {
-    await selectTable(schema, table, true);
-  }
-  await showTable(schema, table);
+  if (!checkedTables[key]) return updateTableSelection(schema, table, true);
+  panelTableKey.value = key;
+  panelColumnName.value = null;
 }
 
-async function updateTableSelection(schema: string, table: string, checked: boolean) {
-  const key = tableKey(schema, table);
-  await selectTable(schema, table, checked);
-  if (checked) {
-    await showTable(schema, table);
-  } else if (panelTableKey.value === key) {
-    panelTableKey.value = null;
-    panelMode.value = null;
-    panelColumnName.value = null;
-  }
-}
-
-function toggleColumn(schema: string, table: string, column: string) {
+async function toggleColumn(schema: string, table: string, column: string) {
   const ck = colKey(schema, table, column);
   const key = tableKey(schema, table);
   checkedColumns[ck] = !checkedColumns[ck];
   if (checkedColumns[ck]) {
     checkedTables[key] = true;
+    if (!configs[key]) {
+      try {
+        await loadColumns(schema, table);
+      } catch (error) {
+        delete checkedTables[key];
+        checkedColumns[ck] = false;
+        generationError.value = generationErrorMessage(error);
+      }
+    }
   } else {
     const cols = tableColumnsExt[key] ?? configs[key]?.columns;
     if (cols) {
@@ -368,22 +308,7 @@ async function showColumn(schema: string, table: string, column: string) {
     }
   }
   panelTableKey.value = key;
-  panelMode.value = "column";
   panelColumnName.value = column;
-}
-
-async function showTable(schema: string, table: string) {
-  const key = tableKey(schema, table);
-  if (!configs[key]) {
-    try {
-      await loadColumns(schema, table);
-    } catch {
-      return;
-    }
-  }
-  panelTableKey.value = key;
-  panelMode.value = "table";
-  panelColumnName.value = null;
 }
 
 const previewTableIndex = ref(0);
@@ -474,14 +399,11 @@ function buildSampleResult(cfg: TableGenerateConfig, columns: ColumnGenerateConf
 }
 
 async function doGenerate() {
-  if (!Object.values(checkedTables).some(Boolean)) return;
+  if (!hasSelectedTables.value) return;
   generationError.value = "";
   const results: GeneratedTableResult[] = [];
   try {
-    const order = tableOrder.value.length > 0 ? tableOrder.value : Object.keys(configs);
-    for (const key of order) {
-      if (!checkedTables[key]) continue;
-      const cfg = configs[key];
+    for (const cfg of selectedTables.value) {
       let columns = cfg.columns.filter((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false);
       if (columns.length === 0) continue;
       const aiStarts = await fetchMaxValues(cfg);
@@ -679,13 +601,13 @@ function applyDataGenerateSession(session = activeSession.value) {
 const orderDialogOpen = ref(false);
 const tableOrder = ref<string[]>([]);
 
-const orderableTables = computed(() => {
-  return Object.keys(checkedTables).filter((k) => checkedTables[k]);
-});
-const hasSelectedTables = computed(() => orderableTables.value.length > 0);
+// Preserve the configured order, then append tables checked after the order dialog was closed.
+const selectedKeys = computed(() => [...new Set([...tableOrder.value, ...Object.keys(checkedTables)])].filter((key) => checkedTables[key]));
+const selectedTables = computed(() => selectedKeys.value.map((key) => configs[key]).filter(Boolean));
+const hasSelectedTables = computed(() => selectedTables.value.length > 0 && selectedTables.value.length === selectedKeys.value.length);
 
 function openOrderDialog() {
-  tableOrder.value = [...orderableTables.value];
+  tableOrder.value = [...selectedKeys.value];
   orderDialogOpen.value = true;
 }
 
@@ -870,6 +792,8 @@ function applyProfileData(data: Partial<GenerateProfileJson> & { configs?: Recor
   if (Array.isArray(data.tableOrder)) {
     tableOrder.value = [...data.tableOrder];
   }
+  panelColumnName.value = null;
+  panelTableKey.value = null;
 }
 
 async function triggerLoadProfile() {
@@ -927,13 +851,13 @@ async function onFileSelected(event: Event) {
       <div v-if="generationError" class="max-h-24 overflow-y-auto rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{{ generationError }}</div>
 
       <template v-if="currentStep === 'config'">
-        <div class="flex min-h-0 gap-4">
+        <div class="flex min-h-0 flex-col gap-4 md:flex-row">
           <!-- left: schema tree -->
-          <div class="flex w-64 shrink-0 flex-col rounded-md border">
+          <div class="flex min-h-0 flex-col rounded-md border md:w-64 md:shrink-0">
             <div class="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
               {{ t("dataGenerate.databaseObjects") }}
             </div>
-            <div class="h-[380px] overflow-y-auto overscroll-none p-1">
+            <div class="h-44 overflow-y-auto overscroll-none p-1 md:h-[380px]">
               <div v-if="loading" class="flex items-center justify-center py-8">
                 <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
               </div>
@@ -988,14 +912,10 @@ async function onFileSelected(event: Event) {
             </div>
           </div>
 
-          <!-- right: active table config -->
-          <div class="flex min-w-0 flex-1 flex-col rounded-md border">
-            <div class="h-[380px] overflow-y-auto overscroll-none p-1 pt-10">
-              <div v-if="!activeCfg" class="flex h-full items-center justify-center text-xs text-muted-foreground">
-                {{ t("dataGenerate.selectTable") }}
-              </div>
-
-              <template v-else-if="activeCol">
+          <!-- right: column editor or selected tables in generation order -->
+          <div class="flex min-h-0 min-w-0 flex-col rounded-md border md:flex-1">
+            <div class="h-44 overflow-y-auto overscroll-none p-1 md:h-[380px]">
+              <template v-if="activeCol">
                 <div class="p-3 space-y-3">
                   <div class="flex items-center gap-2 text-sm font-medium">
                     <Columns class="h-4 w-4 text-muted-foreground" />
@@ -1009,21 +929,24 @@ async function onFileSelected(event: Event) {
                   </div>
                 </div>
               </template>
-              <template v-else-if="activeCfg">
-                <div class="p-3 space-y-3">
-                  <div class="flex items-center gap-2 text-sm font-medium">
-                    <Table class="h-4 w-4 text-green-500" />
-                    <span>{{ activeCfg.tableName }}</span>
-                  </div>
-                  <div class="flex items-center gap-3 rounded-md bg-muted/20 px-3 py-2">
-                    <Label class="text-xs shrink-0">{{ t("dataGenerate.rowCount") }}:</Label>
-                    <Input v-model.number="activeCfg.rowCount" type="number" min="0" :max="MAX_ROW_COUNT" class="h-7 w-28 text-xs" @blur="activeCfg.rowCount = normalizeRowCount(activeCfg.rowCount)" />
-                  </div>
-                  <p v-if="activeCfg.rowCount > LARGE_ROW_COUNT_HINT" class="px-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {{ t("dataGenerate.largeRowCountHint", { count: activeCfg.rowCount.toLocaleString() }) }}
+              <template v-else-if="selectedTables.length">
+                <div v-for="cfg in selectedTables" :key="tableKey(cfg.schema, cfg.tableName)" class="border-b px-3 py-2 last:border-0">
+                  <label class="flex items-center gap-2">
+                    <Table class="h-4 w-4 shrink-0 text-green-500" />
+                    <span class="min-w-0 flex-1 truncate text-sm font-medium" :title="tableKey(cfg.schema, cfg.tableName)">
+                      <span v-if="cfg.schema" class="text-muted-foreground">{{ cfg.schema }}.</span>{{ cfg.tableName }}
+                    </span>
+                    <span class="shrink-0 text-xs text-muted-foreground max-sm:sr-only">{{ t("dataGenerate.rowCount") }}</span>
+                    <Input v-model.number="cfg.rowCount" type="number" min="0" :max="MAX_ROW_COUNT" class="h-7 w-20 shrink-0 text-xs sm:w-28" @blur="cfg.rowCount = normalizeRowCount(cfg.rowCount)" />
+                  </label>
+                  <p v-if="cfg.rowCount > LARGE_ROW_COUNT_HINT" class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    {{ t("dataGenerate.largeRowCountHint", { count: cfg.rowCount.toLocaleString() }) }}
                   </p>
                 </div>
               </template>
+              <div v-else class="flex h-full items-center justify-center text-xs text-muted-foreground">
+                {{ t("dataGenerate.selectTable") }}
+              </div>
             </div>
           </div>
         </div>
@@ -1036,7 +959,7 @@ async function onFileSelected(event: Event) {
             <Database class="h-3.5 w-3.5" />
             <span class="font-medium text-foreground">{{ connectionName || props.prefillDatabase }}</span>
             <span class="text-muted-foreground">/</span>
-            <span>{{ Object.keys(checkedTables).length > 0 ? Object.keys(checkedTables)[0].split(".")[0] : props.prefillSchema || "main" }}</span>
+            <span>{{ currentPreview.schema || props.prefillSchema || "main" }}</span>
           </div>
           <span class="text-sm font-medium absolute left-1/2 -translate-x-1/2">{{ t("dataGenerate.title") }}</span>
           <div />

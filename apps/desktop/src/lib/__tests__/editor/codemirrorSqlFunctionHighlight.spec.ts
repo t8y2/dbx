@@ -2,7 +2,7 @@
 
 import * as langSql from "@codemirror/lang-sql";
 import { sql } from "@codemirror/lang-sql";
-import { syntaxTree } from "@codemirror/language";
+import { forceParsing, syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
@@ -31,6 +31,8 @@ function mount(doc: string, theme?: import("@codemirror/state").Extension) {
 }
 
 function decoratedTexts(editor: EditorView): string[] {
+  // Under CI load the initial parse can yield before reaching the second call.
+  expect(forceParsing(editor, editor.state.doc.length, 1000)).toBe(true);
   return Array.from(editor.dom.querySelectorAll(`.${SQL_FUNCTION_NAME_CLASS}`)).map((node) => node.textContent ?? "");
 }
 

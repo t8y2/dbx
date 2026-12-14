@@ -1287,6 +1287,9 @@ export default withEnglishFallback({
     openDefaultQuery: "Abrir consulta predeterminada",
     saveToLibrary: "Guardar en biblioteca SQL",
     saveToFile: "Guardar localmente",
+    saveTo: "Guardar en...",
+    localFile: "Archivo local",
+    sqlLibrary: "Biblioteca SQL",
     save: "Guardar",
     saved: "SQL guardado",
     saveFailed: "Error al guardar el SQL: {message}",
@@ -4523,7 +4526,7 @@ export default withEnglishFallback({
     catOther: "Otro",
     unsupported: "El plan de ejecución aún no está disponible para esta base de datos",
     emptySql: "No hay SQL para analizar",
-    unsafe: "Esta versión solo analiza sentencias SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecciona una sola sentencia SQL compatible. La compatibilidad depende de la base de datos y del modo del plan de ejecución.",
   },
   profile: {
     title: "Perfil",
@@ -6554,6 +6557,7 @@ export default withEnglishFallback({
     updatedAt: "Actualizado",
     source: "Código fuente",
     saveSource: "Guardar",
+    writeToDatabase: "Escribir en la base de datos",
     cancelEdit: "Cancelar",
     sourceSaved: "Código fuente guardado",
     typeManagementTitle: "Cambios de TYPE",
@@ -8422,6 +8426,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Conservar los marcadores de posición de plantilla en cadenas entre comillas simples",
   },
   transfer: {
+    selectOrCreateDatabase: "Selecciona una base o introduce un nombre nuevo",
+    createDatabaseHint: "Al confirmar se creará la base antes de la vista previa. Se conservará si cancelas la transferencia.",
     preparingReview: "Preparando el plan de transferencia",
     reviewBeforeStart: "Selecciona Iniciar transferencia para revisar el plan y confirmar antes de escribir datos.",
     log: {
@@ -8490,6 +8496,9 @@ export default withEnglishFallback({
     targetTableNameCase: "Mayúsculas/minúsculas de tabla destino",
     targetColumnNameCase: "Mayúsculas/minúsculas de columna destino",
     quoteTargetColumnNames: "Citar columnas de destino",
+    stripNotNull: "Eliminar restricciones NOT NULL",
+    stripNotNullHint:
+      "Solo para creación de tablas entre dialectos distintos: omite las restricciones NOT NULL en columnas que no son clave primaria (p. ej., para dialectos como Oracle que tratan las cadenas vacías como NULL). Las transferencias del mismo dialecto conservan el DDL nativo sin cambios.",
     tableNameCasePreserve: "Conservar",
     tableNameCaseLower: "Convertir a minúsculas",
     tableNameCaseUpper: "Convertir a mayúsculas",
@@ -10597,6 +10606,14 @@ export default withEnglishFallback({
     sqlSemanticDiagnosticsEnabledDescription: "Al activarse, el editor informa de problemas semánticos como tablas y columnas desconocidas. Desactívalo para reducir el análisis y las comprobaciones de metadatos en SQL grandes.",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",
+    blockDdlExecution: "Bloquear ejecución interactiva de DDL (protección contra errores)",
+    blockDdlExecutionDescription:
+      "Cuando está activado, bloquea sentencias DDL como CREATE, ALTER, DROP, TRUNCATE y RENAME antes de ejecutarse en el editor SQL, la ejecución multibase de datos, la ejecución automática de IA y al guardar en el editor de estructura de tablas para evitar cambios accidentales de esquema.",
+    blockDdlExecutionScopeHint:
+      "Alcance: Solo es una protección del lado del cliente contra errores accidentales. No cubre la ejecución/importación de archivos SQL, la transferencia de datos, las API de conexión del backend ni MCP, ni reemplaza políticas de aprobación o permisos de cuentas de base de datos.",
+    ddlExecutionBlockedTitle: "Ejecución interactiva de DDL bloqueada",
+    ddlExecutionBlocked: "«Bloquear ejecución interactiva de DDL (protección contra errores)» está activado y bloqueó la sentencia {operation}. Para continuar, desactiva esta protección en Configuración → Editor.",
+    openEditorSettings: "Abrir configuración del editor",
     continueOnErrorOnBatch: "Continuar en error",
     continueOnErrorOnBatchDescription: "Cuando está habilitado, la ejecución de múltiples sentencias continúa después de un error en lugar de detenerse en el primer fallo.",
     confirmUnsavedSqlClose: "Confirmar antes de cerrar SQL sin guardar",

@@ -1,5 +1,6 @@
 import { selectParentSyntax } from "@codemirror/commands";
 import { sql } from "@codemirror/lang-sql";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -556,6 +557,9 @@ describe("query editor extend selection", () => {
       selection: EditorSelection.cursor(cursor),
     });
 
+    // Publish the completed parse before selecting a parent in this viewless state.
+    expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+    state = state.update({}).state;
     state = runCommand(selectParentSyntax, state);
     expect(selectedTexts(state)).toEqual(["customer_name"]);
     const wordRange = state.selection.main;

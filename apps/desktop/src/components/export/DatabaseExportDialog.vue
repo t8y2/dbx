@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { normalizeExportBatchSize } from "@/lib/export/exportReadOptions";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -1508,6 +1509,7 @@ watch(
                 </div>
                 <div class="max-h-56 overflow-auto rounded-md border border-border">
                   <DatabaseExportCheckbox v-for="object in filteredObjects" :key="objectKey(object)" :model-value="selectedKeys.has(objectKey(object))" class="min-w-0 border-b border-border/60 px-2.5 py-1.5 last:border-b-0 hover:bg-muted/60" @update:model-value="selectObject(object, $event)">
+                    <ObjectIcon v-if="object.objectType === 'TABLE'" kind="TABLE" />
                     <span class="min-w-0 flex-1 truncate" :title="object.signature ? object.name + ' ' + object.signature : object.name"
                       >{{ object.name }}<span v-if="object.signature" class="text-muted-foreground"> {{ object.signature }}</span></span
                     >

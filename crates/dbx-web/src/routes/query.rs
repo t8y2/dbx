@@ -1164,7 +1164,7 @@ pub async fn build_sorted_query_sql(
 pub async fn build_explain_sql(
     Json(req): Json<BuildExplainSqlRequest>,
 ) -> Json<dbx_core::query_execution_sql::ExplainSqlBuildResult> {
-    Json(dbx_core::query_execution_sql::build_explain_sql(req.options))
+    Json(dbx_core::query_execution_sql::build_editor_explain_sql(req.options))
 }
 
 #[derive(Deserialize)]

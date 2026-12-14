@@ -120,13 +120,18 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       if (!(error.reconciled && error.reconciledDraftChanged)) {
         queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
       }
+      // The badge mirrors the object the database holds, not the draft on screen, so a
+      // committed write with an invalid read-back leaves it INVALID even when this click
+      // was only a status check of that write. A missing or mismatched read-back says
+      // nothing about validity.
+      if (error.operation.dispatched && error.operation.acknowledged && readback?.state === "invalid") {
+        markSavedObjectValidity(tab, databaseType, false);
+      }
       // Oracle commits the DDL and only then reports the compilation errors, so the
-      // database holds exactly this draft: the tab is no longer unsaved, it is just
-      // an object that still does not verify. A read-back that is missing or does not
-      // match says nothing about validity, so only INVALID justifies the badge.
+      // database holds exactly this draft: the tab is no longer unsaved. Only this
+      // save's own dispatch may clean it -- a reconciliation never sent this draft.
       if (oracleRoutineWriteWasCommitted(error)) {
         queryStore.markTabClean(tab);
-        if (readback?.state === "invalid") markSavedObjectValidity(tab, databaseType, false);
       }
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;

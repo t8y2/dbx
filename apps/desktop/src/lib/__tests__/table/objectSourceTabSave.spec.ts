@@ -214,6 +214,7 @@ describe("App object source tab Save handler", () => {
   it("keeps the earlier write's diagnostics off a draft that changed since it was sent", async () => {
     const draft = openDraft("ReconciledEditedDraft");
     pendingFirstSave(draft);
+    const validity = vi.spyOn(useConnectionStore(), "setObjectNodeValidity");
     const safety = useProductionSafetyStore();
     const first = draft.save();
     await vi.waitFor(() => expect(safety.pending).toBeDefined());
@@ -230,6 +231,9 @@ describe("App object source tab Save handler", () => {
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
     // The diagnostics describe the earlier text, so they must not point at this one.
     expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+    // The badge follows the object the database holds: the committed write left it
+    // INVALID, even though the draft on screen was never sent.
+    expect(validity).toHaveBeenCalledWith(expect.objectContaining({ name: "ReconciledEditedDraft", valid: false }));
   });
 
   it("keeps the earlier write's diagnostics when the draft still matches what was sent", async () => {

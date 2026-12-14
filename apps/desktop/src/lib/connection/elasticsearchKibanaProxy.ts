@@ -10,6 +10,8 @@ export interface ElasticsearchExternalConfig {
   connectivityCheckPath?: string;
   /** When true, skip the connectivity check entirely (test/open never probes). */
   connectivityCheckDisabled?: boolean;
+  /** When true, disable TLS certificate verification (e.g. an http entry that redirects to a self-signed https). */
+  skipVerify?: boolean;
   /** Regex collapsing rolling/time-series index suffixes into a `*` pattern. Empty → default; "off" → no grouping. */
   indexGroupingPattern?: string;
 }
@@ -55,12 +57,19 @@ export function elasticsearchConnectivityCheckPathFromConfig(value: unknown): st
   return typeof path === "string" ? normalizeElasticsearchConnectivityCheckPath(path) : "";
 }
 
-export function elasticsearchConnectivityCheckDisabledFromConfig(value: unknown): boolean {
-  const disabled = externalConfigRecord(value).connectivityCheckDisabled;
-  if (disabled === true) return true;
-  if (typeof disabled !== "string") return false;
-  const normalized = disabled.trim().toLowerCase();
+function readBooleanFlag(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
   return normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on";
+}
+
+export function elasticsearchConnectivityCheckDisabledFromConfig(value: unknown): boolean {
+  return readBooleanFlag(externalConfigRecord(value).connectivityCheckDisabled);
+}
+
+export function elasticsearchSkipVerifyFromConfig(value: unknown): boolean {
+  return readBooleanFlag(externalConfigRecord(value).skipVerify);
 }
 
 export function elasticsearchIndexGroupingPatternFromConfig(value: unknown): string {
@@ -69,13 +78,22 @@ export function elasticsearchIndexGroupingPatternFromConfig(value: unknown): str
   return typeof pattern === "string" ? pattern.trim() : "";
 }
 
-export function buildElasticsearchExternalConfig(mode: ElasticsearchConnectionMode, kibanaBasePath: string, connectivityCheckPath = "", indexGroupingPattern = "", connectivityCheckDisabled = false, authType: ElasticsearchAuthType = "basic"): ElasticsearchExternalConfig | undefined {
+export function buildElasticsearchExternalConfig(
+  mode: ElasticsearchConnectionMode,
+  kibanaBasePath: string,
+  connectivityCheckPath = "",
+  indexGroupingPattern = "",
+  connectivityCheckDisabled = false,
+  authType: ElasticsearchAuthType = "basic",
+  skipVerify = false,
+): ElasticsearchExternalConfig | undefined {
   const checkPath = normalizeElasticsearchConnectivityCheckPath(connectivityCheckPath);
   const grouping = indexGroupingPattern.trim();
   if (mode !== "kibana") {
-    if (!checkPath && !grouping && !connectivityCheckDisabled && authType === "basic") return undefined;
+    if (!checkPath && !grouping && !connectivityCheckDisabled && authType === "basic" && !skipVerify) return undefined;
     const config: ElasticsearchExternalConfig = {};
     if (authType === "apiKey") config.authType = authType;
+    if (skipVerify) config.skipVerify = true;
     if (checkPath) config.connectivityCheckPath = checkPath;
     if (connectivityCheckDisabled) config.connectivityCheckDisabled = true;
     if (grouping) config.indexGroupingPattern = grouping;
@@ -84,6 +102,7 @@ export function buildElasticsearchExternalConfig(mode: ElasticsearchConnectionMo
   const normalizedPath = normalizeKibanaBasePath(kibanaBasePath);
   const config: ElasticsearchExternalConfig = { mode: "kibana" };
   if (authType === "apiKey") config.authType = authType;
+  if (skipVerify) config.skipVerify = true;
   if (normalizedPath) config.kibanaBasePath = normalizedPath;
   if (checkPath) config.connectivityCheckPath = checkPath;
   if (connectivityCheckDisabled) config.connectivityCheckDisabled = true;

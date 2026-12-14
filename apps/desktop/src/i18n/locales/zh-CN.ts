@@ -1738,6 +1738,8 @@ export default withEnglishFallback({
     elasticsearchIndexGroupingPattern: "索引聚合正则",
     elasticsearchIndexGroupingPatternPlaceholder: "默认关闭，填正则表达式开启",
     elasticsearchIndexGroupingPatternHint: "默认关闭（命名格式因环境而异）。填入正则表达式即可开启：将匹配到的滚动或时间序列索引聚合成一个可查询的通配 pattern，隐藏每日明细。",
+    elasticsearchSkipVerify: "跳过证书校验",
+    elasticsearchSkipVerifyHint: "开启后不校验 TLS 证书——用于自签证书或私有 CA 的地址（例如 http 入口被 30x 重定向到 https）。仅在可信网络下开启。",
     version: "版本",
     influxdbApiPath: "API 路径",
     influxdbApiPathHint: "通过 Nginx 等反向代理以子路径部署时填写，例如 /influxdb；直连官方端口留空。末尾斜杠会被忽略。",

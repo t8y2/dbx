@@ -32,6 +32,9 @@ pub struct ExecuteQueryRequest {
     pub result_key_columns: Vec<String>,
     #[serde(default)]
     pub table_data_preview: bool,
+    /// Sidebar / generated table-data tabs only. Must stay false for editor SQL.
+    #[serde(default)]
+    pub generated_table_data: bool,
     pub result_session_id: Option<String>,
     pub client_session_id: Option<String>,
     pub timeout_secs: Option<u64>,
@@ -530,6 +533,7 @@ pub async fn execute_query(
         max_result_bytes: req.max_result_bytes,
         result_key_columns: req.result_key_columns,
         table_data_preview: req.table_data_preview,
+        generated_table_data: req.generated_table_data,
         catalog: req.catalog,
         result_session_id: req.result_session_id,
         client_session_id: req.client_session_id,
@@ -645,6 +649,7 @@ pub async fn execute_conditional_update(
                 max_result_bytes: req.max_result_bytes,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
+                generated_table_data: req.generated_table_data,
                 catalog: req.catalog,
                 result_session_id: req.result_session_id,
                 client_session_id: req.client_session_id,
@@ -736,6 +741,7 @@ pub async fn execute_multi(
                 max_result_bytes: req.max_result_bytes,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
+                generated_table_data: req.generated_table_data,
                 catalog: req.catalog,
                 result_session_id: req.result_session_id,
                 client_session_id: req.client_session_id,

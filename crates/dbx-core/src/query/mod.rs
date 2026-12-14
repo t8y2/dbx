@@ -1347,6 +1347,10 @@ pub struct QueryExecutionOptions {
     /// Enables extraction of hidden server-side preview metadata. This must be
     /// set only for generated table-data preview SQL, never arbitrary queries.
     pub table_data_preview: bool,
+    /// Set only for sidebar / generated table-data tabs (`mode: "data"`).
+    /// Drivers may specialize that path (e.g. InfluxDB 2.x click-open Flux
+    /// rewrite) without changing editor InfluxQL / SQL semantics.
+    pub generated_table_data: bool,
     /// Doris / StarRocks catalog selected for this query tab.
     pub catalog: Option<String>,
     pub result_session_id: Option<String>,
@@ -2723,12 +2727,21 @@ async fn do_execute_typed(
             let client = client.clone();
             let database = pool_key.split(':').nth(1).unwrap_or("default").to_string();
             let max_rows = options.max_rows;
-            let result = wait_for_query_opt(
-                cancel_token,
-                query_timeout,
-                db::influxdb_driver::execute_query(&client, &database, sql),
-            )
-            .await
+            let result = if options.generated_table_data {
+                wait_for_query_opt(
+                    cancel_token,
+                    query_timeout,
+                    db::influxdb_driver::execute_table_open_query(&client, &database, sql),
+                )
+                .await
+            } else {
+                wait_for_query_opt(
+                    cancel_token,
+                    query_timeout,
+                    db::influxdb_driver::execute_query(&client, &database, sql),
+                )
+                .await
+            }
             .map(|result| truncate_result_with_max_rows(result, max_rows));
             if matches!(result.as_ref(), Err(err) if should_discard_pool_after_error(pool_db_type, err)) {
                 state.remove_pool_by_key(pool_key).await;

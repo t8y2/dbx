@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
-use webkit2gtk::{LoadEvent, WebViewExt};
+use webkit2gtk::{LoadEvent, WebProcessTerminationReason, WebViewExt};
 
 const STABLE_FOR: Duration = Duration::from_secs(3);
 
@@ -74,6 +74,15 @@ pub(crate) struct Trial {
 }
 
 impl Trial {
+    /// Record a failure that happens before `begin` can arm the marker.
+    pub(crate) fn record_failure(&self) {
+        if !self.retrying_failure {
+            if let Err(error) = File::create_new(&self.path) {
+                eprintln!("[GPU] cannot record WebKit startup: {error}");
+            }
+        }
+    }
+
     pub(crate) fn plan(path: PathBuf, retry: bool) -> Option<Self> {
         let retrying_failure = path.exists();
         if retrying_failure && !retry {
@@ -101,7 +110,7 @@ pub(crate) struct Attempt {
     finished: AtomicBool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Outcome {
     Stable,
     Cancelled,
@@ -127,6 +136,11 @@ impl Stability {
     }
 }
 
+/// `TerminatedByApi` is a deliberate teardown, not a failed graphics trial.
+fn termination_outcome(reason: WebProcessTerminationReason) -> Option<Outcome> {
+    (reason != WebProcessTerminationReason::TerminatedByApi).then_some(Outcome::WebProcessTerminated)
+}
+
 impl Attempt {
     fn finish(&self, outcome: Outcome) {
         if self.finished.swap(true, Ordering::Relaxed) {
@@ -147,7 +161,11 @@ impl Attempt {
         if let Err(error) = window.with_webview(move |webview| {
             let view = webview.inner();
             let attempt = self.clone();
-            view.connect_web_process_terminated(move |_, _| attempt.finish(Outcome::WebProcessTerminated));
+            view.connect_web_process_terminated(move |_, reason| {
+                if let Some(outcome) = termination_outcome(reason) {
+                    attempt.finish(outcome);
+                }
+            });
 
             // A Wayland protocol error can kill the UI process even after JS
             // reports ready. Wait for a subsequent frame and a stable main loop.
@@ -208,6 +226,21 @@ mod tests {
         assert!(!ready.observe(reload, Some(5)));
         assert!(!ready.observe(reload + STABLE_FOR, Some(5)));
         assert!(ready.observe(reload + STABLE_FOR, Some(6)));
+    }
+
+    #[test]
+    fn api_termination_does_not_look_like_a_graphics_crash() {
+        assert_eq!(termination_outcome(WebProcessTerminationReason::TerminatedByApi), None);
+        assert_eq!(termination_outcome(WebProcessTerminationReason::Crashed), Some(Outcome::WebProcessTerminated));
+    }
+
+    #[test]
+    fn fallback_exec_failure_records_the_pending_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attempt");
+        Trial::plan(path.clone(), false).unwrap().record_failure();
+        assert!(path.exists());
+        assert!(Trial::plan(path, false).is_none());
     }
 
     #[test]

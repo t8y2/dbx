@@ -196,7 +196,7 @@ fn wayland_hint(get: impl Fn(&str) -> Option<OsString>) -> bool {
         )
 }
 
-fn confirm_wayland() {
+fn confirm_wayland(trial: Option<&Trial>) {
     // Tao reuses this GTK initialization and its default display. GDK may
     // have tried Wayland first but connected to X11 instead.
     gtk::init().expect("Failed to initialize GTK");
@@ -213,13 +213,22 @@ fn confirm_wayland() {
     }
     let error = command.args(args).env(GDK_FALLBACK, "1").exec();
     eprintln!("[GPU] cannot restart in compatibility mode: {error}");
+    // The marker is normally armed in `Trial::begin` after GTK starts. This
+    // exit happens earlier, so record the failure now or the next launch would
+    // repeat the same falling-back path instead of entering compatibility mode.
+    if let Some(trial) = trial {
+        trial.record_failure();
+    }
     std::process::exit(1);
 }
 
 pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
     reset_inherited_workarounds();
     let retry = var_os(RETRY).is_some_and(|v| v == "1");
-    env::remove_var(RETRY);
+    // A GDK fallback re-exec is still the same user-requested retry. Keep the
+    // one-shot flag for the next genuine Wayland launch and consume it only
+    // when a trial is actually planned.
+    let gdk_fallback = var_os(GDK_FALLBACK).is_some();
     let wayland = wayland_hint(|key| var_os(key));
     env::remove_var(GDK_FALLBACK);
     let devices = linux_drm_render_devices();
@@ -236,6 +245,9 @@ pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
         &gpu,
         |key| var_os(key),
         || {
+            if !gdk_fallback {
+                env::remove_var(RETRY);
+            }
             let version = nvidia_version().unwrap_or_default();
             let webkit =
                 wry::webview_version().ok().and_then(|v| Version::parse(&v).ok()).unwrap_or(Version::new(0, 0, 0));
@@ -267,7 +279,7 @@ pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
         env::set_var(APPLIED, applied.join(","));
     }
     if launch.trial.is_some() {
-        confirm_wayland();
+        confirm_wayland(launch.trial.as_ref());
     }
     eprintln!(
         "[GPU] renderer_hint={driver:?} prime={prime} wayland_hint={wayland} displays={:?} {DISABLE_RENDERER}={:?} {DISABLE_SYNC}={:?} {FORCE_SHM}={:?}",

@@ -601,9 +601,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Go 1.20 is the last toolchain whose binaries run on Windows 7, and the
+      # Windows x64 agent is shared by Hive, Impala and Kyuubi.
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.x"
+          go-version: "1.20.14"
       - name: Test Hive native agent
         working-directory: agents/drivers/hive-go
         run: go test ./...
@@ -630,6 +632,11 @@ jobs:
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w" -o "$output" .
           done
           ls -lh ../../../release-native
+      - name: Verify the Windows x64 agent runs on Windows 7
+        shell: bash
+        run: |
+          go version -m release-native/dbx-agent-hive-windows-x64.exe | tee /tmp/hive-windows-x64-build-info.txt
+          grep -q ': go1\.20\.14$' /tmp/hive-windows-x64-build-info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: hive-native

@@ -1,6 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DdlDisplayMode, DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -2094,6 +2095,7 @@ export interface QueryResultRun {
   resultPageOffset?: number;
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -2824,6 +2826,7 @@ export interface QueryTab {
    */
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -3008,6 +3011,8 @@ export interface QueryTab {
     filter?: ObjectBrowserFilter;
     searchQuery?: string;
     viewport?: ObjectBrowserViewport;
+    /** Per-tab DDL switches for the structure preview; the editor settings only seed them. */
+    ddlPreferences?: DdlTextPreferences;
   };
   /** Opened to view object source, including objects without editable source metadata. */
   sourceView?: boolean;
@@ -3028,7 +3033,15 @@ export interface QueryTab {
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
+    /** Per-tab DDL display mode (#16751); the editor settings only seed it when the tab opens. */
+    displayMode?: DdlDisplayMode;
+    /** Runtime cache of the raw DDL returned by the backend so toggling display mode never re-queries the DB. */
+    originalSource?: string;
+    /** Runtime cache of the lazily formatted DDL for this tab. */
+    formattedSource?: string;
     separateIndexes?: boolean;
+    /** Per-tab DDL switches (#16698); the editor settings only seed them when the tab opens. */
+    preferences?: DdlTextPreferences;
   };
   /**
    * 「先出 tab 再加载」的中间态：DDL 新标签已经可见，但 DDL 还在路上
@@ -3048,6 +3061,13 @@ export interface QueryTab {
     name: string;
     objectType: ObjectSourceKind;
     signature?: string;
+    /**
+     * 对象草稿：标签页来自侧边栏的「新建」模板，数据库里还没有这个对象。此时 `name`
+     * 只是模板的占位名（`new_procedure`），不代表任何已有对象——用户从没选中过它。
+     * 草稿只创建、不替换：保存只发 CREATE，运行前也不做替换准备；保存成功后
+     * `saveObjectSourceTab` 把标签页改绑到刚创建的对象并去掉本标记。
+     */
+    draft?: boolean;
   };
   /**
    * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
@@ -3172,6 +3192,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
     groupByColumns?: {
@@ -3181,6 +3202,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
   };
@@ -3330,6 +3352,8 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
+  stripNotNull?: boolean;
   /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */

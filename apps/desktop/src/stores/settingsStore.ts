@@ -58,6 +58,7 @@ import { normalizeSqlVariableSyntaxOverrides, type SqlVariableSyntaxOverrides } 
 import { DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS, normalizeHiddenCommonColumnNames, normalizeTableColumnTemplateFields } from "@/lib/table/tableColumnTemplates";
 import { type DataTabReuseMode, DEFAULT_DATA_TAB_REUSE_MODE, normalizeDataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
 import { normalizeTableHoverLookupMode, type TableHoverLookupMode } from "@/lib/editor/hoverTableLookup";
+import { DEFAULT_DDL_DISPLAY_MODE, normalizeDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { normalizeCompletionTriggerMode, type SqlCompletionTriggerMode } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { DEFAULT_SQL_COMPLETION_MATCH_MODE, normalizeCompletionMatchMode, type SqlCompletionMatchMode } from "@/lib/sql/sqlCompletionMatchMode";
@@ -85,6 +86,7 @@ export type {
   CsvQuoteMode,
   CsvNullMode,
   DataTabReuseMode,
+  DdlDisplayMode,
   QueryResultExportFileNameSource,
   SavedSqlOpenTargetMode,
   AiSqlApplyTargetMode,
@@ -648,6 +650,22 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     descriptionKey: "ai.packyapiDescription",
     badgeKey: "ai.packyapiSponsored",
   },
+  {
+    id: "shengsuanyun",
+    label: "胜算云",
+    iconPath: "/icons/ai/shengsuanyun.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://router.shengsuanyun.com/api/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+    apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+    descriptionKey: "ai.shengsuanyunDescription",
+    badgeKey: "ai.shengsuanyunSponsored",
+  },
 ];
 
 /**
@@ -949,6 +967,8 @@ export interface CustomThemeColors {
   number: string;
   comment: string;
   table: string;
+  schema?: string;
+  alias?: string;
   operator: string;
   type: string;
   builtin: string;
@@ -1087,6 +1107,8 @@ export interface EditorSettings {
   batchColumnSelectionEnabled: boolean;
   tableCompletionSchemaQualification: SqlTableCompletionSchemaQualification;
   insertSpaceAfterCompletion: boolean;
+  /** Insert built-in snippet bodies on one line instead of their authored multi-line template. */
+  snippetCompletionSingleLine: boolean;
   sqlServerSpaceConfirmsCompletion: boolean;
   functionCompletionIncludeParams: boolean;
   sequenceCompletionEnabled: boolean;
@@ -1099,6 +1121,7 @@ export interface EditorSettings {
   showWhitespace: boolean;
   tableDdlWordWrap: boolean;
   ddlOpenMode: "dialog" | "tab";
+  ddlDisplayMode: DdlDisplayMode;
   refreshDdlOnOpen: boolean;
   includeDdlStorage: boolean;
   compactDdlSql: boolean;
@@ -1114,6 +1137,7 @@ export interface EditorSettings {
   sqlSemanticDiagnosticsMode: SqlSemanticDiagnosticsMode;
   sqlSemanticDiagnosticsEnabled: boolean;
   confirmDangerousSqlExecution: boolean;
+  blockDdlExecution: boolean;
   confirmUnsavedSqlClose: boolean;
   appCloseUnsavedTabsMode: AppCloseUnsavedTabsMode;
   savedSqlOpenTargetMode: SavedSqlOpenTargetMode;
@@ -1576,6 +1600,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   batchColumnSelectionEnabled: true,
   tableCompletionSchemaQualification: DEFAULT_SQL_TABLE_COMPLETION_SCHEMA_QUALIFICATION,
   insertSpaceAfterCompletion: true,
+  snippetCompletionSingleLine: false,
   sqlServerSpaceConfirmsCompletion: false,
   functionCompletionIncludeParams: true,
   sequenceCompletionEnabled: true,
@@ -1588,6 +1613,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showWhitespace: false,
   tableDdlWordWrap: true,
   ddlOpenMode: "dialog",
+  ddlDisplayMode: DEFAULT_DDL_DISPLAY_MODE,
   refreshDdlOnOpen: false,
   includeDdlStorage: false,
   compactDdlSql: true,
@@ -1600,6 +1626,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sqlSemanticDiagnosticsMode: "auto",
   sqlSemanticDiagnosticsEnabled: SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED,
   confirmDangerousSqlExecution: true,
+  blockDdlExecution: false,
   confirmUnsavedSqlClose: true,
   appCloseUnsavedTabsMode: "keep-drafts",
   savedSqlOpenTargetMode: "saved",
@@ -2434,6 +2461,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     batchColumnSelectionEnabled: typeof settings.batchColumnSelectionEnabled === "boolean" ? settings.batchColumnSelectionEnabled : DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled,
     tableCompletionSchemaQualification: normalizeSqlTableCompletionSchemaQualification(settings.tableCompletionSchemaQualification),
     insertSpaceAfterCompletion: typeof settings.insertSpaceAfterCompletion === "boolean" ? settings.insertSpaceAfterCompletion : DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion,
+    snippetCompletionSingleLine: typeof settings.snippetCompletionSingleLine === "boolean" ? settings.snippetCompletionSingleLine : DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine,
     sqlServerSpaceConfirmsCompletion: typeof settings.sqlServerSpaceConfirmsCompletion === "boolean" ? settings.sqlServerSpaceConfirmsCompletion : DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion,
     functionCompletionIncludeParams: typeof settings.functionCompletionIncludeParams === "boolean" ? settings.functionCompletionIncludeParams : DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams,
     sequenceCompletionEnabled: typeof settings.sequenceCompletionEnabled === "boolean" ? settings.sequenceCompletionEnabled : DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled,
@@ -2450,6 +2478,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     compactDdlSql: typeof settings.compactDdlSql === "boolean" ? settings.compactDdlSql : DEFAULT_EDITOR_SETTINGS.compactDdlSql,
     separateDdlIndexes: typeof settings.separateDdlIndexes === "boolean" ? settings.separateDdlIndexes : DEFAULT_EDITOR_SETTINGS.separateDdlIndexes,
     ddlOpenMode: settings.ddlOpenMode === "tab" ? "tab" : DEFAULT_EDITOR_SETTINGS.ddlOpenMode,
+    ddlDisplayMode: normalizeDdlDisplayMode(settings.ddlDisplayMode),
     refreshDdlOnOpen: typeof settings.refreshDdlOnOpen === "boolean" ? settings.refreshDdlOnOpen : DEFAULT_EDITOR_SETTINGS.refreshDdlOnOpen,
     vimModeEnabled: typeof settings.vimModeEnabled === "boolean" ? settings.vimModeEnabled : DEFAULT_EDITOR_SETTINGS.vimModeEnabled,
     caretBrowsingEnabled: typeof settings.caretBrowsingEnabled === "boolean" ? settings.caretBrowsingEnabled : DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled,
@@ -2459,6 +2488,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sqlSemanticDiagnosticsMode,
     sqlSemanticDiagnosticsEnabled: sqlSemanticDiagnosticsEnabledForMode(sqlSemanticDiagnosticsMode),
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
+    blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
     appCloseUnsavedTabsMode: normalizeAppCloseUnsavedTabsMode(settings.appCloseUnsavedTabsMode),
     savedSqlOpenTargetMode: settings.savedSqlOpenTargetMode === "current" ? "current" : DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode,
@@ -3498,6 +3528,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.batchColumnSelectionEnabled !== undefined) editorSettings.value.batchColumnSelectionEnabled = partial.batchColumnSelectionEnabled === true;
     if (partial.tableCompletionSchemaQualification !== undefined) editorSettings.value.tableCompletionSchemaQualification = normalizeSqlTableCompletionSchemaQualification(partial.tableCompletionSchemaQualification);
     if (partial.insertSpaceAfterCompletion !== undefined) editorSettings.value.insertSpaceAfterCompletion = partial.insertSpaceAfterCompletion === true;
+    if (partial.snippetCompletionSingleLine !== undefined) editorSettings.value.snippetCompletionSingleLine = partial.snippetCompletionSingleLine === true;
     if (partial.sqlServerSpaceConfirmsCompletion !== undefined) editorSettings.value.sqlServerSpaceConfirmsCompletion = partial.sqlServerSpaceConfirmsCompletion === true;
     if (partial.functionCompletionIncludeParams !== undefined) editorSettings.value.functionCompletionIncludeParams = partial.functionCompletionIncludeParams === true;
     if (partial.sequenceCompletionEnabled !== undefined) editorSettings.value.sequenceCompletionEnabled = partial.sequenceCompletionEnabled === true;
@@ -3517,6 +3548,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.compactDdlSql !== undefined) editorSettings.value.compactDdlSql = partial.compactDdlSql === true;
     if (partial.separateDdlIndexes !== undefined) editorSettings.value.separateDdlIndexes = partial.separateDdlIndexes === true;
     if (partial.ddlOpenMode !== undefined) editorSettings.value.ddlOpenMode = partial.ddlOpenMode === "tab" ? "tab" : "dialog";
+    if (partial.ddlDisplayMode !== undefined) editorSettings.value.ddlDisplayMode = normalizeDdlDisplayMode(partial.ddlDisplayMode);
     if (partial.refreshDdlOnOpen !== undefined) editorSettings.value.refreshDdlOnOpen = partial.refreshDdlOnOpen === true;
     if (partial.vimModeEnabled !== undefined) editorSettings.value.vimModeEnabled = partial.vimModeEnabled === true;
     if (partial.caretBrowsingEnabled !== undefined) editorSettings.value.caretBrowsingEnabled = partial.caretBrowsingEnabled === true;
@@ -3528,7 +3560,15 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.sqlSemanticDiagnosticsMode = nextMode;
       editorSettings.value.sqlSemanticDiagnosticsEnabled = sqlSemanticDiagnosticsEnabledForMode(nextMode);
     }
-    if (partial.confirmDangerousSqlExecution !== undefined) editorSettings.value.confirmDangerousSqlExecution = partial.confirmDangerousSqlExecution;
+    if (partial.confirmDangerousSqlExecution !== undefined) {
+      editorSettings.value.confirmDangerousSqlExecution = partial.confirmDangerousSqlExecution;
+      if (!partial.confirmDangerousSqlExecution) {
+        editorSettings.value.blockDdlExecution = false;
+      }
+    }
+    if (partial.blockDdlExecution !== undefined) {
+      editorSettings.value.blockDdlExecution = editorSettings.value.confirmDangerousSqlExecution && partial.blockDdlExecution === true;
+    }
     if (partial.confirmUnsavedSqlClose !== undefined) editorSettings.value.confirmUnsavedSqlClose = partial.confirmUnsavedSqlClose;
     if (partial.appCloseUnsavedTabsMode !== undefined) editorSettings.value.appCloseUnsavedTabsMode = normalizeAppCloseUnsavedTabsMode(partial.appCloseUnsavedTabsMode);
     if (partial.savedSqlOpenTargetMode !== undefined) editorSettings.value.savedSqlOpenTargetMode = partial.savedSqlOpenTargetMode === "current" ? "current" : "saved";

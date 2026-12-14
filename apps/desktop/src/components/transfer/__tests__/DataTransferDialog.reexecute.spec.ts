@@ -114,6 +114,7 @@ vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: { value: f
 vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (t: string) => t }) }));
 vi.mock("@/lib/editor/editorThemes", () => ({ loadEditorTheme: async () => [], editorFontTheme: () => [] }));
 vi.mock("@/lib/editor/codemirrorSqlDialect", () => ({ createDbxCodeMirrorSqlDialect: () => undefined }));
+vi.mock("@/lib/editor/codemirrorSqlFunctionHighlight", () => ({ loadSqlFunctionHighlight: async () => [] }));
 vi.mock("@/lib/metadata/objectDdlCache", () => ({ invalidateObjectDdlCache: vi.fn() }));
 vi.mock("@/lib/sql/sqlHighlighter", () => ({
   createShikiSqlHighlighter: async () => (sql: string) => sql,

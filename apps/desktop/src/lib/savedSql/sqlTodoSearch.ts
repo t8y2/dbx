@@ -3,7 +3,7 @@ import type { SavedSqlLineMatch, SavedSqlSearchMatchResult } from "./savedSqlSea
 
 export function findSqlTodoComments(sql: string, maxMatches = 100, dialect = "mysql"): SavedSqlSearchMatchResult {
   const matches: SavedSqlLineMatch[] = [];
-  const marker = /(?<![\p{L}\p{N}_])todo(?![\p{L}\p{N}_])/giu;
+  const marker = /(^|[^\p{L}\p{N}_])(todo)(?![\p{L}\p{N}_])/giu;
   let totalMatches = 0;
   let lineNumber = 1;
   let lineStart = 0;
@@ -15,7 +15,9 @@ export function findSqlTodoComments(sql: string, maxMatches = 100, dialect = "my
   for (const token of tokens) {
     if (token.kind !== "comment") continue;
     for (const match of token.text.matchAll(marker)) {
-      const offset = token.span.start + match.index;
+      // The leading separator is consumed instead of using a lookbehind on older WebKit.
+      const offset = token.span.start + match.index + match[1]!.length;
+      const label = match[2]!;
       while (nextBreak >= 0 && nextBreak < offset) {
         lineStart = nextBreak + 1;
         nextBreak = sql.indexOf("\n", lineStart);
@@ -27,13 +29,13 @@ export function findSqlTodoComments(sql: string, maxMatches = 100, dialect = "my
       if (matches.length >= maxMatches) continue;
 
       const end = Math.min(token.span.end, nextBreak === -1 ? sql.length : nextBreak);
-      const suffix = sql.slice(offset + match[0].length, Math.min(end, offset + 96)).trimEnd() + (end > offset + 96 ? "..." : "");
+      const suffix = sql.slice(offset + label.length, Math.min(end, offset + 96)).trimEnd() + (end > offset + 96 ? "..." : "");
       matches.push({
         lineNumber,
         column: offset - lineStart + 1,
-        lineText: match[0] + suffix,
+        lineText: label + suffix,
         segments: [
-          { text: match[0], matched: true },
+          { text: label, matched: true },
           { text: suffix, matched: false },
         ],
       });

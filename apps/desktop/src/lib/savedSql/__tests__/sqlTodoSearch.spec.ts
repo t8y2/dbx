@@ -16,4 +16,22 @@ describe("SQL TODO comments", () => {
   it("counts every matching line after reaching the preview limit", () => {
     expect(findSqlTodoComments("# TODO: a\n-- TODO: b\n/* TODO: c */", 1)).toMatchObject({ totalMatches: 3, matches: [{ lineNumber: 1, column: 3 }] });
   });
+
+  it("rejects Unicode word characters on either side and excludes the separator from the marker", () => {
+    const result = findSqlTodoComments("-- 待TODO TODO办 𐐀TODO TODO𐐀\n-- 待TODO,TODO: valid");
+    expect(result).toMatchObject({
+      totalMatches: 1,
+      matches: [
+        {
+          lineNumber: 2,
+          column: 10,
+          lineText: "TODO: valid",
+          segments: [
+            { text: "TODO", matched: true },
+            { text: ": valid", matched: false },
+          ],
+        },
+      ],
+    });
+  });
 });

@@ -111,7 +111,7 @@ import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { supportsShowCreateDatabase } from "@/lib/database/databaseDdl";
 import { connectionUsesVisibleSchemaFilter, isSystemSchemaName } from "@/lib/database/visibleDatabases";
-import { canTreeNodeExpand, canTreeNodePin, canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
+import { canSidebarTreeNodeShowExpander, canTreeNodeExpand, canTreeNodePin } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarConnectionVisibleFilterMenu } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { connectionGroupDestinationRows } from "@/lib/sidebar/sidebarLayout";
@@ -157,7 +157,7 @@ import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
-import { sidebarObjectTemplateForGroup } from "@/lib/sidebar/databaseObjectTemplates";
+import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/lib/sidebar/databaseObjectTemplates";
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
@@ -203,7 +203,7 @@ import {
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
-import { customTypeCapabilities, supportsOracleFamilyTypeManagement, supportsOracleTypeAttributeExpansion, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
+import { customTypeCapabilities, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { qualifiedNameForSidebarNode } from "@/lib/sidebar/sidebarTableNameCopy";
 import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/schemaIndexNavigation";
@@ -1109,6 +1109,7 @@ async function toggle(requestId = beginNavigationRequest()) {
   }
 
   if (node.type === "connection-group") {
+    if (!node.children?.length) return;
     node.isExpanded = !node.isExpanded;
     if (!node.isExpanded) collapseSubtreeDescendants(node);
     connectionStore.toggleConnectionGroupCollapsed(node.id);
@@ -1124,6 +1125,7 @@ async function toggle(requestId = beginNavigationRequest()) {
   }
 
   if (node.type === "table-vgroup") {
+    if (!node.children?.length) return;
     node.isExpanded = !node.isExpanded;
     if (!node.isExpanded) collapseSubtreeDescendants(node);
     if (node.vgroupId) connectionStore.toggleTableVGroupCollapsed(node, node.vgroupId);
@@ -1617,7 +1619,11 @@ function isSidebarTreeArrowKey(event: KeyboardEvent): boolean {
 function handleSidebarTreeArrowKey(event: KeyboardEvent): boolean {
   const rows = sidebarTreeContext?.getVisibleFlatNodes?.();
   if (!rows?.length) return false;
-  const action = sidebarTreeArrowAction(rows, activeNode.value.id, event.key, { databaseType: currentDatabaseType() });
+  const action = sidebarTreeArrowAction(rows, activeNode.value.id, event.key, {
+    databaseType: currentDatabaseType(),
+    isChildrenLoaded: connectionStore.isTreeNodeChildrenLoaded,
+    hasActiveChildSearch: (nodeId) => Boolean(connectionStore.sidebarTableSearchQueries?.[nodeId]?.trim()),
+  });
   if (action.kind === "none") return false;
   if (action.kind === "toggle") {
     toggleNode(activeNode.value);
@@ -3051,7 +3057,16 @@ async function openColumnDdl() {
 
   try {
     await connectionStore.ensureConnected(firstNode.connectionId);
-    const results = await Promise.all(options.map((option) => api.buildSingleColumnAlterSql(option)));
+    const identifierQuote =
+      databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(firstNode.connectionId, firstNode.database)) ?? connectionStore.connectionIdentifierQuote?.(firstNode.connectionId)) : connectionStore.connectionIdentifierQuote?.(firstNode.connectionId);
+    const results = await Promise.all(
+      options.map((option) =>
+        api.buildSingleColumnAlterSql({
+          ...option,
+          ...(identifierQuote !== undefined ? { identifierQuote } : {}),
+        }),
+      ),
+    );
     structurePreviewSql.value = joinExportedDdls(results.flatMap((result) => result.statements));
     const warnings = results.flatMap((result) => result.warnings);
     if (!structurePreviewSql.value) {
@@ -4531,7 +4546,7 @@ async function executeTreeNodeSqlWithProductionGuard(
   sql: string,
   options: {
     database?: string;
-    schema?: string;
+    schema?: string | null;
     executeAsScript?: boolean;
     executionId?: string;
     isCancelledBeforeDispatch?: () => boolean;
@@ -4543,6 +4558,10 @@ async function executeTreeNodeSqlWithProductionGuard(
 ) {
   if (!node.connectionId) return undefined;
   const database = options.database ?? node.database ?? "";
+  // Explicit `null` clears `node.schema`; legacy `""` is also omitted while
+  // preserving explicit whitespace-only identifiers such as PostgreSQL `" "`.
+  const rawSchema = options.schema === null ? undefined : (options.schema ?? node.schema);
+  const schema = rawSchema === "" ? undefined : rawSchema;
   const config = connectionStore.getConfig(node.connectionId);
   // Always resolve the connection's configured timeout the same way the
   // main editor does — independent of whether this call also wires up
@@ -4565,7 +4584,7 @@ async function executeTreeNodeSqlWithProductionGuard(
       if (options.isCancelledBeforeDispatch?.()) throw new Error("Operation cancelled before it was sent to the database.");
       options.markDispatched?.();
       if (options.execute) return options.execute(options.timeoutSecs ?? timeoutSecs);
-      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, options.schema ?? node.schema) : api.executeQuery(node.connectionId!, database, sql, options.schema ?? node.schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
+      return options.executeAsScript ? api.executeScript(node.connectionId!, database, sql, schema) : api.executeQuery(node.connectionId!, database, sql, schema, executionId, { timeoutSecs: options.timeoutSecs ?? timeoutSecs });
     },
   });
 }
@@ -4951,7 +4970,7 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
     const sql = buildRenamePostgresSchemaSql(schema, newName);
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, {
       database,
-      schema: "",
+      schema: null,
       beforeExecute: async () => ensureSchemaTabsAreClosed(),
     });
     if (executed === undefined) return;
@@ -6621,9 +6640,9 @@ async function confirmDropSchema() {
     if (isXuguSyntheticTreeNode(config?.db_type, node.type, node.schema)) return;
     await connectionStore.ensureConnected(node.connectionId);
     const dbType = effectiveDatabaseTypeForConnection(config);
-    let dropExecutionSchema: string | undefined;
+    let dropExecutionSchema: string | null = null;
     if (dbType === "dameng") {
-      dropExecutionSchema = damengDropSchemaExecutionSchema(config?.username, node.label) ?? undefined;
+      dropExecutionSchema = damengDropSchemaExecutionSchema(config?.username, node.label);
       if (!dropExecutionSchema) throw new Error(t("contextMenu.dropDamengSchemaRequiresDifferentDba"));
     }
     const sql =
@@ -7080,6 +7099,10 @@ function createSidebarObjectTemplate() {
   connectionStore.activeConnectionId = node.connectionId;
   const tabId = queryStore.createTab(node.connectionId, node.database, t(template.titleKey), "query", node.schema, undefined, node.catalog);
   queryStore.updateSql(tabId, template.sql);
+  // 与「新建视图」保持一致：MySQL 模板建出来的就是该对象的草稿，保存时直接在数据库里创建，
+  // 而不是落成 SQL 库里的一个 .sql 文件（issue #16030）。其余方言的模板保持普通查询页。
+  const objectSource = sidebarObjectTemplateSource(connectionStore.getConfig(node.connectionId), node, node.schema);
+  if (objectSource) queryStore.setObjectSource(tabId, objectSource);
 }
 
 function canCreateOracleTriggerAt(node: TreeNode): boolean {
@@ -7106,16 +7129,13 @@ function createOracleTrigger() {
   );
 }
 
-const canExpand = computed(() => {
-  if (activeNode.value.type === "type" && customTypeCapabilities(currentDatabaseType()).details) {
-    return activeNode.value.hasMembers === true || (activeNode.value.hasMembers === undefined && supportsOracleTypeAttributeExpansion(currentDatabaseType()));
-  }
-  return canTreeNodeShowExpander({
-    type: activeNode.value.type,
-    childCount: activeNode.value.children?.length ?? 0,
-    explicitContainer: activeNode.value.xuguTypeMembersExpandable === true,
-  });
-});
+const canExpand = computed(() =>
+  canSidebarTreeNodeShowExpander(activeNode.value, {
+    databaseType: currentDatabaseType(),
+    childrenLoaded: connectionStore.isTreeNodeChildrenLoaded?.(activeNode.value.id) ?? false,
+    hasActiveChildSearch: Boolean(connectionStore.sidebarTableSearchQueries?.[activeNode.value.id]?.trim()),
+  }),
+);
 
 const canPin = computed(() => canTreeNodePin(activeNode.value.type));
 

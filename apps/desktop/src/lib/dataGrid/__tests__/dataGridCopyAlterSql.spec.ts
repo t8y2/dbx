@@ -221,6 +221,26 @@ describe("dataGridCopyAlterSql", () => {
       });
       expect([idCol, nameCol]).toEqual(snapshotBefore);
     });
+
+    it("forwards identifierQuote when provided and omits it when undefined", () => {
+      const col = makeColumn("name");
+      const withQuote = buildDataGridCopyAlterSqlOptions({
+        columns: [col],
+        databaseType: "kingbase",
+        identifierQuote: "`",
+        schema: "app",
+        tableName: "users",
+      });
+      expect(withQuote[0]?.identifierQuote).toBe("`");
+
+      const withoutQuote = buildDataGridCopyAlterSqlOptions({
+        columns: [col],
+        databaseType: "kingbase",
+        schema: "app",
+        tableName: "users",
+      });
+      expect("identifierQuote" in withoutQuote[0]!).toBe(false);
+    });
   });
 
   describe("buildDataGridMultiColumnAlterSql", () => {

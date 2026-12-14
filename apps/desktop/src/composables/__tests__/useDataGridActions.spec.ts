@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
+  createI18n: () => ({ install: () => {}, global: { t: (key: string) => key, locale: { value: "en" } } }),
 }));
 
 vi.mock("@/lib/backend/api", () => ({
@@ -1924,6 +1925,46 @@ describe("useDataGridActions", () => {
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
   });
 
+  it("retries a failed DataGrid WHERE/ORDER BY execute-sql query without the locator and remembers Hologres connection-wide (#15066)", async () => {
+    const { rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    const keylessColumn = { name: "payload", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null };
+    const tab = tableDataTab({
+      whereInput: "payload = 'a'",
+      resultPageLimit: 100,
+      tableMeta: {
+        schema: "public",
+        tableName: "holo_events",
+        tableType: "TABLE",
+        columns: [keylessColumn],
+        primaryKeys: [],
+      },
+    });
+    mocks.tabs.push(tab);
+    const locatorSql = `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    const fallbackSql = `SELECT * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    mocks.buildTableSelectSql.mockResolvedValue(fallbackSql);
+    mocks.executeTabSql.mockImplementation(async (_id: string, sql: string) => {
+      tab.result = sql.includes("__DBX_ROWID")
+        ? ({
+            columns: ["Error"],
+            rows: [["ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation"]],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            execution_error: true,
+          } as QueryTab["result"])
+        : ({ columns: ["payload"], rows: [["a"]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"]);
+    });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onExecuteSql(tab.id, locatorSql);
+
+    expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(2, "tab-1", fallbackSql, expect.objectContaining({ preserveResultDuringExecution: true }));
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: false, whereInput: "payload = 'a'" }));
+    expect(tab.result?.execution_error).toBeUndefined();
+    expect(rowIdLocatorUnsupported("postgres-1")).toBe(true);
+  });
+
   it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {
     mocks.infiniteScroll = false;
     mocks.queryResultMaxRowsEnabled = true;
@@ -1968,6 +2009,45 @@ describe("useDataGridActions", () => {
       "SELECT * FROM orders WHERE status = 'paid'",
       expect.objectContaining({
         pagination: { offset: 149_000, limit: 1000, sessionId: undefined, clientSessionId: undefined },
+      }),
+    );
+  });
+
+  it("forwards an explicit per-query max-rows override only when confirmed (#16273)", async () => {
+    mocks.infiniteScroll = false;
+    mocks.queryResultMaxRowsEnabled = true;
+    mocks.queryResultMaxRows = 100_000;
+    mocks.getConfig.mockReturnValue({ id: "kb-1", db_type: "kingbase" });
+    const tab = {
+      id: "tab-kb",
+      connectionId: "kb-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT * FROM large_table",
+      resultBaseSql: "SELECT * FROM large_table",
+      resultPageLimit: 100,
+      resultPageOffset: 0,
+      result: { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as QueryTab;
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 0, 200_000);
+    await actions.onPaginate(tab.id, 0, 200_000, undefined, undefined, false, 200_000);
+
+    expect(mocks.executeTabSql.mock.calls[0]?.[2]).not.toHaveProperty("queryResultMaxRowsOverride");
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(
+      2,
+      "tab-kb",
+      "SELECT * FROM large_table",
+      expect.objectContaining({
+        pagination: { offset: 0, limit: 200_000, sessionId: undefined, clientSessionId: undefined },
+        queryResultMaxRowsOverride: 200_000,
       }),
     );
   });

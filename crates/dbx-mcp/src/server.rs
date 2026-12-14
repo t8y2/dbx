@@ -4557,6 +4557,7 @@ impl DbxMcpServer {
                             timestamp: None,
                             end_timestamp: None,
                             sort_order: None,
+                            keyword: None,
                         },
                     )
                 }
@@ -10051,6 +10052,7 @@ mod tests {
                     ..Default::default()
                 }],
                 incomplete: true,
+                scanned_count: None,
             })
         }
 

@@ -36,6 +36,17 @@ test("uses the unified Oracle driver for legacy Oracle profiles", () => {
   assert.equal(showAgentDriverInstallHint("oracle", [{ db_type: "oracle", installed: false }], "oracle"), true);
 });
 
+test("DB2 z/OS reuses the db2 agent instead of requesting a db2-zos driver", () => {
+  // The backend install endpoint resolves the key against the driver registry, so
+  // returning "db2-zos" fails with "Unknown driver type: db2-zos". The z/OS
+  // profile only changes the catalog surface, not the agent binary.
+  assert.equal(agentDriverInstallKey("db2", "db2-zos"), "db2");
+  assert.equal(agentDriverInstallKey("db2", "db2"), "db2");
+  assert.equal(agentDriverInstallKey("db2"), "db2");
+  assert.equal(showAgentDriverInstallHint("db2", [{ db_type: "db2", installed: true }], "db2-zos"), false);
+  assert.equal(showAgentDriverInstallHint("db2", [{ db_type: "db2", installed: false }], "db2-zos"), true);
+});
+
 test("uses the GBase 8a agent for generic, missing, and explicit 8a profiles", () => {
   const drivers = [
     { db_type: "gbase8a", installed: true },

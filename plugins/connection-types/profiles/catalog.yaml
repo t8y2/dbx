@@ -538,6 +538,16 @@ profiles:
     user: db2inst1
     category: sql
     pickerLabel: DB2
+  # The picker shows a single DB2 card; LUW and z/OS are picked inside the form.
+  # Omitting `category` keeps this profile out of the picker (same approach as
+  # oceanbase-oracle) while leaving it resolvable for saved connections.
+  - id: db2-zos
+    dbType: db2
+    label: IBM DB2 z/OS
+    icon: db2
+    port: 50000
+    user: ""
+    pickerLabel: DB2 z/OS
   - id: informix
     dbType: informix
     label: Informix

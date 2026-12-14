@@ -1478,6 +1478,15 @@ async fn get_table_comment_core_with_pool_key(
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
             }
+            if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Db2) {
+                // The DB2 agent reads SYSIBM.SYSTABLES.REMARKS on z/OS and
+                // SYSCAT.TABLES.REMARKS on LUW. Without this branch the lookup fell
+                // through to the unsupported arm, so the optional comment request
+                // returned HTTP 500 after every query on z/OS.
+                let timeout = agent_metadata_timeout(db_config.as_ref());
+                let mut client = client.lock().await;
+                return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
+            }
             if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Tdengine) {
                 let metadata_database = if schema.trim().is_empty() { database } else { schema };
                 let sql = tdengine_table_comment_sql(metadata_database, table);

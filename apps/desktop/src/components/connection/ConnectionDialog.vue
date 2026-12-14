@@ -340,10 +340,23 @@ const IGNITE_CONNECTION_PROFILES: ReadonlyArray<{ value: IgniteConnectionProfile
   { value: "ignite3", title: "Ignite 3.x" },
 ];
 
+// DB2 LUW and z/OS are one database with two catalog surfaces, so they share a
+// single picker card and the platform is chosen inside the connection form.
+type Db2ConnectionProfile = "db2" | "db2-zos";
+
+const DB2_DEFAULT_PROFILE: Db2ConnectionProfile = "db2";
+// The button shows the short label; titleKey keeps the full product name in a
+// tooltip so the row stays narrow and still has room for another platform.
+const DB2_CONNECTION_PROFILES: ReadonlyArray<{ value: Db2ConnectionProfile; shortKey: string; titleKey: string }> = [
+  { value: "db2", shortKey: "connection.db2PlatformLuwShort", titleKey: "connection.db2PlatformLuw" },
+  { value: "db2-zos", shortKey: "connection.db2PlatformZosShort", titleKey: "connection.db2PlatformZos" },
+];
+
 // The picker merges the Ignite 2.x/3.x cards into a single "Apache Ignite"
 // entry; the version is picked inside the connection form instead.
 const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite" };
 const PICKER_SEARCH_ALIASES: Record<string, string[]> = {
+  db2: ["db2-zos", "db2 z/os", "db2 zos", "zos", "db", "db2"],
   ignite: ["ignite3", "ignite 3"],
   polardb: ["polar db"],
   postgres: ["polardb for postgresql", "polardb postgresql", "polardb pg", "polar db"],
@@ -1434,6 +1447,9 @@ function profileForConfig(config: ConnectionConfig) {
   if (config.db_type === "oracle") return "oracle";
   if (config.driver_profile && driverProfiles[config.driver_profile]) {
     if (config.driver_profile === "oceanbase-oracle") return "oceanbase";
+    // DB2 LUW and z/OS share one picker card, so a saved z/OS connection must
+    // resolve to the parent type or it would select a card that is not listed.
+    if (config.driver_profile === "db2-zos") return "db2";
     return config.driver_profile;
   }
   if (config.db_type === "mq") {
@@ -3761,6 +3777,21 @@ function selectIgniteConnectionProfile(profile: IgniteConnectionProfile) {
   resetVisibleSchemasState();
 }
 
+// Read through `driver_profile` rather than a separate ref: the profile is what
+// the agent branches on, and editing an existing connection must show the
+// platform that connection was saved with.
+const db2ConnectionProfile = computed<Db2ConnectionProfile>(() => (form.value.driver_profile === "db2-zos" ? "db2-zos" : DB2_DEFAULT_PROFILE));
+
+function selectDb2ConnectionProfile(profile: Db2ConnectionProfile) {
+  if (db2ConnectionProfile.value === profile) return;
+  form.value.driver_profile = profile;
+  // driver_label is what the tab bar and structure panel badge show, so it has
+  // to follow the platform; otherwise a z/OS connection is labelled "IBM DB2".
+  const label = driverProfiles[profile]?.label;
+  if (label) form.value.driver_label = label;
+  resetTestState();
+}
+
 function switchH2ConnectionMode(mode: H2ConnectionMode) {
   h2ConnectionMode.value = mode;
   if (mode === "file") {
@@ -4243,6 +4274,7 @@ const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "nebula",
   "zookeeper",
   "tdengine",
+  "db2",
 ]);
 const supportsTlsToggle = computed(() => tlsCapableDatabaseTypes.has(form.value.db_type) || supportsMysqlTlsTab(form.value.db_type, selectedType.value));
 const supportsCaCertificatePath = computed(() => form.value.db_type === "clickhouse" || form.value.db_type === "victoriametrics" || form.value.db_type === "tdengine");
@@ -5869,6 +5901,24 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     if ((config.client_cert_path && !config.client_key_path) || (!config.client_cert_path && config.client_key_path)) {
       throw new Error(t("connection.redisClientCertPairRequired"));
     }
+  } else if (config.db_type === "db2") {
+    config.etcd_endpoints = undefined;
+    // Platform is encoded as the driver profile (db2 / db2-zos), the same way
+    // Oracle encodes thin/OCI. Keep driver_label in sync here rather than only
+    // in the platform switcher: this is the single point every save passes
+    // through, including edits of connections saved before the switcher
+    // existed. The label is what the tab bar and structure panel badge show.
+    if (config.driver_profile === "db2-zos") {
+      config.driver_label = driverProfiles["db2-zos"]?.label || "IBM DB2 z/OS";
+    } else {
+      if (!config.driver_profile) config.driver_profile = "db2";
+      config.driver_label = driverProfiles["db2"]?.label || "IBM DB2";
+    }
+    config.client_cert_path = config.client_cert_path?.trim() || "";
+    config.client_key_path = config.client_key_path?.trim() || "";
+    if ((config.client_cert_path && !config.client_key_path) || (!config.client_cert_path && config.client_key_path)) {
+      throw new Error(t("connection.db2ClientCertPairRequired"));
+    }
   } else if (form.value.db_type !== "consul" && config.db_type !== "elasticsearch" && config.db_type !== "easysearch" && config.db_type !== "solr") {
     config.etcd_endpoints = undefined;
     config.client_cert_path = undefined;
@@ -5894,7 +5944,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.db_type !== "zookeeper" &&
     config.db_type !== "elasticsearch" &&
     config.db_type !== "easysearch" &&
-    config.db_type !== "solr"
+    config.db_type !== "solr" &&
+    config.db_type !== "db2"
   ) {
     config.ca_cert_path = undefined;
   } else {
@@ -7731,6 +7782,29 @@ async function browseEtcdTlsFile(target: "ca" | "cert" | "key") {
   }
 }
 
+async function browseDb2TlsFile(target: "ca" | "cert" | "key") {
+  if (isTauriRuntime()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      title: target === "ca" ? t("connection.db2CaCertBrowse") : target === "cert" ? t("connection.db2ClientCertBrowse") : t("connection.db2ClientKeyBrowse"),
+      multiple: false,
+      filters: [
+        { name: "PEM", extensions: ["pem", "crt", "cer", "key"] },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    if (selected && typeof selected === "string") {
+      if (target === "ca") {
+        form.value.ca_cert_path = selected;
+      } else if (target === "cert") {
+        form.value.client_cert_path = selected;
+      } else {
+        form.value.client_key_path = selected;
+      }
+    }
+  }
+}
+
 async function browseRedisTlsFile(target: "ca" | "cert" | "key") {
   if (isTauriRuntime()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
@@ -8307,6 +8381,27 @@ function openExternalUrl(url: string) {
                 <div v-if="isCustomCompatibleProfile()" class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelClass">{{ t("connection.driverName") }}</Label>
                   <Input v-model="customDriverName" class="col-span-3" :placeholder="t('connection.driverNamePlaceholder')" />
+                </div>
+
+                <!-- DB2 platform (LUW vs z/OS). Lives on the Connection tab with the
+                     other profile switches (OceanBase mode, GBase, Nebula) because
+                     it selects a different catalog layout, not a TLS setting. -->
+                <div v-if="form.db_type === 'db2'" class="grid grid-cols-4 items-center gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.db2Platform") }}</Label>
+                  <div class="col-span-3 flex flex-wrap gap-2">
+                    <button
+                      v-for="option in DB2_CONNECTION_PROFILES"
+                      :key="option.value"
+                      type="button"
+                      class="min-w-[4.5rem] rounded-md border px-3 py-1.5 text-center transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :class="db2ConnectionProfile === option.value ? 'border-primary bg-primary/5 shadow-sm' : 'border-border bg-background'"
+                      :aria-pressed="db2ConnectionProfile === option.value"
+                      :title="t(option.titleKey)"
+                      @click="selectDb2ConnectionProfile(option.value)"
+                    >
+                      <span class="block truncate text-sm font-medium">{{ t(option.shortKey) }}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div class="grid grid-cols-4 items-center gap-4">
@@ -10891,6 +10986,63 @@ function openExternalUrl(url: string) {
                     <span />
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.redisTlsCertificateHint") }}</p>
                   </div>
+                </template>
+
+                <template v-if="form.db_type === 'db2'">
+                  <!-- The generic SSL/TLS checkbox at the top of this tab already
+                       covers DB2 (it is in tlsCapableDatabaseTypes), so this
+                       block only holds the certificate fields. -->
+                  <template v-if="form.ssl">
+                    <div class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.db2CaCert") }}</Label>
+                      <div class="col-span-3 flex items-center gap-1">
+                        <Input v-model="form.ca_cert_path" class="flex-1" :placeholder="t('connection.db2CaCertPlaceholder')" />
+                        <Tooltip v-if="isDesktop">
+                          <TooltipTrigger as-child>
+                            <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" @click="browseDb2TlsFile('ca')">
+                              <FolderOpen class="h-4 w-4" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{{ t("connection.db2CaCertBrowse") }}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.db2ClientCert") }}</Label>
+                      <div class="col-span-3 flex items-center gap-1">
+                        <Input v-model="form.client_cert_path" class="flex-1" :placeholder="t('connection.db2ClientCertPlaceholder')" />
+                        <Tooltip v-if="isDesktop">
+                          <TooltipTrigger as-child>
+                            <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" @click="browseDb2TlsFile('cert')">
+                              <FolderOpen class="h-4 w-4" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{{ t("connection.db2ClientCertBrowse") }}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.db2ClientKey") }}</Label>
+                      <div class="col-span-3 flex items-center gap-1">
+                        <Input v-model="form.client_key_path" class="flex-1" :placeholder="t('connection.db2ClientKeyPlaceholder')" />
+                        <Tooltip v-if="isDesktop">
+                          <TooltipTrigger as-child>
+                            <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" @click="browseDb2TlsFile('key')">
+                              <FolderOpen class="h-4 w-4" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{{ t("connection.db2ClientKeyBrowse") }}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-4 items-start gap-4">
+                      <span />
+                      <div class="col-span-3 space-y-1">
+                        <p class="text-[11px] leading-4 text-muted-foreground">{{ t("connection.db2TlsCertificateHint") }}</p>
+                        <p class="text-[11px] leading-4 text-muted-foreground">{{ t("connection.db2TlsAdvancedHint") }}</p>
+                      </div>
+                    </div>
+                  </template>
                 </template>
 
                 <template v-if="form.db_type === 'etcd' || form.db_type === 'consul' || form.db_type === 'zookeeper' || form.db_type === 'elasticsearch' || form.db_type === 'easysearch' || form.db_type === 'nebula'">

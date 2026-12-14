@@ -30,6 +30,29 @@ pub struct AgentTypeRequest {
     pub operation_id: Option<String>,
 }
 
+/// Resolve a request key to the driver that actually ships it.
+///
+/// A connection can name a driver profile in place of a database type (the form
+/// does this for DB2 z/OS, where driver_profile=db2-zos selects the z/OS catalog
+/// but still runs the db2 agent). The install endpoint receives that key
+/// verbatim, so an unresolved profile reached the registry as its own driver and
+/// failed with "Unknown driver type: db2-zos". Profiles declare their real agent
+/// key in the manifest, so consult it instead of trusting the request.
+fn resolve_install_key(requested: &str) -> String {
+    let trimmed = requested.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    for entry in dbx_core::database_manifest::entries() {
+        if let Some(profile) =
+            entry.driver_profiles.iter().find(|profile| profile.profile.eq_ignore_ascii_case(&lowered))
+        {
+            return profile.package_key.clone().unwrap_or_else(|| profile.agent_key.clone());
+        }
+    }
+    // The registry keys are exact, so a padded request would fail with
+    // "Unknown driver type:  db2". Return the trimmed request, not the original.
+    trimmed.to_string()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JreRequest {
@@ -153,16 +176,17 @@ pub async fn install_agent(
     // install instead of being silently lost or crossing into a second
     // same-driver install.
     let operation_id = req.operation_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let install_key = resolve_install_key(&req.db_type);
     let cancellation =
         state.app.agent_manager.begin_install_cancellation(&install_cancellation_key(&operation_id)).await;
     let result = async {
-        ensure_no_agent_update_blockers(&state.app, std::slice::from_ref(&req.db_type))
+        ensure_no_agent_update_blockers(&state.app, std::slice::from_ref(&install_key))
             .await
             .map_err(AppError::from)?;
         let tx = progress_sender(&state, "global").await;
         install_agent_driver_claimed(
             &state.app.agent_manager,
-            &req.db_type,
+            &install_key,
             |event| send_progress_event(&tx, event.with_operation_id(&operation_id)),
             &cancellation,
         )
@@ -517,6 +541,30 @@ async fn ensure_no_offline_import_blockers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_key_resolves_driver_profiles_to_their_real_agent() {
+        // The form sends the profile name for DB2 z/OS, but the driver that ships
+        // it is the plain db2 agent. Passing the profile through reached the
+        // registry as an unknown driver.
+        assert_eq!(resolve_install_key("db2-zos"), "db2");
+        assert_eq!(resolve_install_key("DB2-ZOS"), "db2");
+        assert_eq!(resolve_install_key("db2"), "db2");
+        // Oracle legacy profiles map onto the thin agent the same way.
+        assert_eq!(resolve_install_key("oracle-10g"), "oracle");
+        // A real driver key has no matching profile and passes through untouched.
+        assert_eq!(resolve_install_key("mysql"), "mysql");
+        assert_eq!(resolve_install_key("informix"), "informix");
+    }
+
+    #[test]
+    fn install_key_trims_a_padded_request_before_using_it_as_a_registry_key() {
+        // The registry keys are exact, so a padded request otherwise reached it as
+        // "Unknown driver type:  db2" - the leading blank was the whole difference.
+        assert_eq!(resolve_install_key(" db2 "), "db2");
+        assert_eq!(resolve_install_key("\tmysql\n"), "mysql");
+        assert_eq!(resolve_install_key("  db2-zos  "), "db2");
+    }
 
     #[test]
     fn update_blockers_include_active_duckdb_connections() {

@@ -285,14 +285,10 @@ fn linux_desktop_supports_floating_frame(current_desktop: Option<&std::ffi::OsSt
         .unwrap_or(false)
 }
 
-/// WebKitGTK reads `WEBKIT_DISABLE_DMABUF_RENDERER` and treats any value other than `0` as a
-/// request to disable the accelerated renderer. An accelerated WebView can itself use SHM
-/// transport, which does not trigger this workaround. The variable can come
-/// from the user, from a packager (the FlatPark Flatpak wrapper exports it unconditionally) or
-/// from `linux_webkit::configure` (NVIDIA, Nouveau, software-only GPUs,
-/// AppImage).
+/// WebKitGTK accepts any value except the literal `0` for both
+/// `WEBKIT_DISABLE_DMABUF_RENDERER` and `WEBKIT_DISABLE_COMPOSITING_MODE`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_webkit_dmabuf_renderer_disabled(value: Option<&std::ffi::OsStr>) -> bool {
+fn linux_webkit_switch_enabled(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value != "0")
 }
 
@@ -338,17 +334,13 @@ fn create_linux_main_window(
         return Ok(());
     };
     let compositing = linux_compositing_available();
-    let native_wayland = linux_uses_native_wayland(
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-        std::env::var_os("GDK_BACKEND").as_deref(),
-    );
+    let native_wayland = linux_webkit::uses_wayland();
     let override_value = std::env::var_os("DBX_LINUX_FLOATING_FRAME");
     let current_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
     // `linux_webkit::configure` has already run, so this reflects both the
     // inherited environment and the driver-specific workarounds the app applied itself.
     let dmabuf_renderer_disabled =
-        linux_webkit_dmabuf_renderer_disabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
+        linux_webkit_switch_enabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
     let floating_frame = should_enable_linux_floating_frame(
         compositing,
         native_wayland,
@@ -729,7 +721,7 @@ fn linux_appimage_requires_dmabuf_workaround(appimage: Option<&std::ffi::OsStr>)
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_uses_native_wayland(
+fn linux_prefers_wayland(
     wayland_display: Option<&std::ffi::OsStr>,
     session_type: Option<&std::ffi::OsStr>,
     gdk_backend: Option<&std::ffi::OsStr>,
@@ -1390,8 +1382,8 @@ mod tests {
         app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label, is_silenced_debug_log_target,
         linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only,
         linux_drm_render_devices_from_paths, linux_nvidia_driver_from_state, linux_pci_id_from_sysfs_value,
-        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_dmabuf_renderer_disabled,
-        linux_webkit_environment_override, linux_webkit_renderer, native_window_decorations_override,
+        linux_prefers_wayland, linux_selected_drm_render_device, linux_webkit_environment_override,
+        linux_webkit_renderer, linux_webkit_switch_enabled, native_window_decorations_override,
         run_shutdown_on_dedicated_thread, should_confirm_app_exit_request, should_enable_linux_floating_frame,
         should_enable_single_instance, should_fallback_to_native_quit, should_hide_window_before_exit,
         should_hide_window_on_close, should_route_linux_close_through_tray, should_setup_desktop_tray,
@@ -1583,12 +1575,11 @@ mod tests {
     }
 
     #[test]
-    fn linux_webkit_dmabuf_renderer_disabled_mirrors_webkit_env_parsing() {
-        // WebKitGTK disables the DMABuf renderer for any value other than "0".
-        assert!(!linux_webkit_dmabuf_renderer_disabled(None));
-        assert!(!linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new("0"))));
+    fn linux_webkit_switches_accept_any_value_except_zero() {
+        assert!(!linux_webkit_switch_enabled(None));
+        assert!(!linux_webkit_switch_enabled(Some(OsStr::new("0"))));
         for value in ["1", "true", "", "yes", "00"] {
-            assert!(linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new(value))), "{value:?}");
+            assert!(linux_webkit_switch_enabled(Some(OsStr::new(value))), "{value:?}");
         }
     }
 
@@ -1979,8 +1970,7 @@ mod tests {
         let mut strix_halo_without_driver = strix_halo.clone();
         strix_halo_without_driver.driver = None;
         let adjacent_amd = drm_pci_render_device("/dev/dri/renderD128", "amdgpu", true, 0x1002, 0x1587);
-        let native_wayland =
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
+        let native_wayland = linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
         assert!(native_wayland);
         assert_eq!(
             linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
@@ -1996,14 +1986,10 @@ mod tests {
         );
 
         for native_wayland in [
-            linux_uses_native_wayland(
-                Some(OsStr::new("wayland-0")),
-                Some(OsStr::new("wayland")),
-                Some(OsStr::new("x11")),
-            ),
-            linux_uses_native_wayland(None, Some(OsStr::new("wayland")), None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), None, None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), Some(OsStr::new("x11"))),
+            linux_prefers_wayland(None, Some(OsStr::new("wayland")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), None, None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
         ] {
             assert!(!native_wayland);
             assert_eq!(
@@ -2044,9 +2030,9 @@ mod tests {
         let display = Some(OsStr::new("wayland-0"));
         let session = Some(OsStr::new("wayland"));
 
-        assert!(linux_uses_native_wayland(display, session, None));
-        assert!(linux_uses_native_wayland(display, session, Some(OsStr::new("wayland"))));
-        assert!(!linux_uses_native_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
+        assert!(linux_prefers_wayland(display, session, None));
+        assert!(linux_prefers_wayland(display, session, Some(OsStr::new("wayland"))));
+        assert!(!linux_prefers_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
     }
 
     #[test]

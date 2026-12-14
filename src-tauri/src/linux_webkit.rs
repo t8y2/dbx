@@ -5,21 +5,27 @@ pub(super) use recovery::{cancel_on_clean_exit, Trial};
 
 use super::{
     linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only, linux_drm_render_devices,
-    linux_nvidia_driver_from_state, linux_selected_drm_render_device, linux_uses_native_wayland,
-    linux_webkit_environment_override, linux_webkit_renderer, LinuxDrmRenderDevice, LinuxNvidiaDriver,
-    LinuxWebkitRenderer,
+    linux_nvidia_driver_from_state, linux_prefers_wayland, linux_selected_drm_render_device,
+    linux_webkit_environment_override, linux_webkit_renderer, linux_webkit_switch_enabled, LinuxDrmRenderDevice,
+    LinuxNvidiaDriver, LinuxWebkitRenderer,
 };
+use gtk::gdk::{prelude::DisplayExtManual, Display};
 use semver::Version;
 use std::env::{self, var_os};
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const DISABLE_RENDERER: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 const DISABLE_SYNC: &str = "__NV_DISABLE_EXPLICIT_SYNC";
 const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
 const FORCE_DMABUF: &str = "WEBKIT_FORCE_DMABUF_RENDERER";
+const DISABLE_COMPOSITING: &str = "WEBKIT_DISABLE_COMPOSITING_MODE";
 const RETRY: &str = "DBX_LINUX_GPU_RETRY";
 const APPLIED: &str = "DBX_INTERNAL_WEBKIT_OVERRIDES";
+const GDK_FALLBACK: &str = "DBX_INTERNAL_GDK_FALLBACK";
 
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct DisplayDevice {
@@ -143,31 +149,80 @@ fn reset_inherited_workarounds() {
     }
 }
 
-fn apply_workarounds(disable_renderer: bool, disable_sync: bool, force_shm: bool) {
-    let mut applied = Vec::new();
-    for (key, enabled) in [(DISABLE_RENDERER, disable_renderer), (DISABLE_SYNC, disable_sync), (FORCE_SHM, force_shm)] {
+struct Launch {
+    trial: Option<Trial>,
+    overrides: Vec<(&'static str, &'static str)>,
+}
+
+fn plan_launch(
+    gpu: &Graphics<'_>,
+    get: impl Fn(&str) -> Option<OsString>,
+    plan_trial: impl FnOnce() -> Option<(Trial, Version)>,
+) -> Launch {
+    let appimage = linux_appimage_requires_dmabuf_workaround(get("APPIMAGE").as_deref());
+    let trial = if gpu.renderer == LinuxWebkitRenderer::CheckNvidia && !appimage && get(DISABLE_RENDERER).is_none() {
+        plan_trial()
+    } else {
+        None
+    };
+    let disable_renderer = appimage || (gpu.renderer != LinuxWebkitRenderer::Default && trial.is_none());
+    let force_shm = trial.as_ref().is_some_and(|(_, webkit)| {
+        get(FORCE_DMABUF).is_none()
+            && needs_shm(webkit, linux_webkit_switch_enabled(get(DISABLE_COMPOSITING).as_deref()))
+    });
+    let mut overrides = Vec::new();
+    for (key, enabled) in
+        [(DISABLE_RENDERER, disable_renderer), (DISABLE_SYNC, gpu.disable_sync), (FORCE_SHM, force_shm)]
+    {
         if enabled {
-            if let Some(value) = linux_webkit_environment_override(var_os(key).as_deref(), "1") {
-                env::set_var(key, value);
-                applied.push(key);
+            if let Some(value) = linux_webkit_environment_override(get(key).as_deref(), "1") {
+                overrides.push((key, value));
             }
         }
     }
-    if !applied.is_empty() {
-        env::set_var(APPLIED, applied.join(","));
+    Launch { trial: trial.map(|(trial, _)| trial), overrides }
+}
+
+pub(super) fn uses_wayland() -> bool {
+    Display::default().is_some_and(|display| display.backend().is_wayland())
+}
+
+fn wayland_hint(get: impl Fn(&str) -> Option<OsString>) -> bool {
+    get(GDK_FALLBACK).is_none()
+        && linux_prefers_wayland(
+            get("WAYLAND_DISPLAY").as_deref(),
+            get("XDG_SESSION_TYPE").as_deref(),
+            get("GDK_BACKEND").as_deref(),
+        )
+}
+
+fn confirm_wayland() {
+    // Tao reuses this GTK initialization and its default display. GDK may
+    // have tried Wayland first but connected to X11 instead.
+    gtk::init().expect("Failed to initialize GTK");
+    if uses_wayland() {
+        return;
     }
+    // GTK may have started worker threads, so it is too late to modify
+    // the process environment. exec keeps the PID and precedes all app setup.
+    eprintln!("[GPU] GDK fell back from Wayland, using compatibility mode");
+    let mut args = env::args_os();
+    let mut command = Command::new("/proc/self/exe");
+    if let Some(arg0) = args.next() {
+        command.arg0(arg0);
+    }
+    let error = command.args(args).env(GDK_FALLBACK, "1").exec();
+    eprintln!("[GPU] cannot restart in compatibility mode: {error}");
+    std::process::exit(1);
 }
 
 pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
     reset_inherited_workarounds();
     let retry = var_os(RETRY).is_some_and(|v| v == "1");
     env::remove_var(RETRY);
+    let wayland = wayland_hint(|key| var_os(key));
+    env::remove_var(GDK_FALLBACK);
     let devices = linux_drm_render_devices();
-    let wayland = linux_uses_native_wayland(
-        var_os("WAYLAND_DISPLAY").as_deref(),
-        var_os("XDG_SESSION_TYPE").as_deref(),
-        var_os("GDK_BACKEND").as_deref(),
-    );
     let displays = active_displays(Path::new("/sys/class/drm"));
     let explicit = var_os("WEBKIT_WEB_RENDER_DEVICE_FILE")
         .filter(|path| !path.is_empty())
@@ -176,40 +231,50 @@ pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
     let prime = var_os("__NV_PRIME_RENDER_OFFLOAD").is_some_and(|v| v == "1");
     let nvidia_loaded = Path::new("/dev/nvidiactl").exists() || Path::new("/proc/driver/nvidia/version").exists();
     let gpu = graphics(&devices, &displays, explicit.as_deref(), prime, nvidia_loaded, wayland);
-    let appimage = linux_appimage_requires_dmabuf_workaround(var_os("APPIMAGE").as_deref());
     let driver = gpu.selected.and_then(|d| d.driver.as_deref());
-    let mut disable_renderer = appimage || gpu.renderer != LinuxWebkitRenderer::Default;
-    let mut force_shm = false;
-    let mut trial = None;
-    if gpu.renderer == LinuxWebkitRenderer::CheckNvidia && !appimage && var_os(DISABLE_RENDERER).is_none() {
-        let version = nvidia_version().unwrap_or_default();
-        let webkit = wry::webview_version().ok().and_then(|v| Version::parse(&v).ok()).unwrap_or(Version::new(0, 0, 0));
-        let broken = webkit == Version::new(2, 52, 6)
-            && fs::read_to_string("/var/lib/dpkg/status").is_ok_and(|status| broken_nvidia_package(&status));
-        if supports_acceleration(&version, &webkit, broken) {
-            let trial_path = recovery::marker_path(
-                data_dir,
-                gpu.selected,
-                &displays,
-                &version,
-                &webkit,
-                recovery::webkit_build().as_deref(),
-            );
-            trial = Trial::plan(trial_path, retry);
-            disable_renderer = trial.is_none();
-            force_shm = !disable_renderer
-                && var_os(FORCE_DMABUF).is_none()
-                && needs_shm(&webkit, var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_some_and(|v| v == "1"));
-        }
-        eprintln!("[GPU] NVIDIA {version} WebKitGTK {webkit} affected_package={broken} trial={}", trial.is_some());
+    let launch = plan_launch(
+        &gpu,
+        |key| var_os(key),
+        || {
+            let version = nvidia_version().unwrap_or_default();
+            let webkit =
+                wry::webview_version().ok().and_then(|v| Version::parse(&v).ok()).unwrap_or(Version::new(0, 0, 0));
+            let broken = webkit == Version::new(2, 52, 6)
+                && fs::read_to_string("/var/lib/dpkg/status").is_ok_and(|status| broken_nvidia_package(&status));
+            let trial = if supports_acceleration(&version, &webkit, broken) {
+                let trial_path = recovery::marker_path(
+                    data_dir,
+                    gpu.selected,
+                    &displays,
+                    &version,
+                    &webkit,
+                    recovery::webkit_build().as_deref(),
+                );
+                Trial::plan(trial_path, retry)
+            } else {
+                None
+            };
+            eprintln!("[GPU] NVIDIA {version} WebKitGTK {webkit} affected_package={broken} trial={}", trial.is_some());
+            trial.map(|trial| (trial, webkit))
+        },
+    );
+    let mut applied = Vec::new();
+    for (key, value) in launch.overrides {
+        env::set_var(key, value);
+        applied.push(key);
     }
-    apply_workarounds(disable_renderer, gpu.disable_sync, force_shm);
+    if !applied.is_empty() {
+        env::set_var(APPLIED, applied.join(","));
+    }
+    if launch.trial.is_some() {
+        confirm_wayland();
+    }
     eprintln!(
-        "[GPU] renderer_hint={driver:?} prime={prime} wayland={wayland} displays={:?} {DISABLE_RENDERER}={:?} {DISABLE_SYNC}={:?} {FORCE_SHM}={:?}",
+        "[GPU] renderer_hint={driver:?} prime={prime} wayland_hint={wayland} displays={:?} {DISABLE_RENDERER}={:?} {DISABLE_SYNC}={:?} {FORCE_SHM}={:?}",
         displays.iter().map(|d| d.driver.as_str()).collect::<Vec<_>>(),
         var_os(DISABLE_RENDERER), var_os(DISABLE_SYNC), var_os(FORCE_SHM),
     );
-    trial
+    launch.trial
 }
 
 #[cfg(test)]
@@ -224,6 +289,84 @@ mod tests {
             boot_vga,
             pci_id: None,
         }
+    }
+
+    #[test]
+    fn gdk_fallback_cannot_repeat_the_trial_or_consume_a_wayland_retry() {
+        let devices = [device("renderD128", "nvidia", true)];
+        let session = |key: &str| match key {
+            "WAYLAND_DISPLAY" => Some(OsString::from("missing-socket")),
+            "XDG_SESSION_TYPE" => Some(OsString::from("wayland")),
+            RETRY => Some(OsString::from("1")),
+            _ => None,
+        };
+        assert!(wayland_hint(session));
+        let fallback = |key: &str| if key == GDK_FALLBACK { Some(OsString::from("1")) } else { session(key) };
+        let gpu = graphics(&devices, &[], None, false, true, wayland_hint(fallback));
+        let launch = plan_launch(&gpu, fallback, || panic!("X11 must never plan a Wayland trial"));
+        assert!(launch.trial.is_none());
+        assert_eq!(launch.overrides, [("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")]);
+    }
+
+    #[test]
+    fn renderer_and_sync_overrides_follow_the_selected_device_and_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let renderer = ("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        let sync = ("__NV_DISABLE_EXPLICIT_SYNC", "1");
+        for (driver, wayland, expected) in [
+            ("nvidia", true, vec![sync]),
+            ("nvidia", false, vec![renderer, sync]),
+            ("nouveau", true, vec![renderer]),
+            ("virtio_gpu", false, vec![renderer]),
+            ("i915", true, vec![]),
+        ] {
+            let devices = [device("renderD128", driver, true)];
+            let gpu = graphics(&devices, &[], None, false, driver == "nvidia", wayland);
+            let launch = plan_launch(
+                &gpu,
+                |_| None,
+                || {
+                    let trial = Trial::plan(dir.path().join("wayland"), false).unwrap();
+                    Some((trial, Version::new(2, 52, 6)))
+                },
+            );
+            assert_eq!(launch.overrides, expected, "{driver}, wayland={wayland}");
+            assert_eq!(launch.trial.is_some(), driver == "nvidia" && wayland);
+        }
+    }
+
+    #[test]
+    fn nvidia_shm_follows_webkit_compositing_values_and_manual_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [device("renderD128", "nvidia", true)];
+        let gpu = graphics(&devices, &[], None, false, true, true);
+        let launch = |vars: &[(&str, &str)], patch| {
+            plan_launch(
+                &gpu,
+                |key| vars.iter().find(|(name, _)| *name == key).map(|(_, value)| OsString::from(value)),
+                || Some((Trial::plan(dir.path().join("wayland"), false).unwrap(), Version::new(2, 54, patch))),
+            )
+        };
+        let compositing = "WEBKIT_DISABLE_COMPOSITING_MODE";
+        let sync = ("__NV_DISABLE_EXPLICIT_SYNC", "1");
+        let shm = ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+        for value in ["1", "true", "yes", "", "00"] {
+            assert_eq!(launch(&[(compositing, value)], 0).overrides, [sync, shm], "{value:?}");
+        }
+        assert_eq!(launch(&[], 0).overrides, [sync]);
+        assert_eq!(launch(&[(compositing, "0")], 0).overrides, [sync]);
+        assert_eq!(launch(&[(compositing, "true")], 1).overrides, [sync]);
+        for key in ["WEBKIT_FORCE_DMABUF_RENDERER", "WEBKIT_DMABUF_RENDERER_FORCE_SHM"] {
+            for value in ["0", "1", ""] {
+                assert_eq!(launch(&[(compositing, "yes"), (key, value)], 0).overrides, [sync]);
+            }
+        }
+        let manual = launch(&[("WEBKIT_DISABLE_DMABUF_RENDERER", "0"), (sync.0, "0"), (compositing, "1")], 0);
+        assert!(manual.trial.is_none());
+        assert!(manual.overrides.is_empty());
+        let appimage = launch(&[("APPIMAGE", "/opt/DBX.AppImage"), (compositing, "1")], 0);
+        assert!(appimage.trial.is_none());
+        assert_eq!(appimage.overrides, [("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), sync]);
     }
 
     #[test]

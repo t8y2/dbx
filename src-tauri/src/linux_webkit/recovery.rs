@@ -1,4 +1,4 @@
-use super::{DisplayDevice, LinuxDrmRenderDevice, DISABLE_SYNC, FORCE_DMABUF, FORCE_SHM};
+use super::{DisplayDevice, LinuxDrmRenderDevice, DISABLE_COMPOSITING, DISABLE_SYNC, FORCE_DMABUF, FORCE_SHM};
 use crate::workspace_session::WorkspaceSessionState;
 use gtk::{glib, prelude::*};
 use object::Object;
@@ -50,7 +50,7 @@ pub(super) fn marker_path(
         "__NV_PRIME_RENDER_OFFLOAD",
         "__NV_PRIME_RENDER_OFFLOAD_PROVIDER",
         "DRI_PRIME",
-        "WEBKIT_DISABLE_COMPOSITING_MODE",
+        DISABLE_COMPOSITING,
         "WEBKIT_DMABUF_RENDERER_DISABLE_GBM",
         DISABLE_SYNC,
         FORCE_DMABUF,

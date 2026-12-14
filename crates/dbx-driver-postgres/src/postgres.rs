@@ -14615,6 +14615,7 @@ mod tests {
         name: String,
         port: u16,
         relay: Option<tokio::task::JoinHandle<()>>,
+        _relay_guard: Option<std::fs::File>,
     }
 
     impl DockerPostgres {
@@ -14752,9 +14753,26 @@ cat >&3"#,
             return None;
         }
 
-        let mut container =
-            DockerPostgres { name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()), port: 0, relay: None };
         let use_relay = std::env::var_os("CNB_BUILD_ID").is_some();
+        // Each CNB connection starts a docker exec relay. Limit contention on
+        // the shared Docker service across nextest processes until cleanup.
+        let relay_guard = if use_relay {
+            let lock = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(std::env::temp_dir().join("dbx-postgres-relay.lock"))
+                .expect("open PostgreSQL relay test lock");
+            lock.lock().expect("lock PostgreSQL relay fixture");
+            Some(lock)
+        } else {
+            None
+        };
+        let mut container = DockerPostgres {
+            name: format!("dbx-postgres-enum-{}", uuid::Uuid::new_v4()),
+            port: 0,
+            relay: None,
+            _relay_guard: relay_guard,
+        };
 
         let mut run = Command::new("docker");
         run.args(["run", "-d", "--rm", "--name", &container.name]).args(extra_args).args([

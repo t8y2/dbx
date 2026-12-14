@@ -46,6 +46,11 @@ const under = (namespace: string, keys: string[]) => keys.map((key) => `${namesp
 // leaks the raw key path, and a key missing from a locale silently shows
 // English.
 const FEATURE_MESSAGES: FeatureMessages[] = [
+  {
+    feature: "single-line snippet completion (#13598)",
+    keys: under("settings", ["snippetCompletionSingleLine", "snippetCompletionSingleLineDescription"]),
+    translated: true,
+  },
   { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
   {
     feature: "SQL format error diagnostics (#16320)",

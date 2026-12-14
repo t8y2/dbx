@@ -1846,6 +1846,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    elasticsearchSkipVerify: "Lewati verifikasi sertifikat",
+    elasticsearchSkipVerifyHint: "Jika diaktifkan, sertifikat TLS tidak diverifikasi—untuk alamat dengan sertifikat self-signed atau CA privat (misalnya entri http dialihkan 30x ke https). Aktifkan hanya di jaringan tepercaya.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

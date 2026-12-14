@@ -1877,6 +1877,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    elasticsearchSkipVerify: "Pomiń weryfikację certyfikatu",
+    elasticsearchSkipVerifyHint: "Po włączeniu certyfikat TLS nie jest weryfikowany — dla adresów z certyfikatem samopodpisanym lub prywatnym CA (np. gdy punkt wejścia http jest przekierowywany kodem 30x na https). Włączaj tylko w zaufanej sieci.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

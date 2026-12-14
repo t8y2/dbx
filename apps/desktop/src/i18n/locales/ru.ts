@@ -2391,6 +2391,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    elasticsearchSkipVerify: "Пропускать проверку сертификата",
+    elasticsearchSkipVerifyHint: "Если включено, TLS-сертификат не проверяется — для адресов с самоподписанными сертификатами или частным CA (например, когда http-точка входа перенаправляется через 30x на https). Включайте только в доверенной сети.",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

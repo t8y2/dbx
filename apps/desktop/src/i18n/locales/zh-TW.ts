@@ -2373,6 +2373,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "兩次輸入的密碼不一致。",
     expiredPasswordSubmit: "更新密碼並連線",
     expiredPasswordSubmitting: "正在更新密碼...",
+    elasticsearchSkipVerify: "略過憑證驗證",
+    elasticsearchSkipVerifyHint: "開啟後不驗證 TLS 憑證——用於自簽憑證或私有 CA 的位址（例如 http 入口被 30x 重導向到 https）。僅在可信網路下開啟。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

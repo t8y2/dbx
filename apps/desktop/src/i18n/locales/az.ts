@@ -1585,6 +1585,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    elasticsearchSkipVerify: "Sertifikat yoxlamasını atla",
+    elasticsearchSkipVerifyHint: "Aktivləşdirildikdə TLS sertifikatı yoxlanılmır — özünü imzalayan sertifikatlar və ya özəl CA ünvanları üçün (məsələn, http girişi 30x ilə https-ə yönləndirilir). Yalnız etibarlı şəbəkələrdə aktivləşdirin.",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

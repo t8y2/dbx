@@ -162,8 +162,16 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
  */
 const TABLE_POSITION_PRECEDING_WORDS = new Set(["alter", "apply", "create", "exists", "from", "function", "index", "insert", "into", "join", "key", "merge", "package", "procedure", "recursive", "references", "sequence", "synonym", "table", "trigger", "truncate", "type", "update", "view", "with"]);
 
-/** What may sit between a name and the word that introduces it. */
-const ADJACENT_NAME_SEPARATION = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/;
+/**
+ * What may sit between a name and the word that introduces it.
+ *
+ * The whitespace branch must consume one character, never a run: inside the
+ * outer `*`, `\s+` lets the same spaces be split across iterations in
+ * exponentially many ways, and a slice that ends in punctuation (a wrapped
+ * `|| ' -> ' ||` line indented by ~30 spaces is enough) backtracks for seconds
+ * on the editor's main thread.
+ */
+const ADJACENT_NAME_SEPARATION = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/;
 
 /** What may sit between two segments of a dotted name. */
 const DOTTED_NAME_SEPARATION = /^\s*\.\s*$/;

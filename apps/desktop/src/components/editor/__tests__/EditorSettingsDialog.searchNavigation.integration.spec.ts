@@ -110,6 +110,7 @@ function navigationHarness(initialCategory = "appearance") {
     settingsSearchActiveIndex: ref(0),
     settingsContentScrollRef: ref<HTMLElement | null>(null),
     highlightedSettingsSearchTargetId: ref(""),
+    uiMotionEnabled: ref(false),
     mcpCapabilityBrowserState: ref(initialMcpCapabilityBrowserState()),
     mcpCapabilityBrowserRef: ref<McpCapabilityNavigator>(),
     mcpToolCatalog: ref<McpToolCatalog | null>(catalog),
@@ -253,6 +254,7 @@ describe("settings search navigation", () => {
   it.each(["rounded-md border", "rounded-md border bg-primary/5 duration-200", "border"])("restores original classes after repeated highlighting and animation completion: %s", async (originalClasses) => {
     vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     const harness = navigationHarness();
+    harness.uiMotionEnabled.value = true;
     const target = harness.root.querySelector<HTMLElement>('[data-settings-search-id="appearance-settings"]')!;
     target.className = originalClasses;
     const result = entry("appearance", "appearance-settings");

@@ -156,7 +156,7 @@ onBeforeUnmount(() => {
         <div class="space-y-1.5">
           <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
             <div v-if="task.totalTables" class="h-full rounded-full transition-[width] duration-300" :class="task.status === 'Done' ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${progressPercent}%` }" />
-            <div v-else-if="isActive" class="export-progress-indeterminate h-full rounded-full bg-primary" />
+            <div v-else-if="isActive" data-indeterminate-progress class="export-progress-indeterminate h-full rounded-full bg-primary" />
           </div>
           <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
             <span class="truncate">{{ task.currentTable || task.tableName }}</span>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { setUiAnimationsEnabled, uiAnimationsEnabled, uiMotionEnabled } from "@/lib/app/appMotion";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -829,6 +830,7 @@ const aiTypographySaving = ref(false);
 const editTableFontFamily = ref(settingsStore.editorSettings.tableFontFamily);
 const editUiFontFamily = ref(settingsStore.editorSettings.uiFontFamily);
 const editUiScale = ref(settingsStore.editorSettings.uiScale);
+const editUiAnimations = ref<boolean>();
 const editFontSmoothing = ref(settingsStore.editorSettings.fontSmoothing);
 const editTheme = ref(settingsStore.editorSettings.theme);
 const editBackgroundImage = ref<BackgroundImageSettings>(cloneBackgroundImageDraft(settingsStore.editorSettings.backgroundImage));
@@ -2312,6 +2314,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
   editUiFontFamily.value = settingsStore.editorSettings.uiFontFamily;
   editUiScale.value = settingsStore.editorSettings.uiScale;
+  editUiAnimations.value = undefined;
   editFontSmoothing.value = settingsStore.editorSettings.fontSmoothing;
   editTheme.value = settingsStore.editorSettings.theme;
   editBackgroundImage.value = cloneBackgroundImageDraft(settingsStore.editorSettings.backgroundImage);
@@ -3070,6 +3073,7 @@ async function cleanupMcpHistory() {
 
 function hasChanges(): boolean {
   return (
+    (editUiAnimations.value !== undefined && editUiAnimations.value !== uiAnimationsEnabled.value) ||
     historyRetention.changed.value ||
     mcpHistoryRetention.changed.value ||
     hasImportedSettingsPendingApply.value ||
@@ -3163,6 +3167,10 @@ async function persistSettings() {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
+  if (editUiAnimations.value !== undefined) {
+    setUiAnimationsEnabled(editUiAnimations.value);
+    editUiAnimations.value = undefined;
+  }
 }
 
 function applySettingsErrorToast(error: unknown) {
@@ -3299,6 +3307,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
     editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
     editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
+    editUiAnimations.value = false;
     editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
     editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
     editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
@@ -3475,6 +3484,7 @@ function resetAllDefaults() {
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
+  editUiAnimations.value = false;
   editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
@@ -4541,7 +4551,7 @@ function watchSettingsSearchNavigation() {
 
 function highlightSettingsSearchTarget(result: SettingsSearchEntry, searchRoot: HTMLElement) {
   const target = findSettingsSearchHighlightTarget(searchRoot, result.title);
-  target.scrollIntoView({ block: "center", behavior: "smooth" });
+  target.scrollIntoView({ block: "center", behavior: uiMotionEnabled.value ? "smooth" : "instant" });
   clearSettingsSearchHighlight();
   if (target === searchRoot) {
     highlightedSettingsSearchTargetId.value = result.targetId;
@@ -4552,7 +4562,7 @@ function highlightSettingsSearchTarget(result: SettingsSearchEntry, searchRoot: 
   target.classList.add(...settingsSearchHighlightClasses);
   highlightedSettingsSearchElement = target;
 
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+  if (!uiMotionEnabled.value) {
     settingsSearchHighlightTimer = window.setTimeout(clearSettingsSearchHighlight, 1500);
     return;
   }
@@ -6919,7 +6929,7 @@ async function scrollToInitialSettingsSection() {
   } else if (props.initialSection === "tableColumnTemplates") {
     tableColumnTemplateSectionRef.value?.scrollIntoView({
       block: "center",
-      behavior: "smooth",
+      behavior: uiMotionEnabled.value ? "smooth" : "instant",
     });
   }
 }
@@ -9995,6 +10005,14 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </template>
+              </div>
+
+              <div data-settings-search-id="appearance-ui-animations" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="ui-animations">{{ t("settings.uiAnimations") }}</Label>
+                  <HelpTooltip :label="t('settings.uiAnimations')">{{ t("settings.uiAnimationsDescription") }}</HelpTooltip>
+                </div>
+                <Switch id="ui-animations" :model-value="editUiAnimations ?? uiAnimationsEnabled" @update:model-value="editUiAnimations = $event" />
               </div>
 
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

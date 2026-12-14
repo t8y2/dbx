@@ -1583,6 +1583,23 @@ html.disable-transitions *::after {
   animation-duration: 0s !important;
 }
 
+/* Use the static styles when motion is disabled, including portaled UI. */
+html:not([data-dbx-ui-motion]),
+html:not([data-dbx-ui-motion]) *,
+html:not([data-dbx-ui-motion]) *::before,
+html:not([data-dbx-ui-motion]) *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* A full-width pattern indicates activity without implying a percentage. */
+html:not([data-dbx-ui-motion]) [data-indeterminate-progress] {
+  inline-size: 100%;
+  transform: none;
+  background: repeating-linear-gradient(135deg, var(--primary) 0 3px, transparent 3px 6px);
+}
+
 .app-toolbar,
 .app-toolbar *,
 .app-tab-bar,

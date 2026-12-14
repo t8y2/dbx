@@ -1316,12 +1316,14 @@ pub fn sqlserver_result_offset(sql: &str) -> usize {
 }
 
 fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset: usize) -> String {
-    // Prefer the user's own trailing ORDER BY so wrapping the query in a
-    // derived table does not silently override their requested ordering.
-    // Fall back to the first projection column when it cannot be mapped to
-    // the derived table's output columns (existing behavior).
-    let row_number_order = sql_server_derived_pagination_order(statement)
-        .unwrap_or_else(|| format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    let Some(row_number_order) = sql_server_derived_pagination_order(statement) else {
+        // Reordering TOP rows by a different column also changes which rows land on each page.
+        // Keep ORDER BY in its original scope and let the driver skip earlier rows.
+        if offset == 0 && top_level_top_row_count(statement).is_some_and(|rows| rows <= limit) {
+            return statement.to_string();
+        }
+        return add_sql_server_rowcount_pagination(statement, limit, offset);
+    };
     if offset == 0 {
         let derived_statement = statement_for_sql_suffix(statement);
         return format!("SELECT TOP ({limit}) * FROM ({derived_statement}) [dbx_page] {row_number_order};");
@@ -1334,11 +1336,8 @@ fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset:
     )
 }
 
-/// Reuses the user's trailing ORDER BY as the pagination sort key when every
-/// expression can be expressed against the derived table's output columns.
-/// Returns None when the statement has no ORDER BY, cannot be parsed, or any
-/// sort expression is not an output column or ordinal, so callers keep their
-/// existing deterministic fallback ordering.
+/// Use a default key only for unordered TOP queries. None means the wrapper
+/// cannot reproduce the requested order against the derived table's columns.
 fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let dialect = MsSqlDialect {};
     let Ok(statements) = Parser::parse_sql(&dialect, statement) else {
@@ -1350,10 +1349,13 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
-    let OrderByKind::Expressions(order_by_exprs) = &query.order_by.as_ref()?.kind else {
+    let Some(order_by) = &query.order_by else {
+        return Some(format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    };
+    let OrderByKind::Expressions(order_by_exprs) = &order_by.kind else {
         return None;
     };
-    if order_by_exprs.is_empty() || !sql_server_derived_table_projection_safe(statement) {
+    if order_by_exprs.is_empty() {
         return None;
     }
 
@@ -1380,7 +1382,7 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
 /// identifiers already unquoted by the parser) or positional ordinals mapped
 /// to their corresponding output column.
 /// Anything else (functions, unprojected columns, ...) cannot be referenced
-/// from the wrapper and makes the caller fall back to its default ordering.
+/// from the wrapper.
 fn sql_server_order_expr_output_column(
     expr: &Expr,
     output_columns: &[&str],
@@ -4664,35 +4666,47 @@ mod tests {
     }
 
     #[test]
-    fn paginates_sqlserver_top_clause_falling_back_for_out_of_range_ordinal() {
-        let sql = "SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 100,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY [ID]) AS [__dbx_row_num] FROM (SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC) dbx_page_source) dbx_page WHERE [__dbx_row_num] > 100 AND [__dbx_row_num] <= 200 ORDER BY [__dbx_row_num];"
-        );
+    fn sqlserver_top_keeps_unprojected_order_when_first_page_fits() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP (10) game_id, config, [id] AS [__DBX_PK_0] FROM #game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]",
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                limit: 100,
+                offset: 0,
+            });
+            assert_eq!(result.sql.as_deref(), Some(sql));
+        }
     }
 
     #[test]
-    fn paginates_existing_sqlserver_top_clause_falls_back_when_order_by_not_projected() {
-        let sql = "SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 0,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]) [dbx_page] ORDER BY [ID];"
-        );
+    fn sqlserver_top_bounds_pages_without_replacing_unmappable_order() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 10 game_id FROM #game_configs ORDER BY YEAR(updated_at) DESC, game_id",
+            "SELECT TOP 10 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC",
+            "SELECT TOP (2) WITH TIES game_id FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 2 PERCENT game_id FROM game_configs ORDER BY updated_at DESC",
+        ] {
+            for offset in [0, 4, 8] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.to_string(),
+                    database_type: Some(DatabaseType::SqlServer),
+                    limit: 4,
+                    offset,
+                })
+                .sql
+                .unwrap();
+                assert!(
+                    page.starts_with(&format!("EXEC sys.sp_executesql N'SET ROWCOUNT {}; {sql}'", offset + 4)),
+                    "{page}"
+                );
+                assert_eq!(sqlserver_result_offset(&page), offset);
+            }
+        }
     }
 
     #[test]

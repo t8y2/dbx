@@ -14783,19 +14783,18 @@ cat >&3"#,
             .unwrap_or(false)
     }
 
-    async fn start_docker_postgres() -> Option<DockerPostgres> {
+    async fn start_docker_postgres() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:16-alpine", &[]).await
     }
 
     #[tokio::test]
     async fn postgres_temporal_values_follow_server_timezone_and_preserve_grid_write_text() {
-        let Some(container) =
+        let Some((container, pool)) =
             start_docker_postgres_image_with_postgres_args("postgres:16-alpine", &[], &["-c", "timezone=Etc/GMT-12"])
                 .await
         else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = pool.get().await.expect("checkout postgres");
 
         let timezone: String = client.query_one("SHOW timezone", &[]).await.unwrap().get(0);
@@ -14831,11 +14830,11 @@ cat >&3"#,
 
     // PostgreSQL 9.3 (pre-pg_sequence/pg_sequence_last_value) only ships an
     // amd64 image, so Apple Silicon hosts need explicit emulation.
-    async fn start_docker_postgres_9_3() -> Option<DockerPostgres> {
+    async fn start_docker_postgres_9_3() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:9.3", &["--platform", "linux/amd64"]).await
     }
 
-    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<DockerPostgres> {
+    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image_with_postgres_args(image, extra_args, &[]).await
     }
 
@@ -14843,7 +14842,7 @@ cat >&3"#,
         image: &str,
         extra_args: &[&str],
         postgres_args: &[&str],
-    ) -> Option<DockerPostgres> {
+    ) -> Option<(DockerPostgres, Pool)> {
         if !docker_ready() {
             eprintln!("skipping docker-backed postgres test because Docker is unavailable");
             return None;
@@ -14909,11 +14908,10 @@ cat >&3"#,
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
-            match connect(&container.url(), Duration::from_secs(2)).await {
-                Ok(pool) => {
-                    drop(pool);
-                    return Some(container);
-                }
+            // Hand the verified connection to the test. Dropping a disposable
+            // probe and immediately reopening the Docker relay can hit 57P03.
+            match connect(&container.url(), Duration::from_secs(5)).await {
+                Ok(pool) => return Some((container, pool)),
                 Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
                 Err(error) => {
                     let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
@@ -14930,10 +14928,9 @@ cat >&3"#,
         // the grid used to write `"etl"."t_df_batch"` and fail with 42P01 (#14330).
         // The lookup must recover the stored spelling and report it, because the
         // frontend then targets it for every generated UPDATE/DELETE.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE SCHEMA \"ETL\"").await.expect("create schema");
         execute_query(
             &pool,
@@ -14953,10 +14950,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_dml_returning_preserves_result_rows() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
 
         execute_query(&pool, "CREATE TABLE dml_returning (id integer PRIMARY KEY, name text NOT NULL)")
             .await
@@ -17833,11 +17829,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn list_sequences_falls_back_on_postgres_9_without_pg_sequence_catalog() {
-        let Some(container) = start_docker_postgres_9_3().await else {
+        let Some((_container, pool)) = start_docker_postgres_9_3().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.3");
         execute_query(&pool, "CREATE SEQUENCE demo_seq START 5").await.expect("create sequence");
         execute_query(&pool, "SELECT nextval('demo_seq')").await.expect("advance sequence");
 
@@ -17855,11 +17850,12 @@ cat >&3"#,
     /// object list must still load instead of returning a catalog error (#15965).
     #[tokio::test]
     async fn list_objects_works_on_postgres_9_4_without_timestamp_catalog_helpers() {
-        let Some(container) = start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await else {
+        let Some((_container, pool)) =
+            start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await
+        else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.4");
         execute_query(&pool, "CREATE TABLE legacy_objects (id integer PRIMARY KEY)").await.expect("create table");
         execute_query(&pool, "CREATE FUNCTION legacy_double(integer) RETURNS integer AS 'SELECT $1 * 2' LANGUAGE sql")
             .await
@@ -17888,10 +17884,9 @@ cat >&3"#,
     /// quoted schema names, and empty-schema `search_path` lookups (#16819).
     #[tokio::test]
     async fn concat_free_object_and_relation_metadata_queries_work_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = checkout_postgres_client(&pool, None, Duration::from_secs(5)).await.expect("checkout client");
         client
             .batch_execute(
@@ -17958,10 +17953,9 @@ cat >&3"#,
     /// on a modern server.
     #[tokio::test]
     async fn list_objects_reads_timestamps_on_modern_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE TABLE timestamped_objects (id integer)").await.expect("create table");
 
         let objects = list_objects(&pool, "public", true, false, false).await.expect("list_objects");
@@ -17984,10 +17978,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn compat_column_fallback_preserves_visible_comments_with_restricted_catalogs() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((container, admin)) = start_docker_postgres().await else {
             return;
         };
-        let admin = connect(&container.url(), Duration::from_secs(5)).await.unwrap();
         let client = admin.get().await.unwrap();
         client
             .batch_execute(
@@ -18022,11 +18015,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_column_metadata_query_returns_enum_values_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let schema = format!("dbx_enum_meta_{}", std::process::id());
         let schema_ident = format!("\"{}\"", schema.replace('\"', "\"\""));
         let table = format!("{schema_ident}.orders");
@@ -18363,10 +18355,9 @@ cat >&3"#,
     async fn postgres_schema_context_keeps_builtin_types_over_selected_schema() {
         // #16810: a table named `date` in the selected schema must not shadow
         // the built-in type once DBX switches the search_path.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
     }
 

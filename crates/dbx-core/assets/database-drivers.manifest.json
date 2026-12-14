@@ -2374,6 +2374,20 @@
       "metadataConnectionScoped": false,
       "skipTcpProbe": true,
       "defaultPort": 50000,
+      "driverProfiles": [
+        {
+          "profile": "db2",
+          "agentKey": "db2",
+          "label": "IBM DB2 (LUW)",
+          "storeVisible": false
+        },
+        {
+          "profile": "db2-zos",
+          "agentKey": "db2",
+          "label": "IBM DB2 (z/OS)",
+          "storeVisible": false
+        }
+      ],
       "traits": {
         "schemaAware": true,
         "treeSchema": true

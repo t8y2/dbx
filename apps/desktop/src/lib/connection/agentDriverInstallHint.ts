@@ -48,6 +48,13 @@ export function agentDriverInstallKey(dbType: DatabaseType | undefined, driverPr
     const entry = databaseManifestEntry(dbType);
     return entry?.driverProfiles?.find((profile) => profile.profile === driverProfile)?.agentKey ?? entry?.agentKey;
   }
+  // DB2 z/OS shares the db2 agent: its driver profile only switches the catalog
+  // surface. Falling through to the generic rule below would return "db2-zos",
+  // which the backend rejects with "Unknown driver type: db2-zos".
+  if (dbType === "db2") {
+    const entry = databaseManifestEntry(dbType);
+    return entry?.driverProfiles?.find((profile) => profile.profile === driverProfile)?.agentKey ?? entry?.agentKey;
+  }
   if (dbType === "mongodb") return "mongodb";
   if (dbType === "dameng") return "dameng";
   if (dbType === "gbase") return "gbase8a";

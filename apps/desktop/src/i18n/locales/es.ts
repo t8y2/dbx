@@ -10570,6 +10570,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Autocompletado SQL",
     insertSpaceAfterCompletion: "Insertar un espacio después de completar",
     insertSpaceAfterCompletionDescription: "Añade un espacio tras aceptar una sugerencia de palabra clave, tabla o columna cuando el siguiente carácter lo permite",
+    snippetCompletionSingleLine: "Insertar fragmentos de autocompletado en una sola línea",
+    snippetCompletionSingleLineDescription: "Inserta en una sola línea solo los fragmentos SQL integrados sin modificar. Los fragmentos personalizados o editados conservan los saltos de línea.",
     sortCompletionColumnsAlphabetically: "Ordenar alfabéticamente las columnas del autocompletado",
     sortCompletionColumnsAlphabeticallyDescription: "Desactívalo para mantener los campos de las tablas en su orden original de la base de datos",
     selectFirstCompletionOnOpen: "Seleccionar automáticamente la primera sugerencia",

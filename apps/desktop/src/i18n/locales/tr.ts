@@ -8716,6 +8716,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "SQL tamamlama",
     insertSpaceAfterCompletion: "Tamamlamadan sonra boşluk ekle",
     insertSpaceAfterCompletionDescription: "Bir anahtar sözcük, tablo veya sütun tamamlaması kabul edildikten sonra, sonraki karakter izin veriyorsa boşluk ekle",
+    snippetCompletionSingleLine: "Tamamlama parçalarını tek satırda ekle",
+    snippetCompletionSingleLineDescription: "Yalnızca değiştirilmemiş yerleşik SQL parçalarını tek satıra ekler. Özel veya düzenlenmiş parçalar satır sonlarını korur.",
     sortCompletionColumnsAlphabetically: "Tamamlama sütunlarını alfabetik sırala",
     sortCompletionColumnsAlphabeticallyDescription: "Tablo alanlarını özgün veritabanı sırasında tutmak için kapatın",
     selectFirstCompletionOnOpen: "İlk tamamlamayı otomatik seç",

@@ -12093,6 +12093,8 @@ export default withEnglishFallback({
     shortcutToggleBookmark: "Basculer le signet",
     shortcutToggleLineCommentAndAdvance: "Basculer le commentaire de ligne et avancer",
     showConnectionGroupPath: "Afficher le chemin complet du groupe de connexion des requêtes",
+    snippetCompletionSingleLine: "Insérer les extraits de code sur une seule ligne",
+    snippetCompletionSingleLineDescription: "Seuls les extraits intégrés non modifiés sont insérés sur une seule ligne. Les extraits personnalisés conservent leurs sauts de ligne.",
     showConnectionGroupPathDescription: "Si activé, le sélecteur de connexion de la barre d'outils de requête affiche le chemin complet du groupe avant le nom de connexion ; si désactivé, seul le nom de connexion s'affiche.",
     sidebarAutoExpandOnDatabaseActivation: "Développer automatiquement la barre latérale lors de l'activation d'une base de données",
     sidebarAutoExpandOnDatabaseActivationDescription:

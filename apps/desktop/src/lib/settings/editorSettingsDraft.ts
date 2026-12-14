@@ -43,6 +43,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "batchColumnSelectionEnabled",
   "tableCompletionSchemaQualification",
   "insertSpaceAfterCompletion",
+  "snippetCompletionSingleLine",
   "sqlServerSpaceConfirmsCompletion",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",

@@ -9616,6 +9616,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Pelengkapan SQL",
     insertSpaceAfterCompletion: "Sisipkan spasi setelah pelengkapan",
     insertSpaceAfterCompletionDescription: "Tambahkan spasi setelah menerima pelengkapan kata kunci, tabel, atau kolom jika karakter berikutnya memungkinkan",
+    snippetCompletionSingleLine: "Sisipkan potongan pelengkapan dalam satu baris",
+    snippetCompletionSingleLineDescription: "Sisipkan hanya potongan SQL bawaan yang belum diubah dalam satu baris. Potongan khusus dan yang telah diedit tetap mempertahankan baris baru.",
     sortCompletionColumnsAlphabetically: "Urutkan kolom pelengkapan secara alfabet",
     sortCompletionColumnsAlphabeticallyDescription: "Nonaktifkan untuk mempertahankan bidang tabel dalam urutan database aslinya",
     selectFirstCompletionOnOpen: "Pilih kandidat pertama secara otomatis",

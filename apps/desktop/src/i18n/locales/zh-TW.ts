@@ -7312,6 +7312,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "選擇資料庫或輸入新庫名",
+    createDatabaseHint: "確認後會在傳輸預覽前建立資料庫。取消傳輸會保留新資料庫。",
     preparingReview: "正在產生傳輸計畫",
     reviewBeforeStart: "按一下「開始傳輸」先檢閱傳輸計畫，確認後才會寫入資料。",
     log: {

@@ -9491,6 +9491,8 @@ export default {
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Select a database or enter a new name",
+    createDatabaseHint: "Confirm to create the database before preview. Canceling the transfer will keep it.",
     preparingReview: "Preparing transfer review",
     reviewBeforeStart: "Select Start Transfer to review the transfer plan and confirm before any data is written.",
     log: {

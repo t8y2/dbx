@@ -7522,6 +7522,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Wybierz bazę lub wpisz nową nazwę",
+    createDatabaseHint: "Po potwierdzeniu baza powstanie przed podglądem i pozostanie po anulowaniu transferu.",
     preparingReview: "Przygotowywanie planu transferu",
     log: {
       title: "Dziennik wykonywania",

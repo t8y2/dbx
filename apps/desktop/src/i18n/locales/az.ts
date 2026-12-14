@@ -6830,6 +6830,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Verilənlər bazası seçin və ya yeni ad yazın",
+    createDatabaseHint: "Təsdiqdən sonra baza önizləmədən əvvəl yaradılır və köçürmə ləğv edilsə də saxlanılır.",
     preparingReview: "Köçürmə planı hazırlanır",
     log: {
       title: "İcra jurnalı",

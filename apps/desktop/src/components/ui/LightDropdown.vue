@@ -76,6 +76,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
+  "update:open": [value: boolean];
   "item-action": [value: string];
 }>();
 
@@ -85,6 +86,7 @@ const open = ref(false);
 const x = ref(0);
 const y = ref(0);
 const minWidth = ref(0);
+let menuResizeObserver: ResizeObserver | null = null;
 
 const selectedItem = computed(() => props.items.find((item) => item.value === props.modelValue));
 const triggerIcon = computed(() => props.triggerIcon ?? selectedItem.value?.icon);
@@ -102,11 +104,15 @@ function onScroll(event: Event) {
 }
 
 function close() {
+  const wasOpen = open.value;
   open.value = false;
+  menuResizeObserver?.disconnect();
+  menuResizeObserver = null;
   document.removeEventListener("pointerdown", onOutsidePointerDown, true);
   document.removeEventListener("keydown", onKeydown);
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", close);
+  if (wasOpen) emit("update:open", false);
 }
 
 function updatePosition() {
@@ -140,8 +146,14 @@ function openMenu(focus?: "first" | "last") {
   if (props.disabled) return;
   updatePosition();
   open.value = true;
+  emit("update:open", true);
   nextTick(() => {
     fitPositionToViewport();
+    if (menuRef.value && typeof ResizeObserver !== "undefined") {
+      menuResizeObserver?.disconnect();
+      menuResizeObserver = new ResizeObserver(() => fitPositionToViewport());
+      menuResizeObserver.observe(menuRef.value);
+    }
     if (focus) {
       const items = menuItems();
       (focus === "first" ? items[0] : items[items.length - 1])?.focus();
@@ -233,6 +245,8 @@ function activateItemAction(item: LightDropdownItem) {
 }
 
 onBeforeUnmount(close);
+
+defineExpose({ close });
 </script>
 
 <template>

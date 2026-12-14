@@ -929,7 +929,8 @@ async fn try_connect(
             config.database(db);
         }
         // The TCP address is taken before `hostNameInCertificate` replaces the host used for the TLS check.
-        let addr = config.get_addr();
+        let tcp_host = if endpoint.host.is_empty() { "localhost".to_string() } else { endpoint.host.to_string() };
+        let tcp_port = current_port;
         match verification {
             Some(verification) => {
                 if let Some(ca_file) = &verification.ca_file {
@@ -966,16 +967,22 @@ async fn try_connect(
                     }
                 })?
         } else {
-            tokio::time::timeout(remaining_connect, TcpStream::connect(addr))
-                .await
-                .map_err(|_| format!("SQL Server connection timed out ({}s)", timeout.as_secs()))?
-                .map_err(|e| {
-                    if redirects > 0 {
-                        format!("SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}")
-                    } else {
-                        format!("SQL Server connection failed: {e}")
+            dbx_driver_support::dns_cache::connect_tcp_cached(&tcp_host, tcp_port, remaining_connect).await.map_err(
+                |err| match err {
+                    dbx_driver_support::dns_cache::TcpConnectError::Timeout => {
+                        format!("SQL Server connection timed out ({}s)", timeout.as_secs())
                     }
-                })?
+                    dbx_driver_support::dns_cache::TcpConnectError::Io(e) => {
+                        if redirects > 0 {
+                            format!(
+                                "SQL Server connection on routed address `{current_host}:{current_port}` failed: {e}"
+                            )
+                        } else {
+                            format!("SQL Server connection failed: {e}")
+                        }
+                    }
+                },
+            )?
         };
         let _ = tcp.set_nodelay(true);
 
@@ -3865,7 +3872,7 @@ fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Opt
 }
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
-    let t = table.replace('\'', "''");
+    let table_name = sqlserver_nstring_literal(table);
     let schema_filter = sqlserver_object_schema_name_predicate(schema, table, "s.name");
     // COLUMNPROPERTY keeps hidden/generated flags separate and returns NULL on
     // SQL Server versions that do not expose a newer property.
@@ -3909,7 +3916,7 @@ fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
            WHERE i.is_primary_key = 1 \
          ) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id \
          OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
-         WHERE {schema_filter} AND o.name = '{t}' AND o.type IN ('U','V') \
+         WHERE {schema_filter} AND o.name = {table_name} AND o.type IN ('U','V') \
          ORDER BY c.column_id"
     )
 }
@@ -4037,6 +4044,7 @@ pub async fn list_foreign_keys(
 }
 
 fn sqlserver_foreign_keys_sql(schema: &str, table: &str) -> String {
+    let object_id = sqlserver_object_id_expression(schema, table);
     format!(
         "SELECT fk.name, c.name, SCHEMA_NAME(rt.schema_id), rt.name, rc.name, \
          fk.delete_referential_action, fk.update_referential_action \
@@ -4045,10 +4053,8 @@ fn sqlserver_foreign_keys_sql(schema: &str, table: &str) -> String {
          JOIN sys.columns c ON fkc.parent_object_id = c.object_id AND fkc.parent_column_id = c.column_id \
          JOIN sys.tables rt ON fkc.referenced_object_id = rt.object_id \
          JOIN sys.columns rc ON fkc.referenced_object_id = rc.object_id AND fkc.referenced_column_id = rc.column_id \
-         WHERE fk.parent_object_id = OBJECT_ID('{s}.{t}') \
-         ORDER BY fk.name, fkc.constraint_column_id",
-        s = schema.replace('\'', "''"),
-        t = table.replace('\'', "''")
+         WHERE fk.parent_object_id = {object_id} \
+         ORDER BY fk.name, fkc.constraint_column_id"
     )
 }
 
@@ -4104,13 +4110,12 @@ pub async fn get_table_comment(
 }
 
 pub fn sqlserver_table_comment_sql(schema: &str, table: &str) -> String {
-    let s = schema.replace('\'', "''");
-    let t = table.replace('\'', "''");
+    let object_id = sqlserver_object_id_expression(schema, table);
     format!(
         "SELECT CAST(ep.value AS NVARCHAR(MAX)) \
          FROM sys.extended_properties ep \
          WHERE ep.class = 1 \
-           AND ep.major_id = OBJECT_ID(QUOTENAME('{s}') + '.' + QUOTENAME('{t}')) \
+           AND ep.major_id = {object_id} \
            AND ep.minor_id = 0 \
            AND ep.name = N'MS_Description'"
     )
@@ -4144,6 +4149,7 @@ pub async fn list_triggers(
 }
 
 fn sqlserver_triggers_sql(schema: &str, table: &str) -> String {
+    let object_id = sqlserver_object_id_expression(schema, table);
     format!(
         "SELECT t.name, \
          STUFF((SELECT ', ' + te2.type_desc \
@@ -4155,10 +4161,8 @@ fn sqlserver_triggers_sql(schema: &str, table: &str) -> String {
          OBJECT_DEFINITION(t.object_id), \
          CASE WHEN t.is_disabled = 1 THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END \
          FROM sys.triggers t \
-         WHERE t.parent_id = OBJECT_ID('{s}.{t}') \
-         ORDER BY t.name",
-        s = schema.replace('\'', "''"),
-        t = table.replace('\'', "''")
+         WHERE t.parent_id = {object_id} \
+         ORDER BY t.name"
     )
 }
 
@@ -5873,9 +5877,9 @@ mod tests {
 
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
         let try_connect = try_connect.split("fn row_to_json").next().unwrap();
-        let addr = try_connect.find("let addr = config.get_addr();").unwrap();
-        assert!(addr < try_connect.find("config.host(host_name)").unwrap());
-        assert!(try_connect.contains("TcpStream::connect(addr)"));
+        let tcp_host = try_connect.find("let tcp_host =").unwrap();
+        assert!(tcp_host < try_connect.find("config.host(host_name)").unwrap());
+        assert!(try_connect.contains("connect_tcp_cached(&tcp_host, tcp_port, remaining_connect)"));
     }
 
     #[test]
@@ -6992,8 +6996,7 @@ mod tests {
         assert!(sql.contains("ep.class = 1"));
         assert!(sql.contains("ep.minor_id = 0"));
         assert!(sql.contains("MS_Description"));
-        assert!(sql.contains("QUOTENAME('dbo')"));
-        assert!(sql.contains("QUOTENAME('users')"));
+        assert!(sql.contains("OBJECT_ID(QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'users'))"));
     }
 
     #[test]
@@ -7004,7 +7007,7 @@ mod tests {
         assert!(sql.contains("STUFF((SELECT ', ' + te2.type_desc"));
         assert!(sql.contains("FOR XML PATH(''), TYPE"));
         assert!(sql.contains("t.is_disabled"));
-        assert!(sql.contains("OBJECT_ID('d''bo.t''able')"));
+        assert!(sql.contains("OBJECT_ID(QUOTENAME(N'd''bo') + N'.' + QUOTENAME(N't''able'))"));
         assert!(sql.contains("ORDER BY t.name"));
         assert!(!sql.contains("STRING_AGG"));
     }
@@ -7016,7 +7019,7 @@ mod tests {
         assert!(sql.contains("fk.delete_referential_action"));
         assert!(sql.contains("fk.update_referential_action"));
         assert!(sql.contains("sys.foreign_keys fk"));
-        assert!(sql.contains("OBJECT_ID('d''bo.t''able')"));
+        assert!(sql.contains("OBJECT_ID(QUOTENAME(N'd''bo') + N'.' + QUOTENAME(N't''able'))"));
         assert!(sql.contains("ORDER BY fk.name, fkc.constraint_column_id"));
     }
 
@@ -7101,14 +7104,14 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_metadata_sql_escapes_literals() {
-        let columns_sql = sqlserver_columns_sql("d'bo", "t'able");
-        let indexes_sql = sqlserver_indexes_sql("d'bo", "t'able");
+    fn sqlserver_metadata_sql_preserves_unicode_and_escapes_literals() {
+        let columns_sql = sqlserver_columns_sql("检验'室", "样品'表");
+        let indexes_sql = sqlserver_indexes_sql("检验'室", "样品'表");
 
-        assert!(columns_sql.contains("s.name = N'd''bo'"));
-        assert!(columns_sql.contains("o.name = 't''able'"));
+        assert!(columns_sql.contains("s.name = N'检验''室'"));
+        assert!(columns_sql.contains("o.name = N'样品''表'"));
         assert!(columns_sql.contains("sys.identity_columns"));
-        assert!(indexes_sql.contains("OBJECT_ID(QUOTENAME(N'd''bo') + N'.' + QUOTENAME(N't''able'))"));
+        assert!(indexes_sql.contains("OBJECT_ID(QUOTENAME(N'检验''室') + N'.' + QUOTENAME(N'样品''表'))"));
     }
 
     #[test]
@@ -7137,6 +7140,7 @@ mod tests {
             sqlserver_indexes_sql("", "orders"),
             sqlserver_indexes_sql("dbo", "orders"),
             sqlserver_list_tables_sql("", None, None, None),
+            sqlserver_foreign_keys_sql("", "orders"),
             sqlserver_triggers_sql("", "orders"),
             sqlserver_table_comment_sql("", "orders"),
             sqlserver_synonym_target_sql().to_string(),

@@ -109,4 +109,32 @@ describe("sidebar tree arrow navigation", () => {
     const rows = flattenTree([typeNode]);
     expect(sidebarTreeArrowAction(rows, "t1", "ArrowLeft", { databaseType: "postgres" })).toEqual({ kind: "toggle", nodeId: "t1", expanded: false });
   });
+
+  it("ArrowRight does nothing on empty connection groups and virtual groups, but expands non-empty ones", () => {
+    const emptyGroup = node("grp-empty", "connection-group", [], false);
+    const nonEmptyGroup = node("grp-full", "connection-group", [node("c1", "connection")], false);
+    const emptyVGroup = node("vgrp-empty", "table-vgroup", [], false);
+    const rows = flattenTree([emptyGroup, nonEmptyGroup, emptyVGroup]);
+
+    expect(sidebarTreeArrowAction(rows, "grp-empty", "ArrowRight")).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "grp-full", "ArrowRight")).toEqual({ kind: "toggle", nodeId: "grp-full", expanded: true });
+    expect(sidebarTreeArrowAction(rows, "vgrp-empty", "ArrowRight")).toEqual({ kind: "none" });
+  });
+
+  it("ArrowRight does nothing on a loaded node with zero children while still expanding unloaded nodes", () => {
+    const loadedEmptyViews = node("group-views", "group-views", [], false);
+    const unloadedProcedures = node("group-procedures", "group-procedures", [], false);
+    const filteredTables = node("group-tables", "group-tables", [], false);
+    const rows = flattenTree([loadedEmptyViews, unloadedProcedures, filteredTables]);
+    const loadedIds = new Set(["group-views", "group-tables"]);
+
+    expect(sidebarTreeArrowAction(rows, "group-views", "ArrowRight", { isChildrenLoaded: (id) => loadedIds.has(id) })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "group-procedures", "ArrowRight", { isChildrenLoaded: (id) => loadedIds.has(id) })).toEqual({ kind: "toggle", nodeId: "group-procedures", expanded: true });
+    expect(
+      sidebarTreeArrowAction(rows, "group-tables", "ArrowRight", {
+        isChildrenLoaded: (id) => loadedIds.has(id),
+        hasActiveChildSearch: (id) => id === "group-tables",
+      }),
+    ).toEqual({ kind: "toggle", nodeId: "group-tables", expanded: true });
+  });
 });

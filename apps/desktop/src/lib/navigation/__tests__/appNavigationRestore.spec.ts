@@ -225,6 +225,20 @@ describe("App navigation restore regressions", () => {
     expect(h.openObjectBrowserTableTarget).not.toHaveBeenCalled();
   });
 
+  it("keeps a template draft navigable by tab instead of reopening its placeholder object", async () => {
+    const draft = dataTab("draft", "unused", { mode: "query", tableMeta: undefined, objectSource: { name: "new_procedure", objectType: "PROCEDURE", schema: "db", draft: true } });
+    const h = harness([draft, dataTab("other", "b")]);
+    const entry = h.currentGlobalNavigationEntry();
+    expect(entry.kind).toBe("query");
+    expect(entry.objectName).toBeUndefined();
+    h.activateQueryTab("other");
+    seedBack(h, entry);
+    expect(h.navigateGlobal(-1)).toBe(true);
+    await flushNavigation();
+    expect(h.queryStore.activeTabId).toBe("draft");
+    expect(h.queryStore.openObjectSourceTabPending).not.toHaveBeenCalled();
+  });
+
   it("restores Mongo collections A → B → A within the same tab", async () => {
     const h = harness([dataTab("mongo", "a", { mode: "mongo", sql: "a", schema: undefined })]);
     h.queryStore.tabs[0]!.tableMeta!.schema = undefined;

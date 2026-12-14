@@ -443,11 +443,105 @@ pub fn normalize_where_input(where_input: Option<&str>) -> String {
     let trimmed = where_input.unwrap_or("").trim().trim_end_matches(';').trim();
     let mut chars = trimmed.chars();
     let prefix = chars.by_ref().take(5).collect::<String>();
-    if prefix.eq_ignore_ascii_case("where") {
-        chars.as_str().trim().to_string()
-    } else {
-        trimmed.to_string()
+    let predicate = if prefix.eq_ignore_ascii_case("where") { chars.as_str().trim() } else { trimmed };
+    strip_enclosing_parentheses(predicate).to_string()
+}
+
+/// A predicate arrives either typed by the user or read back out of a statement an
+/// earlier build produced. Built statements already carry the builder's own
+/// `WHERE ( ... )` wrapper, so feeding that text back in used to nest a second layer
+/// (`WHERE (( ... ))`) — visible in the data grid footer and in copied SQL (#16555).
+/// Parentheses that enclose the whole predicate mean nothing to the engine, so every
+/// redundant layer is dropped here. The predicate comes back bare: callers that want
+/// the `WHERE ( ... )` wrapper add it themselves, and a caller that combines the
+/// predicate with other conditions must group it first, since `AND` binds tighter
+/// than `OR`.
+fn strip_enclosing_parentheses(predicate: &str) -> &str {
+    let mut current = predicate;
+    while let Some(inner) = enclosing_parentheses_inner(current) {
+        current = inner;
     }
+    current
+}
+
+/// Returns the text inside a single parenthesis group that spans `text` entirely.
+/// Quoted literals, quoted identifiers, and comments are skipped so that their
+/// parentheses never affect the balance; anything else (an unbalanced group, a
+/// group followed by more predicate, an empty group) is left untouched.
+fn enclosing_parentheses_inner(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'(') || bytes.last() != Some(&b')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            quote @ (b'\'' | b'"' | b'`') => index = skip_quoted(bytes, index, quote),
+            b'[' => index = skip_bracketed_identifier(bytes, index),
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index = bytes[index..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(bytes.len(), |offset| index + offset + 1);
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = bytes[index + 2..]
+                    .windows(2)
+                    .position(|pair| pair == b"*/")
+                    .map_or(bytes.len(), |offset| index + offset + 4);
+            }
+            b'(' => {
+                depth += 1;
+                index += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (index + 1 == bytes.len())
+                        .then(|| text[1..bytes.len() - 1].trim())
+                        .filter(|inner| !inner.is_empty());
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// `''`, `""`, and ` `` ` escape a quote inside its own literal; MySQL's backslash
+/// escaping is deliberately ignored because under PostgreSQL semantics a literal
+/// that merely ends in `\` would otherwise swallow its real closing quote.
+fn skip_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == quote {
+            if bytes.get(index + 1) == Some(&quote) {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
+/// SQL Server brackets are identifier quotes, not grouping parentheses.
+fn skip_bracketed_identifier(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == b']' {
+            if bytes.get(index + 1) == Some(&b']') {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
 }
 
 pub fn quote_transfer_identifier(name: &str, database_type: &DatabaseType) -> String {

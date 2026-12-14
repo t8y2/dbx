@@ -107,7 +107,7 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
               <td class="px-3 py-2 text-muted-foreground tabular-nums">{{ index + 1 }}</td>
               <td class="px-3 py-2">
                 <div class="font-medium break-words">{{ field.column }}</div>
-                <div :class="field.type ? typeColorClass(field.type) : 'text-muted-foreground'" class="mt-1 text-[11px]">{{ field.type || "-" }}</div>
+                <div :class="field.type ? typeColorClass(field.type) : 'text-muted-foreground'" class="mt-1 text-[11px] break-all">{{ field.type || "-" }}</div>
                 <div v-if="field.comment" class="mt-1 text-[11px] text-muted-foreground whitespace-pre-wrap">{{ field.comment }}</div>
               </td>
               <td class="w-full max-w-0 px-3 py-2">

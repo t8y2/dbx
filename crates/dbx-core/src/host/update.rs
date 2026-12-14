@@ -89,25 +89,7 @@ pub async fn fetch_latest_release_for_channel(
     let client = build_update_http_client()?;
 
     let candidates = update_check_candidates(source, channel);
-    let resp = fetch_first_available(&client, &candidates).await?;
-
-    let mut release = resp.json::<TauriRelease>().await.map_err(|e| format!("Failed to parse update response: {e}"))?;
-    // The stable candidates fall back to channel-agnostic manifests
-    // (`releases/latest/latest.json` and GitHub's latest release) when
-    // `releases/stable/latest.json` cannot be fetched. Right after a beta is
-    // published those manifests point at the beta, so a stable check could hand
-    // a prerelease to someone who never opted in (#17058). The channel the
-    // manifest declares is authoritative; a mismatch is refused, not accepted.
-    // A manifest written before the `channel` field existed would default to
-    // stable, so a prerelease `version` is refused as well. `version` (not
-    // `release_tag`) is what matters: a promoted stable release keeps the beta
-    // tag while carrying its base version.
-    if !channel_accepts_release(channel, &release) {
-        return Err(format!(
-            "The update manifest resolved to a beta release ({}) although the stable channel was requested.",
-            release.version
-        ));
-    }
+    let mut release = fetch_first_accepted_release(&client, &candidates, channel).await?;
     let identity_version = release_identity_version(&release).to_string();
     if let Ok(github) = fetch_github_release_metadata(&client, &identity_version).await {
         release.github = Some(github);
@@ -151,22 +133,48 @@ fn channel_accepts_release(channel: UpdateChannel, release: &TauriRelease) -> bo
     channel == UpdateChannel::Beta || !is_prerelease_release(release)
 }
 
-async fn fetch_first_available(client: &reqwest::Client, candidates: &[String]) -> Result<reqwest::Response, String> {
+/// Fetch candidates in order and return the first manifest the requested
+/// channel accepts.
+///
+/// The stable candidates fall back to channel-agnostic manifests
+/// (`releases/latest/latest.json` and GitHub's latest release) when
+/// `releases/stable/latest.json` cannot be fetched. Right after a beta is
+/// published those manifests point at the beta, so a stable check could hand a
+/// prerelease to someone who never opted in (#17058). The channel the manifest
+/// declares is authoritative; a mismatch is skipped so later candidates, such
+/// as the CNB mirror, are still tried. A manifest written before the `channel`
+/// field existed would default to stable, so a prerelease `version` is skipped
+/// as well. `version` (not `release_tag`) is what matters: a promoted stable
+/// release keeps the beta tag while carrying its base version.
+async fn fetch_first_accepted_release(
+    client: &reqwest::Client,
+    candidates: &[String],
+    channel: UpdateChannel,
+) -> Result<TauriRelease, String> {
     let mut errors = Vec::with_capacity(candidates.len());
     for url in candidates {
-        match client
-            .get(url)
-            .header(reqwest::header::USER_AGENT, "dbx-update-checker")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await
-            .and_then(|response| response.error_for_status())
-        {
-            Ok(response) => return Ok(response),
+        match fetch_release_candidate(client, url).await {
+            Ok(release) if channel_accepts_release(channel, &release) => return Ok(release),
+            Ok(release) => errors.push(format!(
+                "{url}: The update manifest resolved to a beta release ({}) although the stable channel was requested.",
+                release.version
+            )),
             Err(error) => errors.push(format!("{url}: {error}")),
         }
     }
     Err(format!("Failed to check updates: {}", errors.join("; ")))
+}
+
+async fn fetch_release_candidate(client: &reqwest::Client, url: &str) -> Result<TauriRelease, String> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::USER_AGENT, "dbx-update-checker")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| error.to_string())?;
+    response.json::<TauriRelease>().await.map_err(|error| format!("Failed to parse update response: {error}"))
 }
 
 fn update_check_candidates(source: crate::DownloadSource, channel: UpdateChannel) -> Vec<String> {
@@ -388,8 +396,8 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_update_info, channel_accepts_release, normalize_version, release_identity_version, GithubReleaseMetadata,
-        TauriRelease, UpdateChannel,
+        build_update_info, channel_accepts_release, fetch_first_accepted_release, normalize_version,
+        release_identity_version, GithubReleaseMetadata, TauriRelease, UpdateChannel,
     };
 
     #[test]
@@ -584,6 +592,35 @@ mod tests {
             UpdateChannel::Stable,
             &beta_manifest(UpdateChannel::Stable, "0.6.80+build.1")
         ));
+    }
+
+    #[tokio::test]
+    async fn stable_check_skips_a_beta_candidate_and_accepts_the_next_stable_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for body in [
+                r#"{"version":"0.6.81-beta.20261214.1","channel":"beta"}"#,
+                r#"{"version":"0.6.80","channel":"stable"}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().unwrap();
+        let candidates = vec![format!("http://{address}/beta.json"), format!("http://{address}/stable.json")];
+        let release = fetch_first_accepted_release(&client, &candidates, UpdateChannel::Stable).await.unwrap();
+        assert_eq!(release.version, "0.6.80");
+        server.await.unwrap();
     }
 
     #[test]

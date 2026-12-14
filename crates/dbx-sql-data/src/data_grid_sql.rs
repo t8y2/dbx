@@ -1492,8 +1492,12 @@ fn data_grid_column_distinct_values_search_predicate(
         options.column_info.as_ref(),
         options.identifier_quote.as_deref(),
     );
-    let pattern = Value::String(format!("%{search}%"));
-    Some(format!("{column} LIKE {}", format_grid_sql_literal(&pattern, options.database_type, None)))
+    let pattern = data_grid_like_pattern(
+        &Value::String(search.to_string()),
+        DataGridLikeTemplate::Contains,
+        options.database_type,
+    );
+    Some(data_grid_like_condition(&column, "LIKE", pattern, options.database_type))
 }
 
 fn build_neo4j_data_grid_column_distinct_values_sql(options: &DataGridColumnDistinctValuesSqlOptions) -> String {
@@ -9445,7 +9449,7 @@ mod tests {
                 include_counts: true,
                 exclude_nulls: true,
             }),
-            "SELECT \"status\" AS dbx_value, COUNT(*) AS dbx_count FROM \"public\".\"users\" WHERE (deleted_at IS NULL) AND \"status\" IS NOT NULL AND \"status\" LIKE '%act%' GROUP BY \"status\" ORDER BY dbx_count DESC, dbx_value LIMIT 1000"
+            "SELECT \"status\" AS dbx_value, COUNT(*) AS dbx_count FROM \"public\".\"users\" WHERE (deleted_at IS NULL) AND \"status\" IS NOT NULL AND \"status\" LIKE '%act%' ESCAPE '~' GROUP BY \"status\" ORDER BY dbx_count DESC, dbx_value LIMIT 1000"
         );
         assert_eq!(
             build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
@@ -9672,6 +9676,49 @@ mod tests {
 
         assert!(sql.starts_with("SELECT TOP 10 "), "{sql}");
         assert!(!sql.to_uppercase().contains("LIMIT"), "{sql}");
+    }
+
+    /// The distinct-values search matches the typed text literally, like the
+    /// grid's Contains filter: `a_b` must not list `axb`, `100%` must not list `1000`.
+    #[test]
+    fn distinct_values_search_escapes_like_wildcards() {
+        let cases = [
+            (DatabaseType::Postgres, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "100%", "\"code\" LIKE '%100~%%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "x~y", "\"code\" LIKE '%x~~y%' ESCAPE '~'"),
+            (DatabaseType::Mysql, "a_b", "`code` LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Mysql, "50%_off", "`code` LIKE '%50~%~_off%' ESCAPE '~'"),
+            (DatabaseType::SqlServer, "a_b", "[code] LIKE N'%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Oracle, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Sqlite, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "act", "\"code\" LIKE '%act%' ESCAPE '~'"),
+            (DatabaseType::Doris, "a_b", "`code` LIKE '%a\\\\_b%'"),
+            (DatabaseType::ClickHouse, "a_b", "`code` LIKE '%a_b%'"),
+        ];
+        for (database_type, search, expected) in cases {
+            let sql = build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+                database_type: Some(database_type),
+                driver_profile: None,
+                identifier_quote: None,
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "t".to_string(),
+                column_name: "code".to_string(),
+                column_info: Some(column("code", "varchar", true, None)),
+                where_input: None,
+                search_value: Some(search.to_string()),
+                limit: Some(10),
+                include_counts: false,
+                exclude_nulls: false,
+            });
+            let predicate = sql
+                .split_once(" WHERE ")
+                .and_then(|(_, rest)| rest.split_once(" GROUP BY "))
+                .map(|(predicate, _)| predicate)
+                .unwrap_or_else(|| panic!("{database_type:?} {search:?}: no WHERE clause in {sql}"));
+            assert_eq!(predicate, expected, "{database_type:?} {search:?}: {sql}");
+        }
     }
 
     #[test]

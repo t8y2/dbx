@@ -287,10 +287,8 @@ function quoteObjectIdentifier(identifier: string, useBacktick: boolean): string
 
 function formatQualifiedObjectName(schema: string | null | undefined, name: string, databaseType?: DatabaseType, identifierQuote?: string): string {
   const useBacktick = identifierQuote === "`" || (!identifierQuote && !!databaseType && BACKTICK_IDENTIFIER_DATABASES.has(databaseType));
-  const cleanSchema = schema?.trim();
-  const cleanName = name.trim();
-  if (cleanSchema) return `${quoteObjectIdentifier(cleanSchema, useBacktick)}.${quoteObjectIdentifier(cleanName, useBacktick)}`;
-  return quoteObjectIdentifier(cleanName, useBacktick);
+  if (schema) return `${quoteObjectIdentifier(schema, useBacktick)}.${quoteObjectIdentifier(name, useBacktick)}`;
+  return quoteObjectIdentifier(name, useBacktick);
 }
 
 /**
@@ -315,7 +313,7 @@ export function buildReplayableObjectSourceSql(input: BuildReplayableObjectSourc
     if (!text.trim()) return "";
   }
 
-  if (objectType === "VIEW" && input.name?.trim()) {
+  if (objectType === "VIEW" && input.name) {
     const start = firstExecutableTokenStart(text, databaseType);
     const executable = start === undefined ? "" : text.slice(start);
     if (executable && !CREATE_OR_ALTER_HEADER_RE.test(executable)) {

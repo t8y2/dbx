@@ -302,3 +302,8 @@ describe("saveObjectSourceToLocalFile (#16586)", () => {
     expect(mocks.exportSavedSqlFileContent).toHaveBeenCalledExactlyOnceWith("CREATE OR REPLACE PACKAGE BODY p AS END;\n/\n", "PKG_ORDER.body.sql");
   });
 });
+
+it("preserves spaces in quoted schema and view names when wrapping a bare view query", () => {
+  const sql = buildReplayableObjectSourceSql({ databaseType: "postgres", objectType: "VIEW", schema: " app ", name: " orders ", source: "SELECT 1" });
+  expect(sql).toContain('CREATE OR REPLACE VIEW " app "." orders " AS');
+});

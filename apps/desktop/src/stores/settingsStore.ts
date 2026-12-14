@@ -922,14 +922,13 @@ const DEEP_LINK_CONNECTION_CONFIRM_MODES = ["always", "create", "update", "all"]
 export type DeepLinkConnectionConfirmMode = (typeof DEEP_LINK_CONNECTION_CONFIRM_MODES)[number];
 
 /**
- * 新建连接保存后是否立即发起连接。
+ * 连接弹窗保存后是否立即发起连接。
  *
- * - `off`：关闭，保存后由用户自行在侧栏里连接
- * - `deepLink`：仅对通过连接深链（`dbx://connection/new`，含在弹窗里粘贴的连接链接）
- *   新建的连接自动连接。堡垒机下发的一次性凭据通常有时效，需要在时限内连上
- * - `all`：所有新建连接保存后都自动连接（历史默认行为）
+ * - `off` 仅保存。
+ * - `deepLink` 仅在通过深链新建或更新时连接，方便及时使用堡垒机的临时凭据。
+ * - `all` 同时覆盖手动新建和深链新建、更新。
  *
- * 只作用于「新建」：编辑已有连接不在此列；JDBC 连接需要单独准备驱动，仍由用户手动连接。
+ * 手动编辑、复制、粘贴连接配置和 JDBC 连接均不自动连接。
  */
 const AUTO_CONNECT_AFTER_CREATE_MODES = ["off", "deepLink", "all"] as const;
 export type AutoConnectAfterCreateMode = (typeof AUTO_CONNECT_AFTER_CREATE_MODES)[number];

@@ -10237,7 +10237,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLinkDescription:
       "Solo se conectan automáticamente las conexiones creadas desde un enlace dbx://connection/new (incluido el pegado en el diálogo de conexión). Los bastiones suelen emitir credenciales de corta duración, así que configura también la confirmación de enlaces para guardar sin confirmar y conectar antes de que caduquen.",
     autoConnectAfterCreateModeAll: "Todas las conexiones nuevas",
-    autoConnectAfterCreateModeAllDescription: "Todas las conexiones nuevas se conectan inmediatamente después de guardarse (comportamiento histórico). Las conexiones JDBC siguen requiriendo una conexión manual.",
+    autoConnectAfterCreateModeAllDescription: "Conecta al guardar una conexión nueva en el diálogo o actualizarla mediante un enlace profundo. Las conexiones duplicadas, pegadas y JDBC requieren conexión manual.",
     duplicateTabTitleMode: "Distinguir pestañas con el mismo nombre",
     duplicateTabTitleModeDescription: "Elige cómo diferenciar las pestañas con el mismo título. Solo se aplica cuando dos o más pestañas mostrarían el mismo nombre.",
     duplicateTabTitleModeOrdinal: "Nombre del objeto + número",

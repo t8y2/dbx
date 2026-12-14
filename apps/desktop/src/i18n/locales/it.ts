@@ -9979,7 +9979,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLinkDescription:
       "Si connettono automaticamente solo le connessioni create da un link dbx://connection/new (anche incollato nella finestra di connessione). I bastion host emettono spesso credenziali a breve scadenza: imposta anche la conferma dei link per salvare senza conferma e connetterti prima della scadenza.",
     autoConnectAfterCreateModeAll: "Tutte le nuove connessioni",
-    autoConnectAfterCreateModeAllDescription: "Ogni nuova connessione viene connessa subito dopo il salvataggio (comportamento storico predefinito). Le connessioni JDBC richiedono ancora la connessione manuale.",
+    autoConnectAfterCreateModeAllDescription: "Connetti dopo il salvataggio di una nuova connessione nella finestra di dialogo o dopo un aggiornamento tramite deep link. Le connessioni duplicate, incollate e JDBC richiedono la connessione manuale.",
     duplicateTabTitleMode: "Distinguere schede con lo stesso nome",
     duplicateTabTitleModeDescription: "Scegli come distinguere le schede con lo stesso titolo. Si applica solo quando due o più schede mostrerebbero lo stesso nome.",
     duplicateTabTitleModeOrdinal: "Nome oggetto + numero",

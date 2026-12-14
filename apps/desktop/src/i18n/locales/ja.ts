@@ -10357,7 +10357,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLink: "DeepLink 深リンクのみ",
     autoConnectAfterCreateModeDeepLinkDescription: "dbx://connection/new の深リンク（接続ダイアログに貼り付けたリンクを含む）から作成した接続のみ自動接続します。踏み台ホストが発行する一時的な認証情報には有効期限があるため、リンクの確認方式も確認なしに設定し、期限切れ前に接続してください。",
     autoConnectAfterCreateModeAll: "すべての新規接続",
-    autoConnectAfterCreateModeAllDescription: "すべての新規接続を保存後すぐに自動接続します（従来の既定動作）。JDBC 接続は引き続き手動で接続します。",
+    autoConnectAfterCreateModeAllDescription: "ダイアログで新規作成した接続やディープリンクで更新した接続は、保存後すぐに接続します。複製、貼り付け、JDBC の場合は手動で接続してください。",
     duplicateTabTitleMode: "同名タブの区別方法",
     duplicateTabTitleModeDescription: "同じ名前のタブをどのように区別するかを選択します。複数のタブが同じタイトルになる場合のみ適用されます。",
     duplicateTabTitleModeOrdinal: "オブジェクト名 + 連番",

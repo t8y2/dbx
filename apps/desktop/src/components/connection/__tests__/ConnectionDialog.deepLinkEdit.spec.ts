@@ -354,7 +354,7 @@ describe("ConnectionDialog generated URL", () => {
     await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining(endpoints)));
     await settle();
     button("Save & Connect").click();
-    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null, { autoConnect: false }));
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null));
 
     const saved = store.addConnection.mock.calls[0][0] as ConnectionConfig;
     await mountDialog(saved);
@@ -443,7 +443,7 @@ describe("ConnectionDialog PolarDB preset", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null, { autoConnect: false });
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null);
   });
 
   it.each(["PolarDB for PostgreSQL", "PolarDB PostgreSQL", "PolarDB postgres", "PolarDB PG"])("opens the PostgreSQL configuration when searching for %s", async (keyword) => {
@@ -462,7 +462,7 @@ describe("ConnectionDialog PolarDB preset", () => {
     const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null, { autoConnect: false });
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null);
   });
 });
 
@@ -504,7 +504,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         one_time: true,
       }),
       null,
-      { autoConnect: false },
     );
   });
 
@@ -546,7 +545,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         }),
       }),
       null,
-      { autoConnect: false },
     );
   });
 
@@ -584,7 +582,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     expect(save).toBeTruthy();
     save!.click();
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port: 2881 }), null, { autoConnect: false });
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "oceanbase-oracle", driver_profile: "oceanbase-oracle", port: 2881 }), null);
   });
 
   it.each([false, true])("follows each OceanBase profile default in both directions (Oracle source: %s)", async (oracle) => {
@@ -1067,7 +1065,6 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
         port: 0,
       }),
       null,
-      { autoConnect: false },
     );
   });
 
@@ -1247,6 +1244,7 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
   it.each(["dismiss", "save"])("keeps a plugin edit draft pending user action even with auto-save enabled (%s)", async (action) => {
     settings.editorSettings.deepLinkConnectionConfirmMode = "all";
     const saved = savedConnection();
+    settings.editorSettings.autoConnectAfterCreateMode = "all";
     const patch = { name: "Renamed connection", host: "new.example.test", port: 3310, database: "reports", note: "Managed in DBX", username: "new-user", password: "fresh-secret+&" };
     const props = await mountDialog(saved, { source: "plugin", connectionId: saved.id, patch });
 
@@ -1436,7 +1434,6 @@ describe("ConnectionDialog plugin connection deep links", () => {
         username: "deploy",
       }),
       null,
-      { autoConnect: false },
     );
   });
 
@@ -1451,7 +1448,7 @@ describe("ConnectionDialog plugin connection deep links", () => {
 
     resolvePlugins([sshPlugin]);
     await settle();
-    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ plugin_id: "io.dbx.ssh", host: "10.0.0.9" }), null, { autoConnect: false });
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ plugin_id: "io.dbx.ssh", host: "10.0.0.9" }), null);
   });
 
   it("keeps the draft open without persisting when the provider's plugin is not installed", async () => {
@@ -1561,18 +1558,36 @@ describe("ConnectionDialog auto-connect after create", () => {
   });
 
   // 回归：带 id 的更新链接同样不能在「始终确认」下被自动连接策略直接覆盖。
-  it("keeps the confirmation dialog for an id update link and connects only after the user saves", async () => {
-    settings.editorSettings.autoConnectAfterCreateMode = "all";
+  it.each(["all", "deepLink", "off"] as const)("labels and performs the confirmed id update according to %s mode", async (mode) => {
+    settings.editorSettings.autoConnectAfterCreateMode = mode;
     settings.editorSettings.deepLinkConnectionConfirmMode = "always";
     await mountDialog(savedConnection(), "dbx://connection/new?id=saved-production&host=new.example.test");
-    await settle();
     expect(store.updateConnection).not.toHaveBeenCalled();
     expect(store.connect).not.toHaveBeenCalled();
-    const save = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === saveLabel());
+    const save = saveButton(mode === "off" ? saveLabel() : saveAndConnectLabel());
     expect(save).toBeTruthy();
     save!.click();
     await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledOnce());
+    await settle();
+    expect(store.connect).toHaveBeenCalledTimes(mode === "off" ? 0 : 1);
+  });
+
+  it.each([true, false])("updates the save label for a pasted id link (parse before saving: %s)", async (parseFirst) => {
+    await mountDialog(savedConnection());
+    expect(saveButton(saveLabel())).toBeTruthy();
+    const parse = [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("connection.parseConnectionUrl"));
+    const input = parse!.closest("div")!.querySelector("input")!;
+    input.value = "dbx://connection/new?id=saved-production&host=new.example.test";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(saveButton(saveAndConnectLabel())).toBeTruthy();
+    if (parseFirst) {
+      parse!.click();
+      await settle();
+    }
+    expect(store.connect).not.toHaveBeenCalled();
+    saveButton(saveAndConnectLabel())!.click();
+    await vi.waitFor(() => expect(store.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "saved-production", host: "new.example.test" })));
   });
 
   it("auto-submits and connects a create deep link when the confirm mode explicitly allows creates", async () => {

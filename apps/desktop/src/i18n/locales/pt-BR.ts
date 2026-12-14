@@ -10352,7 +10352,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLinkDescription:
       "Somente conexões criadas por um link dbx://connection/new (inclusive colado na janela de conexão) são conectadas automaticamente. Bastions costumam emitir credenciais de curta duração; configure também a confirmação de links para salvar sem confirmar e conectar antes de expirarem.",
     autoConnectAfterCreateModeAll: "Todas as novas conexões",
-    autoConnectAfterCreateModeAllDescription: "Toda nova conexão é conectada imediatamente após o salvamento (comportamento histórico). Conexões JDBC ainda exigem conexão manual.",
+    autoConnectAfterCreateModeAllDescription: "Conecta ao salvar uma nova conexão na caixa de diálogo ou atualizar uma conexão por deep link. Conexões duplicadas, coladas e JDBC exigem conexão manual.",
     duplicateTabTitleMode: "Distinguir abas com o mesmo nome",
     duplicateTabTitleModeDescription: "Escolha como diferenciar abas com o mesmo título. Aplica-se apenas quando duas ou mais abas mostrariam o mesmo nome.",
     duplicateTabTitleModeOrdinal: "Nome do objeto + número",

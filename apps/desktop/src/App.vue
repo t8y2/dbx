@@ -3452,8 +3452,7 @@ async function openDbFilePath(path: string) {
       username: "",
       password: "",
     };
-    // 打开数据库文件后立即连接是既有行为，避免 store 的自动连接再连一次。
-    await connectionStore.addConnection(config, undefined, { autoConnect: false });
+    await connectionStore.addConnection(config);
     await connectionStore.connect(config);
     toast(t("welcome.fileOpened", { name }));
   } catch (e: any) {

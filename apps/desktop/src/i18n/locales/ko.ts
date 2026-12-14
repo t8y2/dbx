@@ -10112,7 +10112,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLink: "DeepLink 딥링크만",
     autoConnectAfterCreateModeDeepLinkDescription: "dbx://connection/new 딥링크(연결 대화 상자에 붙여넣은 링크 포함)로 만든 연결만 자동으로 연결합니다. bastion 호스트가 발급하는 일회성 자격 증명은 유효 시간이 짧으므로, 링크 확인 방식도 확인 없이 저장으로 설정해 만료 전에 연결하세요.",
     autoConnectAfterCreateModeAll: "모든 새 연결",
-    autoConnectAfterCreateModeAllDescription: "모든 새 연결을 저장한 뒤 즉시 자동 연결합니다(기존 기본 동작). JDBC 연결은 계속 수동으로 연결해야 합니다.",
+    autoConnectAfterCreateModeAllDescription: "대화 상자에서 새 연결을 만들거나 딥 링크로 연결을 업데이트하면 저장 후 바로 연결합니다. 복제하거나 붙여넣은 연결과 JDBC 연결은 수동으로 연결해야 합니다.",
     duplicateTabTitleMode: "이름이 같은 탭 구분 방식",
     duplicateTabTitleModeDescription: "이름이 같은 탭을 어떻게 구분할지 선택합니다. 여러 탭의 제목이 같을 때만 적용됩니다.",
     duplicateTabTitleModeOrdinal: "개체 이름 + 번호",

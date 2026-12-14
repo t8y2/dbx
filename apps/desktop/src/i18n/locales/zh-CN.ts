@@ -11414,7 +11414,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLink: "DeepLink 深链",
     autoConnectAfterCreateModeDeepLinkDescription: "仅对通过 dbx://connection/new 深链（含带 id 刷新凭据的更新链接、在连接弹窗中粘贴的连接链接）创建或更新的连接，在保存后自动发起连接。堡垒机凭据可能有时效，可另外把深链确认方式设为免确认，以便在时限内连上。",
     autoConnectAfterCreateModeAll: "全部",
-    autoConnectAfterCreateModeAllDescription: "所有新建连接保存后立即自动连接（历史默认行为）。JDBC 连接仍需手动连接。",
+    autoConnectAfterCreateModeAllDescription: "在弹窗中新建连接或通过深链更新连接，保存后立即连接。复制、粘贴连接配置和 JDBC 连接仍需手动连接。",
     duplicateTabTitleMode: "重名标签页的区分方式",
     duplicateTabTitleModeDescription: "选择同名标签页如何区分。仅在有两个及以上标签页显示相同标题时生效。",
     duplicateTabTitleModeOrdinal: "对象名 + 序号",

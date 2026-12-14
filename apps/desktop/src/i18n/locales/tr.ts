@@ -8383,7 +8383,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLinkDescription:
       "Yalnızca dbx://connection/new deep linkiyle (bağlantı penceresine yapıştırılan linkler dahil) oluşturulan bağlantılar otomatik bağlanır. Bastion sunucuları genellikle kısa ömürlü kimlik bilgileri verir; link onayını da onaysız kaydetmeye ayarlayıp süresi dolmadan bağlanın.",
     autoConnectAfterCreateModeAll: "Tüm yeni bağlantılar",
-    autoConnectAfterCreateModeAllDescription: "Her yeni bağlantı kaydedildikten hemen sonra otomatik bağlanır (geçmiş varsayılan davranış). JDBC bağlantıları hâlâ elle bağlanmalıdır.",
+    autoConnectAfterCreateModeAllDescription: "İletişim kutusunda yeni bir bağlantı kaydedildiğinde veya derin bağlantıyla güncellendiğinde otomatik olarak bağlan. Çoğaltılan, yapıştırılan ve JDBC bağlantıları için elle bağlanmak gerekir.",
     duplicateTabTitleMode: "Aynı adlı sekmeleri ayırt etme",
     duplicateTabTitleModeDescription: "Aynı başlığa sahip sekmelerin nasıl ayırt edileceğini seçin. Yalnızca iki veya daha fazla sekme aynı adı göstereceğinde uygulanır.",
     duplicateTabTitleModeOrdinal: "Nesne adı + numara",

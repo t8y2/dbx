@@ -1,16 +1,16 @@
 import type { AutoConnectAfterCreateMode } from "@/stores/settingsStore";
 
 export interface AutoConnectAfterCreateContext {
-  /** 本次保存是否为新建连接；编辑已有连接永远不自动连接。 */
+  /** 本次保存是否为新建连接。 */
   isNew: boolean;
-  /** 新建的连接是否来自 `dbx://connection/new` 深链（外部唤起或在弹窗内粘贴的连接链接）。 */
+  /** 本次创建或更新是否来自 `dbx://connection/new` 深链（外部唤起或在弹窗内粘贴的连接链接）。 */
   fromDeepLink: boolean;
 }
 
 /**
- * 新建连接保存后是否立即发起连接。
+ * 连接弹窗保存后是否立即发起连接。
  *
- * `deepLink` 只覆盖深链创建的连接：堡垒机下发的一次性凭据通常有时效，
+ * `deepLink` 覆盖深链创建和更新的连接：堡垒机下发的一次性凭据通常有时效，
  * 需要在时限内连上，过了时限连接就会失效。
  *
  * 本函数只决定「保存之后是否连接」，不决定深链能否跳过确认弹窗。
@@ -21,7 +21,7 @@ export interface AutoConnectAfterCreateContext {
  * 保持「保存并连接」的历史行为。
  */
 export function shouldAutoConnectAfterCreate(mode: AutoConnectAfterCreateMode | undefined, context: AutoConnectAfterCreateContext): boolean {
-  if (!context.isNew || mode === "off") return false;
-  if (mode === "deepLink") return context.fromDeepLink;
-  return true;
+  if (mode === "off") return false;
+  if (context.fromDeepLink) return true;
+  return context.isNew && mode !== "deepLink";
 }

@@ -50,25 +50,14 @@ describe("connectionStore auto-connect after create", () => {
     return { connectionStore: useConnectionStore(), settingsStore: useSettingsStore() };
   }
 
-  it("connects a duplicated connection in all mode", async () => {
+  it.each([1, 2])("only saves copies when pasting %i connections in all mode", async (count) => {
     const { connectionStore, settingsStore } = await stores();
     settingsStore.editorSettings.autoConnectAfterCreateMode = "all";
-    await connectionStore.addConnection(mysqlConnection("copy-1"), undefined, { autoConnect: true });
-    await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
-  });
-
-  it("does not connect when the setting is off", async () => {
-    const { connectionStore, settingsStore } = await stores();
-    settingsStore.editorSettings.autoConnectAfterCreateMode = "off";
-    await connectionStore.addConnection(mysqlConnection("copy-2"), undefined, { autoConnect: true });
-    expect(connectDb).not.toHaveBeenCalled();
-  });
-
-  it("does not connect creation paths that did not opt in (dialog save, file open, import)", async () => {
-    const { connectionStore, settingsStore } = await stores();
-    settingsStore.editorSettings.autoConnectAfterCreateMode = "all";
-    await connectionStore.addConnection(mysqlConnection("dialog-1"));
-    await connectionStore.addConnection(mysqlConnection("import-1"), undefined, { autoConnect: false });
+    const ids = ["first", "second"].slice(0, count);
+    for (const id of ids) await connectionStore.addConnection(mysqlConnection(id));
+    expect(connectionStore.copyConnectionsToTreeClipboard(ids)).toBe(count);
+    expect(await connectionStore.pasteConnectionClipboard()).toBe(count);
+    expect(connectionStore.connections.map((config) => config.name)).toEqual(expect.arrayContaining(ids.map((id) => `${id} (Copy)`)));
     expect(connectDb).not.toHaveBeenCalled();
   });
 });

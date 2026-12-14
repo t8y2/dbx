@@ -3335,7 +3335,7 @@ function switchGbaseProfile(profile: GbaseProfile) {
 }
 
 let applyingConnectionUpdate = false;
-let appliedConnectionUpdate: ConnectionEditPrefill | null = null;
+const appliedConnectionUpdate = shallowRef<ConnectionEditPrefill | null>(null);
 
 /**
  * 免确认保存的去重键。必须早于下面这个 `immediate` watcher 声明——更新链接的
@@ -3360,8 +3360,9 @@ function finishApplyingConnectionUpdate() {
 // the user edits the port away from the patched value, or the patch targeted
 // another connection, the flag is re-derived from the form like any edit.
 function connectionUpdateExternalConfigPreserved(config: Pick<ConnectionConfig, "id" | "port">): boolean {
-  if (!appliedConnectionUpdate || appliedConnectionUpdate.connectionId !== config.id) return false;
-  const patchedPort = appliedConnectionUpdate.patch.port;
+  const update = appliedConnectionUpdate.value;
+  if (!update || update.connectionId !== config.id) return false;
+  const patchedPort = update.patch.port;
   return patchedPort === undefined || patchedPort === config.port;
 }
 
@@ -3389,7 +3390,7 @@ watch(
     editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
-      appliedConnectionUpdate = connectionUpdate;
+      appliedConnectionUpdate.value = connectionUpdate;
       if (connectionUpdate) applyingConnectionUpdate = true;
       clearSavedDatabaseInfo();
       const legacyConfig = config as LegacyConnectionConfig;
@@ -3570,7 +3571,7 @@ watch(
         if (open.value && props.editConfig?.id === config.id && !props.updatePrefill) applySavedDatabaseInfo(config);
       });
     } else {
-      appliedConnectionUpdate = null;
+      appliedConnectionUpdate.value = null;
       clearSavedDatabaseInfo();
       editingId.value = null;
       selectedConnectionGroupId.value = initialConnectionGroupId();
@@ -5123,7 +5124,7 @@ function applyConnectionUrlToForm(input: string): boolean {
       if (update.connectionId !== editingId.value || props.editConfig?.one_time) throw new Error("Open the saved connection specified by this update link before applying it.");
       const draft = applyConnectionDeepLinkUpdate(form.value, update);
       applyingConnectionUpdate = true;
-      appliedConnectionUpdate = update;
+      appliedConnectionUpdate.value = update;
       form.value = draft;
       finishApplyingConnectionUpdate();
       resetTestState();
@@ -7450,30 +7451,29 @@ async function persistConnectionNoteVisibilityDraft() {
   await persistConnectionNoteVisibilityDraftState(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes, (value) => settingsStore.updateEditorSettingsAndPersist({ sidebarShowConnectionNotes: value }));
 }
 
-/**
- * 本次弹窗是否由连接深链驱动。
- *
- * `createdFromDeepLink` 会被 `resetForm()` 清空（弹窗关闭时就会触发），所以保存判定还要
- * 直接看 props：外部唤起的新建链接是 `prefillConfig`，带 `id` 的更新链接是
- * `updatePrefill`（或粘贴到 URL 输入框的 `appliedConnectionUpdate`）。
- */
-const isDeepLinkSave = computed(() => createdFromDeepLink.value || !!props.prefillConfig || !!props.updatePrefill || !!appliedConnectionUpdate);
+// 插件也能预填编辑弹窗，只有实际应用的深链更新才需要自动重连。
+const isDeepLinkSave = computed(() => {
+  const update = appliedConnectionUpdate.value;
+  if (createdFromDeepLink.value || props.prefillConfig || (update && update.source !== "plugin")) return true;
+  // 用户可以粘贴链接后直接点击保存，无需先点解析。按钮需提前反映这次操作。
+  if (!hasPendingConnectionUrlInput()) return false;
+  const input = connectionUrlInput.value.trim();
+  try {
+    const pending = parseConnectionDeepLinkUpdate(input);
+    if (pending) return pending.connectionId === editingId.value && !props.editConfig?.one_time;
+    return !!parseConnectionDeepLink(input);
+  } catch {
+    // 输入未完成时由提交逻辑负责提示错误。
+    return false;
+  }
+});
 
-/**
- * 当前表单这次保存是否要自动连接。
- *
- * 这里只决定「保存后是否连接」，不决定深链能否跳过确认弹窗；后者完全由
- * `deepLinkConnectionConfirmMode` 控制。即使用户被要求确认，确认后保存仍会按这里的策略自动连接。
- *
- * - 深链保存（新建，或带 `id` 刷新凭据的更新链接）：`all` / `deepLink` 都在保存后
- *   立刻连接，`off` 不连。更新链接虽属「编辑」，但它是深链刷新凭据，必须在时限内重连。
- * - 普通新建：`all` 连、`deepLink` 不连。
- * - 普通编辑已有连接：永远不自动连接。
- */
 const autoConnectAfterSave = computed(() => {
-  const mode = settingsStore.editorSettings.autoConnectAfterCreateMode;
-  if (isDeepLinkSave.value) return shouldAutoConnectAfterCreate(mode, { isNew: true, fromDeepLink: true });
-  return shouldAutoConnectAfterCreate(mode, { isNew: !editingId.value, fromDeepLink: false });
+  if (isJdbcConnection.value) return false;
+  return shouldAutoConnectAfterCreate(settingsStore.editorSettings.autoConnectAfterCreateMode, {
+    isNew: !editingId.value,
+    fromDeepLink: isDeepLinkSave.value,
+  });
 });
 
 function startSavedConnection(config: ConnectionConfig) {
@@ -7513,7 +7513,7 @@ function startSavedConnection(config: ConnectionConfig) {
 }
 
 function validateConnectionUpdateTarget() {
-  const update = props.updatePrefill ?? appliedConnectionUpdate;
+  const update = props.updatePrefill ?? appliedConnectionUpdate.value;
   if (!update) return;
   const target = store.getConfig(update.connectionId);
   resolveConnectionEditPrefill(update, target ? [target] : [], false);
@@ -7532,7 +7532,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
   const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
   // 插件的 save / save-and-connect action 显式传值时优先；否则按「新建连接后自动连接」设置。
   // JDBC 需要单独准备驱动，仍沿用历史行为不自动连接。
-  const connectAfterSave = options.connectAfterSave ?? (autoConnectAfterSave.value && !isJdbcConnection.value);
+  const connectAfterSave = options.connectAfterSave ?? autoConnectAfterSave.value;
   const closeOnSuccess = options.closeOnSuccess ?? true;
   const databaseInfoForSave = visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value;
   isSaving.value = true;
@@ -7561,8 +7561,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await ensureRequiredGaussdbMJdbcRuntime(config);
       await persistGlobalTimeoutDrafts();
       await persistGlobalRedisValuePreviewLimit();
-      // 弹窗自己用 startSavedConnection 发连接生命周期事件，这里不要让 store 重复连接。
-      await store.addConnection(config, selectedConnectionGroupId.value, { autoConnect: false });
+      await store.addConnection(config, selectedConnectionGroupId.value);
       savedConfig = config;
       connectionSaved = true;
       await persistConnectionNoteVisibilityDraft();
@@ -12146,7 +12145,7 @@ function openExternalUrl(url: string) {
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
             </Button>
             <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget || !!sqlServerAuthError">
-              {{ isSaving ? t("common.loading") : editingId || isJdbcConnection || !autoConnectAfterSave ? t("connection.save") : t("connection.saveAndConnect") }}
+              {{ isSaving ? t("common.loading") : autoConnectAfterSave ? t("connection.saveAndConnect") : t("connection.save") }}
             </Button>
           </template>
         </DialogFooter>

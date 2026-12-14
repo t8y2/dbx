@@ -882,6 +882,7 @@ const tableCompletionSchemaQualificationDescription = computed(() => {
   return t(key);
 });
 const editInsertSpaceAfterCompletion = ref(settingsStore.editorSettings.insertSpaceAfterCompletion);
+const editSnippetCompletionSingleLine = ref(settingsStore.editorSettings.snippetCompletionSingleLine);
 const editSqlServerSpaceConfirmsCompletion = ref(settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion);
 const editFunctionCompletionIncludeParams = ref(settingsStore.editorSettings.functionCompletionIncludeParams);
 const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceCompletionEnabled);
@@ -1004,7 +1005,6 @@ const editRegexMaxMatchCount = ref(settingsStore.editorSettings.regexMaxMatchCou
 const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculateTotalRows);
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
-const editDataGridShowZeroWidthChars = ref(settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const editModelGenerationTemplates = ref(settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template })));
 const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns);
 const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
@@ -1464,6 +1464,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     batchColumnSelectionEnabled: editBatchColumnSelectionEnabled.value,
     tableCompletionSchemaQualification: editTableCompletionSchemaQualification.value,
     insertSpaceAfterCompletion: editInsertSpaceAfterCompletion.value,
+    snippetCompletionSingleLine: editSnippetCompletionSingleLine.value,
     sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion.value,
     functionCompletionIncludeParams: editFunctionCompletionIncludeParams.value,
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
@@ -1543,7 +1544,6 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
-    dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
     pageSize: editPageSize.value,
     tableOpenPageSize: editTableOpenPageSize.value,
@@ -2341,6 +2341,7 @@ function syncEditorSettingsDraftFromStore() {
   editBatchColumnSelectionEnabled.value = settingsStore.editorSettings.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = settingsStore.editorSettings.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = settingsStore.editorSettings.insertSpaceAfterCompletion;
+  editSnippetCompletionSingleLine.value = settingsStore.editorSettings.snippetCompletionSingleLine;
   editSqlServerSpaceConfirmsCompletion.value = settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
   editFunctionCompletionIncludeParams.value = settingsStore.editorSettings.functionCompletionIncludeParams;
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
@@ -2421,7 +2422,6 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
-  editDataGridShowZeroWidthChars.value = settingsStore.editorSettings.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = settingsStore.editorSettings.pageSize;
   editTableOpenPageSize.value = settingsStore.editorSettings.tableOpenPageSize;
@@ -2559,6 +2559,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   batchColumnSelectionEnabled: editBatchColumnSelectionEnabled,
   tableCompletionSchemaQualification: editTableCompletionSchemaQualification,
   insertSpaceAfterCompletion: editInsertSpaceAfterCompletion,
+  snippetCompletionSingleLine: editSnippetCompletionSingleLine,
   sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion,
   functionCompletionIncludeParams: editFunctionCompletionIncludeParams,
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
@@ -2645,7 +2646,6 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   autoCalculateTotalRows: editAutoCalculateTotalRows,
   flatteningMultiLineText: editFlatteningMultiLineText,
   dataGridShowWhitespace: editDataGridShowWhitespace,
-  dataGridShowZeroWidthChars: editDataGridShowZeroWidthChars,
   shortcuts: editShortcuts,
   sqlFormatter: editSqlFormatter,
   sidebarActivation: editSidebarActivation,
@@ -3257,6 +3257,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
     editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
     editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
+    editSnippetCompletionSingleLine.value = DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine;
     editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
     editFunctionCompletionIncludeParams.value = DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams;
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
@@ -3412,7 +3413,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
-    editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
     editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
     editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -3502,6 +3502,7 @@ function resetAllDefaults() {
   editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
+  editSnippetCompletionSingleLine.value = DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine;
   editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
   editFunctionCompletionIncludeParams.value = DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams;
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
@@ -3577,7 +3578,6 @@ function resetAllDefaults() {
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
-  editDataGridShowZeroWidthChars.value = DEFAULT_EDITOR_SETTINGS.dataGridShowZeroWidthChars;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
   editPageSize.value = DEFAULT_EDITOR_SETTINGS.pageSize;
   editTableOpenPageSize.value = DEFAULT_EDITOR_SETTINGS.tableOpenPageSize;
@@ -9385,6 +9385,16 @@ onUnmounted(() => {
                   <Switch id="editor-insert-space-after-completion" v-model="editInsertSpaceAfterCompletion" class="mt-0.5" />
                 </div>
 
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-snippet-completion-single-line">{{ t("settings.snippetCompletionSingleLine") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.snippetCompletionSingleLineDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-snippet-completion-single-line" v-model="editSnippetCompletionSingleLine" class="mt-0.5" />
+                </div>
+
                 <div v-if="showSqlServerSpaceConfirmsCompletion" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="editor-sqlserver-space-confirms-completion">{{ t("settings.sqlServerSpaceConfirmsCompletion") }}</Label>
@@ -11934,13 +11944,6 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowWhitespaceDescription") }}</p>
                   </div>
                   <Switch id="data-grid-show-whitespace" v-model="editDataGridShowWhitespace" />
-                </div>
-                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="data-grid-show-zero-width-chars">{{ t("settings.dataGridShowZeroWidthChars") }}</Label>
-                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridShowZeroWidthCharsDescription") }}</p>
-                  </div>
-                  <Switch id="data-grid-show-zero-width-chars" v-model="editDataGridShowZeroWidthChars" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

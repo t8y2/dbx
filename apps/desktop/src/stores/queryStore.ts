@@ -1949,7 +1949,8 @@ export const useQueryStore = defineStore("query", () => {
    */
   async function prepareObjectSourceRoutineRun(tab: QueryTab, databaseType: DatabaseType, database: string, sql: string, parameterOptions: SqlParameterOptions | undefined, traceId: string) {
     const source = tab.objectSource;
-    if (!source || !supportsRoutineSourceReplaceOnRun(databaseType, source.objectType)) return;
+    // A draft has no routine in the database to drop ahead of its CREATE.
+    if (!source || source.draft || !supportsRoutineSourceReplaceOnRun(databaseType, source.objectType)) return;
     // The preparation targets one routine; a script with other statements runs exactly as written.
     if (splitSqlStatementRanges(sql, databaseType, parameterOptions).length !== 1) return;
     try {
@@ -3618,6 +3619,8 @@ export const useQueryStore = defineStore("query", () => {
       (tab) =>
         tab.id !== excludeTabId &&
         tab.mode === "query" &&
+        // A draft only carries its template's placeholder name; it is not the object being opened.
+        !tab.objectSource?.draft &&
         tab.connectionId === options.connectionId &&
         tab.database === options.database &&
         (tab.schema || "") === (options.schema || "") &&
@@ -3827,7 +3830,8 @@ export const useQueryStore = defineStore("query", () => {
     if (sourceRevalidateInFlight.has(id)) return;
     const tab = tabs.value.find((candidate) => candidate.id === id);
     const objectSource = tab?.objectSource;
-    if (!tab || !objectSource) return;
+    // A draft only carries its template's placeholder name; there is no object to read back.
+    if (!tab || !objectSource || objectSource.draft) return;
     const { connectionId } = tab;
     const { database } = tab;
     const schema = objectSource.schema || tab.schema || database;
@@ -3886,7 +3890,8 @@ export const useQueryStore = defineStore("query", () => {
    */
   function refreshObjectSourceTab(id: string): boolean {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab) return false;
+    // A draft has nothing in the database to reload: its `name` is only the template's placeholder.
+    if (!tab || tab.objectSource?.draft) return false;
     if (tab.sourceLoad && !tab.sourceLoad.error) return true;
     const request = tab.sourceLoad?.request ? { ...tab.sourceLoad.request } : tab.objectSource ? { name: tab.objectSource.name, objectType: tab.objectSource.objectType, signature: tab.objectSource.signature } : null;
     if (!request) return false;

@@ -100,7 +100,6 @@ const OracleInvalidObjectsDialog = defineAsyncComponent(() => import("@/componen
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
 import DataGridStatusSqlControl from "@/components/grid/DataGridStatusSqlControl.vue";
-import DataGridZeroWidthCharsControl from "@/components/grid/DataGridZeroWidthCharsControl.vue";
 import DataGridExportOptionsControl from "@/components/grid/DataGridExportOptionsControl.vue";
 import DataGridExportMenu from "@/components/grid/DataGridExportMenu.vue";
 import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
@@ -474,7 +473,8 @@ const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.ac
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
 const debugRoutine = computed(() => {
   const { objectSource, sql, originalSql } = props.activeTab;
-  if (!objectSource || sql !== originalSql) return undefined;
+  // A draft only carries its template's placeholder name; there is no such routine to debug yet.
+  if (!objectSource || objectSource.draft || sql !== originalSql) return undefined;
   const { schema, name, objectType } = objectSource;
   if (objectType === "PROCEDURE" || objectType === "FUNCTION") return { schema, name, objectType };
   return undefined;
@@ -3179,7 +3179,6 @@ defineExpose({
                     <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
                     <DataGridFreezeFirstColumnControl />
                     <DataGridStatusSqlControl />
-                    <DataGridZeroWidthCharsControl />
                     <DataGridExportOptionsControl query-result />
                     <DataGridCopyFormatControl
                       :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
@@ -3992,7 +3991,6 @@ defineExpose({
               <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
               <DataGridFreezeFirstColumnControl />
               <DataGridStatusSqlControl />
-              <DataGridZeroWidthCharsControl />
               <DataGridExportOptionsControl />
               <DataGridCopyFormatControl
                 :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"

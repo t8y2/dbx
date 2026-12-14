@@ -151,6 +151,17 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
+        <img src="docs/public/sponsors/shengsuanyun-card.png" alt="Shengsuanyun" width="175" />
+      </a>
+    </td>
+    <td>
+      Shengsuanyun is an AI-scale execution platform whose enterprise gateway provides unified access to 300+ mainstream models, compatible with the OpenAI, Anthropic, and Gemini protocols. Sign up through the DBX channel link to get a ¥7 new-user trial credit.
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">Visit Shengsuanyun</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://www.trustasia.com/ssl/trustasia/code-signing" target="_blank">
         <img src="docs/public/sponsors/trustasia-card.png" alt="TrustAsia" width="175" />
       </a>

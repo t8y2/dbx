@@ -2230,7 +2230,7 @@ function currentGlobalNavigationEntry(): GlobalNavigationEntry | null {
       ? "special"
       : tab?.ddlViewer
         ? "ddl"
-        : tab?.sourceView || tab?.objectSource
+        : tab?.sourceView || (tab?.objectSource && !tab.objectSource.draft)
           ? "objectSource"
           : tab?.mode === "data" || (tab?.mode === "mongo" && tab.tableMeta?.tableName && connectionStore.getConfig(tab.connectionId)?.db_type === "mongodb")
             ? "data"

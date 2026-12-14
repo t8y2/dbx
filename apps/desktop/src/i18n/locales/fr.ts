@@ -3531,7 +3531,6 @@ export default withEnglishFallback({
     generatePreview: "Aperçu",
     generatedValuesApplied: "{count} valeur(s) générée(s)",
     cellDetails: "Détails de la cellule",
-    zeroWidthCharsTooltipTitle: "Caractères de largeur nulle / invisibles",
     cellDetailLayoutBottom: "Déplacer en bas",
     cellDetailLayoutRight: "Déplacer à droite",
     collapseCellDetailMetadata: "Réduire les métadonnées de la cellule",
@@ -4630,6 +4629,9 @@ export default withEnglishFallback({
     packyapiSponsored: "1 $ de crédit offert",
     packyapiDescription:
       "⚡ PackyCode est un relais d'API stable pour les principaux modèles d'IA : un seul point d'accès, une seule clé, un basculement automatique et des routes rapides dédiées pour Codex et Claude Code.\n🎁 Les nouveaux utilisateurs reçoivent 1 $ de crédit offert et une remise sur la première recharge ; paiement en RMB à 1:1 sans majoration de conversion, avec des remises de groupe jusqu'à 80 %.",
+    shengsuanyunSponsored: "7 ¥ de crédit d'essai",
+    shengsuanyunDescription:
+      "⚡ Shengsuanyun est une plateforme d'exécution d'IA à grande échelle dont la passerelle d'entreprise unifie l'accès à plus de 300 modèles grand public, compatible avec les protocoles OpenAI, Anthropic et Gemini.\n🎁 Inscrivez-vous via le canal DBX pour recevoir 7 ¥ de crédit d'essai pour les nouveaux utilisateurs.",
     visitPartner: "Visiter le site du partenaire",
     getApiKey: "Obtenir une clé d'API",
     defaultModel: "Modèle par défaut",
@@ -10501,8 +10503,6 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Charge automatiquement le lot suivant en atteignant le bas lors du défilement.",
     dataGridShowWhitespace: "Afficher les espaces",
     dataGridShowWhitespaceDescription: "Affiche les espaces sous la forme · et les tabulations sous la forme → dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
-    dataGridShowZeroWidthChars: "Afficher les caractères de largeur nulle",
-    dataGridShowZeroWidthCharsDescription: "Met en évidence les caractères de largeur nulle et de formatage invisibles (tels que U+200B, U+FEFF) sous forme de badges dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
     dataGridStripedRows: "Lignes zébrées",
     dataGridStripedRowsDescription: "Lorsque cette option est activée, les lignes alternées de la grille de données s'affichent avec des couleurs d'arrière-plan différentes.",
     flatteningMultiLineText: "Aplatissement du texte multiligne",
@@ -12090,6 +12090,8 @@ export default withEnglishFallback({
     shortcutToggleBookmark: "Basculer le signet",
     shortcutToggleLineCommentAndAdvance: "Basculer le commentaire de ligne et avancer",
     showConnectionGroupPath: "Afficher le chemin complet du groupe de connexion des requêtes",
+    snippetCompletionSingleLine: "Insérer les extraits de code sur une seule ligne",
+    snippetCompletionSingleLineDescription: "Seuls les extraits intégrés non modifiés sont insérés sur une seule ligne. Les extraits personnalisés conservent leurs sauts de ligne.",
     showConnectionGroupPathDescription: "Si activé, le sélecteur de connexion de la barre d'outils de requête affiche le chemin complet du groupe avant le nom de connexion ; si désactivé, seul le nom de connexion s'affiche.",
     sidebarAutoExpandOnDatabaseActivation: "Développer automatiquement la barre latérale lors de l'activation d'une base de données",
     sidebarAutoExpandOnDatabaseActivationDescription:
@@ -12231,6 +12233,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Dans la page de données de table et les résultats de requête dont les métadonnées de colonne sont résolues, colorer toute la colonne selon sa définition. Lorsque deux règles s'appliquent en même temps, la couleur de clé primaire prévaut.",
     dataGridPrimaryKeyColumnColor: "Colonne de clé primaire",
     dataGridNotNullColumnColor: "Colonne non nulle (NOT NULL)",
+    sqlFormatterLayoutStyleDataGrip: "DataGrip",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

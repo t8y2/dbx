@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.151"
+version = "0.4.152"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.151"
+version = "0.4.152"
 dependencies = [
  "async-trait",
  "axum",

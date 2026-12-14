@@ -95,6 +95,18 @@ describe("treeNodeClick", () => {
     expect(treeNodeRowAction("meilisearch-system", false, "double")).toBe("toggle");
   });
 
+  it("honors the sidebar single/double-click activation preference for native job admin nodes like user-admin", () => {
+    for (const type of ["user-admin", "database-job-admin", "dameng-job-admin"] as const) {
+      expect(isDirectNavigationTreeNode(type), type).toBe(false);
+      expect(shouldActivateTreeNodeOnSingleClick(type, "single"), type).toBe(true);
+      expect(shouldActivateTreeNodeOnSingleClick(type, "double"), type).toBe(false);
+      expect(treeNodeRowAction(type, false, "single", "oracle"), type).toBe("toggle");
+      expect(treeNodeRowDoubleClickAction(type, false, "single", false, "oracle"), type).toBe("none");
+      expect(treeNodeRowAction(type, false, "double", "oracle"), type).toBe("none");
+      expect(treeNodeRowDoubleClickAction(type, false, "double", false, "oracle"), type).toBe("toggle");
+    }
+  });
+
   it("opens etcd workspaces on one click regardless of object activation preference", () => {
     for (const type of ["etcd-root", "etcd-access-control", "etcd-dashboard"] as const) {
       expect(isDirectNavigationTreeNode(type), type).toBe(true);

@@ -9,6 +9,10 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  ask: vi.fn(),
+  openPluginTemporaryConnection: vi.fn(),
+  openPluginTemporaryQuery: vi.fn(),
+  disconnectDb: vi.fn(),
   readPluginUiEntry: vi.fn(),
   readPluginUiAsset: vi.fn(),
   subscribePluginEvents: vi.fn(),
@@ -28,7 +32,10 @@ const mocks = vi.hoisted(() => ({
   editorSettings: { uiFontFamily: "", fontFamily: "", fontSize: 14, pluginGraphicsEngineIds: [] as string[] },
 }));
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: mocks.ask }));
 vi.mock("@/lib/backend/tauri", () => ({
+  openPluginTemporaryConnection: mocks.openPluginTemporaryConnection,
+  disconnectDb: mocks.disconnectDb,
   openDroppedPluginLocalFiles: mocks.openDroppedPluginLocalFiles,
   readPluginLocalFileChunk: mocks.readPluginLocalFileChunk,
   writePluginLocalFileChunk: mocks.writePluginLocalFileChunk,
@@ -67,6 +74,7 @@ vi.mock("@/stores/connectionStore", () => ({
 }));
 vi.mock("@/stores/queryStore", () => ({
   useQueryStore: () => ({
+    openPluginTemporaryQuery: mocks.openPluginTemporaryQuery,
     openPluginWorkbench: mocks.openPluginWorkbench,
     pluginWorkbenchTitles: vi.fn((_id: string) => ["Terminal 1"]),
   }),
@@ -130,8 +138,8 @@ describe("PluginWorkbenchHost initialization", () => {
     vi.unstubAllGlobals();
   });
 
-  async function mountHost() {
-    app = createApp(PluginWorkbenchHost, { plugin, contribution, context: { connectionId: "connection" } });
+  async function mountHost(hostPlugin = plugin) {
+    app = createApp(PluginWorkbenchHost, { plugin: hostPlugin, contribution, context: { connectionId: "connection" } });
     app.mount(root);
     await flushWorkbenchLoad();
     const frame = root.querySelector("iframe");
@@ -289,6 +297,57 @@ describe("PluginWorkbenchHost initialization", () => {
     reinit.resolve();
     await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
     expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ type: "init" });
+  });
+
+  async function mountTemporaryQueryHost() {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    mocks.ask.mockResolvedValue(true);
+    mocks.openPluginTemporaryConnection.mockResolvedValue({ id: "current" });
+    const { frame, ready, postMessage } = await mountHost({ ...plugin, manifest: { ...plugin.manifest, permissions: ["host.connections:temporary-read"] } });
+    const request = () => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, data: { source: "dbx-plugin", version: 1, type: "request", id: "1", method: "host.openTemporaryReadOnlyQuery", params: {} } }));
+    const reload = () => {
+      frame.dispatchEvent(new Event("load"));
+      ready();
+    };
+    return { request, reload, postMessage };
+  }
+
+  it("ignores consent from the previous iframe while a fresh request is pending", async () => {
+    const { request, reload, postMessage } = await mountTemporaryQueryHost();
+    const oldConsent = deferred();
+    const newConsent = deferred();
+    mocks.ask.mockReturnValueOnce(oldConsent.promise.then(() => true)).mockReturnValueOnce(newConsent.promise.then(() => true));
+    request();
+    await vi.waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    reload();
+    request();
+    await vi.waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(2));
+    oldConsent.resolve();
+    await flushWorkbenchLoad();
+    expect(mocks.openPluginTemporaryConnection).not.toHaveBeenCalled();
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: "1" }), "*");
+
+    newConsent.resolve();
+    await vi.waitFor(() => expect(mocks.openPluginTemporaryQuery).toHaveBeenCalledExactlyOnceWith({ id: "current" }));
+    expect(mocks.disconnectDb).not.toHaveBeenCalled();
+  });
+
+  it("releases a late connection after reload without closing the new iframe's query", async () => {
+    const { request, reload, postMessage } = await mountTemporaryQueryHost();
+    const pending = deferred();
+    mocks.openPluginTemporaryConnection.mockReturnValueOnce(pending.promise.then(() => ({ id: "stale" })));
+    request();
+    await vi.waitFor(() => expect(mocks.openPluginTemporaryConnection).toHaveBeenCalledTimes(1));
+    reload();
+    request();
+    await vi.waitFor(() => expect(mocks.openPluginTemporaryQuery).toHaveBeenCalledExactlyOnceWith({ id: "current" }));
+    expect(mocks.ask).toHaveBeenCalledTimes(2);
+    postMessage.mockClear();
+    pending.resolve();
+    await flushWorkbenchLoad();
+    expect(mocks.disconnectDb).toHaveBeenCalledExactlyOnceWith("stale");
+    expect(mocks.openPluginTemporaryQuery).toHaveBeenCalledTimes(1);
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: "1" }), "*");
   });
 
   it("claims OS drops over its iframe and forwards opened handles to the plugin", async () => {

@@ -701,6 +701,8 @@ export class PluginHostBridge {
   }
 
   private async handleRequest(request: PluginRequestMessage, target: Window): Promise<void> {
+    // A reloaded iframe reuses the WindowProxy and restarts its request IDs.
+    const generation = this.initGeneration;
     try {
       // Image base64 has its own bounded limit; keep all other metadata under
       // the normal bridge cap without serializing the larger image twice.
@@ -709,9 +711,9 @@ export class PluginHostBridge {
         enforcePayloadLimit(metadata);
       } else enforcePayloadLimit(request.params);
       const result = await this.dispatch(request.method, request.params, request.data);
-      this.respond(target, request.id, { result: result ?? null });
+      if (!this.disposed && generation === this.initGeneration) this.respond(target, request.id, { result: result ?? null });
     } catch (error) {
-      this.respond(target, request.id, { error: error instanceof Error ? error.message : String(error) });
+      if (!this.disposed && generation === this.initGeneration) this.respond(target, request.id, { error: error instanceof Error ? error.message : String(error) });
     }
   }
 

@@ -551,6 +551,7 @@ function currentBridgeTheme(): PluginBridgeTheme {
 
 function createBridge() {
   bridge?.dispose();
+  let iframeGeneration = 0;
   let temporaryConnectionConsent: Promise<boolean> | undefined;
   const workbenchBridge: PluginHostBridge = new PluginHostBridge(
     props.plugin,
@@ -607,20 +608,24 @@ function createBridge() {
       openTemporaryReadOnlyQuery:
         isTauriRuntime() && getCurrentWebviewWindow().label === "main"
           ? async (pluginId, params) => {
+              const generation = iframeGeneration;
+              const isCurrent = () => bridge === workbenchBridge && generation === iframeGeneration;
               temporaryConnectionConsent ??= import("@tauri-apps/plugin-dialog").then(({ ask }) =>
                 ask(t("pluginPlatform.temporaryConnectionConsent", { name: props.plugin.manifest.name }), {
                   title: t("pluginPlatform.temporaryConnectionConsentTitle"),
                   kind: "warning",
                 }),
               );
-              if (!(await temporaryConnectionConsent)) {
+              const allowed = await temporaryConnectionConsent;
+              if (!isCurrent()) return false;
+              if (!allowed) {
                 temporaryConnectionConsent = undefined;
                 return false;
               }
-              if (bridge !== workbenchBridge) return false;
               const { openPluginTemporaryConnection, disconnectDb } = await tauriFileApi();
+              if (!isCurrent()) return false;
               const config = await openPluginTemporaryConnection(pluginId, params);
-              if (bridge !== workbenchBridge) {
+              if (!isCurrent()) {
                 await disconnectDb(config.id);
                 return false;
               }
@@ -766,6 +771,7 @@ function createBridge() {
   // without the user reopening the connection from the sidebar.
   bridge = workbenchBridge;
   bridge.onReinit = async () => {
+    iframeGeneration += 1;
     temporaryConnectionConsent = undefined;
     const connectionId = props.context?.connectionId;
     if (!connectionId) return;

@@ -5,6 +5,8 @@ export const ENGINEERING_ENTITY_HEIGHT = 58;
 export const ENGINEERING_ATTRIBUTE_HEIGHT = 34;
 export const ENGINEERING_RELATIONSHIP_WIDTH = 104;
 export const ENGINEERING_RELATIONSHIP_HEIGHT = 58;
+/** Engineering-view drag results are stored next to table positions, relative to the computed layout. */
+export const ENGINEERING_POSITION_PREFIX = "__engineering_position__:";
 
 const ATTRIBUTE_MIN_WIDTH = 96;
 const ATTRIBUTE_MAX_WIDTH = 156;
@@ -15,6 +17,7 @@ const HORIZONTAL_ATTRIBUTE_COLUMNS = 4;
 const ENGINEERING_CLUSTER_GAP_X = 120;
 const ENGINEERING_CLUSTER_GAP_Y = 100;
 const CANVAS_PADDING = 80;
+const MIN_CLUSTER_POSITION = 24;
 
 type AttributeSide = "top" | "right" | "bottom" | "left";
 type EngineeringColumn = DiagramTable["columns"][number];
@@ -93,6 +96,88 @@ export interface EngineeringDiagramLine {
   y1: number;
   x2: number;
   y2: number;
+}
+
+/**
+ * Apply absolute entity positions, moving each entity's attributes with it. A relationship diamond is re-centred
+ * between its endpoints when one of them moved; otherwise it keeps the builder's placement, and a self-reference
+ * diamond is translated together with its cluster.
+ */
+export function applyEngineeringDiagramPositions(diagram: EngineeringDiagram, positions: Record<string, DiagramPosition>): EngineeringDiagram {
+  const deltas = new Map<string, DiagramPosition>();
+  const entities = diagram.entities.map((entity) => {
+    const target = positions[entity.name];
+    if (!target) return { ...entity };
+    const delta = { x: target.x - entity.x, y: target.y - entity.y };
+    deltas.set(entity.name, delta);
+    return { ...entity, x: target.x, y: target.y };
+  });
+  const attributes = diagram.attributes.map((attribute) => {
+    const delta = deltas.get(attribute.tableName);
+    return delta ? { ...attribute, x: attribute.x + delta.x, y: attribute.y + delta.y } : { ...attribute };
+  });
+
+  const entityByName = new Map(entities.map((entity) => [entity.name, entity]));
+  const attributeByKey = new Map(attributes.map((attribute) => [`${attribute.tableName}:${attribute.columnName}`, attribute]));
+  const relationships = diagram.relationships.map((relationship) => {
+    const sourceDelta = deltas.get(relationship.sourceTable);
+    const targetDelta = deltas.get(relationship.targetTable);
+    // Nothing moved on either side: keep the builder's placement untouched.
+    if (!sourceDelta && !targetDelta) return { ...relationship };
+    // Self-reference diamonds sit beside their own cluster (buildEngineeringCluster): translate, never re-centre.
+    if (relationship.sourceTable === relationship.targetTable) {
+      const delta = sourceDelta ?? targetDelta;
+      return delta ? { ...relationship, x: relationship.x + delta.x, y: relationship.y + delta.y } : { ...relationship };
+    }
+    const sourceEntity = entityByName.get(relationship.sourceTable);
+    const targetEntity = entityByName.get(relationship.targetTable);
+    if (!sourceEntity || !targetEntity) return { ...relationship };
+    const source = attributeByKey.get(`${relationship.sourceTable}:${relationship.sourceColumn}`) ?? sourceEntity;
+    const target = attributeByKey.get(`${relationship.targetTable}:${relationship.targetColumn}`) ?? targetEntity;
+    const sourceCenter = { x: source.x + source.width / 2, y: source.y + source.height / 2 };
+    const targetCenter = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
+    return {
+      ...relationship,
+      x: (sourceCenter.x + targetCenter.x) / 2 - relationship.width / 2,
+      y: (sourceCenter.y + targetCenter.y) / 2 - relationship.height / 2,
+    };
+  });
+
+  const allNodes = [...entities, ...attributes, ...relationships];
+  return {
+    entities,
+    attributes,
+    relationships,
+    canvas: {
+      width: Math.max(diagram.canvas.width, ...allNodes.map((node) => node.x + node.width + CANVAS_PADDING)),
+      height: Math.max(diagram.canvas.height, ...allNodes.map((node) => node.y + node.height + CANVAS_PADDING)),
+    },
+  };
+}
+
+/**
+ * Apply the manual offsets stored under `ENGINEERING_POSITION_PREFIX`. They are relative to the computed layout,
+ * which is derived again whenever the visible table set changes, so a moved table keeps its displacement.
+ */
+export function applyEngineeringDiagramOffsets(diagram: EngineeringDiagram, positions: Record<string, DiagramPosition>): EngineeringDiagram {
+  const overrides: Record<string, DiagramPosition> = {};
+  for (const entity of diagram.entities) {
+    const offset = positions[`${ENGINEERING_POSITION_PREFIX}${entity.name}`];
+    if (offset && (offset.x || offset.y)) overrides[entity.name] = { x: entity.x + offset.x, y: entity.y + offset.y };
+  }
+  return Object.keys(overrides).length ? applyEngineeringDiagramPositions(diagram, overrides) : diagram;
+}
+
+/**
+ * Offset after a drag: `base` is the entity position in the computed layout, `previous` its offset before the drag.
+ * The clamp keeps the whole cluster (entity plus its attributes) inside the canvas.
+ */
+export function engineeringOffsetAfterDrag(base: DiagramPosition, previous: DiagramPosition | undefined, delta: DiagramPosition, minOffset: DiagramPosition): DiagramPosition {
+  const offset = previous ?? { x: 0, y: 0 };
+  return {
+    x: Math.max(MIN_CLUSTER_POSITION + minOffset.x - base.x, offset.x + delta.x),
+    y: Math.max(MIN_CLUSTER_POSITION + minOffset.y - base.y, offset.y + delta.y),
+  };
 }
 
 export interface EngineeringDiagramConnections {

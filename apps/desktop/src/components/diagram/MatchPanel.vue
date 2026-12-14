@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -103,7 +104,7 @@ function emitConfirmAll() {
           <X class="mr-1 h-3 w-3 shrink-0" />
           <span class="truncate">{{ t("diagram.ignoreAll") }}</span>
         </Button>
-        <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="confirmedIds.length === 0 && ignoredIds.length === 0" :title="t('diagram.clearAll')" @click="emit('clear-all')">
+        <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="confirmedIds.length === 0 && ignoredIds.length === 0" v-app-tooltip="t('diagram.clearAll')" @click="emit('clear-all')">
           <Trash2 class="h-3.5 w-3.5" />
         </Button>
       </div>
@@ -125,14 +126,14 @@ function emitConfirmAll() {
             props.conflicts.includes(relationship) && !isConfirmed(relationship.id) && !isIgnored(relationship.id) ? 'border-red-400/50 bg-red-50/50' : '',
             !isConfirmed(relationship.id) && !isIgnored(relationship.id) && !props.conflicts.includes(relationship) ? 'border-border hover:border-muted-foreground/50' : '',
           ]"
-          :title="`${relationshipTitle(relationship)}\nConfidence: ${relationship.confidence}\nStrategy: ${relationship.strategy}`"
+          v-app-tooltip="`${relationshipTitle(relationship)}\nConfidence: ${relationship.confidence}\nStrategy: ${relationship.strategy}`"
         >
           <div class="flex min-w-0 flex-1 flex-col gap-1.5">
             <div class="flex min-w-0 items-center gap-1.5">
               <Badge :class="confidenceBadge(relationship.confidence).class" class="h-4 shrink-0 px-1.5 text-[10px]">
                 {{ confidenceBadge(relationship.confidence).text }}
               </Badge>
-              <span class="min-w-0 flex-1 truncate font-mono text-[11px]" :title="`${relationship.sourceTable}.${relationship.sourceColumn}`"> {{ relationship.sourceTable }}.{{ relationship.sourceColumn }} </span>
+              <span class="min-w-0 flex-1 truncate font-mono text-[11px]" v-app-tooltip="`${relationship.sourceTable}.${relationship.sourceColumn}`"> {{ relationship.sourceTable }}.{{ relationship.sourceColumn }} </span>
             </div>
             <Select v-if="!isConfirmed(relationship.id) && !isIgnored(relationship.id)" :model-value="choiceFor(relationship.id)" @update:model-value="(value: any) => (cardinalityById[relationship.id] = String(value) as CardinalityChoice)">
               <SelectTrigger class="h-7 w-full text-[11px]">
@@ -146,13 +147,13 @@ function emitConfirmAll() {
               </SelectContent>
             </Select>
             <div v-else class="text-center text-[10px] text-muted-foreground">↓</div>
-            <span class="min-w-0 truncate font-mono text-[11px]" :title="`${relationship.targetTable}.${relationship.targetColumn}`"> {{ relationship.targetTable }}.{{ relationship.targetColumn }} </span>
+            <span class="min-w-0 truncate font-mono text-[11px]" v-app-tooltip="`${relationship.targetTable}.${relationship.targetColumn}`"> {{ relationship.targetTable }}.{{ relationship.targetColumn }} </span>
           </div>
           <div v-if="!isConfirmed(relationship.id) && !isIgnored(relationship.id)" class="flex shrink-0 flex-col justify-between">
-            <Button variant="ghost" size="icon" class="h-7 w-7" :title="t('diagram.ignoreMatch')" @click="emit('ignore', relationship.id)">
+            <Button variant="ghost" size="icon" class="h-7 w-7" v-app-tooltip="t('diagram.ignoreMatch')" @click="emit('ignore', relationship.id)">
               <X class="h-3.5 w-3.5 text-muted-foreground" />
             </Button>
-            <Button variant="ghost" size="icon" class="h-7 w-7" :title="t('diagram.confirmMatch')" @click="emitConfirm(relationship.id)">
+            <Button variant="ghost" size="icon" class="h-7 w-7" v-app-tooltip="t('diagram.confirmMatch')" @click="emitConfirm(relationship.id)">
               <Check class="h-3.5 w-3.5 text-green-600" />
             </Button>
           </div>

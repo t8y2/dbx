@@ -3,12 +3,12 @@ import { strict as assert } from "node:assert";
 import { describe, test } from "vitest";
 
 const dialogSource = readFileSync(new URL("../../apps/desktop/src/components/diagram/SchemaDiagramDialog.vue", import.meta.url), "utf8");
-const toolbarSource = readFileSync(new URL("../../apps/desktop/src/components/diagram/DiagramToolbar.vue", import.meta.url), "utf8");
+const actionBarSource = readFileSync(new URL("../../apps/desktop/src/components/diagram/DiagramActionBar.vue", import.meta.url), "utf8");
 
 describe("diagram refresh confirmation wiring", () => {
-  test("toolbar emits refresh from the refresh button", () => {
-    assert.match(toolbarSource, /@click="emit\('refresh'\)"/);
-    assert.match(toolbarSource, /diagram\.refresh/);
+  test("action bar emits refresh from the refresh button", () => {
+    assert.match(actionBarSource, /@click="emit\('refresh'\)"/);
+    assert.match(actionBarSource, /diagram\.refresh/);
   });
 
   test("dialog opens DangerConfirmDialog before reload", () => {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Plus, Trash2, X, KeyRound } from "@lucide/vue";
@@ -462,7 +463,7 @@ const dataTypeOptionsForColumn = computed(() => {
                 <KeyRound v-if="col.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
                 <Input class="h-7 flex-1 font-mono text-[11px]" :class="isDroppedColumn(selectedTable, col.name) ? 'line-through' : ''" :model-value="col.name" :disabled="!isColumnEditable(col.name)" @update:model-value="(v: string | number) => updateColumn(index, { name: String(v) })" />
                 <Badge v-if="isDroppedColumn(selectedTable, col.name)" variant="outline" class="h-5 shrink-0 text-[10px] text-destructive">{{ t("diagram.pendingDropColumnBadge") }}</Badge>
-                <button v-if="canRemoveColumn(col.name)" type="button" class="rounded p-1 hover:bg-muted" :title="isDroppedColumn(selectedTable, col.name) ? t('diagram.undoDropField') : t('diagram.deleteField')" @click="removeColumn(index)">
+                <button v-if="canRemoveColumn(col.name)" type="button" class="rounded p-1 hover:bg-muted" v-app-tooltip="isDroppedColumn(selectedTable, col.name) ? t('diagram.undoDropField') : t('diagram.deleteField')" @click="removeColumn(index)">
                   <Trash2 class="h-3 w-3 text-red-500" />
                 </button>
               </div>
@@ -488,7 +489,7 @@ const dataTypeOptionsForColumn = computed(() => {
                     @update:model-value="(v: string | number) => updateColumnLength(index, v)"
                   />
                   <Select v-if="columnLengthUnitOptions(col.data_type).length" :model-value="dataTypeLengthUnitValue(databaseType, col.data_type) || '__default'" :disabled="!isColumnEditable(col.name)" @update:model-value="(v: unknown) => updateColumnLengthUnit(index, v)">
-                    <SelectTrigger class="h-7 w-14 shrink-0 px-1 text-[10px] font-mono" :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')">
+                    <SelectTrigger class="h-7 w-14 shrink-0 px-1 text-[10px] font-mono" :aria-label="t('structureEditor.lengthUnit')" v-app-tooltip="t('structureEditor.lengthUnit')">
                       <SelectValue :placeholder="t('structureEditor.unitPlaceholder')" />
                     </SelectTrigger>
                     <SelectContent>
@@ -532,7 +533,7 @@ const dataTypeOptionsForColumn = computed(() => {
               <div v-for="index in tableIndexes" :key="index.id" class="rounded border border-border/80 p-2 space-y-1.5">
                 <div class="flex items-center gap-1">
                   <Input class="h-7 flex-1 font-mono text-[11px]" :model-value="index.name" :placeholder="t('diagram.indexName')" @update:model-value="(v: string | number) => updateIndex(index.id, { name: String(v) })" />
-                  <button type="button" class="rounded p-1 hover:bg-muted" :title="t('diagram.deleteField')" @click="removeIndex(index.id)">
+                  <button type="button" class="rounded p-1 hover:bg-muted" v-app-tooltip="t('diagram.deleteField')" @click="removeIndex(index.id)">
                     <Trash2 class="h-3 w-3 text-red-500" />
                   </button>
                 </div>

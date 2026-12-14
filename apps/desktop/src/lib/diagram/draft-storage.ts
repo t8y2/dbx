@@ -2,6 +2,7 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import type { ColumnInfo } from "@/types/database";
 import type { DiagramPosition, DiagramTable } from "./erDiagram";
 import { isLiveTable, needsDiagramSync } from "./erDiagram";
+import { ENGINEERING_POSITION_PREFIX } from "./engineeringDiagram";
 import type { DiagramLayer } from "@/types/diagram";
 import { diagramIdentityKey, normalizedDiagramRoots, type DiagramTableIdentity, type FocusedDiagramLoadRequest } from "./diagramMetadataLoader";
 
@@ -195,7 +196,8 @@ export function saveFocusedDiagramState(tables: DiagramTable[], previousTables: 
     safeLocalStorageSet(storageKey("live-patches", connectionId, database, schema), JSON.stringify([...oldPatches, ...newPatches]));
   }
   const loadedNames = new Set([...previousTables, ...tables].flatMap((table) => (!table.schema || table.schema === legacySchema ? [table.name, table.schema ? `${table.schema}.${table.name}` : table.name] : [`${table.schema}.${table.name}`])));
-  const scopedPositions = Object.fromEntries(Object.entries(positions).filter(([name]) => loadedNames.has(name)));
+  const isLoaded = (name: string): boolean => loadedNames.has(name.startsWith(ENGINEERING_POSITION_PREFIX) ? name.slice(ENGINEERING_POSITION_PREFIX.length) : name);
+  const scopedPositions = Object.fromEntries(Object.entries(positions).filter(([name]) => isLoaded(name)));
   savePersistedPositions({ ...loadPersistedPositions(connectionId, database, schema), ...scopedPositions }, connectionId, database, schema);
   const mergedLayers = layers.map((layer) => ({ ...layer, tableNames: [...layer.tableNames] }));
   for (const stored of loadPersistedLayers(connectionId, database, schema)) {

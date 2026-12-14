@@ -10016,6 +10016,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Autouzupełnianie SQL",
     insertSpaceAfterCompletion: "Wstawiaj spację po uzupełnieniu",
     insertSpaceAfterCompletionDescription: "Dołączaj spację po zaakceptowaniu słowa kluczowego, tabeli lub kolumny, jeśli kolejny znak na to pozwala",
+    snippetCompletionSingleLine: "Wstawiaj fragmenty uzupełnienia w jednej linii",
+    snippetCompletionSingleLineDescription: "Wstawiaj w jednym wierszu tylko niezmienione wbudowane fragmenty SQL. Własne i edytowane fragmenty zachowują podziały wierszy.",
     sortCompletionColumnsAlphabetically: "Sortuj kolumny uzupełniania alfabetycznie",
     sortCompletionColumnsAlphabeticallyDescription: "Wyłącz, aby zachować pola tabeli w ich pierwotnej kolejności z bazy danych",
     selectFirstCompletionOnOpen: "Automatycznie zaznaczaj pierwsze dopasowanie",

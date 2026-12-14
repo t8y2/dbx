@@ -11928,6 +11928,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Автодополнение SQL",
     insertSpaceAfterCompletion: "Вставлять пробел после автодополнения",
     insertSpaceAfterCompletionDescription: "Добавлять пробел после принятия автодополнения ключевого слова, таблицы или столбца, если следующий символ это позволяет",
+    snippetCompletionSingleLine: "Вставлять сниппеты автодополнения одной строкой",
+    snippetCompletionSingleLineDescription: "Только неизменённые встроенные SQL-сниппеты вставляются в одну строку. Пользовательские и изменённые сниппеты сохраняют переносы строк.",
     sortCompletionColumnsAlphabetically: "Сортировать столбцы в автодополнении по алфавиту",
     sortCompletionColumnsAlphabeticallyDescription: "Отключите, чтобы сохранять исходный порядок полей таблицы в базе данных",
     selectFirstCompletionOnOpen: "Автоматически выбирать первое автодополнение",

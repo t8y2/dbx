@@ -11843,6 +11843,8 @@ export default withEnglishFallback({
     linuxFloatingFrameDescription: "Ativa automaticamente bordas transparentes em desktops compatíveis. Pode ser desativado se a janela piscar; entra em vigor após aplicar e reiniciar o DBX. As configurações de variáveis de ambiente têm prioridade.",
     shortcutExecuteAllSql: "Executar todo o SQL",
     showConnectionGroupPath: "Mostrar caminho completo do grupo da conexão de consulta",
+    snippetCompletionSingleLine: "Inserir snippets de conclusão em linha única",
+    snippetCompletionSingleLineDescription: "Insere em uma só linha apenas os snippets SQL integrados sem alterações. Os snippets personalizados ou editados mantêm as quebras de linha.",
     showConnectionGroupPathDescription: "Quando ativado, o seletor de conexão no canto superior direito da página de consulta exibirá o caminho completo do grupo antes do nome da conexão; quando desativado, exibirá apenas o nome da conexão.",
     shortcutCommitTransaction: "Confirmar transação",
     shortcutCopyResultColumn1: "Copiar a coluna 1 do resultado da primeira linha",

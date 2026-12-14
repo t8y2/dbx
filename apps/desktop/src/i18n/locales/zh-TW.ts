@@ -10557,6 +10557,8 @@ export default withEnglishFallback({
     linuxFloatingFrame: "視窗透明效果",
     linuxFloatingFrameDescription: "在支援的桌面上自動啟用透明邊框。視窗閃爍時可關閉，套用並重新啟動 DBX 後生效。環境變數設定優先。",
     showConnectionGroupPath: "顯示查詢連線完整群組路徑",
+    snippetCompletionSingleLine: "補全片段以單行插入",
+    snippetCompletionSingleLineDescription: "僅將內容未修改的內建 SQL 片段合併為一行。自訂和已修改的片段保留原有換行。",
     showConnectionGroupPathDescription: "開啟後，查詢頁面右上角的連線選擇器會在連線名稱前顯示完整群組路徑；關閉後僅顯示連線名稱。",
     shortcutCommitTransaction: "提交交易",
     shortcutCopyResultColumn1: "複製結果第一列的第 1 欄",

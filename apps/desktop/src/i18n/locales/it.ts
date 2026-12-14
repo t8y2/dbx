@@ -11444,6 +11444,8 @@ export default withEnglishFallback({
     linuxFloatingFrameDescription: "Abilita automaticamente i bordi trasparenti sui desktop supportati. Può essere disattivato se la finestra sfarfalla; ha effetto dopo l'applicazione e il riavvio di DBX. Le impostazioni delle variabili d'ambiente hanno la precedenza.",
     shortcutExecuteAllSql: "Esegui tutto il SQL",
     showConnectionGroupPath: "Mostra il percorso completo del gruppo per le connessioni query",
+    snippetCompletionSingleLine: "Inserisci i frammenti di completamento su una singola riga",
+    snippetCompletionSingleLineDescription: "Inserisci su una sola riga solo i frammenti SQL predefiniti non modificati. I frammenti personalizzati o modificati mantengono le interruzioni di riga.",
     showConnectionGroupPathDescription: "Se attivato, il selettore di connessione nell'angolo in alto a destra della pagina query mostrerà il percorso completo del gruppo prima del nome della connessione; se disattivato, mostrerà solo il nome della connessione.",
     shortcutCommitTransaction: "Conferma transazione",
     shortcutCopyResultColumn1: "Copia la colonna 1 del risultato della prima riga",

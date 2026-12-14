@@ -1439,6 +1439,15 @@ describe("normalizeEditorSettings - completionTriggerMode", () => {
   });
 });
 
+describe("normalizeEditorSettings - snippetCompletionSingleLine", () => {
+  it("keeps the template layout unless single-line completion is explicitly enabled", () => {
+    expect(normalizeEditorSettings({}).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: "yes" as unknown as boolean }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: false }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: true }).snippetCompletionSingleLine).toBe(true);
+  });
+});
+
 describe("normalizeEditorSettings - tabLayout", () => {
   it("defaults tabLayout to scroll", () => {
     expect(normalizeEditorSettings({}).tabLayout).toBe("scroll");

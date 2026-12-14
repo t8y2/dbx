@@ -11846,6 +11846,8 @@ export default {
     sqlCompletionSection: "SQL completion",
     insertSpaceAfterCompletion: "Insert a space after completion",
     insertSpaceAfterCompletionDescription: "Append a space after accepting a keyword, table, or column completion when the next character allows it",
+    snippetCompletionSingleLine: "Insert snippet completions on a single line",
+    snippetCompletionSingleLineDescription: "Insert unmodified built-in SQL snippets on one line. Custom and edited snippets keep their line breaks.",
     sortCompletionColumnsAlphabetically: "Sort completion columns alphabetically",
     sortCompletionColumnsAlphabeticallyDescription: "Turn off to keep table fields in their original database order",
     selectFirstCompletionOnOpen: "Automatically select the first completion",

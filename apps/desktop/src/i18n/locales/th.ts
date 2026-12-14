@@ -12296,6 +12296,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "การเติม SQL",
     insertSpaceAfterCompletion: "แทรกช่องว่างหลังการเติม",
     insertSpaceAfterCompletionDescription: "เพิ่มช่องว่างหลังยอมรับการเติม Keyword ตาราง หรือคอลัมน์ เมื่ออักขระถัดไปอนุญาต",
+    snippetCompletionSingleLine: "แทรก Snippet ของการเติมในบรรทัดเดียว",
+    snippetCompletionSingleLineDescription: "แทรกเฉพาะข้อมูลโค้ด SQL ในตัวที่ยังไม่ได้แก้ไขเป็นบรรทัดเดียว ส่วนข้อมูลโค้ดที่กำหนดเองหรือแก้ไขแล้วจะคงการขึ้นบรรทัดใหม่ไว้",
     sortCompletionColumnsAlphabetically: "เรียงคอลัมน์รายการเติมตามตัวอักษร",
     sortCompletionColumnsAlphabeticallyDescription: "ปิดเพื่อคงฟิลด์ตารางตามลำดับเดิมของฐานข้อมูล",
     selectFirstCompletionOnOpen: "เลือกผลลัพธ์แรกอัตโนมัติ",

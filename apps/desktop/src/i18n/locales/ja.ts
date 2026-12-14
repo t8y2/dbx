@@ -11854,6 +11854,8 @@ export default withEnglishFallback({
     linuxFloatingFrameDescription: "サポートされているデスクトップで透明な枠線を自動的に有効にします。ウィンドウがちらつく場合は無効にでき、適用して DBX を再起動すると反映されます。環境変数の設定が優先されます。",
     shortcutExecuteAllSql: "すべての SQL を実行",
     showConnectionGroupPath: "クエリ接続の完全なグループパスを表示",
+    snippetCompletionSingleLine: "補完スニペットを単一行で挿入",
+    snippetCompletionSingleLineDescription: "未変更の組み込み SQL スニペットのみを 1 行で挿入します。カスタムおよび編集済みのスニペットの改行は維持されます。",
     showConnectionGroupPathDescription: "有効にすると、クエリページ右上の接続セレクターで接続名の前に完全なグループパスが表示されます。無効にすると接続名のみが表示されます。",
     queryResultMaxRowsUnlimitedDescription: "行数の上限を設けません。クエリ、テーブルデータ、ストアドプロシージャ、継続読み込みでは、データベースが返すすべての行を取得します。大量のデータを取得するときは、メモリ消費にご注意ください。",
     sortCompletionColumnsAlphabetically: "補完候補の列名をアルファベット順に並び替え",

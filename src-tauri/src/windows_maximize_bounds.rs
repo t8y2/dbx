@@ -142,7 +142,7 @@ pub(crate) fn clamp_maximized_window_pos(proposed: ScreenRect, work_rect: Screen
 /// guard. Floating drag previews are tiny transparent overlays that are never
 /// maximized.
 pub(crate) fn should_install_maximize_bounds_for_label(label: &str) -> bool {
-    !label.is_empty() && label != "tab-drag-preview"
+    !label.is_empty() && !label.starts_with("dbx-tab-drag-preview")
 }
 
 #[cfg(target_os = "windows")]
@@ -462,7 +462,7 @@ mod tests {
         assert!(should_install_maximize_bounds_for_label("workspace-2"));
         assert!(should_install_maximize_bounds_for_label("detached-tab-1"));
         assert!(should_install_maximize_bounds_for_label("plugin-floating-foo"));
-        assert!(!should_install_maximize_bounds_for_label("tab-drag-preview"));
+        assert!(!should_install_maximize_bounds_for_label("dbx-tab-drag-preview"));
         assert!(!should_install_maximize_bounds_for_label(""));
     }
 

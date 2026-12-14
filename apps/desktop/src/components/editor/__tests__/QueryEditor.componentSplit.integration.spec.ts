@@ -612,6 +612,27 @@ describe("QueryEditor component split integration", () => {
     expect(view.state.sliceDoc(0, 6)).toBe("SELECT");
   });
 
+  it.each(["Enter", "ArrowDown", "Tab"])("distinguishes automatic highlighting from an explicit choice with %s", async (key) => {
+    const { view, settingsStore } = await mountEditor({ modelValue: "SEL", initialSelection: { anchor: 3, head: 3 }, connectionId: "completion-test" });
+    settingsStore.editorSettings.completionTriggerMode = "manual";
+    settingsStore.editorSettings.selectFirstCompletionOnOpen = true;
+    settingsStore.editorSettings.completionEnterMode = "manual";
+    await nextTick();
+    view.focus();
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(selectedCompletionIndex(view.state)).toBe(0));
+    // Wait for CodeMirror's interaction delay before sending navigation keys.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (key === "ArrowDown") {
+      keydown(view.contentDOM, "ArrowDown");
+      keydown(view.contentDOM, "ArrowUp");
+      expect(selectedCompletionIndex(view.state)).toBe(0);
+    }
+    keydown(view.contentDOM, key === "Tab" ? "Tab" : "Enter");
+    if (key === "Enter") expect(view.state.doc.toString()).toBe("SEL\n");
+    else expect(view.state.doc.toString()).toMatch(/^SELECT\b/i);
+  });
+
   it("connects manual completion to the provider without preselecting a candidate", async () => {
     const { view, settingsStore } = await mountEditor({ modelValue: "SEL", initialSelection: { anchor: 3, head: 3 }, connectionId: "completion-test" });
     settingsStore.editorSettings.completionTriggerMode = "manual";

@@ -71,6 +71,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
       sqlFormatter: { useTabs: false, tabWidth: 2, keywordCase: "upper" as "upper" | "lower" | "preserve", autoCaseKeywordsOnSpace: false },
       shortcuts: { acceptCompletion: "Tab" },
       selectFirstCompletionOnOpen: false,
+      completionEnterMode: "manual" as "manual" | "always" | "newline",
       sqlServerSpaceConfirmsCompletion: true,
       snippetTriggerKey: "tab" as const,
     },
@@ -166,8 +167,43 @@ describe("QueryEditor completion-key ownership", () => {
     expect(snippet).not.toHaveBeenCalled();
   });
 
+  it.each(["active", "pending"] as const)("immediately inserts a newline for %s automatic suggestions", async (state) => {
+    const { keys, view, status, runtime, settings, accept } = createHarness();
+    settings.editorSettings.selectFirstCompletionOnOpen = true;
+    status.mockReturnValue(state);
+    runtime.codeMirrorSelectedCompletion = () => ({ label: "SELECT" });
+    accept.mockReturnValue(true);
+    expect(keys.handleEnter(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("abc\n");
+    status.mockReturnValue("active");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it.each(["manual", "newline", "edited", "reopened", "replaced"] as const)("checks the current candidate after navigation (%s)", (scenario) => {
+    const { keys, view, status, runtime, settings, accept, newline } = createHarness();
+    const candidate = { label: "SELECT" };
+    status.mockReturnValue("active");
+    runtime.codeMirrorSelectedCompletion = () => candidate;
+    runtime.codeMirrorMoveCompletionSelection = () => () => true;
+    accept.mockReturnValue(true);
+    expect(keys.moveCompletionSelection(true)(view)).toBe(true);
+    if (scenario === "newline") settings.editorSettings.completionEnterMode = "newline";
+    if (scenario === "edited") keys.invalidateCompletionSelection(view, true);
+    if (scenario === "reopened") {
+      runtime.codeMirrorSelectedCompletion = () => null;
+      keys.invalidateCompletionSelection(view, false);
+      runtime.codeMirrorSelectedCompletion = () => candidate;
+    }
+    if (scenario === "replaced") runtime.codeMirrorSelectedCompletion = () => ({ ...candidate });
+    expect(keys.handleEnter(view)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(scenario === "manual" ? 1 : 0);
+    expect(newline).toHaveBeenCalledTimes(scenario === "manual" ? 0 : 1);
+  });
+
   it("inserts one newline and suppresses automatic completion after an Enter retry expires", async () => {
     const { keys, view, status, settings, newline, completion } = createHarness();
+    settings.editorSettings.completionEnterMode = "always";
     status.mockReturnValue("active");
     settings.editorSettings.selectFirstCompletionOnOpen = true;
     expect(keys.handleEnter(view)).toBe(true);
@@ -180,6 +216,7 @@ describe("QueryEditor completion-key ownership", () => {
 
   it("accepts the first completion once a pending Enter retry becomes active", async () => {
     const { keys, view, status, runtime, accept, newline, settings } = createHarness();
+    settings.editorSettings.completionEnterMode = "always";
     status.mockReturnValue("pending");
     settings.editorSettings.selectFirstCompletionOnOpen = true;
     expect(keys.handleEnter(view)).toBe(true);
@@ -194,6 +231,7 @@ describe("QueryEditor completion-key ownership", () => {
 
   it("inserts one newline when a pending Enter retry expires", async () => {
     const { keys, view, status, settings, newline, completion } = createHarness();
+    settings.editorSettings.completionEnterMode = "always";
     status.mockReturnValue("pending");
     settings.editorSettings.selectFirstCompletionOnOpen = true;
     expect(keys.handleEnter(view)).toBe(true);
@@ -207,6 +245,7 @@ describe("QueryEditor completion-key ownership", () => {
     const first = createHarness();
     const second = createHarness();
     first.settings.editorSettings.selectFirstCompletionOnOpen = true;
+    first.settings.editorSettings.completionEnterMode = "always";
     first.status.mockReturnValue("active");
     second.status.mockReturnValue("pending");
     first.keys.handleEnter(first.view);

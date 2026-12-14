@@ -7,6 +7,7 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 // A controllable completion source: each query stays pending until the test
 // resolves it, reproducing the window where the popup is visible with a
@@ -88,8 +89,20 @@ async function typeChar(view: EditorView, ch: string) {
 }
 
 describe("QueryEditor Enter during a pending completion re-query (#16218)", () => {
-  it("waits for the in-flight results and accepts instead of inserting a newline", async () => {
+  it("inserts a newline immediately by default and ignores results arriving later", async () => {
     const view = await mountEditor();
+    await typeChar(view, "w");
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    const afterEnter = view.state.doc.toString();
+    expect(afterEnter).toContain("\n");
+    resolveQuery?.({ from: view.state.doc.length, options: [{ label: "candidate" }] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.state.doc.toString()).toBe(afterEnter);
+  });
+
+  it("waits for the in-flight results in always-accept mode", async () => {
+    const view = await mountEditor();
+    useSettingsStore().editorSettings.completionEnterMode = "always";
     await typeChar(view, "w");
     resolveQuery?.({ from: view.state.doc.length, options: [{ label: "candidate" }] });
     await vi.advanceTimersByTimeAsync(40);

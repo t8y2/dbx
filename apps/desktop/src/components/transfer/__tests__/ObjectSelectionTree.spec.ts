@@ -14,17 +14,6 @@ function passthrough(tag: string): Component {
 }
 
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock("@lucide/vue", () => {
-  const Icon = passthrough("span");
-  return {
-    Square: Icon,
-    CheckSquare: Icon,
-    MinusSquare: Icon,
-    Search: Icon,
-    ChevronRight: Icon,
-    X: Icon,
-  };
-});
 vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: defineComponent({
     inheritAttrs: false,

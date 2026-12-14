@@ -838,6 +838,9 @@ export default withEnglishFallback({
   savedSql: {
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
+    saveTo: "Zapisz w...",
+    localFile: "Plik lokalny",
+    sqlLibrary: "Biblioteka SQL",
     save: "Zapisz",
     saved: "Zapisano SQL",
     saveFailed: "Nie udało się zapisać SQL: {message}",
@@ -3706,7 +3709,7 @@ export default withEnglishFallback({
     catOther: "Inne",
     unsupported: "Plan wykonania nie jest jeszcze obsługiwany dla tej bazy danych",
     emptySql: "Brak zapytania SQL do analizy",
-    unsafe: "Ta wersja analizuje jedynie instrukcje SELECT / WITH / TABLE / VALUES",
+    unsafe: "Wybierz jedną obsługiwaną instrukcję SQL. Zakres obsługi zależy od bazy danych i trybu planu wykonania.",
   },
   profile: {
     title: "Aktualizacja zabezpieczeń danych",
@@ -5789,6 +5792,7 @@ export default withEnglishFallback({
     updatedAt: "Zaktualizowano",
     source: "Źródło",
     saveSource: "Zapisz",
+    writeToDatabase: "Zapisz w bazie danych",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",
@@ -7518,6 +7522,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Wybierz bazę lub wpisz nową nazwę",
+    createDatabaseHint: "Po potwierdzeniu baza powstanie przed podglądem i pozostanie po anulowaniu transferu.",
     preparingReview: "Przygotowywanie planu transferu",
     log: {
       title: "Dziennik wykonywania",
@@ -7591,6 +7597,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Wielkość liter nazwy tabeli docelowej",
     targetColumnNameCase: "Wielkość liter nazwy kolumny docelowej",
     quoteTargetColumnNames: "Ujmuj nazwy kolumn docelowych w cudzysłowy",
+    stripNotNull: "Usuń ograniczenia NOT NULL",
+    stripNotNullHint: "Dotyczy wyłącznie tworzenia tabel między różnymi dialektami: pomija ograniczenia NOT NULL w kolumnach niebędących kluczem głównym (np. dla Oracle traktującego puste ciągi jako NULL). Transfery w tym samym dialekcie zachowują natywny DDL bez zmian.",
     tableNameCasePreserve: "Zachowaj",
     tableNameCaseLower: "Małe litery",
     tableNameCaseUpper: "Wielkie litery",

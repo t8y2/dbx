@@ -3058,6 +3058,33 @@ END;`;
       expect(rangeSqlTexts(splitSqlStatementRanges(nonOracleScript, databaseType, options))[0]).toContain("PROMPT hello");
     }
   });
+
+  it("ignores apostrophes, END;, and standalone slash lines inside Oracle q-quoted literals", () => {
+    const script = [
+      "CREATE OR REPLACE PROCEDURE p_quote AS",
+      "  v_a VARCHAR2(200) := q'[it's not END;",
+      "/",
+      "still literal]';",
+      "  v_b NVARCHAR2(200) := nq'{another's END; /}';",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+      "-- second proc",
+      "CREATE OR REPLACE PROCEDURE p_next AS",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+    ].join("\n");
+
+    for (const db of ["oracle", "oceanbase-oracle", "dameng"] as const) {
+      const ranges = splitSqlStatementRanges(script, db);
+      expect(ranges).toHaveLength(2);
+      expect(ranges[0]?.sql).toContain("still literal]");
+      expect(ranges[1]?.sql).toContain("CREATE OR REPLACE PROCEDURE p_next AS");
+    }
+  });
 });
 
 describe("supportsExecutionTargetPicker", () => {

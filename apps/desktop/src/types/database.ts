@@ -1972,6 +1972,12 @@ export interface QueryResult {
   sourceLabel?: string;
   /** Identifies whether sourceLabel came from a parsed object source or a SQL preamble comment. */
   sourceLabelKind?: QueryResultSourceLabelKind;
+  /**
+   * 用户为单个结果集显式指定的名称（结果集页签双击重命名）。
+   * 与 `sourceLabel` 分离：自动命名规则继续维护来源字段，这里只保存用户意图；
+   * 清空即恢复自动命名，重新执行产生的新结果不继承旧名字。
+   */
+  customLabel?: string;
   /** 结果集来源的库名 / schema（与 sourceLabel 同时写入），供结果集页签按设置决定是否展示。 */
   sourceQualifier?: string;
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */

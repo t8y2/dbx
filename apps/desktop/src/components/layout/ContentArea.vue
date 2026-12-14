@@ -2244,6 +2244,11 @@ function selectResultItem(item: (typeof visibleResultItems.value)[number]) {
   }
 }
 
+/** 结果集页签重命名：item.index 是显示中的 results 下标，空标题走恢复自动命名。 */
+function renameResultItem(item: (typeof visibleResultItems.value)[number], title: string) {
+  queryStore.renameResultSet(props.activeTab.id, item.index, title);
+}
+
 function executionSummaryItemRange(item: ExecutionSummaryItem) {
   if (typeof item.sourceFrom === "number" && typeof item.sourceTo === "number" && item.sql && props.activeTab.sql.slice(item.sourceFrom, item.sourceTo) === item.sql) {
     return { from: item.sourceFrom, to: item.sourceTo };
@@ -2851,6 +2856,7 @@ defineExpose({
                   @copy-sql="copySelectedResultSql"
                   @copy-query-sql="copySelectedResultQueries"
                   @export-xlsx="exportSelectedResultSheets"
+                  @rename="renameResultItem"
                 />
               </template>
               <div class="ml-auto flex shrink-0 items-center gap-1">

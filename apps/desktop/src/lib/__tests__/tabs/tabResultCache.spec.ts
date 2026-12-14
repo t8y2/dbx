@@ -135,6 +135,21 @@ describe("tab result cache statement execution metadata", () => {
     ]);
   });
 
+  it("preserves a user custom result-set name through the snapshot (#16715)", () => {
+    const encoded = encodeTabResultSnapshot({
+      result: { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceLabel: "app.users", customLabel: "工单头表" },
+      results: [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceLabel: "app.users", customLabel: "工单头表" }],
+      cachedAt: 1,
+    });
+
+    const restored = decodeTabResultSnapshot(encoded);
+
+    expect(restored?.result?.customLabel).toBe("工单头表");
+    expect(restored?.results?.[0]?.customLabel).toBe("工单头表");
+    // 用户命名不能挤掉自动命名继续依赖的来源字段
+    expect(restored?.result?.sourceLabel).toBe("app.users");
+  });
+
   it("preserves result-run statement execution state", () => {
     const encoded = encodeTabResultSnapshot({
       resultRuns: [

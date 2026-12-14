@@ -223,6 +223,7 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   },
   { feature: "MySQL AUTO_INCREMENT warnings", keys: under("structureEditor", ["mysqlAutoIncrementSingleColumn", "mysqlAutoIncrementRequiresIndex", "mysqlAutoIncrementRequiresNativeColumn"]) },
   { feature: "MySQL system database visibility", keys: under("connection", ["showSystemDatabases", "showSystemDatabasesHint"]), translated: true },
+  { feature: "result set custom name (#16715)", keys: under("tabs", ["renameResultSet", "resultSetName", "restoreResultSetTitle"]), translated: true },
   {
     feature: "MongoDB create collection",
     keys: under("contextMenu", ["createCollection", "createCollectionNamePlaceholder", "createCollectionSuccess"]),

@@ -331,6 +331,45 @@ describe("query result labels", () => {
     expect(comment?.label).toBe("Weekly report");
     expect(legacySource?.label).toBeUndefined();
   });
+
+  it("prefers a user custom name over every automatic naming rule (#16715)", () => {
+    const result: QueryResult = {
+      columns: ["id"],
+      rows: [[1]],
+      affected_rows: 0,
+      execution_time_ms: 1,
+      sourceLabel: "Weekly report",
+      sourceLabelKind: "comment",
+      sourceQualifier: "app",
+      sourceName: "users",
+      sourceStatement: "SELECT * FROM users",
+      customLabel: "工单头表",
+    };
+
+    for (const namingMode of ["source", "comment", "ordinal"] as const) {
+      const [item] = tabularResultItems([result], { namingMode, preferComments: false, includeSourceDatabase: false });
+      expect(item?.label, namingMode).toBe("工单头表");
+      expect(item?.customLabel).toBe("工单头表");
+    }
+    // 悬浮提示仍指向真实来源，重命名后还能确认结果集来自哪里
+    expect(tabularResultItems([result])[0]?.title).toBe("Weekly report");
+  });
+
+  it("falls back to automatic naming when the custom name is blank", () => {
+    const result: QueryResult = {
+      columns: ["id"],
+      rows: [[1]],
+      affected_rows: 0,
+      execution_time_ms: 1,
+      sourceQualifier: "app",
+      sourceName: "users",
+      customLabel: "   ",
+    };
+
+    const [item] = tabularResultItems([result]);
+    expect(item?.label).toBe("app.users");
+    expect(item?.customLabel).toBeUndefined();
+  });
 });
 
 describe("query result grid identity", () => {

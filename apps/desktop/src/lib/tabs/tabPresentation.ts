@@ -508,7 +508,7 @@ export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; v
   return lines;
 }
 
-type ResultSourceFields = Pick<QueryResult, "sourceLabel" | "sourceLabelKind" | "sourceQualifier" | "sourceName">;
+type ResultSourceFields = Pick<QueryResult, "sourceLabel" | "sourceLabelKind" | "sourceQualifier" | "sourceName" | "customLabel">;
 type ResultNamingOptions = { includeSourceDatabase?: boolean; namingMode?: ResultTabNamingMode; preferComments?: boolean };
 
 function resultSourceLabel(result: ResultSourceFields, includeSourceDatabase: boolean): string | undefined {
@@ -520,6 +520,10 @@ function resultSourceLabel(result: ResultSourceFields, includeSourceDatabase: bo
 }
 
 function resultNamingLabel(result: ResultSourceFields, options: ResultNamingOptions): string | undefined {
+  // 用户为单个结果集显式命名优先于所有自动命名规则，连"序号"模式也照常显示，
+  // 否则重命名后页签看起来毫无变化。
+  const customLabel = result.customLabel?.trim();
+  if (customLabel) return customLabel;
   if (options.namingMode === "ordinal") return undefined;
   const commentLabel = result.sourceLabelKind === "comment" ? result.sourceLabel : undefined;
   if (options.namingMode === "comment") return commentLabel;
@@ -682,7 +686,7 @@ export function queryResultExecutionSql(tab: Pick<QueryTab, "result" | "resultBa
   return tab.resultSortedSql || resultSqlForGrid(tab);
 }
 
-export function tabularResultItems(results: QueryResult[] | undefined, options: ResultNamingOptions = {}): { result: QueryResult; index: number; n: number; label?: string; displayLabel?: string; labelTruncated: boolean; title?: string }[] {
+export function tabularResultItems(results: QueryResult[] | undefined, options: ResultNamingOptions = {}): { result: QueryResult; index: number; n: number; label?: string; displayLabel?: string; labelTruncated: boolean; title?: string; customLabel?: string }[] {
   if (!results) return [];
   return results
     .map((result, index) => ({ result, index }))
@@ -696,7 +700,9 @@ export function tabularResultItems(results: QueryResult[] | undefined, options: 
         label: displaySource,
         displayLabel,
         labelTruncated: !!displaySource && displayLabel !== displaySource,
+        // tooltip 仍优先展示真实来源，用户自定义命名后还能确认结果集来自哪里
         title: item.result.sourceLabel || sourceStatementTooltip(item.result.sourceStatement),
+        customLabel: item.result.customLabel?.trim() || undefined,
       };
     });
 }

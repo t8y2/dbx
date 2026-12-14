@@ -178,6 +178,37 @@ describe("queryStore MongoDB execution summary", () => {
     });
   });
 
+  it("keeps a custom result-set name when a mongo find refresh rebuilds the result", async () => {
+    mocks.mongoFindDocuments
+      .mockResolvedValueOnce({ documents: [{ _id: "1" }], extended_documents: [], total: 1, total_is_exact: true })
+      .mockResolvedValueOnce({ documents: [{ _id: "2" }], extended_documents: [], total: 1, total_is_exact: true })
+      .mockResolvedValueOnce({ documents: [{ _id: "3" }], extended_documents: [], total: 1, total_is_exact: true });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mongo-1", "app", "Query");
+    const sql = "db.users.find()";
+    await store.executeTabSql(tabId, sql);
+    expect(store.renameResultSet(tabId, 0, "用户")).toBe(true);
+
+    // 刷新确实重新发布了结果（行值变化），名字跟随同一个结果集
+    await store.executeTabSql(tabId, sql, { resultBaseSql: sql, preserveResultDuringExecution: true, refreshActiveResultRun: true });
+    let tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.rows).toEqual([["2"]]);
+    expect(tab.result?.customLabel).toBe("用户");
+
+    // 排序会重放改写过的命令文本（追加 .sort()），名称仍跟随显示中的那个结果集
+    await store.executeTabSql(tabId, `${sql}.sort({ _id: 1 })`, {
+      resultBaseSql: sql,
+      preserveResultDuringExecution: true,
+      refreshActiveResultRun: true,
+      replaceActiveResultInGroup: true,
+    });
+    tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.rows).toEqual([["3"]]);
+    expect(tab.result?.customLabel).toBe("用户");
+    expect(mocks.mongoFindDocuments).toHaveBeenCalledTimes(3);
+  });
+
   it("forwards the active execution ID to a pending explain and its cancellation", async () => {
     let rejectExplain!: (reason: Error) => void;
     mocks.mongoExplainFind.mockImplementation(

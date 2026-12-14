@@ -558,6 +558,7 @@ function releaseResultObjectPayload(result: QueryResult): void {
   result.error = undefined;
   result.sourceLabel = undefined;
   result.sourceLabelKind = undefined;
+  result.customLabel = undefined;
   result.sourceQualifier = undefined;
   result.sourceName = undefined;
   result.sourceStatement = undefined;
@@ -594,7 +595,10 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
   let useDatabase: string | undefined;
   for (const result of results) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
-    const sourceIndex = explicitIndex ?? statementIndex;
+    // 单条语句可能返回多个结果集（如存储过程 CALL）。顺序推断会让第二个结果集
+    // 落到不存在的语句上而失去 sourceStatement（来源与自定义命名都会因此丢失）；
+    // 只有一条语句时，任何结果都只能属于它。
+    const sourceIndex = explicitIndex ?? (statements.length === 1 ? 0 : statementIndex);
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
     const statement = statements[sourceIndex];
     if (!statement) continue;
@@ -645,6 +649,146 @@ function annotateSingleStatementErrorResult(errorResult: QueryResult, sourceSql:
   if (!errorResult.error?.errorPosition && !sqlErrorHasMessagePosition(sqlErrorMessageText(errorResult))) return;
   if (splitSqlStatementRanges(sourceSql, databaseType, parameterOptions).length !== 1) return;
   annotateQueryResultSources([errorResult], sourceSql, undefined, databaseType, sourceOffset, parameterOptions, executedSql);
+}
+
+/** 刷新/翻页/排序前记下的结果集名称（SQL 注释名 + 用户自定义名）。 */
+type PreviousResultSetName = { label: string; customLabel?: string };
+
+type CapturedResultSetNames = { names: Map<string, PreviousResultSetName>; active?: PreviousResultSetName; count: number };
+
+/**
+ * 每个 tab 最近一次刷新前的结果集名称。刷新失败时显示位置会被错误结果占据，
+ * 重新捕获拿不到原结果组的名称；保留这份记忆，重试成功后才能把名字还给各自的结果集。
+ */
+const pendingResultSetNames = new WeakMap<QueryTab, CapturedResultSetNames>();
+
+type ResultSetNameCounters = { byStatementIndex: Map<number, number>; byStatementText: Map<string, number> };
+
+/**
+ * 结果集名称在刷新前后的定位键（同时给出两种，恢复时任一命中即可）。
+ *
+ * - 后端给了 statement_index：按“语句索引 + 语句内序号”定位。整组刷新即使结果
+ *   顺序变化也能对上（语句文本相同的语句重排时同样有效）；同一条语句返回多个
+ *   结果集时，序号把它们区分开。
+ * - 语句文本 + 文本内序号：后端对单语句的多个结果集不回填 statement_index 时
+ *   也能定位；文本继承自前一个结果集，同一条语句的后续结果集也各占一个位置。
+ */
+function previousResultSetNameKeys(result: QueryResult, textStatement: string | undefined, counters: ResultSetNameCounters): string[] {
+  const keys: string[] = [];
+  const statementIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
+  if (statementIndex !== undefined) {
+    const ordinal = counters.byStatementIndex.get(statementIndex) ?? 0;
+    counters.byStatementIndex.set(statementIndex, ordinal + 1);
+    keys.push(`#${statementIndex}:${ordinal}`);
+  }
+  if (textStatement) {
+    const ordinal = counters.byStatementText.get(textStatement) ?? 0;
+    counters.byStatementText.set(textStatement, ordinal + 1);
+    keys.push(`t${ordinal}\u0000${textStatement}`);
+  }
+  return keys;
+}
+
+/**
+ * 记录显示中的结果集名称，供刷新后回填。
+ *
+ * - 同一条语句可能返回多个结果集（如存储过程），只用语句索引会让它们互相串名；
+ * - 结果视图操作会重放单个语句，后端会把语句索引重排为 0，语句文本兜底才能对齐；
+ * - 后端对同一条语句的后续结果集可能不给 sourceStatement，沿用前一个结果集的
+ *   语句文本，否则这些结果集刷新后会丢掉用户命名；
+ * - 未命名的结果集也要登记身份：恢复时“命中但无名”必须阻止继续尝试其它定位键，
+ *   否则两条同文本语句的兄弟结果集会把名字借给没名字的那个。
+ */
+function captureDisplayedResultSetNames(tab: Pick<QueryTab, "result" | "results" | "activeResultIndex">, options: { skipErrorResults?: boolean } = {}): CapturedResultSetNames {
+  const results = tab.results ?? (tab.result ? [tab.result] : []);
+  const activeIndex = tab.results ? (tab.activeResultIndex ?? 0) : 0;
+  const names = new Map<string, PreviousResultSetName>();
+  const counters: ResultSetNameCounters = { byStatementIndex: new Map(), byStatementText: new Map() };
+  let inheritedStatement: string | undefined;
+  let active: PreviousResultSetName | undefined;
+  results.forEach((result, index) => {
+    if (result.sourceStatement) inheritedStatement = result.sourceStatement;
+    // 序号对每个结果集都要递增（未命名的也占位置），否则恢复时键会错位。
+    const keys = previousResultSetNameKeys(result, result.sourceStatement ?? inheritedStatement, counters);
+    // 只保存真正的 SQL 注释名：普通表名属于自动命名结果，若也保存并在恢复时
+    // 标成 comment，会污染来源元数据并绕过“结果集名称包含数据库名”等设置。
+    const commentLabel = result.sourceLabelKind === "comment" ? result.sourceLabel : undefined;
+    const customLabel = result.customLabel?.trim();
+    const entry: PreviousResultSetName = { label: commentLabel ?? "", customLabel: customLabel || undefined };
+    // 失败后合并快照时跳过错误结果：它只是占住显示位置，不是原结果集的身份。
+    if (!options.skipErrorResults || result.execution_error !== true) {
+      for (const key of keys) names.set(key, entry);
+    }
+    // 活动结果集即使没有语句文本（如失败后的错误结果）也要记住名字：
+    // 只刷新它时按它恢复，一次失败的刷新才不会让命名消失。
+    if (index === activeIndex) active = entry;
+  });
+  return { names, active, count: results.length };
+}
+
+/**
+ * 刷新前捕获名称。显示中的是错误结果时（上一次刷新失败），在失败前的整组快照
+ * 之上覆盖仍然可见的正常结果：失败期间用户可能改名或清除名称，重试必须采用
+ * 最新操作；错误结果自己占住的位置继续沿用快照里的名称。
+ */
+function capturePreviousResultSetNames(tab: QueryTab): CapturedResultSetNames {
+  if (tab.result?.execution_error === true) {
+    const displayed = captureDisplayedResultSetNames(tab, { skipErrorResults: true });
+    const pending = pendingResultSetNames.get(tab);
+    if (!pending) return displayed;
+    const merged: CapturedResultSetNames = { names: new Map(pending.names), active: displayed.active ?? pending.active, count: pending.count };
+    for (const [key, entry] of displayed.names) merged.names.set(key, entry);
+    return merged;
+  }
+  const displayed = captureDisplayedResultSetNames(tab);
+  pendingResultSetNames.set(tab, displayed);
+  return displayed;
+}
+
+/**
+ * 把刷新前记下的名称写回新结果。
+ *
+ * - 默认按与记录端相同的定位键精确配对，名称只会落到同一个结果集；
+ * - `replaceActiveResultOnly` 表示本次执行只替换显示中的活动结果集（翻页/排序），
+ *   此时响应里的唯一结果就是它：只沿用它的名字（它没名字就保持无名，不能把兄弟
+ *   结果集的名字挪过来），即使后端重放了不同的语句文本（如 MongoDB 排序追加
+ *   `.sort()`）；
+ * - 原本就是单结果集时，文本配对失败也沿用它的名字（排序包装会改写语句文本）。
+ */
+function restoreResultSetNames(results: QueryResult[], captured: CapturedResultSetNames | undefined, options: { replaceActiveResultOnly?: boolean } = {}): void {
+  if (!captured || !results.length || (!captured.names.size && !captured.active)) return;
+  if (options.replaceActiveResultOnly && results.length === 1) {
+    if (captured.active) applyPreviousResultSetName(results[0]!, captured.active, { requireAnnotatedStatement: false });
+    return;
+  }
+  const counters: ResultSetNameCounters = { byStatementIndex: new Map(), byStatementText: new Map() };
+  let inheritedStatement: string | undefined;
+  let restored = false;
+  for (const result of results) {
+    if (result.sourceStatement) inheritedStatement = result.sourceStatement;
+    // 两种键按优先级尝试：语句索引键更可靠，语句文本键覆盖后端不回填索引的情况。
+    // 第一个登记过的键决定身份——即使它对应的是“无名”结果集也要停止回退，
+    // 否则同文本的兄弟结果集会把名字借给真正没有名字的那个。
+    const keys = previousResultSetNameKeys(result, result.sourceStatement ?? inheritedStatement, counters);
+    const matched = keys.map((key) => captured.names.get(key)).find((entry) => entry !== undefined);
+    if (!matched) continue;
+    applyPreviousResultSetName(result, matched, { requireAnnotatedStatement: true });
+    restored = true;
+  }
+  if (!restored && results.length === 1 && captured.count === 1 && captured.active) {
+    applyPreviousResultSetName(results[0]!, captured.active, { requireAnnotatedStatement: false });
+  }
+}
+
+function applyPreviousResultSetName(result: QueryResult, previous: PreviousResultSetName, options: { requireAnnotatedStatement: boolean }): void {
+  // 用户重命名是结果视图的一部分：翻页/排序/刷新会重建 result 对象，
+  // 名字必须跟随同一个结果集，否则每次刷新都被自动命名覆盖。
+  if (previous.customLabel) result.customLabel = previous.customLabel;
+  if (!previous.label || result.sourceLabelKind === "comment") return;
+  // 注释名只还给真正被标注到语句的结果集；同语句的后续结果集原本就没有注释名。
+  if (options.requireAnnotatedStatement && !result.sourceStatement) return;
+  result.sourceLabel = previous.label;
+  result.sourceLabelKind = "comment";
 }
 
 const NON_STREAMING_BATCH_DATABASE_TYPES = new Set<DatabaseType>(["sqlserver", "turso", "cloudflare-d1"]);
@@ -2450,6 +2594,27 @@ export const useQueryStore = defineStore("query", () => {
     run.title = trimmed;
     run.customTitle = true;
     void persistResultRun(tab, run);
+    return true;
+  }
+
+  /**
+   * 重命名单个结果集（结果集页签双击重命名）。`resultIndex` 是显示中的
+   * `results` 数组下标，而不是 `statement_index`——同一条语句可能返回多个结果集。
+   * 传空标题表示恢复自动命名；名字只写在 result 上，不覆盖 `sourceLabel`。
+   */
+  function renameResultSet(id: string, resultIndex: number, title?: string): boolean {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || !Number.isInteger(resultIndex) || resultIndex < 0) return false;
+    const results = tab.results ?? (tab.result ? [tab.result] : []);
+    const result = results[resultIndex];
+    if (!result) return false;
+    const trimmed = title?.trim();
+    if (trimmed) result.customLabel = trimmed;
+    else delete result.customLabel;
+    // 当前批次持有同一批 result 对象；显式同步一次才能把新名字写进结果快照，
+    // 否则缓存淘汰/恢复后会退回自动命名。只在活动批次确实持有显示中的结果时同步，
+    // 避免把名字写进用户已经切换到的另一个批次。
+    if (activeResultRunOwnsDisplayedResult(tab)) syncActiveResultRunFromDisplayed(tab);
     return true;
   }
 
@@ -9283,16 +9448,10 @@ export const useQueryStore = defineStore("query", () => {
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
     // Result-grid actions can replay the statement without its SQL preamble.
     // Capture names before execution or a result-run switch can replace the payload.
-    const previousResultComments = new Map<number, { label: string; statement: string }>();
-    if (tab.mode === "query" && options?.refreshActiveResultRun === true) {
-      const previousGroup = options.replaceActiveResultInGroup ? undefined : tab.results;
-      const previousResults = previousGroup ?? (tab.result ? [tab.result] : []);
-      previousResults.forEach((result, index) => {
-        if (result.sourceLabelKind === "comment" && result.sourceLabel && result.sourceStatement) {
-          previousResultComments.set(previousGroup ? (result.statement_index ?? index) : 0, { label: result.sourceLabel, statement: result.sourceStatement });
-        }
-      });
-    }
+    // 结果视图操作（刷新/翻页/排序）会重建 result 对象，名字要在发布新结果后回填。
+    const previousResultNames = tab.mode === "query" && options?.refreshActiveResultRun === true ? capturePreviousResultSetNames(tab) : undefined;
+    // 显式执行产生新的结果视图，不继承上一次失败刷新留下的名称记忆。
+    if (tab.mode === "query" && options?.refreshActiveResultRun !== true) pendingResultSetNames.delete(tab);
     tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
@@ -9560,6 +9719,8 @@ export const useQueryStore = defineStore("query", () => {
         const current = findExecutionTab(id);
         if (current?.executionId === executionId) {
           if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+          // Redis 批次总是整组替换可见结果，按语句文本 + 序号回填刷新前的名称。
+          restoreResultSetNames(allResults, previousResultNames);
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
@@ -10017,6 +10178,11 @@ export const useQueryStore = defineStore("query", () => {
           const findPageState = mongoFindPageState;
           const shouldAppendResult = !!findPageState && !!options?.appendResult && !!current.result && allResults.length === 1;
           const shouldReplaceActiveResultInGroup = options?.replaceActiveResultInGroup === true && allResults.length === 1 && Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length;
+          // 追加只是给同一条结果补行，名称已在原 result 上；其余发布分支会重建
+          // result 对象，刷新/排序前记下的名称必须按同一套定位回填。
+          if (!shouldAppendResult) {
+            restoreResultSetNames(allResults, previousResultNames, { replaceActiveResultOnly: shouldReplaceActiveResultInGroup });
+          }
           if (shouldAppendResult) {
             if (findPageState!.pageOffset !== current.result!.rows.length) {
               throw new Error("Ignoring a stale MongoDB result segment whose offset no longer matches the loaded rows");
@@ -10117,6 +10283,8 @@ export const useQueryStore = defineStore("query", () => {
         if (current?.executionId === executionId && captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
         if (current?.executionId === executionId && allResults.length > 0) {
           clearResultNavigationState(current);
+          // Elasticsearch 批次整组替换可见结果，刷新/翻页前记下的名称按语句回填。
+          restoreResultSetNames(allResults, previousResultNames);
           const errorResultIndex = allResults.findIndex((result) => isQueryExecutionErrorResult(result) || elasticsearchHttpErrorStatus(result) !== undefined);
           const resultIndex = errorResultIndex >= 0 ? errorResultIndex : 0;
           current.results = allResults.length > 1 ? allResults : undefined;
@@ -10649,15 +10817,11 @@ export const useQueryStore = defineStore("query", () => {
       }
       const resultProcessingStartedAt = performance.now();
       const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
-      if (previousResultComments.size > 0) {
-        annotatedResults.results.forEach((result, index) => {
-          const previous = previousResultComments.get(result.statement_index ?? index);
-          if (previous && result.sourceStatement === previous.statement && result.sourceLabelKind !== "comment") {
-            result.sourceLabel = previous.label;
-            result.sourceLabelKind = "comment";
-          }
-        });
-      }
+      // 刷新/翻页/排序后把结果集名称回填到重建的 result 上。与发布分支同条件判断
+      // 是否只替换活动结果集：那次执行重放的就是它，名称按它恢复。
+      restoreResultSetNames(annotatedResults.results, previousResultNames, {
+        replaceActiveResultOnly: options?.replaceActiveResultInGroup === true && annotatedResults.results.length === 1 && Array.isArray(tab.results) && typeof tab.activeResultIndex === "number" && tab.activeResultIndex >= 0 && tab.activeResultIndex < tab.results.length,
+      });
       // Attach page state before applying recovery's statement-index offset.
       // Multiple result sets from an unplanned statement must not shift the
       // next query's plan; prefer the backend's explicit statement index.
@@ -11117,6 +11281,9 @@ export const useQueryStore = defineStore("query", () => {
         const errorResult = toErrorResult(e);
         errorResult.sourceExecutionId = executionId;
         annotateSingleStatementErrorResult(errorResult, queryBaseSql, errorLocateContext?.databaseType, errorLocateContext?.sourceOffset, errorLocateContext?.parameterOptions, errorLocateContext?.executedSql);
+        // 刷新失败时错误结果替换的是同一个显示位置：沿用结果集名称，
+        // 否则一次失败的刷新就会让用户命名消失、重试成功后也找不回来。
+        restoreResultSetNames([errorResult], previousResultNames, { replaceActiveResultOnly: true });
         const activeGroupIndex = current.activeResultIndex;
         const activeGroupResults = current.results;
         const previousDisplayedResults = [current.result, ...(current.results ?? [])];
@@ -11204,6 +11371,9 @@ export const useQueryStore = defineStore("query", () => {
           for (const key of replacedMultiResultGridKeys) clearDataGridPendingSnapshot(key);
         }
         pendingQueryLocatorRetries.delete(executionId);
+        // 成功的刷新已经完成名称回填，不再保留失败前的快照；失败（或结果被保留）
+        // 时保留快照，下一次重试才能把名称还给各自的结果集。
+        if (producedResult && current.result?.execution_error !== true) pendingResultSetNames.delete(current);
         current.isExecuting = false;
         current.isCancelling = false;
         current.queryExecutionStartedAt = undefined;
@@ -13132,6 +13302,7 @@ export const useQueryStore = defineStore("query", () => {
     setActiveResultRun,
     toggleResultRunPinned,
     renameResultRun,
+    renameResultSet,
     unpinAllResultRuns,
     closeOtherResultRuns,
     closeResultRunsToLeft,

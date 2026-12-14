@@ -146,6 +146,10 @@ describe("EditorSettingsDialog footer layout", () => {
 describe("EditorSettingsDialog completion delay input", () => {
   it("keeps intermediate edits and normalizes the value on blur", async () => {
     const { store } = await mountSettings("page");
+    const completionTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.trim() === i18n.global.t("settings.editorThemeCompletion"));
+    expect(completionTab).toBeDefined();
+    completionTab!.focus();
+    await settle();
     const input = host.querySelector<HTMLInputElement>("#editor-completion-auto-activation-delay")!;
     expect(input.value).toBe("50");
     input.focus();

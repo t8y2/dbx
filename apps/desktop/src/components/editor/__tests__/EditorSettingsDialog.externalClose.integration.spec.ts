@@ -20,8 +20,11 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     },
     loadHistoryRetentionLimit: async () => 5000,
     loadMcpHistoryRetentionLimit: async () => 5000,
+    saveHistoryRetentionLimit: async (limit: number) => limit,
+    saveMcpHistoryRetentionLimit: async (limit: number) => limit,
     loadMcpGlobalPolicy: async () => null,
     loadDesktopSettings: async () => null,
+    saveDesktopSettings: async () => {},
     loadAiConfigs: async () => [],
     loadAiConfig: async () => null,
     loadAiProviderConfigs: async () => ({}),
@@ -54,7 +57,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mountPage(initialTab: "editor" | "data" = "editor") {
+async function mountPage(initialTab: "editor" | "data" | "appearance" | "about" = "editor") {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -101,9 +104,18 @@ function clickText(key: string) {
   button!.click();
 }
 
+async function selectDataFields() {
+  const tab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent?.trim() === i18n.global.t("settings.dataThemeFields"));
+  expect(tab).toBeDefined();
+  tab!.focus();
+  await settle();
+  expect(tab!.getAttribute("aria-selected")).toBe("true");
+}
+
 describe("settings page external close request", () => {
   it("saves and restores independent normal and transpose information placement", async () => {
     const { page, open, store } = await mountPage("data");
+    await selectDataFields();
     const transposeSwitch = () => host.querySelector<HTMLButtonElement>("#data-grid-transpose-metadata-in-info-column")!;
     expect(transposeSwitch().getAttribute("aria-checked")).toBe("false");
     transposeSwitch().click();
@@ -119,12 +131,14 @@ describe("settings page external close request", () => {
     await settle();
     open.value = true;
     await settle();
+    await selectDataFields();
     expect(transposeSwitch().getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector<HTMLButtonElement>("#column-comments-in-info-area")!.getAttribute("aria-checked")).toBe("false");
   });
 
   it("keeps the header and info-area comment switches independent (#13171)", async () => {
     const { page, open, store } = await mountPage("data");
+    await selectDataFields();
     const headerSwitch = () => host.querySelector<HTMLButtonElement>("#show-column-comments-in-header")!;
     const infoSwitch = () => host.querySelector<HTMLButtonElement>("#column-comments-in-info-area")!;
     expect(headerSwitch().getAttribute("aria-checked")).toBe("true");
@@ -145,6 +159,7 @@ describe("settings page external close request", () => {
     await settle();
     open.value = true;
     await settle();
+    await selectDataFields();
     expect(headerSwitch().getAttribute("aria-checked")).toBe("true");
     expect(infoSwitch().getAttribute("aria-checked")).toBe("true");
   });

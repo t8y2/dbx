@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import "./styles/globals.css";
+import "./styles/settings-form.css";
 import { installDebugLogCapture } from "@/lib/backend/debugLog";
 import { retryStartupAfterPreloadFailure } from "@/lib/startup/startupPreloadRecovery";
 import { markStartupPhase } from "@/lib/startup/startupTiming";

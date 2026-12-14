@@ -13,7 +13,7 @@ vi.mock("@/lib/editor/codemirrorSearchKeymap", () => ({ searchKeymapWithoutModD:
 vi.mock("@lucide/vue", async () => {
   const { createPassthroughStub } = await import("@/components/grid/__tests__/vueHostHarness");
   const icon = createPassthroughStub("Icon", "i");
-  return { Upload: icon, Download: icon, RotateCcw: icon, WandSparkles: icon, Save: icon, Copy: icon };
+  return { Upload: icon, Download: icon, RotateCcw: icon, WandSparkles: icon, Save: icon, Copy: icon, CircleHelp: icon };
 });
 vi.mock("@/components/ui/button", async () => ({ Button: (await import("@/components/grid/__tests__/vueHostHarness")).createPassthroughStub("Button", "button") }));
 vi.mock("@/components/ui/label", async () => ({ Label: (await import("@/components/grid/__tests__/vueHostHarness")).createPassthroughStub("Label", "label") }));

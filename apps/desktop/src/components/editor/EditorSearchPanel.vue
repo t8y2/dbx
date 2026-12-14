@@ -639,7 +639,10 @@ defineExpose({
             :placeholder="t('editor.search.replace')"
             @keydown="onReplaceKeydown"
             @keydown.tab.exact.prevent="caseButtonRef?.focus()"
-            @keydown.shift.tab.exact.prevent="searchInputRef?.focus(); searchInputRef?.select()"
+            @keydown.shift.tab.exact.prevent="
+              searchInputRef?.focus();
+              searchInputRef?.select();
+            "
           />
         </div>
         <button class="flex h-7 items-center justify-center rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.replace')" @click="doReplace">

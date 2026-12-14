@@ -410,9 +410,10 @@ impl MessageQueueAdmin for KafkaAdmin {
         options: PeekMessagesOptions,
     ) -> Result<PeekMessagesResult, String> {
         let params = peek_messages_params(&self.config, topic, count, options);
+        let keyword_requested = params.get("keyword").is_some();
         let result: serde_json::Value = self.call_with_rpc_timeout("mq_peek_messages", params, None).await?;
 
-        Ok(peek_messages_result_from_agent(&result))
+        peek_messages_result_from_agent(&result, keyword_requested)
     }
 
     async fn expire_messages(&self, _topic: &TopicRef, _sub: &str, _expire_seconds: i64) -> Result<(), String> {
@@ -923,18 +924,32 @@ fn peek_messages_params(
     if let Some(sort_order) = options.sort_order.as_deref() {
         params["sortOrder"] = serde_json::json!(sort_order);
     }
+    if let Some(keyword) = options.keyword.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        params["keyword"] = serde_json::json!(keyword);
+    }
     params
 }
 
-fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesResult {
-    let (messages, incomplete) = if let Some(messages) = result.as_array() {
-        (messages.clone(), false)
+fn peek_messages_result_from_agent(
+    result: &serde_json::Value,
+    keyword_requested: bool,
+) -> Result<PeekMessagesResult, String> {
+    let (messages, incomplete, scanned_count) = if let Some(messages) = result.as_array() {
+        (messages.clone(), false, None)
     } else {
         (
             result.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
             result.get("incomplete").and_then(|v| v.as_bool()).unwrap_or(false),
+            result.get("scannedCount").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()),
         )
     };
+    // Older agents accept the request but silently ignore the unknown keyword.
+    if keyword_requested && scanned_count.is_none() {
+        return Err(
+            "The Kafka driver does not support server-side keyword filtering. Update the Kafka driver and try again."
+                .into(),
+        );
+    }
     let messages = messages
         .into_iter()
         .enumerate()
@@ -964,7 +979,7 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
             }
         })
         .collect();
-    PeekMessagesResult { messages, incomplete }
+    Ok(PeekMessagesResult { messages, incomplete, scanned_count })
 }
 
 fn reset_cursor_params(topic: &TopicRef, sub: &str, pos: ResetPosition) -> Result<serde_json::Value, String> {
@@ -1174,6 +1189,7 @@ mod tests {
                 timestamp: None,
                 end_timestamp: None,
                 sort_order: None,
+                keyword: None,
             },
         );
 
@@ -1183,6 +1199,7 @@ mod tests {
         assert_eq!(params.get("partition").and_then(|value| value.as_i64()), Some(2));
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
         assert!(params.get("sortOrder").is_none());
+        assert!(params.get("keyword").is_none());
     }
 
     #[test]
@@ -1199,6 +1216,7 @@ mod tests {
                 timestamp: Some(1_700_000_000_000),
                 end_timestamp: Some(1_700_000_060_000),
                 sort_order: Some("newest".to_string()),
+                keyword: None,
             },
         );
 
@@ -1206,6 +1224,34 @@ mod tests {
         assert_eq!(params.get("timestamp").and_then(|value| value.as_i64()), Some(1_700_000_000_000));
         assert_eq!(params.get("endTimestamp").and_then(|value| value.as_i64()), Some(1_700_000_060_000));
         assert_eq!(params.get("sortOrder").and_then(|value| value.as_str()), Some("newest"));
+    }
+
+    #[test]
+    fn peek_message_params_forward_trimmed_keyword_and_omit_blank() {
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let with_keyword = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Latest),
+                keyword: Some("  order-9527  ".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(with_keyword.get("keyword").and_then(|value| value.as_str()), Some("order-9527"));
+
+        let blank_keyword = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Latest),
+                keyword: Some("   ".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(blank_keyword.get("keyword").is_none());
     }
 
     #[test]
@@ -1242,16 +1288,22 @@ mod tests {
 
     #[test]
     fn peek_result_preserves_the_agent_incomplete_status() {
-        let result = peek_messages_result_from_agent(&serde_json::json!({
-            "messages": [{
-                "partition": 2,
-                "offset": 17,
-                "payloadBase64": "aGVsbG8=",
-            }],
-            "incomplete": true,
-        }));
+        let result = peek_messages_result_from_agent(
+            &serde_json::json!({
+                "messages": [{
+                    "partition": 2,
+                    "offset": 17,
+                    "payloadBase64": "aGVsbG8=",
+                }],
+                "incomplete": true,
+                "scannedCount": 342,
+            }),
+            true,
+        )
+        .unwrap();
 
         assert!(result.incomplete);
+        assert_eq!(result.scanned_count, Some(342));
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].properties.get("partition").map(String::as_str), Some("2"));
         assert_eq!(result.messages[0].message_id.as_deref(), Some("17"));
@@ -1259,17 +1311,31 @@ mod tests {
 
     #[test]
     fn peek_result_accepts_legacy_agent_array_responses() {
-        let result = peek_messages_result_from_agent(&serde_json::json!([{
-            "partition": 1,
-            "offset": 9,
-            "payloadBase64": "bGVnYWN5",
-        }]));
+        let result = peek_messages_result_from_agent(
+            &serde_json::json!([{
+                "partition": 1,
+                "offset": 9,
+                "payloadBase64": "bGVnYWN5",
+            }]),
+            false,
+        )
+        .unwrap();
 
         assert!(!result.incomplete);
+        assert_eq!(result.scanned_count, None);
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].properties.get("partition").map(String::as_str), Some("1"));
         assert_eq!(result.messages[0].message_id.as_deref(), Some("9"));
         assert_eq!(result.messages[0].payload_base64, "bGVnYWN5");
+    }
+
+    #[test]
+    fn keyword_peek_requires_confirmation_from_the_agent() {
+        let legacy = serde_json::json!({ "messages": [{ "offset": 9 }], "incomplete": false });
+        assert!(peek_messages_result_from_agent(&legacy, true).unwrap_err().contains("Update the Kafka driver"));
+        assert_eq!(peek_messages_result_from_agent(&legacy, false).unwrap().messages.len(), 1);
+        let empty = serde_json::json!({ "messages": [], "incomplete": false, "scannedCount": 0 });
+        assert!(peek_messages_result_from_agent(&empty, true).unwrap().messages.is_empty());
     }
 
     #[test]
@@ -1286,6 +1352,7 @@ mod tests {
                 timestamp: None,
                 end_timestamp: None,
                 sort_order: None,
+                keyword: None,
             },
         );
 

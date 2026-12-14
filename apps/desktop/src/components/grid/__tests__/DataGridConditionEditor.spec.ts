@@ -405,6 +405,29 @@ describe("DataGridConditionEditor quote completion", () => {
     expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it.each(["where", "orderBy"] as const)("keeps typing and backspace working with %s suggestions open", async (kind) => {
+    const { value, input } = mountEditor(kind, "", { columns: ["id", "user_id"] });
+    mockTextareaMetrics(input, { clientWidth: 320 });
+    input.focus();
+
+    for (const draft of ["i", "id", "i", ""]) {
+      // Native events can flush Vue between capture and v-model. Split the
+      // dispatch here because happy-dom runs all listeners synchronously.
+      input.addEventListener("input", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+      input.value = draft;
+      input.addEventListener("select", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+      input.setSelectionRange(draft.length, draft.length);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(input.value).toBe(draft);
+
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(value.value).toBe(draft);
+      if (draft === "i") await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeTruthy());
+    }
+  });
+
   it("preserves continuous input when the expanded editor collapses", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const textWidth = (this.textContent?.length ?? 0) * 8;

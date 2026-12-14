@@ -6073,7 +6073,7 @@ macro_rules! postgres_columns_for_relations_information_schema_sql {
 fn postgres_columns_for_relations_information_schema_with_comments_sql() -> &'static str {
     postgres_columns_for_relations_information_schema_sql!(
         "(SELECT d.description FROM pg_catalog.pg_description d \
-          WHERE d.classoid = c.tableoid AND d.objoid = c.oid \
+          WHERE d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objoid = c.oid \
             AND d.objsubid = ic.ordinal_position)"
     )
 }
@@ -9468,7 +9468,7 @@ const POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL: &str = information_schema_columns
 const GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL: &str = information_schema_columns_sql!(
     "(SELECT d.description FROM pg_catalog.pg_class r \
       JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace \
-      JOIN pg_catalog.pg_description d ON d.classoid = r.tableoid AND d.objoid = r.oid \
+      JOIN pg_catalog.pg_description d ON d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objoid = r.oid \
       WHERE n.nspname = c.table_schema AND r.relname = c.table_name AND d.objsubid = c.ordinal_position)"
 );
 
@@ -17285,7 +17285,12 @@ cat >&3"#,
 
         let comments_sql = postgres_columns_for_relations_information_schema_with_comments_sql();
         assert!(comments_sql.contains("pg_catalog.pg_description"));
+        assert!(comments_sql.contains("d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass"));
+        assert!(!comments_sql.contains("tableoid"));
         assert!(!comments_sql.contains("NULL::text AS column_comment"));
+        assert!(GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL
+            .contains("d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass"));
+        assert!(!GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL.contains("tableoid"));
 
         let sql = postgres_columns_for_relations_information_schema_sql();
         assert!(sql.contains("information_schema.columns"));

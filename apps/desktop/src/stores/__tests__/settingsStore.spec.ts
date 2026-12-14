@@ -219,7 +219,7 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ welcomePageMode: "workspace", welcomePageModeDefaultVersion: WELCOME_PAGE_DEFAULT_VERSION }).welcomePageMode).toBe("workspace");
   });
 
-  it("defaults SQL formatter layout to DBX and preserves an explicitly selected Classic layout", () => {
+  it("defaults SQL formatter layout to DBX and preserves an explicitly selected Classic or ClauseNewline layout", () => {
     expect(DEFAULT_EDITOR_SETTINGS.sqlFormatter.layoutStyle).toBe("dbx");
     expect(normalizeEditorSettings({}).sqlFormatter.layoutStyle).toBe("dbx");
     expect(
@@ -227,6 +227,11 @@ describe("normalizeEditorSettings", () => {
         sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "classic" },
       }).sqlFormatter.layoutStyle,
     ).toBe("classic");
+    expect(
+      normalizeEditorSettings({
+        sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "clauseNewline" },
+      }).sqlFormatter.layoutStyle,
+    ).toBe("clauseNewline");
   });
 
   it("defaults compact tab titles on and keeps an explicit choice packed with its version marker", () => {
@@ -266,6 +271,13 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({}).ddlOpenMode).toBe("dialog");
     expect(normalizeEditorSettings({ ddlOpenMode: "tab" }).ddlOpenMode).toBe("tab");
     expect(normalizeEditorSettings({ ddlOpenMode: "invalid" } as any).ddlOpenMode).toBe("dialog");
+  });
+
+  it("defaults DDL display mode to formatted and preserves original (#16751)", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({}).ddlDisplayMode).toBe("formatted");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode).toBe("original");
+    expect(normalizeEditorSettings({ ddlDisplayMode: "invalid" } as any).ddlDisplayMode).toBe("formatted");
   });
 
   it("keeps automatic DDL refresh disabled unless explicitly enabled", () => {
@@ -1427,6 +1439,15 @@ describe("normalizeEditorSettings - completionTriggerMode", () => {
   });
 });
 
+describe("normalizeEditorSettings - snippetCompletionSingleLine", () => {
+  it("keeps the template layout unless single-line completion is explicitly enabled", () => {
+    expect(normalizeEditorSettings({}).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: "yes" as unknown as boolean }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: false }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: true }).snippetCompletionSingleLine).toBe(true);
+  });
+});
+
 describe("normalizeEditorSettings - tabLayout", () => {
   it("defaults tabLayout to scroll", () => {
     expect(normalizeEditorSettings({}).tabLayout).toBe("scroll");
@@ -1684,7 +1705,7 @@ describe("settingsStore AI API key normalization", () => {
   it("adds PackyAPI as a sponsored partner preset without a default model", () => {
     const preset = getAiProviderPresetOption("packyapi");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.at(-1)).toBe(preset);
+    expect(AI_PROVIDER_PARTNER_PRESETS.find((candidate) => candidate.id === "packyapi")).toBe(preset);
     expect(preset).toMatchObject({
       id: "packyapi",
       label: "PackyCode",
@@ -1728,7 +1749,7 @@ describe("settingsStore AI API key normalization", () => {
   it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
     const preset = getAiProviderPresetOption("x6ai");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi", "shengsuanyun"]);
     expect(preset).toMatchObject({
       id: "x6ai",
       label: "x6.ai",
@@ -1748,6 +1769,31 @@ describe("settingsStore AI API key normalization", () => {
     expect(preset.models ?? []).toEqual([]);
     expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
+  });
+
+  it("adds Shengsuanyun as a sponsored partner preset after PackyCode", () => {
+    const preset = getAiProviderPresetOption("shengsuanyun");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.at(-1)).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "shengsuanyun",
+      label: "胜算云",
+      iconPath: "/icons/ai/shengsuanyun.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://router.shengsuanyun.com/api/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+      apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+      descriptionKey: "ai.shengsuanyunDescription",
+      badgeKey: "ai.shengsuanyunSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://router.shengsuanyun.com/api/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://ROUTER.SHENGSUANYUN.COM/API/V1/ ")).toBe("shengsuanyun");
   });
 
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {

@@ -4,18 +4,31 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
-import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
+import { buildExecutableObjectSourceStatements, buildNewObjectSourceStatements, type NewObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
-  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "recordTabSavedSql" | "runOracleTriggerSourceAction" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
+  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "recordTabSavedSql" | "setObjectSource" | "runOracleTriggerSourceAction" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
   t: (key: string, values?: Record<string, unknown>) => string;
   toast: (message: string, duration?: number) => void;
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
    * database type alone (GaussDB M/B/MYSQL mode reports a backtick). */
   identifierQuote?: string;
+}
+
+/**
+ * A saved draft becomes an ordinary object tab bound to what it just created: the next save
+ * replaces that object, and only that one, and a reload reads it back.
+ *
+ * The tab stays a draft when the object cannot be placed in the tab's own schema (the source
+ * qualified another one) or when its header could not be read. Binding it to a guessed name
+ * would aim the next save's DROP at an object the user never created.
+ */
+function bindSavedDraft(queryStore: ObjectSourceTabSaveContext["queryStore"], tab: QueryTab, source: NonNullable<QueryTab["objectSource"]>, target: NewObjectSourceStatements["target"], schema: string) {
+  if (!target || (target.schema ?? schema) !== schema) return;
+  queryStore.setObjectSource(tab.id, { schema, name: target.name, objectType: source.objectType });
 }
 
 /** App's source-tab Save/Save-and-close handler, including confirmation and clean timing. */
@@ -54,7 +67,11 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     queryStore.setObjectSourceSaveStage(tab.id, "validating");
     // A new attempt supersedes whatever the previous one reported.
     queryStore.setObjectSourceCompileErrors(tab.id, undefined);
-    const statements = await buildExecutableObjectSourceStatements({ databaseType, objectType: source.objectType, schema, name: source.name, source: sql, identifierQuote });
+    const statementInput = { databaseType, objectType: source.objectType, schema, name: source.name, source: sql, identifierQuote };
+    // A draft has no object in the database yet: it only creates. The backend reports which
+    // object that will be, so the tab can bind itself to it once the DDL is committed.
+    const draft = source.draft ? await buildNewObjectSourceStatements(statementInput) : undefined;
+    const statements = draft ? draft.statements : await buildExecutableObjectSourceStatements(statementInput);
     queryStore.setObjectSourceSaveStage(tab.id, "preparing");
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;
@@ -78,9 +95,12 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (executableSql.trim()) result = await executeWithProductionSqlGuard({ connection, database, sql: executableSql, source: t("production.sourceObjectSource"), execute });
     else result = await execute();
     if (!result || !targetIsCurrent()) return false;
+    // Binding a newly created routine changes the source identity we just checked.
+    const savedCurrentRevision = editorIsCurrent();
+    if (draft) bindSavedDraft(queryStore, tab, source, draft.target, schema);
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     queryStore.recordTabSavedSql(tab, sql);
-    return editorIsCurrent();
+    return savedCurrentRevision;
   } catch (error: unknown) {
     // Oracle accepts the DDL and then reports compilation errors with line/column
     // numbers. They used to survive only as one line of toast text; keeping them on

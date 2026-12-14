@@ -45,6 +45,8 @@ describe("settings search", () => {
     for (const [id, route] of [
       ["editor-qualify-columns", { editorTheme: "completion" }],
       ["navigation-column-double-click", { navigationTheme: "opening" }],
+      ["navigation-connection-tab-title-format", { navigationTheme: "tabs" }],
+      ["editor-block-ddl-execution", { editorTheme: "execution" }],
       ["navigation-auto-expand-on-database-activation", { navigationTheme: "opening" }],
       ["data-data-grid-order-by-visible", { dataTheme: "results" }],
       ["data-data-grid-where-ratio", { dataTheme: "results" }],
@@ -475,6 +477,7 @@ describe("settings search", () => {
     const expectedControls: ReadonlyArray<Pick<SettingsSearchDefinition, "titleKey" | "category" | "targetId">> = [
       { titleKey: "settings.savedSqlOpenTarget", category: "editor", targetId: "editor" },
       { titleKey: "settings.confirmDangerousSqlExecution", category: "editor", targetId: "editor" },
+      { titleKey: "settings.blockDdlExecution", category: "editor", targetId: "editor-block-ddl-execution" },
       { titleKey: "settings.continueOnErrorOnBatch", category: "editor", targetId: "editor" },
       { titleKey: "settings.dataGridQuickEntry", category: "data", targetId: "data" },
       { titleKey: "settings.dataGridToolbarLayout", category: "data", targetId: "data-grid-toolbar-layout" },

@@ -3577,6 +3577,17 @@ fn postgres_index_column_sql(
     decorate_postgres_index_key(&base, opclass, key_options)
 }
 
+/// `CREATE SEQUENCE ... AS <type>` arrived in PostgreSQL 10 together with `pg_sequence`.
+/// Older PostgreSQL versions and the whole openGauss family reject the clause with
+/// `syntax error at or near "as"` (verified on openGauss 3.0 and 7.0, issue #17006), so the
+/// sequence DDL omits it there. `pg_sequence` is probed instead of the reported version:
+/// openGauss answers a PostgreSQL 9.2 version number on every release while its syntax
+/// support differs by release.
+fn postgres_sequence_as_clause_supported(has_pg_sequence: Option<bool>) -> bool {
+    // A server that cannot be probed keeps the long-standing typed form.
+    has_pg_sequence.unwrap_or(true)
+}
+
 /// `CREATE INDEX/SEQUENCE IF NOT EXISTS` was added in PostgreSQL 9.5: 9.2/9.3/9.4
 /// reject both with `syntax error at or near "NOT"` (issue #8853). A server that does
 /// not report its version keeps the idempotent form, matching the long-standing behavior.
@@ -3597,6 +3608,29 @@ async fn target_supports_if_not_exists_ddl(state: &AppState, pool_key: &str) -> 
         .ok()
         .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(server_version_num_of));
     postgres_if_not_exists_supported(version)
+}
+
+/// Whether the target advertises the PostgreSQL 10 `pg_sequence` catalog. `None` means the
+/// probe failed (permissions, proxy), and the typed `AS` form is kept in that case.
+async fn target_has_pg_sequence_catalog(state: &AppState, pool_key: &str) -> Option<bool> {
+    let result = execute_read_on_pool(
+        state,
+        pool_key,
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+          WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_sequence')",
+    )
+    .await
+    .ok()?;
+    result.rows.first().and_then(|row| row.first()).and_then(|value| match value {
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => Some(true),
+            "false" | "f" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 fn server_version_num_of(value: &serde_json::Value) -> Option<i32> {
@@ -4124,13 +4158,14 @@ fn generate_postgres_transfer_sequence_create_ddl(
     sequence: &PostgresTransferSequence,
     schema: &str,
     if_not_exists: bool,
+    as_clause: bool,
 ) -> String {
     let qualified_name = postgres_sequence_qualified_name(schema, &sequence.name);
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
     let idempotent = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    let data_type = if as_clause { format!("\n  AS {}", sequence.data_type) } else { String::new() };
     format!(
-        "CREATE SEQUENCE {idempotent}{qualified_name}\n  AS {data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
-        data_type = sequence.data_type,
+        "CREATE SEQUENCE {idempotent}{qualified_name}{data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
@@ -10375,6 +10410,37 @@ fn postgres_selected_sequences_sql(schema: &str, names: &[String]) -> Option<Str
     ))
 }
 
+/// Pre-PostgreSQL-10 sibling of [`postgres_selected_sequences_sql`], for servers without the
+/// `pg_sequence` catalog — openGauss among them (issue #17006). `information_schema.sequences`
+/// carries the portable parameters there. Its `data_type` is the server's own spelling
+/// (`int16` on openGauss), which is not a valid `CREATE SEQUENCE ... AS` operand, so it is
+/// mapped back to the SQL type name. `cache` is not exposed by that view; the per-sequence
+/// relation read keeps `last_value`/`is_called` correct, and the default cache of 1 is kept.
+fn postgres_selected_sequences_compat_sql(schema: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "SELECT s.sequence_name, \
+          CASE lower(s.data_type) \
+            WHEN 'int16' THEN 'smallint' WHEN 'uint16' THEN 'smallint' \
+            WHEN 'int32' THEN 'integer' WHEN 'uint32' THEN 'integer' \
+            WHEN 'int64' THEN 'bigint' WHEN 'uint64' THEN 'bigint' \
+            ELSE s.data_type END, \
+          COALESCE(s.start_value::text, '1'), \
+          COALESCE(s.minimum_value::text, '1'), \
+          COALESCE(s.maximum_value::text, '9223372036854775807'), \
+          COALESCE(s.increment::text, '1'), \
+          CASE WHEN upper(s.cycle_option) = 'YES' THEN 'true' ELSE 'false' END, \
+          '1' \
+         FROM information_schema.sequences s \
+         WHERE s.sequence_schema = {} AND s.sequence_name IN ({name_list}) \
+         ORDER BY s.sequence_name",
+        quote_string_literal(schema)
+    ))
+}
+
 async fn get_postgres_selected_sequences_for_transfer(
     state: &AppState,
     pool_key: &str,
@@ -10384,9 +10450,28 @@ async fn get_postgres_selected_sequences_for_transfer(
     let Some(sql) = postgres_selected_sequences_sql(schema, names) else {
         return Ok(Vec::new());
     };
-    let mut sequences = execute_on_pool(state, pool_key, &sql)
-        .await?
-        .rows
+    // PostgreSQL 10 added `pg_sequence` and `pg_sequence_last_value`; pre-10 servers and the
+    // openGauss family reject that query, so fall back to `information_schema.sequences`
+    // instead of failing the whole transfer before any sequence is moved (issue #17006).
+    let rows = match execute_on_pool(state, pool_key, &sql).await {
+        Ok(result) => result.rows,
+        Err(primary_error) => {
+            let Some(compat_sql) = postgres_selected_sequences_compat_sql(schema, names) else {
+                return Ok(Vec::new());
+            };
+            match execute_on_pool(state, pool_key, &compat_sql).await {
+                Ok(result) => {
+                    log::debug!(
+                        "[postgres][transfer:sequences-compat-used] pg_sequence catalog unavailable ({}); serving sequence metadata from information_schema.sequences",
+                        primary_error
+                    );
+                    result.rows
+                }
+                Err(_) => return Err(primary_error),
+            }
+        }
+    };
+    let mut sequences = rows
         .into_iter()
         .filter_map(|row| {
             Some(PostgresTransferSequence {
@@ -10506,6 +10591,8 @@ async fn plan_postgres_owned_sequences_for_transfer(
             .collect::<HashMap<_, _>>();
 
     let sequence_if_not_exists = target_supports_if_not_exists_ddl(state, target_pool_key).await;
+    let sequence_as_clause =
+        postgres_sequence_as_clause_supported(target_has_pg_sequence_catalog(state, target_pool_key).await);
     let mut create_statements = Vec::new();
     let mut create_sequences = Vec::new();
     for sequence in &owned_sequences {
@@ -10522,6 +10609,7 @@ async fn plan_postgres_owned_sequences_for_transfer(
                 definition,
                 &request.target_schema,
                 sequence_if_not_exists,
+                sequence_as_clause,
             ));
             create_sequences.push(sequence.clone());
         }
@@ -15950,6 +16038,11 @@ where
     } else {
         target_supports_if_not_exists_ddl(state, target_pool_key).await
     };
+    let sequence_as_clause = if selected_sequences.is_empty() {
+        true
+    } else {
+        postgres_sequence_as_clause_supported(target_has_pg_sequence_catalog(state, target_pool_key).await)
+    };
     for sequence in selected_sequences {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
@@ -15972,7 +16065,12 @@ where
         execute_on_pool(
             state,
             target_pool_key,
-            &generate_postgres_transfer_sequence_create_ddl(&sequence, &request.target_schema, sequence_if_not_exists),
+            &generate_postgres_transfer_sequence_create_ddl(
+                &sequence,
+                &request.target_schema,
+                sequence_if_not_exists,
+                sequence_as_clause,
+            ),
         )
         .await
         .map_err(|e| format!("Failed to create PostgreSQL sequence {}: {e}", sequence.name))?;
@@ -19132,6 +19230,19 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn postgres_sequence_metadata_falls_back_to_information_schema_without_pg_sequence() {
+            // openGauss reports its integer types by storage width in that view; the compat
+            // query maps them back so the DDL is replayable there (issue #17006).
+            let sql = postgres_selected_sequences_compat_sql("public", &["biz_banner_id_seq".to_string()]).unwrap();
+            assert!(!sql.contains("pg_sequence"), "{sql}");
+            assert!(sql.contains("information_schema.sequences"), "{sql}");
+            assert!(sql.contains("'int16' THEN 'smallint'"), "{sql}");
+            assert!(sql.contains("'int64' THEN 'bigint'"), "{sql}");
+            assert!(sql.contains("upper(s.cycle_option) = 'YES'"), "{sql}");
+            assert!(postgres_selected_sequences_compat_sql("public", &[]).is_none());
+        }
+
+        #[test]
         fn postgres_owned_sequence_queries_support_pre_ten_catalogs() {
             assert!(!POSTGRES_OWNED_SEQUENCES_SQL.contains("pg_sequence"));
             assert!(!POSTGRES_SEQUENCE_SNAPSHOTS_SQL.contains("pg_sequence"));
@@ -19158,14 +19269,20 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             };
 
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true, true),
                 "CREATE SEQUENCE IF NOT EXISTS \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             // PostgreSQL 9.2-9.4 reject `CREATE SEQUENCE IF NOT EXISTS` just like the
             // index form, so legacy targets get the plain statement.
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, true),
                 "CREATE SEQUENCE \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
+            );
+            // Servers without `pg_sequence` (pre-10 PostgreSQL, openGauss) also reject the
+            // `AS <type>` clause; the rest of the definition is unchanged (issue #17006).
+            assert_eq!(
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true, false),
+                "CREATE SEQUENCE IF NOT EXISTS \"archive\".\"biz_banner_id_seq\"\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             assert_eq!(
                 generate_postgres_transfer_sequence_setval_sql(&sequence, "archive"),

@@ -11856,6 +11856,20 @@ fn opengauss_sequence_last_values_sql() -> &'static str {
      WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = $1"
 }
 
+/// openGauss reports its integer types by storage width (`int16`, `int32`, `int64`,
+/// `uint32`) in `information_schema.sequences.data_type`, where PostgreSQL reports the
+/// SQL spellings (`smallint`, `integer`, `bigint`). The raw names are not valid in a
+/// `CREATE SEQUENCE ... AS <type>` clause, so map them back before they reach the DDL
+/// builders (issue #17006).
+fn normalize_opengauss_sequence_type(data_type: &str) -> String {
+    match data_type.trim().to_ascii_lowercase().as_str() {
+        "int16" | "uint16" => "smallint".to_string(),
+        "int32" | "uint32" => "integer".to_string(),
+        "int64" | "uint64" => "bigint".to_string(),
+        _ => data_type.trim().to_string(),
+    }
+}
+
 async fn list_sequences_with_sql(
     pool: &Pool,
     schema: &str,
@@ -11871,7 +11885,7 @@ async fn list_sequences_with_sql(
         .iter()
         .map(|row| SequenceInfo {
             name: pg_row_try_string(row, 0),
-            data_type: pg_row_try_string(row, 1),
+            data_type: normalize_opengauss_sequence_type(&pg_row_try_string(row, 1)),
             start_value: pg_row_try_string(row, 2),
             min_value: pg_row_try_string(row, 3),
             max_value: pg_row_try_string(row, 4),
@@ -11921,7 +11935,9 @@ pub async fn list_sequences(pool: &Pool, schema: &str, with_last_values: bool) -
         .iter()
         .map(|row| SequenceInfo {
             name: pg_row_try_string(row, 0),
-            data_type: pg_row_try_string(row, 1),
+            // The compat tier reads `information_schema.sequences`, where an openGauss server
+            // reached through the standard path also reports `int16`-style names.
+            data_type: normalize_opengauss_sequence_type(&pg_row_try_string(row, 1)),
             start_value: pg_row_try_string(row, 2),
             min_value: pg_row_try_string(row, 3),
             max_value: pg_row_try_string(row, 4),
@@ -17690,6 +17706,18 @@ cat >&3"#,
 
         assert_eq!(result.len(), 1);
         assert!(matches!(&events[1], GetColumnsTierDiagnostic::TierFailed { tier: "primary", sqlstate: None, .. }));
+    }
+
+    #[test]
+    fn opengauss_sequence_data_type_is_mapped_back_to_sql_type_names() {
+        // openGauss reports storage-width names in information_schema.sequences; those are not
+        // valid operands for CREATE SEQUENCE ... AS (issue #17006).
+        assert_eq!(normalize_opengauss_sequence_type("int16"), "smallint");
+        assert_eq!(normalize_opengauss_sequence_type("int32"), "integer");
+        assert_eq!(normalize_opengauss_sequence_type("int64"), "bigint");
+        assert_eq!(normalize_opengauss_sequence_type("UINT32"), "integer");
+        assert_eq!(normalize_opengauss_sequence_type(" bigint "), "bigint");
+        assert_eq!(normalize_opengauss_sequence_type("numeric"), "numeric");
     }
 
     #[test]

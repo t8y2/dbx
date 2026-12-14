@@ -1574,6 +1574,18 @@ function isStructuredFilterRuleComplete(rule: StructuredFilterRule): boolean {
   return filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value) && filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue);
 }
 
+const literalLikeModes = new Set<FilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
+
+function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridColumnInfo | undefined) {
+  if (filterModeUsesLikePattern(rule.mode)) return rule.rawValue;
+  if (filterModeUsesList(rule.mode) || !filterModeNeedsValue(rule.mode)) return null;
+  const databaseType = resolvedDatabaseType.value;
+  // PostgreSQL matches these rules as text, including when the builder casts
+  // a non-text column. Preserve the value's spelling when regenerating SQL.
+  const valueType = literalLikeModes.has(rule.mode) && filterModeIsSupportedForDatabase("ilike", databaseType) ? { data_type: "text" } : columnInfo;
+  return parseFilterValue(rule.rawValue, valueType, databaseType);
+}
+
 async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promise<string | undefined> {
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
   const usesList = filterModeUsesList(rule.mode);
@@ -1585,7 +1597,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
-      value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+      value: structuredFilterValue(rule, columnInfo),
       values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
       endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
     })) ?? undefined
@@ -2021,7 +2033,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
-          value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+          value: structuredFilterValue(rule, columnInfo),
           values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
           endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
         };

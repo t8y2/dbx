@@ -94,6 +94,10 @@ const { initialState: restoredUiState, track: trackUiState } = useTabUiState<{ s
 const jobs = shallowRef<NativeJobSummary[]>([]);
 const selectedExtra = shallowRef<NativeJobSummary>();
 const details = shallowRef<NativeJobDetails>();
+// Read-only display cache for previously visited jobs in the active context.
+// Mutation actions stay gated on live `details` so stale snapshots can never submit writes.
+const previewDetails = shallowRef<NativeJobDetails>();
+const cachedDetails = new Map<string, NativeJobDetails>();
 const editDialogOpen = ref(false);
 const editDraft = ref<NativeJobDamengEditDraft>({});
 const definitionEditDraft = ref({}) as Ref<NativeJobDefinitionDraft>;
@@ -196,13 +200,31 @@ const detailTabs = computed<DetailTab[]>(() => (jobsReadOnly.value ? ["definitio
 const usableBaseline = computed(() => supported.value && !refreshingContext.value && !!details.value?.snapshot.revision && details.value.snapshot.definition.status === "available" && details.value.consistency.status === "available" && details.value.nativeIdentity.status === "available");
 const stopAvailable = computed(() => selectedTarget.value?.kind === "scheduler" || engine.value === "dameng");
 const selectedRunning = computed(() => (details.value?.running.status === "available" ? details.value.running.value.length > 0 : details.value?.running.status === "empty" ? false : undefined));
+const activeDisplayDetails = computed(() => details.value ?? previewDetails.value);
 const detailMetadata = computed<NativeJobMetadata<NativeJobRow[]> | undefined>(() => {
-  if (!details.value) return undefined;
+  const current = activeDisplayDetails.value;
+  if (!current) return undefined;
   if (detailTab.value === "definition") {
-    const definition = details.value.snapshot.definition;
+    const definition = current.snapshot.definition;
     return definition.status === "available" ? { status: "available", value: [definition.value] } : definition.status === "truncated" ? { ...definition, value: [definition.value] } : definition;
   }
-  return details.value[detailTab.value === "histories" ? "history" : detailTab.value === "arguments" ? "parameterMetadata" : detailTab.value];
+  return current[detailTab.value === "histories" ? "history" : detailTab.value === "arguments" ? "parameterMetadata" : detailTab.value];
+});
+const summaryPreviewRow = computed<NativeJobRow | undefined>(() => {
+  if (activeDisplayDetails.value || !loadingDetails.value || !selectedJob.value) return undefined;
+  const job = selectedJob.value;
+  const row: NativeJobRow = {};
+  if (job.owner) row.OWNER = job.owner;
+  row[job.ref.kind === "scheduler" ? "JOB_NAME" : job.ref.kind === "legacy" ? "JOB" : "NAME"] = job.name;
+  if (job.jobType) row.JOB_TYPE = job.jobType;
+  if (job.enabled !== null) row.ENABLED = job.enabled ? t("damengJobAdmin.enabled") : t("damengJobAdmin.disabled");
+  if (job.state) row.STATE = job.state;
+  if (job.nextRun != null) row[job.ref.kind === "scheduler" ? "NEXT_RUN_DATE" : "NEXT_DATE"] = job.nextRun;
+  if (job.comments) row.COMMENTS = job.comments;
+  if (job.logUser) row.LOG_USER = job.logUser;
+  if (job.privUser) row.PRIV_USER = job.privUser;
+  if (job.schemaUser) row.SCHEMA_USER = job.schemaUser;
+  return Object.keys(row).length ? row : undefined;
 });
 const detailRows = computed(() => (detailMetadata.value?.status === "available" || detailMetadata.value?.status === "truncated" ? detailMetadata.value.value : []));
 const metadataWarning = computed(() => (detailMetadata.value && !["available", "empty"].includes(detailMetadata.value.status) ? t("nativeJobs.partitionUnavailable", { status: detailMetadata.value.status }) : ""));
@@ -259,6 +281,8 @@ const native = useNativeJobExecution({
   },
   onFinished: async (status) => {
     if (refreshingContext.value || disposed) return;
+    cachedDetails.clear();
+    previewDetails.value = undefined;
     const refresh = contextRefreshGeneration;
     const creating = creationPending.value;
     const selection = selectionChanges;
@@ -311,6 +335,8 @@ const stopping = useNativeJobExecution({
   selected: () => selectedTarget.value,
   source: () => t("production.sourceAdmin"),
   onFinished: async () => {
+    cachedDetails.clear();
+    previewDetails.value = undefined;
     if (!refreshingContext.value && !disposed) await loadDetails();
   },
 });
@@ -420,6 +446,8 @@ async function refreshContext() {
   installingContext = true;
   selectedIdentity.value = selection;
   details.value = undefined;
+  previewDetails.value = undefined;
+  cachedDetails.clear();
   context.value = undefined;
   jobs.value = [];
   selectedExtra.value = undefined;
@@ -496,6 +524,7 @@ async function loadJobs(refreshDetails = true) {
       if (!jobEnvironmentReady.value) {
         jobs.value = [];
         details.value = undefined;
+        previewDetails.value = undefined;
         selectedJobName.value = "";
         return;
       }
@@ -559,6 +588,7 @@ async function loadJobs(refreshDetails = true) {
     }
     jobs.value = [];
     details.value = undefined;
+    previewDetails.value = undefined;
   } finally {
     if (request === jobsRequest) loadingJobs.value = false;
   }
@@ -569,19 +599,23 @@ async function loadDetails() {
   const request = ++detailsRequest;
   if (!target) {
     details.value = undefined;
+    previewDetails.value = undefined;
     loadingDetails.value = false;
     return;
   }
+  const targetKey = nativeJobRefKey(target);
   loadingDetails.value = true;
   detailError.value = "";
   try {
     const result = await (pageScope.value ? api.nativeJobRead(target, pageScope.value) : api.nativeJobRead(target));
-    if (disposed || request !== detailsRequest || nativeJobRefKey(target) !== selectedTargetKey.value) return;
-    if (nativeJobRefKey(result.snapshot.ref) !== nativeJobRefKey(target)) throw new Error("native_job_identity_mismatch");
+    if (disposed || request !== detailsRequest || targetKey !== selectedTargetKey.value) return;
+    if (nativeJobRefKey(result.snapshot.ref) !== targetKey) throw new Error("native_job_identity_mismatch");
     details.value = result;
+    previewDetails.value = undefined;
+    cachedDetails.set(targetKey, result);
     restoreWorkspaceDraft(target);
     if (!retainedDrafts.get(selectedTargetKey.value)?.anchor) retainedDrafts.set(selectedTargetKey.value, currentDraft());
-    if (selectedExtra.value && nativeJobRefKey(selectedExtra.value.ref) === nativeJobRefKey(target) && result.snapshot.definition.status === "available") {
+    if (selectedExtra.value && nativeJobRefKey(selectedExtra.value.ref) === targetKey && result.snapshot.definition.status === "available") {
       const row = result.snapshot.definition.value;
       const enabled = row.ENABLED ?? row.ENABLE;
       selectedExtra.value = {
@@ -600,6 +634,8 @@ async function loadDetails() {
     if (pending) detachedDraft.value = pending.draft;
     detailError.value = translateBackendError(t, error);
     details.value = undefined;
+    previewDetails.value = undefined;
+    cachedDetails.delete(targetKey);
   } finally {
     if (request === detailsRequest) loadingDetails.value = false;
   }
@@ -837,6 +873,7 @@ watch(
     if (installingContext) return;
     if (previous) retainedDrafts.set(previous, currentDraft(previous));
     details.value = undefined;
+    previewDetails.value = selectedTargetKey.value ? cachedDetails.get(selectedTargetKey.value) : undefined;
     const retained = retainedDrafts.get(selectedTargetKey.value);
     editDraft.value = retained?.dameng ?? {};
     definitionEditDraft.value = retained?.definition ?? {};
@@ -862,6 +899,8 @@ watch(connectionIdentity, () => {
   detailsRequest++;
   context.value = undefined;
   details.value = undefined;
+  previewDetails.value = undefined;
+  cachedDetails.clear();
   jobs.value = [];
   selectedExtra.value = undefined;
   selectedIdentity.value = undefined;
@@ -895,6 +934,8 @@ watch(
     jobsRequest++;
     detailsRequest++;
     details.value = undefined;
+    previewDetails.value = undefined;
+    cachedDetails.clear();
     native.invalidatePreview();
     stopping.invalidatePreview();
     void loadJobs();
@@ -1045,7 +1086,16 @@ onScopeDispose(() => {
           >
             <div class="flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate font-medium">{{ job.name }}</span>
-              <Badge :variant="job.enabled ? 'default' : 'secondary'" class="h-5 px-1.5 text-[10px]">{{ job.enabled === null ? t("nativeJobs.unknown") : job.enabled ? t("damengJobAdmin.enabled") : t("damengJobAdmin.disabled") }}</Badge>
+              <Badge
+                variant="outline"
+                class="pointer-events-none h-5 shrink-0 select-none gap-1 rounded-full px-1.5 text-[10px] font-normal"
+                :class="job.enabled === true ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : job.enabled === false ? 'border-border bg-muted/60 text-muted-foreground' : 'border-border/70 bg-muted/30 text-muted-foreground'"
+                data-job-status-badge
+                :data-job-status="job.enabled === true ? 'enabled' : job.enabled === false ? 'disabled' : 'unknown'"
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="job.enabled === true ? 'bg-emerald-500' : job.enabled === false ? 'bg-muted-foreground/50' : 'bg-muted-foreground/35'" aria-hidden="true" />
+                {{ job.enabled === null ? t("nativeJobs.unknown") : job.enabled ? t("damengJobAdmin.enabled") : t("damengJobAdmin.disabled") }}
+              </Badge>
             </div>
             <div v-if="job.owner || job.schemaUser || job.state" class="mt-1 truncate text-[11px] text-muted-foreground">{{ [job.ref.kind === "legacy" ? job.schemaUser || job.owner : job.owner, job.state].filter(Boolean).join(" · ") }}</div>
           </button>
@@ -1223,10 +1273,20 @@ onScopeDispose(() => {
             {{ detailError }}
           </div>
           <div v-if="metadataWarning" role="status" class="mb-3 rounded border border-amber-500/40 p-3 text-sm">{{ metadataWarning }}</div>
+          <div v-if="selectedJob && !detailError && !activeDisplayDetails && loadingDetails" data-job-details-loading class="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+            <span>{{ t("common.loading") }}</span>
+          </div>
           <dl v-if="!detailError && detailTab === 'definition' && detailRows[0]" class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
             <div v-for="column in detailColumns" :key="column" class="min-w-0 border-b pb-3" :class="['JOB_ACTION', 'WHAT', 'COMMAND'].includes(column) ? 'sm:col-span-2' : ''">
               <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
               <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ detailRows[0][column] === null ? "NULL" : cellText(detailRows[0][column]) }}</dd>
+            </div>
+          </dl>
+          <dl v-else-if="!detailError && detailTab === 'definition' && summaryPreviewRow" data-job-summary-preview class="grid gap-x-8 gap-y-4 opacity-80 sm:grid-cols-2">
+            <div v-for="(value, column) in summaryPreviewRow" :key="column" class="min-w-0 border-b pb-3">
+              <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
+              <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ value === null ? "NULL" : cellText(value) }}</dd>
             </div>
           </dl>
           <table v-else-if="!detailError && detailRows.length" class="w-full min-w-max border-collapse text-xs">
@@ -1243,15 +1303,15 @@ onScopeDispose(() => {
               </tr>
             </tbody>
           </table>
-          <section v-if="!detailError && detailTab === 'definition' && details?.legacyDefinition" class="mt-5 grid gap-3 border-t pt-4">
+          <section v-if="!detailError && detailTab === 'definition' && activeDisplayDetails?.legacyDefinition" class="mt-5 grid gap-3 border-t pt-4">
             <h3 class="text-sm font-medium">{{ t("nativeJobs.kinds.legacy") }} · DBMS_JOB</h3>
-            <dl v-if="details.legacyDefinition.status === 'available'" class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
-              <div v-for="(value, column) in details.legacyDefinition.value" :key="column" class="min-w-0 border-b pb-3" :class="column === 'WHAT' ? 'sm:col-span-2' : ''">
+            <dl v-if="activeDisplayDetails.legacyDefinition.status === 'available'" class="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+              <div v-for="(value, column) in activeDisplayDetails.legacyDefinition.value" :key="column" class="min-w-0 border-b pb-3" :class="column === 'WHAT' ? 'sm:col-span-2' : ''">
                 <dt class="mb-1.5 text-xs font-medium text-muted-foreground">{{ column }}</dt>
                 <dd class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-sm">{{ value === null ? "NULL" : cellText(value) }}</dd>
               </div>
             </dl>
-            <p v-else role="status" class="text-sm text-muted-foreground">{{ details.legacyDefinition.status === "empty" ? t("damengJobAdmin.emptyDetails") : t("nativeJobs.partitionUnavailable", { status: details.legacyDefinition.status }) }}</p>
+            <p v-else role="status" class="text-sm text-muted-foreground">{{ activeDisplayDetails.legacyDefinition.status === "empty" ? t("damengJobAdmin.emptyDetails") : t("nativeJobs.partitionUnavailable", { status: activeDisplayDetails.legacyDefinition.status }) }}</p>
           </section>
           <div v-if="selectedJob && !loadingDetails && !detailError && (detailMetadata?.status === 'empty' || (detailMetadata?.status === 'available' && detailRows.length === 0))" class="p-8 text-center text-xs text-muted-foreground">
             {{ t("damengJobAdmin.emptyDetails") }}

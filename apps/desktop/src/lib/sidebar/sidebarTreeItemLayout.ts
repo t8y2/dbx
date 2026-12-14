@@ -39,6 +39,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "user-admin",
   "dameng-users",
   "dameng-roles",
+  "dameng-job-admin",
+  "database-job-admin",
   "saved-sql-file",
   "table-search-control",
   "load-more",

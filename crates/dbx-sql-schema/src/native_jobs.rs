@@ -200,14 +200,22 @@ pub fn native_job_catalog_queries_in_category(
                 let (prefix, join) = if part == NativeJobCatalogPart::Arguments && dialect == NativeJobCatalogDialect::Oracle {
                     (crate::native_job_arguments::anydata_query_prefix(), crate::native_job_arguments::anydata_join(crate::native_job_arguments::AnydataColumn::JobArgument))
                 } else { (String::new(), String::new()) };
+                let base_sql = format!(
+                    "{prefix}SELECT {projection}{extra} FROM {source} J{join} WHERE {owner_column} = {} AND {name_column} = {}{filter}{order}",
+                    quote_string_literal(owner),
+                    quote_string_literal(name)
+                );
+                // Top-N stopkey avoids sorting the entire scheduler run-details history in TEMP while
+                // keeping one extra row so truncation detection (`rows.len() > limit`) stays exact.
+                let sql = if part == NativeJobCatalogPart::History {
+                    format!("SELECT * FROM ({base_sql}) WHERE ROWNUM <= {}", limit + 1)
+                } else {
+                    base_sql
+                };
                 NativeJobCatalogQuery {
                     source,
                     coverage,
-                    sql: format!(
-                        "{prefix}SELECT {projection}{extra} FROM {source} J{join} WHERE {owner_column} = {} AND {name_column} = {}{filter}{order}",
-                        quote_string_literal(owner),
-                        quote_string_literal(name)
-                    ),
+                    sql,
                     limit,
                 }
             })
@@ -246,8 +254,14 @@ pub fn native_job_catalog_queries_in_category(
                 ),
                 NativeJobCatalogPart::Arguments | NativeJobCatalogPart::NativeAttributes => return Ok(Vec::new()),
             };
-            Ok(sources.into_iter().map(|(source, coverage)| NativeJobCatalogQuery {
-                source, coverage, sql: format!("SELECT {projection} FROM {source} J WHERE {predicate}{order}"), limit
+            Ok(sources.into_iter().map(|(source, coverage)| {
+                let base_sql = format!("SELECT {projection} FROM {source} J WHERE {predicate}{order}");
+                let sql = if part == NativeJobCatalogPart::History {
+                    format!("SELECT * FROM ({base_sql}) WHERE ROWNUM <= {}", limit + 1)
+                } else {
+                    base_sql
+                };
+                NativeJobCatalogQuery { source, coverage, sql, limit }
             }).collect())
         }
         _ => Err("native_job_kind_invalid"),

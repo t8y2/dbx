@@ -43,7 +43,7 @@ describe("connectionStore PostgreSQL schema default collapsed state", () => {
     store.sidebarLayout = { groups: [], order: [{ type: "connection", id: "pg" }] };
     const dbNode: TreeNode = { id: "pg:app", label: "app", type: "database", connectionId: "pg", database: "app", isExpanded: false, children: [] };
     store.treeNodes = [{ id: "pg", label: "PG", type: "connection", connectionId: "pg", isExpanded: true, children: [dbNode] }];
-    return { store, dbNode, listSchemaInfos, listTables };
+    return { store, dbNode, listSchemaInfos, listTables, loadSchemaCache, connection };
   }
 
   it("keeps all PostgreSQL schemas collapsed and unloaded when expanding a database", async () => {
@@ -60,8 +60,18 @@ describe("connectionStore PostgreSQL schema default collapsed state", () => {
     expect(schemas.every((node) => (node.children?.length ?? 0) === 0)).toBe(true);
   });
 
+  it("refreshes schema visibility before trusting a legacy cache", async () => {
+    const { store, loadSchemaCache, listSchemaInfos } = await setup({ version: 3, cachedAt: new Date().toISOString(), children: [] });
+
+    await store.loadSchemas("pg", "app");
+
+    expect(loadSchemaCache).not.toHaveBeenCalled();
+    expect(listSchemaInfos).toHaveBeenCalledTimes(1);
+    expect(store.connections[0]?.schema_visibility?.databases).toHaveProperty("app");
+  });
+
   it("strips persisted schema expansion flags when restoring from tree cache", async () => {
-    const { store, dbNode, listSchemaInfos, listTables } = await setup({
+    const { store, dbNode, listSchemaInfos, listTables, connection } = await setup({
       version: 3,
       cachedAt: new Date().toISOString(),
       children: [
@@ -70,6 +80,7 @@ describe("connectionStore PostgreSQL schema default collapsed state", () => {
       ],
     });
 
+    connection.schema_visibility = { migrate_legacy: true, databases: { app: {} } };
     await store.loadSchemas("pg", "app");
 
     expect(listSchemaInfos).not.toHaveBeenCalled();

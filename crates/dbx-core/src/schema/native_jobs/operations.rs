@@ -696,7 +696,8 @@ pub async fn native_job_prepare_in_page_core(
     // across all categories, and an absent target has no JOB_STYLE to verify.
     let read_page = if matches!(request, NativeJobRequest::Create { .. }) { None } else { page };
     native_job_prepare_request_with(state, request, |target| async move {
-        super::native_job_read_in_page_core(state, &target, read_page).await.map_err(|error| match error.as_str() {
+        let details = super::service::native_job_read_internal_core(state, &target, read_page).await;
+        details.map_err(|error| match error.as_str() {
             "native_job_page_scope_mismatch" => "native_job_page_scope_mismatch",
             "native_job_scope_resolution_unavailable" => "native_job_scope_resolution_unavailable",
             "native_job_scope_read_denied" => "native_job_scope_read_denied",
@@ -1404,7 +1405,9 @@ impl NativeJobMutationSession for OwnedPoolSession {
         }
         // A separate read scope proves visibility after commit; do not verify using an operation's
         // potentially uncommitted connection after an unknown response.
-        super::native_job_read_core(&self.state, target).await.map_err(|_| "native_job_readback_failed")
+        super::service::native_job_read_internal_core(&self.state, target, None)
+            .await
+            .map_err(|_| "native_job_readback_failed")
     }
     async fn execute(&mut self, step: &NativeJobSqlStep) -> NativeJobStepReceipt {
         if let Err(reason) = require_write(&self.state, &self.binding).await {

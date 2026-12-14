@@ -1033,10 +1033,6 @@ async function openDirectNavigationNode(node: TreeNode, requestId: number) {
     queryStore.createTab(node.connectionId, "", `${connectionName}:access-control`, "nacos-access-control");
   } else if (node.type === "meilisearch-system") {
     queryStore.createTab(node.connectionId, "default", t("meilisearch.systemManagement"), "meilisearch-system");
-  } else if (node.type === "dameng-job-admin") {
-    queryStore.openDamengJobAdmin(node.connectionId);
-  } else if (node.type === "database-job-admin") {
-    await openDatabaseJobAdmin(node);
   } else if (node.type === "postgres-aggregate-functions") {
     await openPostgresAggregateFunctions(node, requestId);
   }
@@ -1336,6 +1332,12 @@ async function toggle(requestId = beginNavigationRequest()) {
     } else if (node.type === "dameng-roles" && node.connectionId) {
       await connectionStore.ensureConnected(node.connectionId);
       queryStore.openDamengRoles(node.connectionId);
+    } else if (node.type === "dameng-job-admin" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openDamengJobAdmin(node.connectionId);
+    } else if (node.type === "database-job-admin" && node.connectionId) {
+      await openDatabaseJobAdmin(node, false, requestId);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {
       await connectionStore.loadMongoCollections(node.connectionId, node.database);
     } else if (node.type === "vector-database" && node.connectionId && node.database) {
@@ -2519,10 +2521,11 @@ async function openDamengJobAdmin() {
   }
 }
 
-async function openDatabaseJobAdmin(node: TreeNode = activeNode.value, create = false) {
+async function openDatabaseJobAdmin(node: TreeNode = activeNode.value, create = false, requestId?: number) {
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     connectionStore.activeConnectionId = node.connectionId;
     const tabId = node.nativeJobPage ? queryStore.openDatabaseJobAdmin(node.connectionId, node.nativeJobSelection, { ...node.nativeJobPage, database: node.database || "" }) : queryStore.openDatabaseJobAdmin(node.connectionId);
     if (create && tabId) {

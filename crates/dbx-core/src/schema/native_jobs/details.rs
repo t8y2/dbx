@@ -64,7 +64,8 @@ where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
-    read_native_job_details_in_page_with(dialect, target, None, true, query).await
+    let mut unavailable_sources = HashSet::new();
+    read_native_job_details_in_page_with(dialect, target, None, true, &mut unavailable_sources, query).await
 }
 
 pub async fn read_native_job_details_in_page_with<Q, F>(
@@ -72,6 +73,7 @@ pub async fn read_native_job_details_in_page_with<Q, F>(
     target: &NativeJobRef,
     page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
     include_current_user: bool,
+    unavailable_sources: &mut HashSet<&'static str>,
     mut query: Q,
 ) -> Result<NativeJobDetails, &'static str>
 where
@@ -98,6 +100,7 @@ where
         NativeJobCatalogPart::Generation,
         include_current_user,
         None,
+        unavailable_sources,
         &mut query,
     )
     .await?;
@@ -117,6 +120,7 @@ where
             part,
             include_current_user,
             page.and_then(|page| page.scheduler_category),
+            unavailable_sources,
             &mut query,
         )
         .await?;
@@ -168,6 +172,7 @@ where
             NativeJobCatalogPart::NativeAttributes,
             include_current_user,
             None,
+            unavailable_sources,
             &mut query,
         )
         .await?;
@@ -194,9 +199,16 @@ where
     }
     let legacy_definition =
         if dialect == NativeJobCatalogDialect::Dameng && matches!(target, NativeJobRef::Legacy { .. }) {
-            let legacy =
-                read_native_job_catalog_part_with(dialect, target, NativeJobCatalogPart::NativeAttributes, &mut query)
-                    .await?;
+            let legacy = read_native_job_catalog_part_in_scope_with(
+                dialect,
+                target,
+                NativeJobCatalogPart::NativeAttributes,
+                include_current_user,
+                None,
+                unavailable_sources,
+                &mut query,
+            )
+            .await?;
             sources.insert(
                 "legacyDefinition".into(),
                 NativeJobCatalogSource { source: legacy.source.map(str::to_string), coverage: legacy.coverage },
@@ -218,11 +230,25 @@ where
                     offset: 0,
                     limit: 1,
                 };
-                let program = super::references::read_references_with(dialect, &request, None, &mut query).await?;
+                let program = super::references::read_references_with_hints(
+                    dialect,
+                    &request,
+                    None,
+                    unavailable_sources,
+                    &mut query,
+                )
+                .await?;
                 sources.insert("program".into(), program.source);
                 request.kind = NativeJobReferenceKind::ProgramArguments;
                 request.limit = 10_000;
-                let arguments = super::references::read_references_with(dialect, &request, None, &mut query).await?;
+                let arguments = super::references::read_references_with_hints(
+                    dialect,
+                    &request,
+                    None,
+                    unavailable_sources,
+                    &mut query,
+                )
+                .await?;
                 sources.insert("programArguments".into(), arguments.source);
                 (
                     Some(map_metadata(program.objects, |rows| rows.into_iter().next().unwrap_or_default())),
@@ -247,6 +273,7 @@ where
         NativeJobCatalogPart::Generation,
         include_current_user,
         None,
+        unavailable_sources,
         &mut query,
     )
     .await?;

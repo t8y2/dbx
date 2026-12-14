@@ -263,7 +263,8 @@ where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
-    read_native_job_catalog_part_in_scope_with(dialect, target, part, true, None, query).await
+    let mut unavailable_sources = HashSet::new();
+    read_native_job_catalog_part_in_scope_with(dialect, target, part, true, None, &mut unavailable_sources, query).await
 }
 
 async fn read_native_job_catalog_part_in_scope_with<Q, F>(
@@ -272,6 +273,7 @@ async fn read_native_job_catalog_part_in_scope_with<Q, F>(
     part: NativeJobCatalogPart,
     include_current_user: bool,
     category: Option<NativeJobSchedulerCategory>,
+    unavailable_sources: &mut HashSet<&'static str>,
     mut query: Q,
 ) -> Result<NativeJobCatalogSection, &'static str>
 where
@@ -282,8 +284,9 @@ where
     if !include_current_user {
         queries.retain(|candidate| candidate.coverage != NativeJobCatalogCoverage::CurrentUser);
     }
-    read_catalog_candidates_with(
+    read_catalog_candidates_with_hints(
         queries,
+        unavailable_sources,
         |raw, limit| decode_catalog_rows(dialect, target, part, raw, limit),
         &mut query,
     )
@@ -300,16 +303,42 @@ where
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
     D: Fn(Value, usize) -> Result<NativeJobMetadata<Vec<NativeJobCatalogRow>>, NativeJobCatalogFailure>,
 {
-    let mut failures = Vec::new();
+    let mut unavailable_sources = HashSet::new();
+    read_catalog_candidates_with_hints(queries, &mut unavailable_sources, decode, query).await
+}
+
+pub(super) async fn read_catalog_candidates_with_hints<Q, F, D>(
+    queries: Vec<NativeJobCatalogQuery>,
+    unavailable_sources: &mut HashSet<&'static str>,
+    decode: D,
+    query: &mut Q,
+) -> Result<NativeJobCatalogSection, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+    D: Fn(Value, usize) -> Result<NativeJobMetadata<Vec<NativeJobCatalogRow>>, NativeJobCatalogFailure>,
+{
+    // A previously denied view may become available between preview and writeback.
+    // Prefer known working views, but keep the others as ordered fallbacks.
+    let mut candidates = queries;
+    candidates.sort_by_key(|candidate| unavailable_sources.contains(candidate.source));
+    let mut failures: Vec<NativeJobCatalogAttemptFailure> = Vec::new();
     let mut source = None;
     let mut coverage = None;
-    for candidate in queries {
+    for candidate in candidates {
         source = Some(candidate.source);
         coverage = Some(candidate.coverage);
         let limit = candidate.limit;
         let read = query(candidate).await.and_then(|raw| decode(raw, limit));
         match read {
-            Ok(data) => return Ok(NativeJobCatalogSection { data, source, coverage, failures }),
+            Ok(data) => {
+                for attempt in &failures {
+                    if attempt.failure.permits_fallback() {
+                        unavailable_sources.insert(attempt.source);
+                    }
+                }
+                return Ok(NativeJobCatalogSection { data, source, coverage, failures });
+            }
             Err(failure) => {
                 let retry = failure.permits_fallback();
                 failures.push(NativeJobCatalogAttemptFailure { source: source.unwrap(), failure });

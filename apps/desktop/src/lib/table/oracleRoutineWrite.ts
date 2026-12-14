@@ -53,10 +53,18 @@ async function settleRunningOperation(operation: OracleRoutineOperation): Promis
 }
 
 export class OracleRoutineWriteError extends Error {
+  /**
+   * True when this error reports on an operation an *earlier* click dispatched.
+   *
+   * While a write is pending, the next Save is only a status check for that write
+   * (see `prepareOracleRoutineSourceSave`), so its outcome says nothing about the
+   * draft the operator has in front of them now -- which was never sent.
+   */
   constructor(
     public readonly operationId: string,
     public readonly operation: OracleRoutineOperation | null,
     message: string,
+    public readonly reconciled = false,
   ) {
     super(message);
     this.name = "OracleRoutineWriteError";
@@ -76,10 +84,10 @@ export function oracleRoutineOperationVerified(operation: OracleRoutineOperation
  * version that is now live.
  */
 export function oracleRoutineWriteWasCommitted(error: unknown): boolean {
-  return error instanceof OracleRoutineWriteError && !!error.operation && error.operation.dispatched && error.operation.acknowledged;
+  return error instanceof OracleRoutineWriteError && !error.reconciled && !!error.operation && error.operation.dispatched && error.operation.acknowledged;
 }
 
-export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation): void {
+export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, options: { reconciled?: boolean } = {}): void {
   if (oracleRoutineOperationVerified(operation)) return;
   const pending = operation.lifecycle === "running" || operation.lifecycle === "unproven";
   // A committed write leaves the tab clean, so "the draft is kept" would describe
@@ -99,7 +107,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation):
   ]
     .filter(Boolean)
     .join("\n");
-  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`);
+  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`, options.reconciled === true);
 }
 
 /** Prepare BEFORE production confirmation, execute the exact approved draft
@@ -130,21 +138,23 @@ export async function prepareOracleRoutineSourceSave(input: OracleRoutineSaveInp
       await releaseOracleRoutineOperations([pending.operation.operationId]);
     } else {
       // A new Save click is only a status check while an earlier write is pending.
+      // Everything it reports is tagged `reconciled`: the outcome belongs to the
+      // earlier draft, not to the one the operator is looking at now.
       return async () => {
         let observed;
         try {
           observed = await api.observeOracleRoutineOperation(pending.operation.operationId, true);
         } catch {
-          throw new OracleRoutineWriteError(pending.operation.operationId, pending.operation, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }));
+          throw new OracleRoutineWriteError(pending.operation.operationId, pending.operation, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }), true);
         }
-        if (!observed.operation) throw new OracleRoutineWriteError(pending.operation.operationId, null, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }));
+        if (!observed.operation) throw new OracleRoutineWriteError(pending.operation.operationId, null, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }), true);
         if (observed.operation.lifecycle === "terminal" && pendingSaves.get(key) === pending) {
           pendingSaves.delete(key);
           await releaseOracleRoutineOperations([pending.operation.operationId]);
         }
-        requireVerifiedOracleRoutine(observed.operation);
+        requireVerifiedOracleRoutine(observed.operation, { reconciled: true });
         // Reconciliation of the previous SQL must never mark a newer draft clean.
-        if (input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"));
+        if (input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"), true);
         return observed.operation;
       };
     }

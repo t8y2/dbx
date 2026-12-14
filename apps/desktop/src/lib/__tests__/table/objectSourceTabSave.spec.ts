@@ -154,6 +154,46 @@ describe("App object source tab Save handler", () => {
     expect(draft.toast).not.toHaveBeenCalledWith(expect.stringContaining("objects.sourceSaveFailed:"), 5000);
   });
 
+  it.each(["invalid", "verified"] as const)("keeps a newer draft dirty when Save only reconciles an earlier write (%s)", async (earlierOutcome) => {
+    const draft = openDraft(`ReconciledEarlier${earlierOutcome}`);
+    // The first click leaves its write in flight: the client lost the wait.
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      const inFlight = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      inFlight.lifecycle = "unproven";
+      inFlight.acknowledged = false;
+      inFlight.readback = null;
+      return inFlight;
+    });
+    vi.mocked(api.observeOracleRoutineOperation).mockImplementation(async () => {
+      const earlier = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      if (earlierOutcome === "invalid") {
+        earlier.readback!.state = "invalid";
+        earlier.readback!.compilerMessages = [{ attribute: "ERROR", line: 3, position: 12, text: "missing identifier" }];
+      }
+      return { operation: earlier };
+    });
+    const first = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(first).resolves.toBe(false);
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+
+    const newer = draft.sql.replace("RETURN 2", "RETURN 3");
+    draft.queryStore.updateSql(draft.tab.id, newer);
+    const second = draft.save();
+    // The second click is only a status check of the earlier write; the production
+    // guard still sits in front of that reconciliation.
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(second).resolves.toBe(false);
+    // Nothing of this draft was sent, so it must stay unsaved no matter how the
+    // earlier write ended.
+    expect(draft.tab.sql).toBe(newer);
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
+  });
+
   it("does not attach compiler locations to source edited after the save started", async () => {
     const draft = openDraft("EditedBeforeInvalidReadback");
     const newer = draft.sql.replace("RETURN 2", "RETURN 3");

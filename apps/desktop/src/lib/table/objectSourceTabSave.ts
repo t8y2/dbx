@@ -1,4 +1,4 @@
-import type { ConnectionConfig, QueryTab } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, QueryTab } from "@/types/database";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { useQueryStore } from "@/stores/queryStore";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
@@ -8,6 +8,7 @@ import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceI
 import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { OracleRoutineWriteError, oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
+import { supportsOracleCompileErrors } from "@/lib/table/oracleObjectCompileErrors";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
@@ -23,8 +24,12 @@ interface ObjectSourceTabSaveContext {
  * Mirrors a save's compile result onto the object's sidebar node. The tab already
  * knows whether the object is VALID, so the tree only needs its badge updated --
  * not the schema re-listed, which would drop the user's scroll position.
+ *
+ * Oracle-only: other engines' saves never carry a compile verdict, and their tree
+ * nodes have no validity to show.
  */
-function markSavedObjectValidity(tab: QueryTab, valid: boolean) {
+function markSavedObjectValidity(tab: QueryTab, databaseType: DatabaseType | undefined, valid: boolean) {
+  if (!supportsOracleCompileErrors(databaseType)) return;
   const source = tab.objectSource;
   if (!source) return;
   useConnectionStore().setObjectNodeValidity({
@@ -46,9 +51,10 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
   const schema = source.schema || tab.schema || database;
   const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
+  // Declared outside the try so the catch can tell an Oracle result from a plain failure.
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
 
   try {
-    const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
     if (isOracleFamilyTypeSource(databaseType, source.objectType)) {
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
@@ -98,7 +104,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (!result || !targetIsCurrent()) return false;
     if (tab.sql === sql) {
       queryStore.markTabClean(tab);
-      markSavedObjectValidity(tab, true);
+      markSavedObjectValidity(tab, databaseType, true);
     }
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     return true;
@@ -112,10 +118,11 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
       // Oracle commits the DDL and only then reports the compilation errors, so the
       // database holds exactly this draft: the tab is no longer unsaved, it is just
-      // an object that still does not verify.
+      // an object that still does not verify. A read-back that is missing or does not
+      // match says nothing about validity, so only INVALID justifies the badge.
       if (oracleRoutineWriteWasCommitted(error)) {
         queryStore.markTabClean(tab);
-        markSavedObjectValidity(tab, false);
+        if (readback?.state === "invalid") markSavedObjectValidity(tab, databaseType, false);
       }
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;

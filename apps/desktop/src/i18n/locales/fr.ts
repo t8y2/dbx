@@ -8763,6 +8763,8 @@ export default withEnglishFallback({
     modeAppend: "Ajouter (INSERT)",
     modeOverwrite: "Écraser (TRUNCATE + INSERT)",
     modeReplaceExisting: "Remplacer les objets existants",
+    modeSkipDuplicates: "Ignorer les clés en double",
+    skipDuplicatesHint: "MySQL direct uniquement. Insertion ligne par ligne sans doublons de clé primaire ou unique. Plus lent, les lignes insérées restent en cas d’erreur.",
     modeUpsert: "Upsert (INSERT ou UPDATE par clé primaire)",
     skipTargetForeignKeyChecks: "Désactiver temporairement les contrôles de clés étrangères sur la cible",
     skipTargetForeignKeyChecksHint: "S’applique uniquement à ce transfert et est rétabli automatiquement. La base de données cible ne revérifie pas les lignes existantes à la reprise des contrôles.",

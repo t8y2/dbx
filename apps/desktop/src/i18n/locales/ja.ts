@@ -8640,6 +8640,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk: "転送先データベースは外部キーのチェックを再有効化しても既存の行を再検証しません。親テーブルの上書きや参照先キーの転送漏れがあると、転送が成功しても孤立した行が残ることがあります。DBX は転送後に外部キーを検証せず、参照先が存在しない場合も警告しません。",
     modeOverwrite: "上書き (TRUNCATE + INSERT)",
     modeReplaceExisting: "既存のオブジェクトを置き換え",
+    modeSkipDuplicates: "重複キーをスキップ",
+    skipDuplicatesHint: "MySQL 直接接続のみ。1 行ずつ挿入し、主キーと一意キーの重複をスキップします。低速で、エラー時も挿入済みの行は残ります。",
     modeUpsert: "アップサート (主キーで INSERT または UPDATE)",
     targetTableNameCase: "対象テーブル名の大小文字",
     targetColumnNameCase: "対象列名の大小文字",

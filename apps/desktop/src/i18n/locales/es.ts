@@ -8489,6 +8489,8 @@ export default withEnglishFallback({
       "La base de datos de destino no vuelve a comprobar las filas existentes al reactivar las comprobaciones de claves foráneas. Sobrescribir una tabla padre u omitir claves referenciadas puede dejar filas huérfanas aunque la transferencia termine correctamente. DBX no valida las claves foráneas después de la transferencia ni avisa de referencias ausentes.",
     modeOverwrite: "Sobrescribir (TRUNCATE + INSERT)",
     modeReplaceExisting: "Reemplazar objetos existentes",
+    modeSkipDuplicates: "Omitir claves duplicadas",
+    skipDuplicatesHint: "Solo MySQL directo. Inserción fila a fila, omitiendo claves primarias o únicas duplicadas. Es más lento y las filas insertadas se conservan si hay errores.",
     modeUpsert: "Upsert (INSERT o UPDATE por PK)",
     targetTableNameCase: "Mayúsculas/minúsculas de tabla destino",
     targetColumnNameCase: "Mayúsculas/minúsculas de columna destino",

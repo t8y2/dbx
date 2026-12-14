@@ -10080,6 +10080,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk: "ฐานข้อมูลปลายทางจะไม่ตรวจสอบแถวที่มีอยู่ซ้ำเมื่อเปิดการตรวจสอบคีย์นอกอีกครั้ง การเขียนทับตารางแม่หรือละเว้นคีย์ที่ถูกอ้างอิงอาจทำให้มีแถวที่ไม่มีข้อมูลแม่แม้การถ่ายโอนจะสำเร็จ DBX จะไม่ตรวจสอบคีย์นอกหลังการถ่ายโอนหรือแจ้งเตือนเมื่อไม่พบข้อมูลที่อ้างอิง",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "แทนที่ออบเจ็กต์ที่มีอยู่",
+    modeSkipDuplicates: "ข้ามคีย์ซ้ำ",
+    skipDuplicatesHint: "เฉพาะ MySQL โดยตรง เพิ่มทีละแถวและข้ามคีย์หลักหรือคีย์เฉพาะที่ซ้ำ ช้าลงและไม่ย้อนกลับแถวที่เพิ่มแล้วเมื่อเกิดข้อผิดพลาด",
     modeUpsert: "Upsert (INSERT หรือ UPDATE ด้วย PK)",
     targetTableNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อ Table เป้าหมาย",
     targetColumnNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อคอลัมน์เป้าหมาย",

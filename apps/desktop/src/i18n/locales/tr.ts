@@ -6794,6 +6794,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk:
       "Yabancı anahtar denetimleri yeniden etkinleştirildiğinde hedef veritabanı mevcut satırları yeniden kontrol etmez. Üst tablonun üzerine yazmak veya başvurulan anahtarları atlamak, aktarım başarılı olsa bile sahipsiz satırlar bırakabilir. DBX aktarım sonrasında yabancı anahtarları doğrulamaz veya eksik başvurular için uyarı vermez.",
     modeOverwrite: "Üzerine yaz (TRUNCATE + INSERT)",
+    modeSkipDuplicates: "Yinelenen anahtarları atla",
+    skipDuplicatesHint: "Yalnızca doğrudan MySQL. Satır satır ekler, birincil ve benzersiz anahtar çakışmalarını atlar. Daha yavaştır ve hatada eklenen satırlar korunur.",
     modeUpsert: "Upsert (PK'ye göre INSERT veya UPDATE)",
     targetTableNameCase: "Hedef tablo adı harf durumu",
     targetColumnNameCase: "Hedef sütun adı harf durumu",

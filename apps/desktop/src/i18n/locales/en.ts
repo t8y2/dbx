@@ -9564,6 +9564,8 @@ export default {
       "The target database does not recheck existing rows when foreign key checks resume. Overwriting a parent table or omitting referenced keys can leave orphaned rows even if the transfer succeeds. DBX does not validate foreign keys after the transfer or warn about missing references.",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "Replace existing objects",
+    modeSkipDuplicates: "Skip duplicate keys (keep existing rows)",
+    skipDuplicatesHint: "Direct MySQL only. Inserts one row at a time, skipping primary and unique key conflicts. Other errors are reported. Slower, with no rollback of earlier inserts.",
     modeUpsert: "Upsert (INSERT or UPDATE by PK)",
     targetTableNameCase: "Target table name case",
     targetColumnNameCase: "Target column name case",

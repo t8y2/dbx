@@ -8289,6 +8289,8 @@ export default withEnglishFallback({
       "Il database di destinazione non ricontrolla le righe esistenti quando vengono riattivati i controlli delle chiavi esterne. Sovrascrivere una tabella padre o omettere chiavi referenziate può lasciare righe orfane anche se il trasferimento va a buon fine. DBX non convalida le chiavi esterne dopo il trasferimento e non segnala i riferimenti mancanti.",
     modeOverwrite: "Sovrascrivi (TRUNCATE + INSERT)",
     modeReplaceExisting: "Sostituisci oggetti esistenti",
+    modeSkipDuplicates: "Salta chiavi duplicate",
+    skipDuplicatesHint: "Solo MySQL diretto. Inserimento più lento, riga per riga, ignorando chiavi primarie o univoche duplicate. In caso di errore le righe inserite restano.",
     modeUpsert: "Aggiorna/Inserisci (INSERT o UPDATE per chiave primaria)",
     targetTableNameCase: "Maiuscole/minuscole tabella destinazione",
     targetColumnNameCase: "Maiuscole/minuscole colonna destinazione",

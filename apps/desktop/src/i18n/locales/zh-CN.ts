@@ -9521,6 +9521,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk: "目标数据库恢复外键检查时不会重新校验已有数据。覆盖父表或漏传被引用的键，即使传输显示成功，也可能留下找不到父记录的孤儿数据。DBX 不会在传输后校验外键，也不会提示缺失的引用。",
     modeOverwrite: "覆盖 (TRUNCATE + INSERT)",
     modeReplaceExisting: "存在则替换对象",
+    modeSkipDuplicates: "跳过重复键（保留已有记录）",
+    skipDuplicatesHint: "仅支持 MySQL 直连。逐行插入，遇到主键或唯一键冲突时保留原记录，其他错误仍会报错。速度较慢，已写入的记录不会回滚。",
     modeUpsert: "更新插入 (按主键 INSERT 或 UPDATE)",
     targetTableNameCase: "目标表名大小写",
     targetColumnNameCase: "目标字段名大小写",

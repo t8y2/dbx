@@ -30,6 +30,8 @@ interface KeyInit {
   ctrlKey?: boolean;
   metaKey?: boolean;
   shiftKey?: boolean;
+  /** 合成事件无法从 init 字典携带 Caps Lock 状态，按 #17037 的场景显式注入。 */
+  capsLock?: boolean;
 }
 
 function keyEvent(init: KeyInit): KeyboardEvent {
@@ -37,12 +39,15 @@ function keyEvent(init: KeyInit): KeyboardEvent {
   // KeyboardEvent 的 init 字典不含 keyCode，但 CodeMirror 的字母回退分支读
   // `base[keyCode]`（真实 webview 一定提供），缺了它就无法复现 #16559。
   Object.defineProperty(event, "keyCode", { get: () => init.keyCode });
+  // 同理，Caps Lock 状态只能显式注入（真实 KeyboardEvent.getModifierState 才能读到）。
+  Object.defineProperty(event, "getModifierState", { value: (m: string) => m === "CapsLock" && init.capsLock === true });
   return event;
 }
 
 interface HarnessOptions {
   platform?: string;
   redo?: () => boolean;
+  shortcuts?: Partial<Record<string, string>>;
 }
 
 async function createQueryEditorShortcutHarness(options: HarnessOptions = {}) {
@@ -50,14 +55,14 @@ async function createQueryEditorShortcutHarness(options: HarnessOptions = {}) {
   vi.stubGlobal("navigator", { ...winNavigator, platform });
   vi.resetModules();
 
-  const [{ EditorState, Prec }, { EditorView, keymap }, { normalizeShortcutSettings, shortcutToCodeMirrorKey }, { createCapsLockShiftShortcutHandler, needsCapsLockShiftGuard }] = await Promise.all([
+  const [{ EditorState, Prec }, { EditorView, keymap }, { normalizeShortcutSettings, shortcutToCodeMirrorKey }, { createCapsLockShiftShortcutHandler, needsCapsLockGuard }] = await Promise.all([
     import("@codemirror/state"),
     import("@codemirror/view"),
     import("../../editor/shortcutRegistry"),
     import("../../editor/capsLockShiftShortcut"),
   ]);
 
-  const shortcuts = normalizeShortcutSettings(undefined, platform);
+  const shortcuts = normalizeShortcutSettings(options.shortcuts as never, platform);
   const commands = {
     find: vi.fn(() => true),
     formatSql: vi.fn(() => true),
@@ -65,12 +70,12 @@ async function createQueryEditorShortcutHarness(options: HarnessOptions = {}) {
     redo: vi.fn(options.redo ?? (() => true)),
   };
 
-  // 与 QueryEditor.vue 的 runKeymapExtension 同形：Shift+字母绑定既进 keymap，
+  // 与 QueryEditor.vue 的 runKeymapExtension 同形：含字母绑定既进 keymap，
   // 也收进 Caps Lock 处理器的分派表。
   const capsLockShiftBindings: { shortcut: string; run: () => boolean; preventDefault: boolean }[] = [];
   const binding = (shortcut: string, run: () => boolean, preventDefault = true) => {
     if (!shortcut) return [];
-    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
+    if (needsCapsLockGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
     return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }];
   };
 
@@ -224,18 +229,65 @@ describe("Caps Lock 下的 Shift+字母快捷键 (#16559)", () => {
   });
 });
 
-describe("needsCapsLockShiftGuard", () => {
-  it("只认 Shift + 单个字母的快捷键", async () => {
-    const { needsCapsLockShiftGuard } = await import("../../editor/capsLockShiftShortcut");
+describe("needsCapsLockGuard", () => {
+  it("认所有带修饰键的单段字母快捷键（含无 Shift，#17037）", async () => {
+    const { needsCapsLockGuard } = await import("../../editor/capsLockShiftShortcut");
 
-    expect(needsCapsLockShiftGuard("Shift+Mod+F")).toBe(true);
-    expect(needsCapsLockShiftGuard("Mod+Shift+X")).toBe(true);
-    expect(needsCapsLockShiftGuard("Alt+Shift+i")).toBe(true);
-    expect(needsCapsLockShiftGuard("Mod+F")).toBe(false);
-    expect(needsCapsLockShiftGuard("Shift+Mod+1")).toBe(false);
-    expect(needsCapsLockShiftGuard("Shift+Mod+Enter")).toBe(false);
-    expect(needsCapsLockShiftGuard("")).toBe(false);
+    expect(needsCapsLockGuard("Shift+Mod+F")).toBe(true);
+    expect(needsCapsLockGuard("Mod+Shift+X")).toBe(true);
+    expect(needsCapsLockGuard("Alt+Shift+i")).toBe(true);
+    // #17037：自定义 Ctrl+Alt+L（无 Shift）在 Caps Lock 下同样失配。
+    expect(needsCapsLockGuard("Ctrl+Alt+L")).toBe(true);
+    expect(needsCapsLockGuard("Mod+F")).toBe(true);
+    expect(needsCapsLockGuard("Shift+Mod+1")).toBe(false);
+    expect(needsCapsLockGuard("Shift+Mod+Enter")).toBe(false);
+    expect(needsCapsLockGuard("")).toBe(false);
     // 多段组合一次只处理一段按键，否则单按最后一段就会命中。
-    expect(needsCapsLockShiftGuard("Shift+K Ctrl+S")).toBe(false);
+    expect(needsCapsLockGuard("Shift+K Ctrl+S")).toBe(false);
+  });
+});
+
+describe("Caps Lock 下的自定义无 Shift 字母快捷键 (#17037)", () => {
+  it("Caps Lock 开启时 Ctrl+Alt+L（key 为大写 L）仍执行格式化", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ shortcuts: { formatSql: "Ctrl+Alt+L" } });
+
+    const event = keyEvent({ key: "L", code: "KeyL", keyCode: 76, ctrlKey: true, altKey: true, capsLock: true });
+    view.contentDOM.dispatchEvent(event);
+
+    expect(commands.formatSql).toHaveBeenCalledOnce();
+    expect(commands.find).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+    view.destroy();
+  });
+
+  it("Caps Lock 关闭时 Ctrl+Alt+L（key 小写）走 keymap 正常执行", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ shortcuts: { formatSql: "Ctrl+Alt+L" } });
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "l", code: "KeyL", keyCode: 76, ctrlKey: true, altKey: true }));
+
+    expect(commands.formatSql).toHaveBeenCalledOnce();
+    view.destroy();
+  });
+
+  it("按下 Shift 的 Shift+Ctrl+Alt+L 不会误触无 Shift 的 Ctrl+Alt+L 绑定", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ shortcuts: { formatSql: "Ctrl+Alt+L" } });
+
+    view.contentDOM.dispatchEvent(keyEvent({ key: "L", code: "KeyL", keyCode: 76, ctrlKey: true, altKey: true, shiftKey: true, capsLock: true }));
+
+    expect(commands.formatSql).not.toHaveBeenCalled();
+    expect(commands.find).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("Caps Lock 开启且命令拒绝执行时吞掉按键，避免大小写变形名字回落", async () => {
+    const { view, commands } = await createQueryEditorShortcutHarness({ shortcuts: { redo: "Ctrl+Y" }, redo: () => false });
+
+    const event = keyEvent({ key: "Y", code: "KeyY", keyCode: 89, ctrlKey: true, capsLock: true });
+    view.contentDOM.dispatchEvent(event);
+
+    expect(commands.redo).toHaveBeenCalledOnce();
+    expect(commands.undo).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+    view.destroy();
   });
 });

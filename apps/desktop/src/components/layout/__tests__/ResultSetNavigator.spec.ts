@@ -20,9 +20,10 @@ async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true
   const copySql = vi.fn();
   const copyQuerySql = vi.fn();
   const exportXlsx = vi.fn();
+  const rename = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
-  app = createApp(ResultSetNavigator, { items: tabularResultItems(results), activeIndex, active: true, canExportXlsx, displayMode, hasSiblingRunTabs, connectionColor, tooltipSide, onSelect: select, onCopySql: copySql, onCopyQuerySql: copyQuerySql, onExportXlsx: exportXlsx });
+  app = createApp(ResultSetNavigator, { items: tabularResultItems(results), activeIndex, active: true, canExportXlsx, displayMode, hasSiblingRunTabs, connectionColor, tooltipSide, onSelect: select, onCopySql: copySql, onCopyQuerySql: copyQuerySql, onExportXlsx: exportXlsx, onRename: rename });
   app.use(
     createI18n({
       legacy: false,
@@ -44,6 +45,9 @@ async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true
             exportSelectedResultsXlsx: "Export XLSX",
             batchLoadedRowsOnly: "Uses loaded rows",
             batchIncompleteResult: "Incomplete",
+            renameResultSet: "Rename result set",
+            resultSetName: "Result set name",
+            restoreResultSetTitle: "Restore auto name",
           },
         },
       },
@@ -51,7 +55,7 @@ async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true
   );
   app.mount(container);
   await nextTick();
-  return { container, select, copySql, copyQuerySql, exportXlsx };
+  return { container, select, copySql, copyQuerySql, exportXlsx, rename };
 }
 
 async function openBatchMenu(container: HTMLElement) {
@@ -108,7 +112,7 @@ describe("large result-set navigation", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
     const popup = document.querySelector('[data-slot="popover-content"]')!;
-    expect(popup.querySelectorAll("button")).toHaveLength(1);
+    expect(popup.querySelectorAll("button[data-result-item]")).toHaveLength(1);
     expect(popup.textContent).toContain("Result 8");
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(select).toHaveBeenCalledOnce();
@@ -353,5 +357,133 @@ describe("large result-set navigation", () => {
     } finally {
       rectSpy.mockRestore();
     }
+  });
+});
+
+describe("result-set rename", () => {
+  const results = (): QueryResult[] => [
+    { columns: ["id"], rows: [[1]], sourceLabel: "app.users", sourceLabelKind: "source", sourceStatement: "SELECT * FROM users" },
+    { columns: ["id"], rows: [[2]], sourceLabel: "app.orders", sourceLabelKind: "source", sourceStatement: "SELECT * FROM orders" },
+  ];
+
+  function tabButtons(container: HTMLElement) {
+    return [...container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button")];
+  }
+
+  async function startInlineEdit(container: HTMLElement, index = 0) {
+    tabButtons(container)[index]!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await nextTick();
+    return container.querySelector<HTMLInputElement>("[data-result-set-title-input]")!;
+  }
+
+  it("opens an inline input seeded with the current label on double click", async () => {
+    const { container, select } = await mountNavigator(results());
+    const input = await startInlineEdit(container);
+
+    expect(input).toBeTruthy();
+    expect(input.value).toBe("app.users");
+    // 双击不能顺带切换结果集
+    expect(select).not.toHaveBeenCalled();
+    // 页签被输入框替换，避免双击时同时触发页签点击
+    expect(tabButtons(container)).toHaveLength(1);
+  });
+
+  it("emits the trimmed title on Enter", async () => {
+    const { container, rename } = await mountNavigator(results());
+    const input = await startInlineEdit(container, 1);
+    input.value = "  工单明细  ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await nextTick();
+
+    expect(rename).toHaveBeenCalledOnce();
+    expect(rename.mock.calls[0]?.[1]).toBe("工单明细");
+    expect(rename.mock.calls[0]?.[0]).toMatchObject({ index: 1 });
+    expect(container.querySelector("[data-result-set-title-input]")).toBeNull();
+  });
+
+  it("drops the edit on Escape without emitting a rename", async () => {
+    const { container, rename } = await mountNavigator(results());
+    const input = await startInlineEdit(container);
+    input.value = "discarded";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
+    // Esc 后卸载输入框可能再触发 blur，必须保持空操作
+    input.dispatchEvent(new Event("blur"));
+
+    expect(rename).not.toHaveBeenCalled();
+    expect(tabButtons(container)).toHaveLength(2);
+  });
+
+  it("seeds the editor with the custom name and keeps it when the title is unchanged", async () => {
+    const custom = results();
+    custom[0]!.customLabel = "工单头表";
+    const { container, rename } = await mountNavigator(custom);
+    const input = await startInlineEdit(container);
+
+    expect(input.value).toBe("工单头表");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(rename).not.toHaveBeenCalled();
+  });
+
+  it("does not turn an automatic name into a custom name when left untouched", async () => {
+    const { container, rename } = await mountNavigator(results());
+    const input = await startInlineEdit(container);
+    // 只点开输入框、不改内容就失焦：不能把自动名称固化成自定义名称
+    input.dispatchEvent(new Event("blur"));
+
+    expect(rename).not.toHaveBeenCalled();
+  });
+
+  it("opens the inline editor from the keyboard", async () => {
+    const { container } = await mountNavigator(results());
+    tabButtons(container)[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(container.querySelector<HTMLInputElement>("[data-result-set-title-input]")).toBeTruthy();
+  });
+
+  it("restores automatic naming through the context menu and disables it without a custom name", async () => {
+    const custom = results();
+    custom[0]!.customLabel = "工单头表";
+    const { container, rename } = await mountNavigator(custom);
+    tabButtons(container)[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 40 }));
+    await nextTick();
+    const menu = document.querySelector<HTMLElement>("[data-dbx-context-menu]")!;
+    const items = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+    expect(items.map((item) => item.textContent?.trim())).toEqual(["Rename result set", "Restore auto name"]);
+    items[1]!.click();
+
+    expect(rename).toHaveBeenCalledOnce();
+    expect(rename.mock.calls[0]?.[1]).toBe("");
+
+    // 没有自定义名字时“恢复自动命名”不可用
+    const plain = await mountNavigator(results());
+    plain.container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button")[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 40 }));
+    await nextTick();
+    const plainMenu = [...document.querySelectorAll<HTMLElement>("[data-dbx-context-menu]")].at(-1)!;
+    const restore = [...plainMenu.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === "Restore auto name")!;
+    expect(restore.disabled).toBe(true);
+  });
+
+  it("renames the single result in list mode by double clicking its button", async () => {
+    const single: QueryResult = { columns: ["id"], rows: [[1]], sourceLabel: "app.users", sourceStatement: "SELECT * FROM users" };
+    const { container, rename } = await mountNavigator([single], true, "list", 0);
+    const button = container.querySelector<HTMLButtonElement>("button")!;
+    button.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await nextTick();
+    const input = container.querySelector<HTMLInputElement>("[data-result-set-title-input]")!;
+    expect(input.value).toBe("app.users");
+    input.value = "用户表";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    expect(rename).toHaveBeenCalledOnce();
+    expect(rename.mock.calls[0]?.[1]).toBe("用户表");
   });
 });

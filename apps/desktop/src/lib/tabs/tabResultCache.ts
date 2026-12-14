@@ -89,6 +89,8 @@ interface ColumnarQueryResult {
   executedStatement?: string;
   sourceLabel?: string;
   sourceLabelKind?: QueryResult["sourceLabelKind"];
+  /** 用户自定义结果集名，必须随快照落盘，否则淘汰/恢复后会退回自动命名 */
+  customLabel?: string;
   sourceQualifier?: string;
   sourceName?: string;
   sourceStatement?: string;
@@ -391,6 +393,7 @@ function stripSessionIds(result: QueryResult | undefined): QueryResult | undefin
     executedStatement: result.executedStatement,
     sourceLabel: result.sourceLabel,
     sourceLabelKind: result.sourceLabelKind,
+    customLabel: result.customLabel,
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
@@ -461,6 +464,7 @@ function toColumnarResult(result: QueryResult | undefined): ColumnarQueryResult 
     executedStatement: result.executedStatement,
     sourceLabel: result.sourceLabel,
     sourceLabelKind: result.sourceLabelKind,
+    customLabel: result.customLabel,
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
@@ -504,6 +508,7 @@ function fromColumnarResult(result: ColumnarQueryResult | undefined): QueryResul
     executedStatement: result.executedStatement,
     sourceLabel: result.sourceLabel,
     sourceLabelKind: result.sourceLabelKind,
+    customLabel: result.customLabel,
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,

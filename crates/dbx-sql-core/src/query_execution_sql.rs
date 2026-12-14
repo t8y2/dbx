@@ -426,6 +426,8 @@ fn is_safe_editor_explain_sql(sql: &str, db: DatabaseType, analyze: bool) -> boo
     use sqlparser::keywords::Keyword;
     use sqlparser::parser::Parser;
 
+    // MySQL executes `/*! ... */` bodies. The checks below skip them as comments, so such a
+    // statement could hide a write or a second statement: fail closed for reads as well.
     if db == DatabaseType::Mysql && has_dialect_specific_write_statement(sql, db) {
         return false;
     }
@@ -2669,6 +2671,38 @@ mod tests {
                 sql: sql.into(),
             });
             assert_eq!(result.sql, Some(format!("{prefix} {sql}")));
+        }
+    }
+
+    #[test]
+    fn editor_keeps_mysql_executable_comments_out_of_estimated_plans() {
+        for sql in [
+            "SELECT /*!40001 SQL_NO_CACHE */ * FROM users",
+            "SELECT 1 /*!50000 ; DELETE FROM users */",
+            "INSERT /*!40000 IGNORE */ INTO users (id) VALUES (1)",
+        ] {
+            let result = build_editor_explain_sql(ExplainSqlOptions {
+                database_type: Some(DatabaseType::Mysql),
+                format: None,
+                analyze: None,
+                sql: sql.to_string(),
+            });
+            assert_eq!(result.reason.as_deref(), Some("unsafe"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn editor_postgres_analyze_rejects_reads_with_side_effects() {
+        for sql in ["SELECT nextval('order_seq')", "SELECT pg_advisory_lock(42)"] {
+            let options = ExplainSqlOptions {
+                database_type: Some(DatabaseType::Postgres),
+                format: None,
+                analyze: Some(false),
+                sql: sql.to_string(),
+            };
+            assert_eq!(build_editor_explain_sql(options.clone()).sql, Some(format!("EXPLAIN (FORMAT JSON) {sql}")));
+            let actual = build_editor_explain_sql(ExplainSqlOptions { analyze: Some(true), ..options });
+            assert_eq!(actual.reason.as_deref(), Some("unsafe"), "{sql}");
         }
     }
 

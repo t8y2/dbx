@@ -7497,6 +7497,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Pilih basis data atau masukkan nama baru",
+    createDatabaseHint: "Setelah dikonfirmasi, basis data dibuat sebelum pratinjau dan tetap ada jika transfer dibatalkan.",
     preparingReview: "Menyiapkan rencana transfer",
     log: {
       title: "Log eksekusi",

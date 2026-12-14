@@ -9683,6 +9683,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Сохранять шаблонные заполнители в строках в одинарных кавычках",
   },
   transfer: {
+    selectOrCreateDatabase: "Выберите базу или введите новое имя",
+    createDatabaseHint: "После подтверждения база будет создана до предпросмотра и сохранится при отмене переноса.",
     preparingReview: "Подготовка плана переноса",
     reviewBeforeStart: "Нажмите «Начать перенос», чтобы проверить план и подтвердить перенос перед записью данных.",
     log: {

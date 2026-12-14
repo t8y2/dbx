@@ -8700,6 +8700,8 @@ export default withEnglishFallback({
     targetChanged: "La connexion ou la base de données a changé pendant que les paramètres étaient en attente, la demande a été annulée. Relancez la requête.",
   },
   transfer: {
+    selectOrCreateDatabase: "Sélectionnez une base ou saisissez un nouveau nom",
+    createDatabaseHint: "La base sera créée après confirmation avant l’aperçu et conservée si vous annulez le transfert.",
     title: "Transfert de données",
     content: "Contenu du transfert",
     contentStructureAndData: "Structure et données",

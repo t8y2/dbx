@@ -120,6 +120,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       targetConnectionId: String(config.targetConnectionId),
       targetCatalog: config.targetCatalog || undefined,
       targetDatabase: String(config.targetDatabase),
+      ...(config.createTargetDatabase === true ? { createTargetDatabase: true } : {}),
       targetSchema: config.targetSchema || undefined,
       objects,
       oraclePackageDrafts: normalizePackageDrafts(config.oraclePackageDrafts),

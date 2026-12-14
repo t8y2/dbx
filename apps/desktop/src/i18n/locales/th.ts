@@ -10004,6 +10004,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "เก็บตัวแทนที่ของเทมเพลตไว้ในสตริงที่อยู่ในเครื่องหมายคำพูดเดี่ยว",
   },
   transfer: {
+    selectOrCreateDatabase: "เลือกฐานข้อมูลหรือป้อนชื่อใหม่",
+    createDatabaseHint: "เมื่อยืนยัน ระบบจะสร้างฐานข้อมูลก่อนแสดงตัวอย่างและเก็บไว้แม้ยกเลิกการถ่ายโอน",
     preparingReview: "กำลังเตรียมแผนการถ่ายโอน",
     reviewBeforeStart: "เลือกเริ่มถ่ายโอนเพื่อตรวจสอบแผนและยืนยันก่อนเขียนข้อมูล",
     log: {

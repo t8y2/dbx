@@ -8568,6 +8568,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "シングルクォート文字列内のテンプレートプレースホルダーを保持する",
   },
   transfer: {
+    selectOrCreateDatabase: "データベースを選択または新しい名前を入力",
+    createDatabaseHint: "確認するとプレビュー前にデータベースを作成します。転送を中止しても残ります。",
     preparingReview: "転送計画を準備中",
     reviewBeforeStart: "「転送開始」で転送内容を確認できます。データの書き込みは確認後に始まります。",
     log: {

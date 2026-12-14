@@ -3335,6 +3335,7 @@ export interface SavedSqlLibrary {
 export type TransferPackageDraft = Pick<OracleRoutinePlanDraft, "identity" | "sourceName" | "sql" | "packageBodySource" | "packageContract" | "confirmPackagePair"> & { reviewedTargetDraft?: boolean };
 
 export interface TransferTaskConfig {
+  createTargetDatabase?: boolean;
   sourceConnectionId: string;
   /** Undefined means the connection's built-in/default catalog. */
   sourceCatalog?: string;

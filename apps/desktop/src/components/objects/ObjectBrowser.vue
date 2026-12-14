@@ -7409,6 +7409,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span v-else-if="singleKindFilter && showInlineObjectFilter" data-object-filter-count class="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">{{ filterLabel(singleKindFilter) }}</span>
       </div>
       <SearchableSelect
+        object-kind="SCHEMA"
         v-if="needsSchema"
         :model-value="selectedSchema || ''"
         :options="schemas"
@@ -8651,6 +8652,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <label class="grid gap-2 text-sm">
         {{ t("structureEditor.tableName") }}
         <SearchableSelect
+          object-kind="TABLE"
           data-index-parent-table
           v-model="indexParentTable"
           :options="indexParentTables"

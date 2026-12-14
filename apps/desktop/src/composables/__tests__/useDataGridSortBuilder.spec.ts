@@ -35,6 +35,14 @@ describe("structured data-grid ORDER BY", () => {
     expect(combineDataGridOrderByInputs('"Id" ASC', '"id" DESC')).toBe('"Id" ASC, "id" DESC');
   });
 
+  it("drops repeated columns inside the structured clause so ORDER BY never duplicates a column (#16978)", () => {
+    expect(combineDataGridOrderByInputs("", "`sort` DESC, `sort` DESC")).toBe("`sort` DESC");
+    expect(combineDataGridOrderByInputs("`sort` DESC", "`sort` DESC, `sort` DESC")).toBe("`sort` DESC");
+    expect(combineDataGridOrderByInputs("", "`a` ASC, `b` DESC, `a` DESC")).toBe("`a` ASC, `b` DESC");
+    // Manual free-form expressions differing only by string-literal case stay intact.
+    expect(combineDataGridOrderByInputs("COALESCE(x,'A') DESC, COALESCE(x,'a') ASC", "")).toBe("COALESCE(x,'A') DESC, COALESCE(x,'a') ASC");
+  });
+
   it("builds enabled rules in priority order, allows duplicate fields, and rejects incomplete active rules", () => {
     const rules: DataGridStructuredSortRule[] = [
       { id: "a", columnName: "created at", direction: "desc" },

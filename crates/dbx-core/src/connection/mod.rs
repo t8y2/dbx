@@ -335,7 +335,10 @@ fn postgres_family_product_name(server_version: &str) -> Option<&str> {
     if lower.contains("greenplum") {
         return Some("Greenplum");
     }
-    if lower.contains("gaussdb") || lower.contains("hologres") {
+    if lower.contains("hologres") {
+        return Some("Hologres");
+    }
+    if lower.contains("gaussdb") {
         return Some("GaussDB");
     }
     lower.contains("postgresql").then_some("PostgreSQL")
@@ -18606,6 +18609,11 @@ for line in sys.stdin:
             ),
             Some("Greenplum")
         );
+        assert_eq!(
+            postgres_family_product_name("PostgreSQL 11.12 (Hologres 2.1.18) on x86_64-pc-linux-gnu"),
+            Some("Hologres")
+        );
+        assert_eq!(postgres_family_product_name("PostgreSQL 9.2.4 (GaussDB 8.2.1)"), Some("GaussDB"));
         assert_eq!(postgres_family_product_name("PostgreSQL 16.2 on aarch64"), Some("PostgreSQL"));
         // Unrelated engines report their own strings; without a PostgreSQL
         // marker there is no product name to claim.

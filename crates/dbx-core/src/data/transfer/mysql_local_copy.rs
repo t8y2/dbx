@@ -173,6 +173,10 @@ pub(super) async fn try_copy(
         .await
         .map_err(|_| "MySQL transfer commit timed out; the commit outcome is unknown".to_owned())?
         .map_err(|error| format!("MySQL could not confirm the transfer commit: {error}"))?;
+    if skip_foreign_key_checks {
+        let _ =
+            tokio::time::timeout(budget.cleanup_timeout, conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 1")).await;
+    }
     Ok(Some(copied))
 }
 

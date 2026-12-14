@@ -153,6 +153,18 @@ pub fn format_postgres_vector_element(value: &serde_json::Value) -> String {
     }
 }
 
+/// Strips the prefix of a DBX PostgreSQL binary value. The binary protocol is decoded into
+/// `0x…`, while the text protocol hands back PostgreSQL's own `\x…` form. `None` for anything
+/// else, so the escape format and ordinary text keep their previous handling.
+pub fn strip_postgres_bytea_hex_prefix(value: &str) -> Option<&str> {
+    value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")).or_else(|| value.strip_prefix(r"\x"))
+}
+
+/// Whether a prefix-stripped payload is a complete hex string: an even number of hex digits.
+pub fn is_postgres_bytea_hex_payload(hex: &str) -> bool {
+    hex.len().is_multiple_of(2) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub fn quote_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
@@ -200,6 +212,20 @@ mod tests {
         assert_eq!(quote_string_literal("O'Reilly"), "'O''Reilly'");
         assert_eq!(quote_string_literal(""), "''");
         assert_eq!(quote_string_literal("中文注释"), "'中文注释'");
+    }
+
+    #[test]
+    fn postgres_bytea_hex_prefix_covers_both_result_protocols() {
+        fn payload(value: &str) -> Option<&str> {
+            strip_postgres_bytea_hex_prefix(value).filter(|hex| is_postgres_bytea_hex_payload(hex))
+        }
+        assert_eq!(payload("0x48656c6c6f"), Some("48656c6c6f"));
+        assert_eq!(payload("0X48656c6c6f"), Some("48656c6c6f"));
+        assert_eq!(payload(r"\x48656c6c6f"), Some("48656c6c6f"));
+        assert_eq!(payload(r"\x"), Some(""));
+        assert_eq!(payload(r"\xabc"), None);
+        assert_eq!(payload(r"\X48656c6c6f"), None);
+        assert_eq!(payload("48656c6c6f"), None);
     }
 
     #[test]

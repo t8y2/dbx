@@ -9057,7 +9057,10 @@ onUnmounted(() => {
                 <TabsContent value="display" class="space-y-3">
                   <!-- Font Family -->
                   <div data-settings-search-id="editor-font" class="space-y-2 min-w-0">
-                    <Label>{{ t("settings.fontFamily") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label>{{ t("settings.fontFamily") }}</Label
+                      ><HelpTooltip :label="t('settings.fontFamily')" :description="t('settings.editorTextHelp')"
+                    /></span>
                     <SearchableSelect
                       :model-value="editFontFamily"
                       :options="systemFontOptions"
@@ -9097,7 +9100,10 @@ onUnmounted(() => {
                   <!-- Font Size -->
                   <div data-settings-search-id="editor-font-size" class="space-y-2">
                     <div class="flex items-center justify-between">
-                      <Label>{{ t("settings.fontSize") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label>{{ t("settings.fontSize") }}</Label
+                        ><HelpTooltip :label="t('settings.fontSize')" :description="t('settings.editorTextHelp')"
+                      /></span>
                       <span class="text-xs text-muted-foreground tabular-nums">{{ editFontSize }}px</span>
                     </div>
                     <input type="range" min="10" max="24" step="1" :value="editFontSize" @input="editFontSize = Number(($event.target as HTMLInputElement).value)" class="w-full accent-primary" />
@@ -9109,7 +9115,7 @@ onUnmounted(() => {
                   </div>
 
                   <div class="settings-row-group">
-                    <SettingsRow data-settings-search-id="editor-theme" :label="t('settings.theme')"
+                    <SettingsRow data-settings-search-id="editor-theme" :label="t('settings.theme')" :description="t('settings.editorTextHelp')"
                       ><Select :model-value="themeSelectValue" @update:model-value="onThemeChange">
                         <SelectTrigger class="min-w-[80px] max-w-[200px]">
                           <SelectValue :placeholder="t('settings.selectTheme')" />
@@ -9136,7 +9142,10 @@ onUnmounted(() => {
 
                     <div data-settings-search-id="editor-line-height" :class="['space-y-2', settingsSearchTargetClass('editor-line-height')]">
                       <div class="flex items-center justify-between">
-                        <Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label
+                          ><HelpTooltip :label="t('settings.sqlLineHeight')" :description="t('settings.lineHeightHelp')"
+                        /></span>
                         <span class="text-xs text-muted-foreground tabular-nums">{{ editSqlLineHeight }}×</span>
                       </div>
                       <input id="sql-editor-line-height" v-model.number="editSqlLineHeight" type="range" :min="MIN_SQL_EDITOR_LINE_HEIGHT" :max="MAX_SQL_EDITOR_LINE_HEIGHT" step="0.1" class="w-full accent-primary" />
@@ -9240,10 +9249,10 @@ onUnmounted(() => {
                     <div data-editor-dangerous-operations-guard data-settings-search-id="editor-block-ddl-execution" class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2">
                       <div data-settings-search-id="editor-confirm-dangerous-sql" class="flex min-w-0 items-start justify-between gap-4">
                         <div class="min-w-0 space-y-1">
-                          <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
-                          <p class="text-xs text-muted-foreground">
-                            {{ t("settings.confirmDangerousSqlExecutionDescription") }}
-                          </p>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label
+                            ><HelpTooltip :label="t('settings.confirmDangerousSqlExecution')" :description="t('settings.confirmDangerousSqlExecutionDescription')"
+                          /></span>
                         </div>
                         <Switch id="editor-confirm-dangerous-sql" :model-value="editConfirmDangerousSqlExecution" class="mt-0.5 shrink-0" @update:model-value="onConfirmDangerousSqlExecutionChange" />
                       </div>
@@ -9254,12 +9263,11 @@ onUnmounted(() => {
                             <div class="flex items-center gap-1.5">
                               <Label for="editor-block-ddl-execution">{{ t("settings.blockDdlExecution") }}</Label>
                               <HelpTooltip :label="t('settings.blockDdlExecution')">
+                                {{ t("settings.blockDdlExecutionDescription") }}<br />
                                 {{ t("settings.blockDdlExecutionScopeHint") }}
                               </HelpTooltip>
                             </div>
-                            <p class="text-xs leading-relaxed text-muted-foreground">
-                              {{ t("settings.blockDdlExecutionDescription") }}
-                            </p>
+
                             <p v-if="editBlockDdlExecution" class="rounded border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground" data-editor-block-ddl-scope-hint>
                               {{ t("settings.blockDdlExecutionScopeHint") }}
                             </p>
@@ -9371,10 +9379,10 @@ onUnmounted(() => {
 
                     <div data-settings-search-id="editor-snippet-completion-single-line" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="editor-snippet-completion-single-line">{{ t("settings.snippetCompletionSingleLine") }}</Label>
-                        <p class="text-xs text-muted-foreground">
-                          {{ t("settings.snippetCompletionSingleLineDescription") }}
-                        </p>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="editor-snippet-completion-single-line">{{ t("settings.snippetCompletionSingleLine") }}</Label
+                          ><HelpTooltip :label="t('settings.snippetCompletionSingleLine')" :description="t('settings.snippetCompletionSingleLineDescription')"
+                        /></span>
                       </div>
                       <Switch id="editor-snippet-completion-single-line" v-model="editSnippetCompletionSingleLine" class="mt-0.5" />
                     </div>
@@ -9539,9 +9547,10 @@ onUnmounted(() => {
                       </div>
                       <div class="flex flex-wrap items-center justify-end gap-3">
                         <div data-settings-search-id="editor-sql-variable-substitution-enabled" class="flex items-center gap-2">
-                          <Label for="sql-variable-substitution-enabled" class="text-xs">
-                            {{ t("settings.sqlVariableSubstitutionEnabled") }}
-                          </Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="sql-variable-substitution-enabled" class="text-xs"> {{ t("settings.sqlVariableSubstitutionEnabled") }} </Label><HelpTooltip :label="t('settings.sqlVariableSubstitutionEnabled')" :description="t('settings.sqlVariableSyntaxDescription')"
+                          /></span>
+
                           <Switch id="sql-variable-substitution-enabled" v-model="editSqlVariableSubstitutionEnabled" />
                         </div>
                         <Select v-model="editSqlVariableSyntaxDatabaseType" :disabled="!editSqlVariableSubstitutionEnabled">
@@ -9702,8 +9711,11 @@ onUnmounted(() => {
                     :key="definition.id"
                     class="settings-shortcut-row group -mt-px grid gap-2 border-t border-border/70 px-3 py-2 transition-colors first:mt-0 first:border-t-0 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
                   >
-                    <div class="settings-shortcut-label min-w-0">
-                      <Label class="min-w-0 truncate leading-none">{{ t(definition.labelKey) }}</Label>
+                    <div class="settings-shortcut-label flex min-w-0 items-center gap-1.5">
+                      <Label class="min-w-0 truncate leading-none">{{ t(definition.labelKey) }}</Label
+                      ><HelpTooltip :label="t(definition.labelKey)"
+                        >{{ t(shortcutScopeHintKey(definition.scope)) }}<template v-if="definition.supportsModifierDoubleTap"><br />{{ t("settings.shortcutModifierDoubleTapHint") }}</template></HelpTooltip
+                      >
                     </div>
                     <div class="settings-shortcut-actions min-w-0 space-y-1 text-right">
                       <div class="settings-shortcut-controls flex items-center justify-end gap-1.5">
@@ -9781,7 +9793,7 @@ onUnmounted(() => {
                 </div>
                 <TabsContent value="display" class="space-y-3">
                   <div class="settings-row-group">
-                    <SettingsRow data-settings-search-id="appearance-language" :label="t('settings.languageTitle')">
+                    <SettingsRow data-settings-search-id="appearance-language" :label="t('settings.languageTitle')" :description="t('settings.languageHelp')">
                       <Select :model-value="currentLocale()" @update:model-value="onLocaleChange" @update:open="onLocaleOpenChange">
                         <SelectTrigger class="h-8 w-full gap-0.5 px-0.5" :aria-label="t('settings.languageTitle')">
                           <SelectValue>
@@ -9909,7 +9921,7 @@ onUnmounted(() => {
                 </TabsContent>
                 <TabsContent value="layout" class="space-y-3">
                   <div class="settings-row-group">
-                    <SettingsRow data-settings-search-id="appearance-theme" :label="t('settings.theme')">
+                    <SettingsRow data-settings-search-id="appearance-theme" :label="t('settings.theme')" :description="t('settings.appearanceThemeHelp')">
                       <div class="settings-appearance-button-row flex gap-2">
                         <Button v-for="option in appThemeModeOptions" :key="option.value" type="button" variant="outline" size="sm" class="settings-choice-button h-8 gap-1.5 px-3" :aria-pressed="themeMode === option.value" @click="setThemeMode(option.value)">
                           <component :is="option.icon" class="h-3.5 w-3.5" />
@@ -9918,7 +9930,7 @@ onUnmounted(() => {
                       </div>
                     </SettingsRow>
 
-                    <SettingsRow data-settings-search-id="appearance-corners" :label="t('settings.cornerStyle')">
+                    <SettingsRow data-settings-search-id="appearance-corners" :label="t('settings.cornerStyle')" :description="t('settings.cornerStyleHelp')">
                       <div class="settings-appearance-button-row flex flex-wrap gap-2">
                         <Button
                           v-for="option in appCornerStyleOptions"
@@ -9935,7 +9947,7 @@ onUnmounted(() => {
                         </Button>
                       </div>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-color-theme" :label="t('settings.colorTheme')">
+                    <SettingsRow data-settings-search-id="appearance-color-theme" :label="t('settings.colorTheme')" :description="t('settings.colorThemeHelp')">
                       <div class="flex items-center gap-2">
                         <div class="min-w-0 flex-1">
                           <Select :model-value="themePalette" @update:model-value="onThemePaletteSelect" @update:open="onThemePaletteOpenChange">
@@ -9973,7 +9985,7 @@ onUnmounted(() => {
                           <Label class="truncate text-xs text-muted-foreground">{{ isDark ? t("settings.customUiEditingDark") : t("settings.customUiEditingLight") }}</Label>
                         </div>
                       </div>
-                      <SettingsRow v-for="def in APP_CUSTOM_UI_COLOR_DEFS" :key="def.key" :label="t(def.labelKey)" :control-id="`custom-ui-${def.key}`">
+                      <SettingsRow v-for="def in APP_CUSTOM_UI_COLOR_DEFS" :key="def.key" :label="t(def.labelKey)" :description="(isDark ? t('settings.customUiEditingDark') : t('settings.customUiEditingLight')) + ' · ' + activeCustomUiColors[def.key]" :control-id="`custom-ui-${def.key}`">
                         <input :id="`custom-ui-${def.key}`" type="color" class="h-6 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5" :value="activeCustomUiColors[def.key]" @input="updateCustomUiColor(def.key, ($event.target as HTMLInputElement).value)" />
                       </SettingsRow>
                     </template>
@@ -10020,7 +10032,7 @@ onUnmounted(() => {
                         <Button type="button" variant="outline" class="settings-choice-button h-8 px-3" :aria-pressed="editTabLayout === 'wrap'" @click="setTabLayout('wrap')">{{ t("settings.tabLayoutWrap") }}</Button>
                       </div></SettingsRow
                     >
-                    <SettingsRow v-if="editTabLayout === 'wrap'" :label="t('settings.tabWrapMaxRows')" control-id="tab-wrap-max-rows">
+                    <SettingsRow v-if="editTabLayout === 'wrap'" :label="t('settings.tabWrapMaxRows')" :description="t('settings.wrapRowsHelp')" control-id="tab-wrap-max-rows">
                       <Select :model-value="String(editTabWrapMaxRows)" @update:model-value="editTabWrapMaxRows = Number($event)">
                         <SelectTrigger id="tab-wrap-max-rows" class="h-8"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10048,7 +10060,7 @@ onUnmounted(() => {
                   </div>
 
                   <div class="settings-row-group settings-appearance-tab-options">
-                    <SettingsRow data-settings-search-id="appearance-tab-placement" :label="t('settings.tabPlacement')">
+                    <SettingsRow data-settings-search-id="appearance-tab-placement" :label="t('settings.tabPlacement')" :description="t('settings.tabPlacementDescription')">
                       <Select :model-value="editTabPlacement" @update:model-value="setTabPlacement($event as TabPlacement)">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10059,7 +10071,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-tab-group" :label="t('settings.tabGroup')">
+                    <SettingsRow data-settings-search-id="appearance-tab-group" :label="t('settings.tabGroup')" :description="t('settings.tabOrganizationDescription')">
                       <Select :model-value="editTabGroupMode" @update:model-value="setTabGroupMode($event as TabGroupMode)">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10071,7 +10083,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-tab-group-rows" :label="t('settings.tabGroupRows')">
+                    <SettingsRow data-settings-search-id="appearance-tab-group-rows" :label="t('settings.tabGroupRows')" :description="t('settings.tabGroupRowsDescription')">
                       <Select :model-value="editTabGroupRows" @update:model-value="setTabGroupRows($event as TabGroupRowMode)">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10080,7 +10092,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-tab-sort" :label="t('settings.tabSort')">
+                    <SettingsRow data-settings-search-id="appearance-tab-sort" :label="t('settings.tabSort')" :description="t('settings.tabOrganizationDescription')">
                       <Select :model-value="editTabSortMode" @update:model-value="setTabSortMode($event as TabSortMode)">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10090,7 +10102,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-tab-double-click-action" :label="t('settings.tabDoubleClickAction')">
+                    <SettingsRow data-settings-search-id="appearance-tab-double-click-action" :label="t('settings.tabDoubleClickAction')" :description="t('settings.tabDoubleClickActionDescription')">
                       <Select v-model="editTabDoubleClickAction">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10100,7 +10112,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-tab-max-width" :label="t('settings.tabMaxWidth')">
+                    <SettingsRow data-settings-search-id="appearance-tab-max-width" :label="t('settings.tabMaxWidth')" :description="t('settings.tabMaxWidthDescription')">
                       <Select :model-value="String(editTabMaxWidth)" @update:model-value="setTabMaxWidth(Number($event))">
                         <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -10222,7 +10234,7 @@ onUnmounted(() => {
                         </p>
                       </div>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-background-image-display-mode" :label="t('settings.backgroundImageDisplayMode')" control-id="background-image-display-mode">
+                    <SettingsRow data-settings-search-id="appearance-background-image-display-mode" :label="t('settings.backgroundImageDisplayMode')" :description="t('settings.imageModeHelp')" control-id="background-image-display-mode">
                       <Select :model-value="editBackgroundImage.displayMode" @update:model-value="updateBackgroundImageDisplayMode">
                         <SelectTrigger id="background-image-display-mode" class="h-8">
                           <SelectValue />
@@ -10234,7 +10246,7 @@ onUnmounted(() => {
                         </SelectContent>
                       </Select>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-background-image-transparency" :label="t('settings.backgroundImageTransparency')" control-id="background-image-transparency">
+                    <SettingsRow data-settings-search-id="appearance-background-image-transparency" :label="t('settings.backgroundImageTransparency')" :description="t('settings.imageTransparencyHelp')" control-id="background-image-transparency">
                       <input
                         id="background-image-transparency"
                         type="range"
@@ -10248,7 +10260,7 @@ onUnmounted(() => {
                       />
                       <span aria-hidden="true" class="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ backgroundImageTransparencyPercent }}%</span>
                     </SettingsRow>
-                    <SettingsRow data-settings-search-id="appearance-background-image-blur" :label="t('settings.backgroundImageBlur')" control-id="background-image-blur">
+                    <SettingsRow data-settings-search-id="appearance-background-image-blur" :label="t('settings.backgroundImageBlur')" :description="t('settings.imageBlurHelp')" control-id="background-image-blur">
                       <input
                         id="background-image-blur"
                         type="range"
@@ -10398,8 +10410,10 @@ onUnmounted(() => {
                     </div>
                     <div data-settings-search-id="editor-ddl-display-mode" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="editor-ddl-display-mode">{{ t("settings.ddlDisplayMode") }}</Label>
-                        <p class="text-xs text-muted-foreground">{{ t("settings.ddlDisplayModeDescription") }}</p>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="editor-ddl-display-mode">{{ t("settings.ddlDisplayMode") }}</Label
+                          ><HelpTooltip :label="t('settings.ddlDisplayMode')" :description="t('settings.ddlDisplayModeDescription')"
+                        /></span>
                       </div>
                       <Select :model-value="editDdlDisplayMode" @update:model-value="setDdlDisplayMode">
                         <SelectTrigger id="editor-ddl-display-mode" class="h-8 min-w-36 max-w-[13rem] shrink-0">
@@ -10627,7 +10641,8 @@ onUnmounted(() => {
                       <div class="flex items-center gap-2">
                         <Label for="connection-tab-title-format">{{ t("settings.connectionTabTitleFormat") }}</Label>
                         <HelpTooltip :label="t('settings.connectionTabTitleFormat')">
-                          {{ t("settings.connectionTabTitleFormatDescription") }}
+                          {{ t("settings.connectionTabTitleFormatDescription") }}<br />
+                          {{ t(`settings.${connectionTabTitleFormatDescriptionKey}`) }}
                         </HelpTooltip>
                       </div>
                       <Select :model-value="editConnectionTabTitleFormat" @update:model-value="(value) => (editConnectionTabTitleFormat = value as ConnectionTabTitleFormat)">
@@ -10639,9 +10654,6 @@ onUnmounted(() => {
                           <SelectItem value="user-at-connection">{{ t("settings.connectionTabTitleFormatUserAtConnection") }}</SelectItem>
                         </SelectContent>
                       </Select>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t(`settings.${connectionTabTitleFormatDescriptionKey}`) }}
-                      </p>
                     </div>
                   </div></TabsContent
                 >
@@ -10727,10 +10739,10 @@ onUnmounted(() => {
                 <TabsContent value="sidebar" class="space-y-3">
                   <div data-settings-search-id="navigation-sidebar-font-size" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                     <div class="space-y-1">
-                      <Label for="sidebar-font-size">{{ t("settings.sidebarFontSize") }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t("settings.sidebarFontSizeDescription") }}
-                      </p>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="sidebar-font-size">{{ t("settings.sidebarFontSize") }}</Label
+                        ><HelpTooltip :label="t('settings.sidebarFontSize')" :description="t('settings.sidebarFontSizeDescription')"
+                      /></span>
                     </div>
                     <Input
                       id="sidebar-font-size"
@@ -10784,7 +10796,7 @@ onUnmounted(() => {
                         </Button>
                       </div>
                     </div>
-                    <SettingsRow v-if="editSidebarObjectDisplay === 'simple'" :label="t('settings.sidebarSimpleHideIndexes')" control-id="sidebar-simple-hide-indexes">
+                    <SettingsRow v-if="editSidebarObjectDisplay === 'simple'" :label="t('settings.sidebarSimpleHideIndexes')" :description="t('settings.simpleIndexesHelp')" control-id="sidebar-simple-hide-indexes">
                       <Switch id="sidebar-simple-hide-indexes" v-model="editSidebarSimpleHideIndexes" />
                     </SettingsRow>
                     <div data-settings-search-id="navigation-object-info" class="settings-field-row settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
@@ -11005,7 +11017,10 @@ onUnmounted(() => {
                     </div>
                     <div data-settings-search-id="data-table-database-sort-direction" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="tableDatabaseSortDirection">{{ t("settings.tableDatabaseSortDirection") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="tableDatabaseSortDirection">{{ t("settings.tableDatabaseSortDirection") }}</Label
+                          ><HelpTooltip :label="t('settings.tableDatabaseSortDirection')" :description="t('settings.tableOpenSortDescription')"
+                        /></span>
                       </div>
                       <Select v-model="editTableDatabaseSortDirection">
                         <SelectTrigger id="tableDatabaseSortDirection" class="h-8 w-36 shrink-0 text-xs">
@@ -11019,7 +11034,10 @@ onUnmounted(() => {
                     </div>
                     <div data-settings-search-id="data-table-local-sort-direction" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="tableLocalSortDirection">{{ t("settings.tableLocalSortDirection") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="tableLocalSortDirection">{{ t("settings.tableLocalSortDirection") }}</Label
+                          ><HelpTooltip :label="t('settings.tableLocalSortDirection')" :description="t('settings.tableOpenSortDescription')"
+                        /></span>
                       </div>
                       <Select v-model="editTableLocalSortDirection">
                         <SelectTrigger id="tableLocalSortDirection" class="h-8 w-36 shrink-0 text-xs">
@@ -11209,7 +11227,10 @@ onUnmounted(() => {
                       <div class="flex items-center gap-3">
                         <div v-if="editDataGridCrosshairHighlight" class="flex flex-wrap items-center gap-2.5">
                           <div data-settings-search-id="data-data-grid-crosshair-row-bg" class="flex items-center gap-1.5">
-                            <Label for="data-grid-crosshair-row-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridCrosshairRowBg") }}</Label>
+                            <span class="inline-flex min-w-0 items-center gap-1.5"
+                              ><Label for="data-grid-crosshair-row-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridCrosshairRowBg") }}</Label
+                              ><HelpTooltip :label="t('settings.dataGridCrosshairRowBg')" :description="t('settings.dataGridCrosshairHighlightDescription')"
+                            /></span>
                             <input
                               id="data-grid-crosshair-row-bg"
                               type="color"
@@ -11222,7 +11243,10 @@ onUnmounted(() => {
                             </Button>
                           </div>
                           <div data-settings-search-id="data-data-grid-crosshair-col-bg" class="flex items-center gap-1.5">
-                            <Label for="data-grid-crosshair-col-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridCrosshairColBg") }}</Label>
+                            <span class="inline-flex min-w-0 items-center gap-1.5"
+                              ><Label for="data-grid-crosshair-col-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridCrosshairColBg") }}</Label
+                              ><HelpTooltip :label="t('settings.dataGridCrosshairColBg')" :description="t('settings.dataGridCrosshairHighlightDescription')"
+                            /></span>
                             <input
                               id="data-grid-crosshair-col-bg"
                               type="color"
@@ -11246,7 +11270,10 @@ onUnmounted(() => {
                       </div>
                       <div class="flex items-center gap-3">
                         <div data-settings-search-id="data-data-grid-zebra-row-bg" v-if="editDataGridStripedRows" class="flex items-center gap-1.5">
-                          <Label for="data-grid-zebra-row-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridZebraRowBg") }}</Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="data-grid-zebra-row-bg" class="text-xs text-muted-foreground">{{ t("settings.dataGridZebraRowBg") }}</Label
+                            ><HelpTooltip :label="t('settings.dataGridZebraRowBg')" :description="t('settings.dataGridStripedRowsDescription')"
+                          /></span>
                           <input
                             id="data-grid-zebra-row-bg"
                             type="color"
@@ -11262,7 +11289,10 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <div data-settings-search-id="data-grid-result-background" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                      <Label for="data-grid-result-background">{{ t("settings.dataGridResultBackground") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="data-grid-result-background">{{ t("settings.dataGridResultBackground") }}</Label
+                        ><HelpTooltip :label="t('settings.dataGridResultBackground')" :description="t('settings.resultBackgroundHelp')"
+                      /></span>
                       <div class="flex items-center gap-1.5">
                         <input
                           id="data-grid-result-background"
@@ -11477,16 +11507,16 @@ onUnmounted(() => {
                     </div>
                     <div data-settings-search-id="data-grid-structural-column-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="data-grid-primary-key-column-color-enabled">
-                          {{ t("settings.dataGridStructuralColumnColors") }}
-                        </Label>
-                        <p class="text-xs text-muted-foreground">
-                          {{ t("settings.dataGridStructuralColumnColorsDescription") }}
-                        </p>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="data-grid-primary-key-column-color-enabled"> {{ t("settings.dataGridStructuralColumnColors") }} </Label><HelpTooltip :label="t('settings.dataGridStructuralColumnColors')" :description="t('settings.dataGridStructuralColumnColorsDescription')"
+                        /></span>
                       </div>
                       <div class="flex flex-col items-end gap-2">
                         <div class="flex items-center gap-2.5">
-                          <Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label
+                            ><HelpTooltip :label="t('settings.dataGridPrimaryKeyColumnColor')" :description="t('settings.dataGridStructuralColumnColorsDescription')"
+                          /></span>
                           <input
                             v-if="editDataGridPrimaryKeyColumnColorEnabled"
                             id="data-grid-primary-key-column-color"
@@ -11501,7 +11531,10 @@ onUnmounted(() => {
                           <Switch id="data-grid-primary-key-column-color-enabled" v-model="editDataGridPrimaryKeyColumnColorEnabled" />
                         </div>
                         <div class="flex items-center gap-2.5">
-                          <Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label
+                            ><HelpTooltip :label="t('settings.dataGridNotNullColumnColor')" :description="t('settings.dataGridStructuralColumnColorsDescription')"
+                          /></span>
                           <input
                             v-if="editDataGridNotNullColumnColorEnabled"
                             id="data-grid-not-null-column-color"
@@ -11678,7 +11711,10 @@ onUnmounted(() => {
                         <Switch id="hide-common-columns" v-model="editHideCommonColumns" size="sm" />
                       </div>
                       <div v-if="editHideCommonColumns" class="space-y-2">
-                        <Label for="hidden-common-column-names">{{ t("structureEditor.commonColumnFilterList") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="hidden-common-column-names">{{ t("structureEditor.commonColumnFilterList") }}</Label
+                          ><HelpTooltip :label="t('structureEditor.commonColumnFilterList')" :description="t('structureEditor.hideCommonColumnsDescription')"
+                        /></span>
                         <textarea
                           id="hidden-common-column-names"
                           :value="editHiddenCommonColumnNames ?? presetHiddenCommonColumnNames"
@@ -11795,19 +11831,22 @@ onUnmounted(() => {
                 <TabsContent value="transfer" class="space-y-3">
                   <div data-settings-search-id="data-export-row-limit-enabled" class="flex items-start justify-between gap-3">
                     <div class="space-y-0.5">
-                      <Label for="export-row-limit-enabled">{{ t("settings.exportRowLimitEnabled") }}</Label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t("settings.exportRowLimitEnabledDescription") }}
-                      </p>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="export-row-limit-enabled">{{ t("settings.exportRowLimitEnabled") }}</Label
+                        ><HelpTooltip :label="t('settings.exportRowLimitEnabled')" :description="t('settings.exportRowLimitEnabledDescription')"
+                      /></span>
                     </div>
                     <Switch id="export-row-limit-enabled" v-model="editExportRowLimitEnabled" class="mt-0.5" />
                   </div>
                   <div data-settings-search-id="data-export-row-limit" class="space-y-2">
-                    <Label for="export-row-limit">{{ t("settings.exportRowLimit") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="export-row-limit">{{ t("settings.exportRowLimit") }}</Label
+                      ><HelpTooltip :label="t('settings.exportRowLimit')" :description="t('settings.exportRowLimitDescription')"
+                    /></span>
                     <div class="flex items-center gap-3">
                       <Input id="export-row-limit" type="number" min="100" max="2147483647" step="100" v-model.number="editExportRowLimit" :disabled="!editExportRowLimitEnabled" class="settings-export-number-input h-9 w-32 [&::-webkit-inner-spin-button]:appearance-none" />
-                      <span class="text-xs text-muted-foreground">
-                        {{ editExportRowLimitEnabled ? t("settings.exportRowLimitDescription") : t("settings.exportRowLimitUnlimited") }}
+                      <span v-if="!editExportRowLimitEnabled" class="text-xs text-muted-foreground">
+                        {{ t("settings.exportRowLimitUnlimited") }}
                       </span>
                     </div>
                   </div>
@@ -11816,7 +11855,10 @@ onUnmounted(() => {
                       {{ t("settings.exportSection") }}
                     </div>
                     <div data-settings-search-id="data-csv-without-bom" class="flex items-center justify-between gap-4">
-                      <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label
+                        ><HelpTooltip :label="t('settings.csvWithoutBom')" :description="t('settings.csvBomHelp')"
+                      /></span>
                       <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
                     </div>
                     <div data-settings-search-id="data-csv-quote-mode" class="flex items-start justify-between gap-4">
@@ -12241,7 +12283,11 @@ onUnmounted(() => {
                       >
                         <div class="settings-shortcut-label min-w-0">
                           <div class="flex min-w-0 items-center gap-2">
-                            <Label class="min-w-0 truncate leading-none">{{ t(definition.labelKey) }}</Label>
+                            <Label class="min-w-0 truncate leading-none">{{ t(definition.labelKey) }}</Label
+                            ><HelpTooltip v-if="shortcutReverseHint(definition) || definition.supportsModifierDoubleTap" :label="t(definition.labelKey)"
+                              ><span v-if="shortcutReverseHint(definition)" data-shortcut-reverse-hint>{{ t("settings.shortcutTabSwitcherReverseHint", { shortcut: shortcutReverseHint(definition) }) }}</span
+                              ><span v-if="definition.supportsModifierDoubleTap" class="block">{{ t("settings.shortcutModifierDoubleTapHint") }}</span></HelpTooltip
+                            >
                             <!-- scope 已由分组标题承载，行内不再重复散章 -->
                             <LightTooltip v-if="isShortcutModified(definition)" :text="t('settings.shortcutModifiedTagTooltip')">
                               <span class="shrink-0 cursor-help rounded-sm border border-border/90 px-1 text-[10px] leading-4 text-muted-foreground">
@@ -12249,9 +12295,6 @@ onUnmounted(() => {
                               </span>
                             </LightTooltip>
                           </div>
-                          <p v-if="shortcutReverseHint(definition)" class="mt-1 truncate text-[11px] text-muted-foreground" data-shortcut-reverse-hint>
-                            {{ t("settings.shortcutTabSwitcherReverseHint", { shortcut: shortcutReverseHint(definition) }) }}
-                          </p>
                         </div>
                         <div class="settings-shortcut-actions min-w-0 text-right">
                           <div class="settings-shortcut-controls flex items-center justify-end gap-1.5">
@@ -12369,7 +12412,8 @@ onUnmounted(() => {
                         <td class="px-3 py-2">
                           <div class="flex items-center gap-2">
                             <Switch :id="`sql-shortcut-enabled-${action.id}`" :model-value="action.enabled !== false" size="sm" :aria-label="t('settings.sqlShortcutsToggle')" @update:model-value="(value: boolean) => setSqlShortcutEnabled(action.id, value)" />
-                            <Label :for="`sql-shortcut-enabled-${action.id}`" class="text-xs font-normal text-muted-foreground">{{ action.enabled === false ? t("settings.snippetsDisabled") : t("settings.snippetsEnabled") }}</Label>
+                            <Label :for="`sql-shortcut-enabled-${action.id}`" class="text-xs font-normal text-muted-foreground">{{ action.enabled === false ? t("settings.snippetsDisabled") : t("settings.snippetsEnabled") }}</Label
+                            ><HelpTooltip :label="t('settings.sqlShortcutsToggle')" :description="t('settings.sqlShortcutsDescription')" />
                           </div>
                         </td>
                         <td class="max-w-[300px] truncate px-3 py-2 font-mono text-xs text-muted-foreground" :title="sqlShortcutListSql(action)">{{ sqlShortcutListSql(action) }}</td>
@@ -12441,15 +12485,6 @@ onUnmounted(() => {
                 </Select>
               </div>
 
-              <div class="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                <p>{{ t("settings.snippetsPlaceholderHint") }}</p>
-                <pre class="mt-2 overflow-x-auto whitespace-pre-wrap rounded bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-foreground">
-SELECT t.*
-FROM ${1:table} t
-WHERE t.del_flag = 0
-LIMIT 100;</pre>
-              </div>
-
               <div class="flex items-center gap-2">
                 <div class="relative w-full max-w-sm">
                   <Search class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -12511,9 +12546,8 @@ LIMIT 100;</pre>
                       <td class="px-3 py-2">
                         <div class="flex items-center gap-2">
                           <Switch :id="`snippet-enabled-${snippet.id}`" :model-value="snippet.enabled !== false" size="sm" :aria-label="t('settings.snippetsToggle')" @update:model-value="(value: boolean) => setSnippetEnabled(snippet.id, value)" />
-                          <Label :for="`snippet-enabled-${snippet.id}`" class="text-xs font-normal text-muted-foreground">
-                            {{ snippet.enabled === false ? t("settings.snippetsDisabled") : t("settings.snippetsEnabled") }}
-                          </Label>
+                          <Label :for="`snippet-enabled-${snippet.id}`" class="text-xs font-normal text-muted-foreground"> {{ snippet.enabled === false ? t("settings.snippetsDisabled") : t("settings.snippetsEnabled") }} </Label
+                          ><HelpTooltip :label="t('settings.snippetsToggle')" :description="t('settings.snippetTriggerKeyDescription')" />
                         </div>
                       </td>
                       <td class="px-3 py-2 font-mono text-xs text-muted-foreground max-w-[300px] truncate">
@@ -12562,15 +12596,24 @@ LIMIT 100;</pre>
 
                   <div class="settings-row-group grid gap-4 md:grid-cols-2">
                     <div class="settings-field-row space-y-2 md:col-span-2">
-                      <Label for="webdav-endpoint">{{ t("settings.syncEndpoint") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="webdav-endpoint">{{ t("settings.syncEndpoint") }}</Label
+                        ><HelpTooltip :label="t('settings.syncEndpoint')" :description="'https://example.com/webdav/'"
+                      /></span>
                       <Input id="webdav-endpoint" v-model="webdavEndpoint" autocomplete="off" placeholder="https://example.com/remote.php/dav/files/user/" />
                     </div>
                     <div class="settings-field-row space-y-2">
-                      <Label for="webdav-username">{{ t("settings.syncUsername") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="webdav-username">{{ t("settings.syncUsername") }}</Label
+                        ><HelpTooltip :label="t('settings.syncUsername')" :description="'user@example.com'"
+                      /></span>
                       <Input id="webdav-username" v-model="webdavUsername" autocomplete="username" />
                     </div>
                     <div class="settings-field-row space-y-2">
-                      <Label for="webdav-password">{{ t("settings.syncPassword") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="webdav-password">{{ t("settings.syncPassword") }}</Label
+                        ><HelpTooltip :label="t('settings.syncPassword')" :description="t('settings.syncRememberWebDavPasswordDescription')"
+                      /></span>
                       <div class="relative">
                         <PasswordInput id="webdav-password" v-model="webdavPassword" :placeholder="webdavHasSavedPassword ? '••••••••' : t('settings.syncPasswordPlaceholder')" :disabled="webdavHasSavedPassword" :show-toggle="!webdavHasSavedPassword" autocomplete="current-password" />
                         <button
@@ -12661,10 +12704,9 @@ LIMIT 100;</pre>
                       <Cloud class="h-4 w-4 text-muted-foreground" />
                       {{ t("settings.syncS3Title") }}
                     </h3>
-                    <HelpTooltip :label="t('settings.syncS3Title')">{{ t("settings.syncS3Description") }}</HelpTooltip>
-                    <p v-if="isWeb" class="text-xs text-muted-foreground">
-                      {{ t("settings.syncS3WebDescription") }}
-                    </p>
+                    <HelpTooltip :label="t('settings.syncS3Title')"
+                      >{{ t("settings.syncS3Description") }}<template v-if="isWeb"><br />{{ t("settings.syncS3WebDescription") }}</template></HelpTooltip
+                    >
                   </div>
 
                   <div class="settings-row-group grid gap-4 rounded-md border py-4 md:grid-cols-2">
@@ -12683,15 +12725,24 @@ LIMIT 100;</pre>
                       <Input id="s3-region" v-model="s3Region" autocomplete="off" placeholder="us-east-1" />
                     </div>
                     <div data-settings-search-id="sync-s3-bucket" class="settings-field-row space-y-2">
-                      <Label for="s3-bucket">{{ t("settings.syncS3Bucket") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="s3-bucket">{{ t("settings.syncS3Bucket") }}</Label
+                        ><HelpTooltip :label="t('settings.syncS3Bucket')" :description="'s3://my-bucket/dbx → my-bucket'"
+                      /></span>
                       <Input id="s3-bucket" v-model="s3Bucket" autocomplete="off" />
                     </div>
                     <div data-settings-search-id="sync-s3-access-key-id" class="settings-field-row space-y-2">
-                      <Label for="s3-access-key-id">{{ t("settings.syncS3AccessKeyId") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="s3-access-key-id">{{ t("settings.syncS3AccessKeyId") }}</Label
+                        ><HelpTooltip :label="t('settings.syncS3AccessKeyId')" :description="'S3 → Access Key ID + Secret Access Key'"
+                      /></span>
                       <Input id="s3-access-key-id" v-model="s3AccessKeyId" autocomplete="off" spellcheck="false" />
                     </div>
                     <div data-settings-search-id="sync-s3-secret-access-key" class="settings-field-row space-y-2">
-                      <Label for="s3-secret-access-key">{{ t("settings.syncS3SecretAccessKey") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="s3-secret-access-key">{{ t("settings.syncS3SecretAccessKey") }}</Label
+                        ><HelpTooltip :label="t('settings.syncS3SecretAccessKey')" :description="t('settings.syncS3RememberSecretDescription')"
+                      /></span>
                       <div class="relative">
                         <PasswordInput id="s3-secret-access-key" v-model="s3SecretAccessKey" :placeholder="s3HasSavedSecret ? '••••••••' : ''" :disabled="s3HasSavedSecret" :show-toggle="!s3HasSavedSecret" autocomplete="off" />
                         <button
@@ -12725,30 +12776,28 @@ LIMIT 100;</pre>
                       <Input id="s3-object-key" v-model="s3ObjectKey" autocomplete="off" />
                     </div>
                     <div data-settings-search-id="sync-s3-force-path-style" class="settings-field-row space-y-1 md:col-span-2">
-                      <label class="flex items-center gap-2 text-xs">
-                        <input id="s3-force-path-style" v-model="s3ForcePathStyle" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span class="font-medium">{{ t("settings.syncS3ForcePathStyle") }}</span>
-                      </label>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncS3ForcePathStyleDescription") }}
-                      </p>
+                      <div class="flex items-center gap-1.5">
+                        <label class="flex items-center gap-2 text-xs">
+                          <input id="s3-force-path-style" v-model="s3ForcePathStyle" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span class="font-medium">{{ t("settings.syncS3ForcePathStyle") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncS3ForcePathStyle')" :description="t('settings.syncS3ForcePathStyleDescription')" />
+                      </div>
                     </div>
                     <div data-settings-search-id="sync-s3-auto-upload" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
-                      <label class="flex items-center gap-2 text-xs">
-                        <input v-model="s3AutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span class="font-medium">{{ t("settings.syncAutoUpload") }}</span>
-                      </label>
+                      <div class="flex items-center gap-1.5">
+                        <label class="flex items-center gap-2 text-xs">
+                          <input v-model="s3AutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span class="font-medium">{{ t("settings.syncAutoUpload") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncAutoUpload')" :description="t('settings.syncAutoUploadDescription')" />
+                      </div>
                       <div class="flex items-center gap-2">
-                        <Label for="s3-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadInterval") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="s3-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadInterval") }}</Label
+                          ><HelpTooltip :label="t('settings.syncAutoUploadInterval')" :description="s3AutoUploadIntervalHint"
+                        /></span>
                         <Input id="s3-auto-upload-interval" v-model.number="s3AutoUploadIntervalMinutes" type="number" min="1" :max="MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!s3AutoUploadEnabled" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
                       </div>
-                      <p class="text-xs text-muted-foreground" aria-live="polite">
-                        {{ s3AutoUploadIntervalHint }}
-                      </p>
-                      <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncAutoUploadDescription") }}
-                      </p>
                     </div>
                   </div>
 
@@ -12793,7 +12842,10 @@ LIMIT 100;</pre>
 
                   <div class="settings-row-group grid gap-4 rounded-md border py-4 md:grid-cols-2">
                     <div data-settings-search-id="sync-snippet-provider" class="settings-field-row space-y-2">
-                      <Label>{{ t("settings.syncSnippetProvider") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label>{{ t("settings.syncSnippetProvider") }}</Label
+                        ><HelpTooltip :label="t('settings.syncSnippetProvider')" :description="t('settings.syncSnippetDescription')"
+                      /></span>
                       <Select v-model="snippetProvider" :disabled="!!snippetBusy">
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -12804,13 +12856,19 @@ LIMIT 100;</pre>
                       </Select>
                     </div>
                     <div v-if="snippetProvider === 'gitlab'" data-settings-search-id="sync-sync-git-lab-instance" class="settings-field-row space-y-2 md:col-span-2">
-                      <Label for="gitlab-instance-url">{{ t("settings.syncGitLabInstance") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="gitlab-instance-url">{{ t("settings.syncGitLabInstance") }}</Label
+                        ><HelpTooltip :label="t('settings.syncGitLabInstance')" :description="'https://gitlab.example.com'"
+                      /></span>
                       <Input id="gitlab-instance-url" v-model="snippetInstanceUrl" type="url" autocomplete="url" :disabled="!!snippetBusy" placeholder="https://gitlab.example.com" @blur="commitSnippetInstance" @keydown.enter="commitSnippetInstance" />
                       <p v-if="snippetInstanceError" class="text-xs text-destructive">{{ snippetInstanceError }}</p>
                       <p v-if="activeSnippetInstanceUrl.startsWith('http://')" class="text-xs text-destructive">{{ t("settings.syncGitLabHttpWarning") }}</p>
                     </div>
                     <div class="settings-field-row space-y-2">
-                      <Label for="snippet-sync-id">{{ t("settings.syncSnippetId") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="snippet-sync-id">{{ t("settings.syncSnippetId") }}</Label
+                        ><HelpTooltip :label="t('settings.syncSnippetId')" :description="t('settings.syncSnippetDescription')"
+                      /></span>
                       <Input id="snippet-sync-id" v-model="snippetId" autocomplete="off" :disabled="snippetSyncSettingsLoading || !!snippetBusy" :placeholder="t('settings.syncSnippetIdPlaceholder')" @blur="persistSnippetSyncId" />
                     </div>
                     <div class="settings-field-row space-y-2 md:col-span-2">
@@ -12830,22 +12888,26 @@ LIMIT 100;</pre>
                           <X class="size-3.5" />
                         </button>
                       </div>
-                      <label class="flex items-center gap-2 text-xs text-muted-foreground">
-                        <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRememberToken") }}</span>
-                      </label>
+                      <div class="flex items-center gap-1.5">
+                        <label class="flex items-center gap-2 text-xs text-muted-foreground">
+                          <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span>{{ t("settings.syncSnippetRememberToken") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncSnippetRememberToken')" :description="t('settings.syncSnippetTokenDescription')" />
+                      </div>
                     </div>
                     <div class="settings-field-row space-y-2 md:col-span-2">
                       <div class="settings-field-label">
                         <Label for="snippet-sync-passphrase">{{ t("settings.syncSnippetPassphrase") }}</Label
-                        ><HelpTooltip :label="t('settings.syncSnippetPassphrase')">{{ t("settings.syncSnippetPassphraseDescription") }}<br />{{ t("settings.syncSnippetRememberPassphraseDescription") }}</HelpTooltip>
+                        ><HelpTooltip :label="t('settings.syncSnippetPassphrase')">{{ t("settings.syncSnippetPassphraseDescription") }}</HelpTooltip>
                       </div>
                       <PasswordInput id="snippet-sync-passphrase" v-model="snippetPassphrase" :placeholder="snippetHasSavedPassphrase ? '••••••••' : ''" :show-toggle="!snippetHasSavedPassphrase || !!snippetPassphrase" autocomplete="new-password" />
                       <div class="flex items-center justify-between gap-3">
-                        <label class="flex items-center gap-2 text-xs text-muted-foreground">
-                          <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span>
-                        </label>
+                        <div class="flex items-center gap-1.5">
+                          <label class="flex items-center gap-2 text-xs text-muted-foreground">
+                            <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                            <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span> </label
+                          ><HelpTooltip :label="t('settings.syncSnippetRememberPassphrase')" :description="t('settings.syncSnippetRememberPassphraseDescription')" />
+                        </div>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
                           {{ t("settings.syncClearSavedPassword") }}
@@ -12853,14 +12915,16 @@ LIMIT 100;</pre>
                       </div>
                     </div>
                     <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
-                      <label class="flex items-center gap-2 text-xs">
-                        <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
-                        <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>
-                      </label>
+                      <div class="flex items-center gap-1.5">
+                        <label class="flex items-center gap-2 text-xs">
+                          <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
+                          <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncSnippetAutoUpload')" :description="t('settings.syncSnippetAutoUploadDescription')" />
+                      </div>
                       <div class="flex items-center gap-2">
                         <div class="settings-field-label">
                           <Label for="snippet-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncSnippetAutoUploadInterval") }}</Label
-                          ><HelpTooltip :label="t('settings.syncSnippetAutoUploadInterval')">{{ snippetAutoUploadIntervalHint }}<br />{{ t("settings.syncSnippetAutoUploadDescription") }}</HelpTooltip>
+                          ><HelpTooltip :label="t('settings.syncSnippetAutoUploadInterval')">{{ snippetAutoUploadIntervalHint }}</HelpTooltip>
                         </div>
                         <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadEnabled" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
@@ -12871,14 +12935,18 @@ LIMIT 100;</pre>
                       </p>
                     </div>
                     <div class="space-y-2 px-4 md:col-span-2">
-                      <label data-settings-search-id="sync-sync-snippet-include-secrets" class="flex items-center gap-2 text-xs text-muted-foreground">
-                        <input v-model="snippetIncludeSecrets" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetIncludeSecrets") }}</span>
-                      </label>
-                      <label data-settings-search-id="sync-sync-snippet-restore-secrets" class="flex items-center gap-2 text-xs text-muted-foreground">
-                        <input v-model="snippetRestoreSecrets" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRestoreSecrets") }}</span>
-                      </label>
+                      <div class="flex items-center gap-1.5">
+                        <label data-settings-search-id="sync-sync-snippet-include-secrets" class="flex items-center gap-2 text-xs text-muted-foreground">
+                          <input v-model="snippetIncludeSecrets" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span>{{ t("settings.syncSnippetIncludeSecrets") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncSnippetIncludeSecrets')" :description="t('settings.syncSnippetSecretsPassphraseDescription')" />
+                      </div>
+                      <div class="flex items-center gap-1.5">
+                        <label data-settings-search-id="sync-sync-snippet-restore-secrets" class="flex items-center gap-2 text-xs text-muted-foreground">
+                          <input v-model="snippetRestoreSecrets" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span>{{ t("settings.syncSnippetRestoreSecrets") }}</span> </label
+                        ><HelpTooltip :label="t('settings.syncSnippetRestoreSecrets')" :description="t('settings.syncSnippetSecretsPassphraseDescription')" />
+                      </div>
                     </div>
                     <div v-if="snippetIncludeSecrets || snippetRestoreSecrets || legacySnippetId" data-settings-search-id="sync-sync-snippet-secrets-passphrase" class="settings-field-row space-y-2 md:col-span-2">
                       <div class="settings-field-label">
@@ -13085,13 +13153,19 @@ LIMIT 100;</pre>
 
                       <!-- Config Name Input -->
                       <div v-if="!aiIsCcSwitchProvider" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.configName") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.configName") }}</Label
+                          ><HelpTooltip :label="t('ai.configName')" :description="'OpenAI · GPT-4o'"
+                        /></span>
                         <Input v-model="aiEditConfigName" class="col-span-2 h-8 text-xs" :placeholder="t('ai.configNamePlaceholder')" />
                       </div>
 
                       <!-- Provider Selection -->
                       <div class="grid grid-cols-3 items-start gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.provider") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.provider") }}</Label
+                          ><HelpTooltip :label="t('ai.provider')" :description="'OpenAI → GPT · Anthropic → Claude'"
+                        /></span>
                         <div class="col-span-2 space-y-2">
                           <Select :model-value="aiEditProviderPresetId" @update:model-value="(v: any) => aiSelectProvider(String(v))">
                             <SelectTrigger inputClass="h-8 text-xs">
@@ -13236,7 +13310,7 @@ LIMIT 100;</pre>
 
                       <!-- Authentication -->
                       <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider && aiSupportsAuthMethod" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">Authentication</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"><Label class="text-right text-xs">Authentication</Label><HelpTooltip :label="'Authentication'" :description="'API Key / Authorization: Bearer …'" /></span>
                         <Select v-model="aiEditAuthMethod">
                           <SelectTrigger class="col-span-2" inputClass="h-8 text-xs">
                             <SelectValue />
@@ -13250,7 +13324,10 @@ LIMIT 100;</pre>
 
                       <!-- API Key -->
                       <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">{{ aiCredentialLabel }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ aiCredentialLabel }}</Label
+                          ><HelpTooltip :label="aiCredentialLabel" :description="aiCredentialPlaceholder"
+                        /></span>
                         <div class="col-span-2 flex min-w-0 items-center gap-2">
                           <PasswordInput v-model="aiEditApiKey" autocomplete="off" class="min-w-0 flex-1" inputClass="h-8 text-xs" :placeholder="aiCredentialPlaceholder" />
                           <Button v-if="selectedAiPartnerPreset" type="button" variant="outline" size="sm" class="h-8 shrink-0 gap-1.5 px-3 text-xs" :title="t('ai.getApiKey')" :aria-label="t('ai.getApiKey')" @click="openExternalUrl(selectedAiPartnerPreset.apiKeyUrl)">
@@ -13362,7 +13439,7 @@ LIMIT 100;</pre>
 
                       <!-- API Style -->
                       <div v-if="!aiIsCcSwitchProvider && aiSupportsApiStyle" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">API</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"><Label class="text-right text-xs">API</Label><HelpTooltip :label="'API'" :description="'OpenAI → /chat/completions, /responses · Anthropic → /messages'" /></span>
                         <div class="col-span-2 flex gap-2">
                           <Button
                             size="sm"
@@ -13400,7 +13477,10 @@ LIMIT 100;</pre>
 
                       <!-- Default Model -->
                       <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.defaultModel") }}</Label
+                          ><HelpTooltip :label="t('ai.defaultModel')" :description="t('ai.manualModelPlaceholder') + ' · gpt-4o'"
+                        /></span>
                         <Input v-model="aiEditModel" autocomplete="off" class="col-span-2 h-8 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
                       </div>
 
@@ -13427,7 +13507,10 @@ LIMIT 100;</pre>
 
                       <!-- Proxy -->
                       <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.proxy") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.proxy") }}</Label
+                          ><HelpTooltip :label="t('ai.proxy')" :description="'AI → HTTP Proxy → API'"
+                        /></span>
                         <label class="col-span-2 flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="aiEditProxyEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
                           {{ t("ai.proxyEnable") }}
@@ -13436,19 +13519,25 @@ LIMIT 100;</pre>
 
                       <!-- Proxy URL -->
                       <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.proxyUrl") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.proxyUrl") }}</Label
+                          ><HelpTooltip :label="t('ai.proxyUrl')" :description="'http://127.0.0.1:8080'"
+                        /></span>
                         <Input v-model="aiEditProxyUrl" autocomplete="off" class="col-span-2" inputClass="h-8 text-xs" placeholder="socks5://127.0.0.1:7890" :disabled="!aiEditProxyEnabled" />
                       </div>
 
                       <!-- Skip TLS Verify -->
                       <div v-if="!aiIsCcSwitchProvider && aiSupportsSkipTlsVerify" class="grid grid-cols-3 items-start gap-3">
-                        <Label class="text-right text-xs">{{ t("ai.sslVerification") }}</Label>
+                        <span class="inline-flex items-center gap-1.5"
+                          ><Label class="text-right text-xs">{{ t("ai.sslVerification") }}</Label
+                          ><HelpTooltip :label="t('ai.sslVerification')" :description="t('ai.skipTlsVerifyHint')"
+                        /></span>
                         <div class="col-span-2">
                           <label class="flex items-center gap-2 text-xs text-muted-foreground">
                             <input v-model="aiEditSkipTlsVerify" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
                             {{ t("ai.skipTlsVerify") }}
                           </label>
-                          <p class="mt-1 text-xs text-muted-foreground">{{ t("ai.skipTlsVerifyHint") }}</p>
+                          <p v-if="aiEditSkipTlsVerify" class="mt-1 text-xs text-muted-foreground">{{ t("ai.skipTlsVerifyHint") }}</p>
                         </div>
                       </div>
                     </div>
@@ -13474,7 +13563,6 @@ LIMIT 100;</pre>
                       <div class="flex items-start justify-between gap-3">
                         <div class="space-y-1">
                           <h3 class="text-sm font-medium">{{ t("ai.conversationTypography") }}</h3>
-                          <p class="text-xs text-muted-foreground">{{ t("ai.conversationTypographyDescription") }}</p>
                         </div>
                         <Button type="button" size="sm" variant="ghost" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="aiTypographySaving || (editAiFontFamily === AI_CONVERSATION_FONT_FAMILY_DEFAULT && Number(editAiFontSize) === AI_CONVERSATION_FONT_SIZE_DEFAULT)" @click="resetAiTypography">
                           <RotateCcw class="h-3.5 w-3.5" />
@@ -13483,7 +13571,10 @@ LIMIT 100;</pre>
                       </div>
                       <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
                         <div data-settings-search-id="ai-conversation-font-family" class="min-w-0 space-y-1.5">
-                          <Label>{{ t("ai.conversationFontFamily") }}</Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label>{{ t("ai.conversationFontFamily") }}</Label
+                            ><HelpTooltip :label="t('ai.conversationFontFamily')" :description="t('ai.conversationTypographyDescription')"
+                          /></span>
                           <SearchableSelect
                             :model-value="editAiFontFamily"
                             :options="aiFontOptions"
@@ -13518,7 +13609,10 @@ LIMIT 100;</pre>
                           </SearchableSelect>
                         </div>
                         <div data-settings-search-id="ai-conversation-font-size" class="space-y-1.5">
-                          <Label for="ai-conversation-font-size">{{ t("ai.conversationFontSize") }}</Label>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="ai-conversation-font-size">{{ t("ai.conversationFontSize") }}</Label
+                            ><HelpTooltip :label="t('ai.conversationFontSize')" :description="t('ai.conversationFontSizeRange', { min: AI_CONVERSATION_FONT_SIZE_MIN, max: AI_CONVERSATION_FONT_SIZE_MAX })"
+                          /></span>
                           <div class="flex items-center gap-2">
                             <Input
                               id="ai-conversation-font-size"
@@ -13534,9 +13628,6 @@ LIMIT 100;</pre>
                             />
                             <span class="text-xs text-muted-foreground">px</span>
                           </div>
-                          <p class="text-[11px] text-muted-foreground">
-                            {{ t("ai.conversationFontSizeRange", { min: AI_CONVERSATION_FONT_SIZE_MIN, max: AI_CONVERSATION_FONT_SIZE_MAX }) }}
-                          </p>
                         </div>
                       </div>
                     </div>
@@ -13659,8 +13750,10 @@ LIMIT 100;</pre>
                     <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                       <div data-settings-search-id="ai-custom-skill-root" class="flex items-center justify-between gap-4">
                         <div class="space-y-1">
-                          <Label for="ai-custom-skill-root">{{ t("settings.aiSkillRoot") }}</Label>
-                          <p class="text-xs text-muted-foreground">{{ t("settings.aiSkillRootDesc") }}</p>
+                          <span class="inline-flex min-w-0 items-center gap-1.5"
+                            ><Label for="ai-custom-skill-root">{{ t("settings.aiSkillRoot") }}</Label
+                            ><HelpTooltip :label="t('settings.aiSkillRoot')" :description="t('settings.aiSkillRootDesc')"
+                          /></span>
                         </div>
                         <Switch id="ai-custom-skill-root" :model-value="settingsStore.desktopSettings.custom_ai_skill_root_enabled === true" @update:model-value="(value) => settingsStore.updateDesktopSettings({ custom_ai_skill_root_enabled: Boolean(value) })" />
                       </div>
@@ -13675,8 +13768,10 @@ LIMIT 100;</pre>
                      on, even with nothing selected (prd 09-30 Req 5). -->
                     <div data-settings-search-id="ai-skill-auto-enabled" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                       <div class="space-y-1">
-                        <Label for="ai-skill-auto-enabled">{{ t("settings.aiSkillAutoEnabled") }}</Label>
-                        <p class="text-xs text-muted-foreground">{{ t("settings.aiSkillAutoEnabledDesc") }}</p>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label for="ai-skill-auto-enabled">{{ t("settings.aiSkillAutoEnabled") }}</Label
+                          ><HelpTooltip :label="t('settings.aiSkillAutoEnabled')" :description="t('settings.aiSkillAutoEnabledDesc')"
+                        /></span>
                       </div>
                       <Switch id="ai-skill-auto-enabled" :model-value="settingsStore.desktopSettings.custom_ai_skill_auto_enabled === true" @update:model-value="(value) => settingsStore.updateDesktopSettings({ custom_ai_skill_auto_enabled: Boolean(value) })" />
                     </div>
@@ -13780,7 +13875,10 @@ LIMIT 100;</pre>
                         </Button>
                       </div>
                       <div>
-                        <Label class="text-xs">{{ t("ai.promptTemplateName") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-xs">{{ t("ai.promptTemplateName") }}</Label
+                          ><HelpTooltip :label="t('ai.promptTemplateName')" :description="t('ai.promptTemplateNamePlaceholder')"
+                        /></span>
                         <Input v-model="templateForm.name" class="mt-1 h-8 text-xs" :placeholder="t('ai.promptTemplateNamePlaceholder')" />
                         <div class="flex justify-between mt-0.5">
                           <p v-if="templateNameTooLong()" class="text-xs text-destructive">
@@ -13802,7 +13900,10 @@ LIMIT 100;</pre>
                         </div>
                       </div>
                       <div>
-                        <Label class="text-xs">{{ t("ai.promptTemplateContent") }}</Label>
+                        <span class="inline-flex min-w-0 items-center gap-1.5"
+                          ><Label class="text-xs">{{ t("ai.promptTemplateContent") }}</Label
+                          ><HelpTooltip :label="t('ai.promptTemplateContent')" :description="t('ai.promptTemplatesDescription')"
+                        /></span>
                         <textarea v-model="templateForm.content" class="mt-1 w-full rounded-md border bg-background px-3 py-2 text-xs font-mono resize-y min-h-[80px]" rows="4" :placeholder="t('ai.promptTemplateContentPlaceholder')"></textarea>
                         <div class="flex justify-between mt-0.5">
                           <p v-if="templateContentTooLong()" class="text-xs text-destructive">
@@ -13935,7 +14036,10 @@ LIMIT 100;</pre>
                               <p v-else-if="!webMcpHttpStatus.managementAvailable" class="text-xs text-muted-foreground">{{ t("settings.mcpHttpWebPasswordRequired") }}</p>
                               <template v-else>
                                 <div class="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
-                                  <Label for="web-mcp-enabled" class="text-sm">{{ t("settings.mcpHttpWebEnableLabel") }}</Label>
+                                  <span class="inline-flex min-w-0 items-center gap-1.5"
+                                    ><Label for="web-mcp-enabled" class="text-sm">{{ t("settings.mcpHttpWebEnableLabel") }}</Label
+                                    ><HelpTooltip :label="t('settings.mcpHttpWebEnableLabel')" :description="t('settings.mcpHttpWebServiceDescription')"
+                                  /></span>
                                   <Switch id="web-mcp-enabled" v-model="webMcpEnabledDraft" :disabled="webMcpSaving" />
                                 </div>
                                 <div data-settings-search-id="mcp-http-allowed-hosts-label" class="space-y-1.5">
@@ -13954,7 +14058,7 @@ LIMIT 100;</pre>
                                 </div>
                                 <div v-if="webMcpHttpStatus.enabled && webMcpHttpStatus.accessToken" class="space-y-1.5">
                                   <div class="flex items-center justify-between gap-2">
-                                    <Label>Bearer Token</Label>
+                                    <span class="inline-flex min-w-0 items-center gap-1.5"><Label>Bearer Token</Label><HelpTooltip :label="'Bearer Token'" :description="'Authorization: Bearer …'" /></span>
                                     <Button type="button" variant="outline" size="sm" :disabled="webMcpSaving" @click="rotateWebMcpAccessToken">{{ t("settings.mcpHttpRotateToken") }}</Button>
                                   </div>
                                   <div class="flex min-w-0 items-center gap-2">
@@ -14008,15 +14112,24 @@ LIMIT 100;</pre>
                               </div>
                               <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,0.42fr)]">
                                 <div class="space-y-1.5">
-                                  <Label for="mcp-http-host">{{ t("settings.mcpHttpHostLabel") }}</Label>
+                                  <span class="inline-flex min-w-0 items-center gap-1.5"
+                                    ><Label for="mcp-http-host">{{ t("settings.mcpHttpHostLabel") }}</Label
+                                    ><HelpTooltip :label="t('settings.mcpHttpHostLabel')" :description="'127.0.0.1 → http://127.0.0.1:8080/mcp'"
+                                  /></span>
                                   <Input id="mcp-http-host" v-model="mcpHttpSettings.host" :disabled="mcpHttpSaving" placeholder="127.0.0.1" />
                                 </div>
                                 <div class="space-y-1.5">
-                                  <Label for="mcp-http-port">{{ t("settings.mcpHttpPortLabel") }}</Label>
+                                  <span class="inline-flex min-w-0 items-center gap-1.5"
+                                    ><Label for="mcp-http-port">{{ t("settings.mcpHttpPortLabel") }}</Label
+                                    ><HelpTooltip :label="t('settings.mcpHttpPortLabel')" :description="'1–65535 · 8080 → http://127.0.0.1:8080/mcp'"
+                                  /></span>
                                   <Input id="mcp-http-port" v-model.number="mcpHttpSettings.port" :disabled="mcpHttpSaving" type="number" min="1" max="65535" />
                                 </div>
                                 <div class="space-y-1.5 sm:col-span-2">
-                                  <Label for="mcp-http-path">{{ t("settings.mcpHttpPathLabel") }}</Label>
+                                  <span class="inline-flex min-w-0 items-center gap-1.5"
+                                    ><Label for="mcp-http-path">{{ t("settings.mcpHttpPathLabel") }}</Label
+                                    ><HelpTooltip :label="t('settings.mcpHttpPathLabel')" :description="'/mcp → http://127.0.0.1:8080/mcp'"
+                                  /></span>
                                   <Input id="mcp-http-path" v-model="mcpHttpSettings.path" :disabled="mcpHttpSaving" placeholder="/mcp" />
                                 </div>
                               </div>
@@ -14368,11 +14481,13 @@ LIMIT 100;</pre>
                     <div>
                       <div class="settings-field-label">
                         <p class="settings-group-title">{{ t("settings.mcpRuntimeSettings") }}</p>
-                        <HelpTooltip :label="t('settings.mcpRuntimeSettings')">{{ t("settings.mcpQueryTimeoutDescription") }}</HelpTooltip>
                       </div>
                     </div>
                     <div class="grid items-center gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,18rem)]">
-                      <Label id="mcp-query-timeout-label" for="mcp-query-timeout">{{ t("settings.mcpQueryTimeout") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label id="mcp-query-timeout-label" for="mcp-query-timeout">{{ t("settings.mcpQueryTimeout") }}</Label
+                        ><HelpTooltip :label="t('settings.mcpQueryTimeout')" :description="t('settings.mcpQueryTimeoutDescription')"
+                      /></span>
                       <div class="space-y-1">
                         <Input id="mcp-query-timeout" v-model="mcpQueryTimeoutInput" type="number" min="0" step="1" inputmode="numeric" :placeholder="t('settings.mcpQueryTimeoutInherit')" :disabled="mcpPolicyControlsDisabled" @input.capture="onMcpQueryTimeoutInput" />
                       </div>
@@ -14675,7 +14790,10 @@ LIMIT 100;</pre>
                       <TooltipContent v-if="!updateCheckLoading.app && appUpdateStatus !== 'failed' && appUpdateStatus !== 'available'">{{ appUpdateStatusText }}</TooltipContent>
                     </Tooltip>
                     <div class="flex shrink-0 items-center gap-2">
-                      <Label for="auto-update-app" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="auto-update-app" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label
+                        ><HelpTooltip :label="t('settings.autoUpdateApp')" :description="t('settings.autoUpdateAppDescription')"
+                      /></span>
                       <Switch id="auto-update-app" v-model="editAutoUpdateApp" :aria-label="t('settings.autoUpdateApp')" />
                     </div>
                   </div>
@@ -14694,7 +14812,10 @@ LIMIT 100;</pre>
                       <TooltipContent v-if="!updateCheckLoading.drivers && props.updateCheckOutcomes?.drivers !== 'failed' && !((props.driverUpdateCount || 0) > 0)">{{ props.updateCheckOutcomes?.drivers === "checked" ? t("settings.upToDate") : t("settings.updateNotChecked") }}</TooltipContent>
                     </Tooltip>
                     <div class="flex shrink-0 items-center gap-2">
-                      <Label for="auto-update-drivers" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="auto-update-drivers" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label
+                        ><HelpTooltip :label="t('settings.autoUpdateDrivers')" :description="t('settings.autoUpdateDriversDescription')"
+                      /></span>
                       <Switch id="auto-update-drivers" v-model="editAutoUpdateDrivers" :aria-label="t('settings.autoUpdateDrivers')" />
                     </div>
                   </div>
@@ -14713,7 +14834,10 @@ LIMIT 100;</pre>
                       <TooltipContent v-if="!updateCheckLoading.jdbc && props.updateCheckOutcomes?.jdbc !== 'failed' && !props.jdbcUpdateAvailable">{{ props.updateCheckOutcomes?.jdbc === "checked" ? t("settings.upToDate") : t("settings.updateNotChecked") }}</TooltipContent>
                     </Tooltip>
                     <div class="flex shrink-0 items-center gap-2">
-                      <Label for="auto-update-jdbc" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="auto-update-jdbc" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label
+                        ><HelpTooltip :label="t('settings.autoUpdateJdbc')" :description="t('settings.autoUpdateJdbcDescription')"
+                      /></span>
                       <Switch id="auto-update-jdbc" v-model="editAutoUpdateJdbc" :aria-label="t('settings.autoUpdateJdbc')" />
                     </div>
                   </div>
@@ -14732,7 +14856,10 @@ LIMIT 100;</pre>
                       <TooltipContent v-if="!updateCheckLoading.mcp && props.updateCheckOutcomes?.mcp !== 'failed' && !props.mcpUpdateAvailable">{{ props.updateCheckOutcomes?.mcp === "checked" ? t("settings.upToDate") : t("settings.updateNotChecked") }}</TooltipContent>
                     </Tooltip>
                     <div class="flex shrink-0 items-center gap-2">
-                      <Label for="auto-update-mcp" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="auto-update-mcp" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label
+                        ><HelpTooltip :label="t('settings.autoUpdateMcp')" :description="t('settings.autoUpdateMcpDescription')"
+                      /></span>
                       <Switch id="auto-update-mcp" v-model="editAutoUpdateMcp" :aria-label="t('settings.autoUpdateMcp')" />
                     </div>
                   </div>
@@ -15153,18 +15280,29 @@ LIMIT 100;</pre>
         </DialogHeader>
         <div class="flex flex-col gap-4 py-2">
           <div class="flex flex-col gap-1.5">
-            <Label for="snippet-label">{{ t("settings.snippetsLabel") }}</Label>
+            <span class="inline-flex min-w-0 items-center gap-1.5"
+              ><Label for="snippet-label">{{ t("settings.snippetsLabel") }}</Label
+              ><HelpTooltip :label="t('settings.snippetsLabel')" :description="t('settings.snippetsLabelPlaceholder')"
+            /></span>
             <Input id="snippet-label" v-model="snippetForm.label" :placeholder="t('settings.snippetsLabelPlaceholder')" />
           </div>
           <div class="flex flex-col gap-1.5">
-            <Label for="snippet-prefix">{{ t("settings.snippetsPrefix") }}</Label>
+            <span class="inline-flex min-w-0 items-center gap-1.5"
+              ><Label for="snippet-prefix">{{ t("settings.snippetsPrefix") }}</Label
+              ><HelpTooltip :label="t('settings.snippetsPrefix')" :description="t('settings.snippetTriggerKeyDescription')"
+            /></span>
             <Input id="snippet-prefix" v-model="snippetForm.prefix" :placeholder="t('settings.snippetsPrefixPlaceholder')" />
             <p v-if="snippetFormPrefixError" class="text-xs text-destructive">
               {{ snippetFormPrefixError }}
             </p>
           </div>
           <div class="flex flex-col gap-1.5">
-            <Label for="snippet-body">{{ t("settings.snippetsBody") }}</Label>
+            <div class="flex items-center gap-1.5">
+              <Label for="snippet-body">{{ t("settings.snippetsBody") }}</Label
+              ><HelpTooltip :label="t('settings.snippetsBody')">
+                {{ t("settings.snippetsPlaceholderHint") }} <code class="mt-2 block overflow-x-auto whitespace-pre-wrap rounded bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-foreground"> SELECT t.* FROM ${1:table} t WHERE t.del_flag = 0 LIMIT 100;</code></HelpTooltip
+              >
+            </div>
             <textarea
               id="snippet-body"
               v-model="snippetForm.body"
@@ -15191,7 +15329,10 @@ LIMIT 100;</pre>
         </DialogHeader>
         <div class="flex flex-col gap-4 py-2">
           <div class="flex flex-col gap-1.5">
-            <Label for="sql-shortcut-label">{{ t("settings.sqlShortcutsLabel") }}</Label>
+            <span class="inline-flex min-w-0 items-center gap-1.5"
+              ><Label for="sql-shortcut-label">{{ t("settings.sqlShortcutsLabel") }}</Label
+              ><HelpTooltip :label="t('settings.sqlShortcutsLabel')" :description="t('settings.sqlShortcutsDescription')"
+            /></span>
             <Input v-if="!sqlShortcutFormIsBuiltin" id="sql-shortcut-label" v-model="sqlShortcutForm.label" :placeholder="t('settings.sqlShortcutsLabelPlaceholder')" />
             <Input v-else id="sql-shortcut-label" :model-value="sqlShortcutFormBuiltinLabel" readonly class="bg-muted" />
             <p v-if="sqlShortcutFormLabelError" class="text-xs text-destructive">
@@ -15199,7 +15340,10 @@ LIMIT 100;</pre>
             </p>
           </div>
           <div class="flex flex-col gap-1.5">
-            <Label for="sql-shortcut-binding">{{ t("settings.shortcutPressShortcut") }}</Label>
+            <span class="inline-flex min-w-0 items-center gap-1.5"
+              ><Label for="sql-shortcut-binding">{{ t("settings.shortcutPressShortcut") }}</Label
+              ><HelpTooltip :label="t('settings.shortcutPressShortcut')" :description="t('settings.sqlShortcutsDatabaseTypesHint')"
+            /></span>
             <div class="flex items-center gap-2">
               <input
                 id="sql-shortcut-binding"
@@ -15227,7 +15371,10 @@ LIMIT 100;</pre>
           <!-- Built-in select-limit: row count + dialect preview -->
           <template v-if="sqlShortcutFormIsBuiltin && sqlShortcutForm.kind === 'select-limit'">
             <div class="flex flex-col gap-1.5">
-              <Label for="sql-shortcut-limit">{{ t("settings.sqlShortcutsLimit") }}</Label>
+              <span class="inline-flex min-w-0 items-center gap-1.5"
+                ><Label for="sql-shortcut-limit">{{ t("settings.sqlShortcutsLimit") }}</Label
+                ><HelpTooltip :label="t('settings.sqlShortcutsLimit')" :description="t('settings.sqlShortcutsKindSelectLimitHint')"
+              /></span>
               <Input id="sql-shortcut-limit" type="number" min="1" max="2147483647" v-model.number="sqlShortcutForm.limit" class="w-32" />
             </div>
             <div class="flex flex-col gap-1.5">
@@ -15381,7 +15528,10 @@ LIMIT 100;</pre>
               </div>
               <p v-if="draft.disabledReason" class="text-xs text-muted-foreground">{{ t("ai.aiImportReasonAlreadyImported") }}</p>
               <div v-if="aiImportSelectableModels(draft).length" class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-                <Label class="text-xs">{{ t("ai.defaultModel") }}</Label>
+                <span class="inline-flex items-center gap-1.5"
+                  ><Label class="text-xs">{{ t("ai.defaultModel") }}</Label
+                  ><HelpTooltip :label="t('ai.defaultModel')" :description="t('ai.manualModelPlaceholder') + ' · gpt-4o'"
+                /></span>
                 <Select :disabled="!draft.selectable || aiImportRefreshing || aiImportSaving" :model-value="aiImportModelSelectionValue(draft)" @update:model-value="(value) => aiSetImportDefaultModel(draft, String(value))">
                   <SelectTrigger class="h-8 text-xs">
                     <SelectValue />

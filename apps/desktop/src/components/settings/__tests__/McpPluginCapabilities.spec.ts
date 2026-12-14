@@ -14,7 +14,7 @@ vi.mock("vue-i18n", () => ({
 vi.mock("@lucide/vue", async () => {
   const { createPassthroughStub } = await import("@/components/grid/__tests__/vueHostHarness");
   const icon = createPassthroughStub("Icon", "i");
-  return { AlertTriangle: icon, ChevronDown: icon, ChevronRight: icon, Loader2: icon, Puzzle: icon, RefreshCw: icon };
+  return { AlertTriangle: icon, ChevronDown: icon, ChevronRight: icon, CircleHelp: icon, Loader2: icon, Puzzle: icon, RefreshCw: icon };
 });
 
 vi.mock("@/components/ui/button", async () => ({ Button: (await import("@/components/grid/__tests__/vueHostHarness")).createPassthroughStub("Button", "button") }));

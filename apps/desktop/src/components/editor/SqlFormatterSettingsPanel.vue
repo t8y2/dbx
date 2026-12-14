@@ -635,11 +635,17 @@ onBeforeUnmount(() => {
           <TabsContent value="casing" class="space-y-3"
             ><div class="settings-row-group grid gap-4 md:grid-cols-4">
               <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label
+                  ><HelpTooltip :label="t('settings.sqlFormatterAutoCaseKeywordsOnSpace')" :description="t('settings.formatterSpaceHelp')"
+                /></span>
                 <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
               </div>
               <div data-settings-search-id="formatter-keyword-case" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterKeywordCase") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterKeywordCase") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterKeywordCase')" :description="'select → SELECT / select'"
+                /></span>
                 <Select :model-value="settings.keywordCase" @update:model-value="(value: any) => onCaseOption('keywordCase', value)">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -653,7 +659,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-function-case" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterFunctionCase") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterFunctionCase") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterFunctionCase')" :description="'count(*) → COUNT(*) / count(*)'"
+                /></span>
                 <Select :model-value="settings.functionCase" @update:model-value="(value: any) => onCaseOption('functionCase', value)">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -667,7 +676,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-data-type-case" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterDataTypeCase") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterDataTypeCase") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterDataTypeCase')" :description="'varchar(32) → VARCHAR(32) / varchar(32)'"
+                /></span>
                 <Select :model-value="settings.dataTypeCase" @update:model-value="(value: any) => onCaseOption('dataTypeCase', value)">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -681,7 +693,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-identifier-case" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterIdentifierCase") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterIdentifierCase") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterIdentifierCase')" :description="'CustomerId → CUSTOMERID / customerid'"
+                /></span>
                 <Select :model-value="settings.identifierCase" @update:model-value="onIdentifierCase">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -698,7 +713,10 @@ onBeforeUnmount(() => {
           <TabsContent value="layout" class="space-y-3"
             ><div class="settings-row-group grid gap-4 md:grid-cols-4">
               <div data-settings-search-id="formatter-indent" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterIndent") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterIndent") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterIndent')" :description="'SELECT\n··id   /   ⇥id'"
+                /></span>
                 <div class="grid grid-cols-2 gap-2">
                   <Button type="button" variant="outline" class="justify-center" :class="!settings.useTabs ? 'dbx-choice-selected' : ''" @click="updateOption('useTabs', false)">
                     {{ t("settings.sqlFormatterIndentSpaces") }}
@@ -710,7 +728,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-tab-width" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterTabWidth") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterTabWidth") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterTabWidth')" :description="'2 → ··id\n4 → ····id'"
+                /></span>
                 <Select :model-value="String(settings.tabWidth)" @update:model-value="onTabWidth">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -724,7 +745,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-indent-style" class="settings-field-row space-y-2">
-                <Label for="sql-formatter-indent-style">{{ t("settings.sqlFormatterIndentStyle") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-indent-style">{{ t("settings.sqlFormatterIndentStyle") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterIndentStyle')" :description="'SELECT id\n  FROM users\n WHERE id = 1'"
+                /></span>
                 <Select :model-value="settings.indentStyle" @update:model-value="onIndentStyle">
                   <SelectTrigger id="sql-formatter-indent-style" class="w-full">
                     <SelectValue />
@@ -738,7 +762,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-layout-style" class="settings-field-row space-y-2">
-                <Label for="sql-formatter-layout-style">{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-layout-style">{{ t("settings.sqlFormatterLayoutStyle") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterLayoutStyle')" :description="'SELECT id FROM users\n↔\nSELECT id\nFROM users'"
+                /></span>
                 <Select :model-value="settings.layoutStyle" @update:model-value="onLayoutStyle">
                   <SelectTrigger id="sql-formatter-layout-style" class="w-full">
                     <SelectValue />
@@ -753,7 +780,10 @@ onBeforeUnmount(() => {
             </div>
             <div class="settings-row-group grid gap-4 md:grid-cols-3">
               <div data-settings-search-id="formatter-logical-operator-newline" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterLogicalOperatorNewline") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterLogicalOperatorNewline") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterLogicalOperatorNewline')" :description="'a = 1\nAND b = 2\n↔\na = 1 AND\nb = 2'"
+                /></span>
                 <Select :model-value="settings.logicalOperatorNewline" @update:model-value="onLogicalOperatorNewline">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -767,7 +797,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-from-clause-layout" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterFromClauseLayout") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterFromClauseLayout") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterFromClauseLayout')" :description="'FROM users\n↔\nFROM\n  users'"
+                /></span>
                 <Select :model-value="settings.fromClauseLayout" @update:model-value="onFromClauseLayout">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -781,7 +814,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div data-settings-search-id="formatter-comma-position" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterCommaPosition") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterCommaPosition") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterCommaPosition')" :description="'id,\nname\n↔\nid\n, name'"
+                /></span>
                 <Select :model-value="settings.commaPosition" @update:model-value="onCommaPosition">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -796,12 +832,18 @@ onBeforeUnmount(() => {
             </div>
             <div class="settings-row-group grid gap-4 md:grid-cols-2">
               <div data-settings-search-id="formatter-expression-width" class="settings-field-row space-y-2">
-                <Label for="sql-formatter-expression-width">{{ t("settings.sqlFormatterExpressionWidth") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-expression-width">{{ t("settings.sqlFormatterExpressionWidth") }}</Label
+                  ><HelpTooltip :label="t('settings.sqlFormatterExpressionWidth')" :description="t('settings.formatterWidthHelp')"
+                /></span>
                 <input id="sql-formatter-expression-width" type="number" min="20" max="500" step="1" :value="settings.expressionWidth" class="h-9 w-full rounded-md border border-input bg-background px-3" @change="onExpressionWidth(($event.target as HTMLInputElement).value)" />
               </div>
 
               <div data-settings-search-id="formatter-lines-between-queries" class="settings-field-row space-y-2">
-                <Label>{{ t("settings.sqlFormatterLinesBetweenQueries") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label>{{ t("settings.sqlFormatterLinesBetweenQueries") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterLinesBetweenQueries')" :description="'SELECT 1;\n\nSELECT 2;'"
+                /></span>
                 <Select :model-value="String(settings.linesBetweenQueries)" @update:model-value="onLinesBetweenQueries">
                   <SelectTrigger class="w-full">
                     <SelectValue />
@@ -816,19 +858,27 @@ onBeforeUnmount(() => {
             </div>
             <div class="settings-row-group grid gap-3 md:grid-cols-2">
               <div data-settings-search-id="formatter-preserve-empty-lines" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <Label for="sql-formatter-preserve-empty-lines">{{ t("settings.sqlFormatterPreserveEmptyLines") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-preserve-empty-lines">{{ t("settings.sqlFormatterPreserveEmptyLines") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterPreserveEmptyLines')" :description="'SELECT 1;\n\nSELECT 2;\n↔\nSELECT 1;\nSELECT 2;'"
+                /></span>
                 <Switch id="sql-formatter-preserve-empty-lines" :model-value="settings.preserveEmptyLines" @update:model-value="(value: boolean) => updateOption('preserveEmptyLines', value)" />
               </div>
 
               <div data-settings-search-id="formatter-dense-operators" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <Label for="sql-formatter-dense-operators">{{ t("settings.sqlFormatterDenseOperators") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-dense-operators">{{ t("settings.sqlFormatterDenseOperators") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterDenseOperators')" :description="'a + b → a+b'"
+                /></span>
                 <Switch id="sql-formatter-dense-operators" :model-value="settings.denseOperators" @update:model-value="(value: boolean) => updateOption('denseOperators', value)" />
               </div>
 
               <div data-settings-search-id="formatter-newline-before-semicolon" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <Label for="sql-formatter-newline-before-semicolon">
-                  {{ t("settings.sqlFormatterNewlineBeforeSemicolon") }}
-                </Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-newline-before-semicolon"> {{ t("settings.sqlFormatterNewlineBeforeSemicolon") }} </Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterNewlineBeforeSemicolon')" :description="'SELECT 1;\n↔\nSELECT 1\n;'"
+                /></span>
+
                 <Switch id="sql-formatter-newline-before-semicolon" :model-value="settings.newlineBeforeSemicolon" @update:model-value="(value: boolean) => updateOption('newlineBeforeSemicolon', value)" />
               </div></div
           ></TabsContent>
@@ -844,7 +894,10 @@ onBeforeUnmount(() => {
               <div v-if="settings.customRulesEnabled" class="grid gap-4">
                 <div class="grid gap-3 md:grid-cols-3">
                   <div data-settings-search-id="formatter-list-layout" class="space-y-1">
-                    <Label for="sql-formatter-list-layout">{{ t("settings.sqlFormatterListLayout") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-list-layout">{{ t("settings.sqlFormatterListLayout") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterListLayout')" :description="'a, b, c\n↔\na,\nb,\nc'"
+                    /></span>
                     <Select :model-value="settings.listLayout" @update:model-value="(value) => updateOption('listLayout', value as SqlFormatterSettings['listLayout'])">
                       <SelectTrigger id="sql-formatter-list-layout" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -853,7 +906,10 @@ onBeforeUnmount(() => {
                     </Select>
                   </div>
                   <div data-settings-search-id="formatter-select-layout" class="space-y-1">
-                    <Label for="sql-formatter-select-list-layout">{{ t("settings.sqlFormatterSelectListLayout") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-select-list-layout">{{ t("settings.sqlFormatterSelectListLayout") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterSelectListLayout')" :description="'SELECT id, name\n↔\nSELECT id,\n       name'"
+                    /></span>
                     <Select :model-value="settings.selectListLayout" @update:model-value="(value) => updateOption('selectListLayout', value as SqlFormatterSettings['selectListLayout'])">
                       <SelectTrigger id="sql-formatter-select-list-layout" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -862,7 +918,10 @@ onBeforeUnmount(() => {
                     </Select>
                   </div>
                   <div data-settings-search-id="formatter-insert-layout" class="space-y-1">
-                    <Label for="sql-formatter-insert-list-layout">{{ t("settings.sqlFormatterInsertListLayout") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-insert-list-layout">{{ t("settings.sqlFormatterInsertListLayout") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterInsertListLayout')" :description="'INSERT INTO t (id, name)\n↔\nINSERT INTO t (\n  id,\n  name\n)'"
+                    /></span>
                     <Select :model-value="settings.insertListLayout" @update:model-value="(value) => updateOption('insertListLayout', value as SqlFormatterSettings['insertListLayout'])">
                       <SelectTrigger id="sql-formatter-insert-list-layout" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -871,7 +930,10 @@ onBeforeUnmount(() => {
                     </Select>
                   </div>
                   <div data-settings-search-id="formatter-update-layout" class="space-y-1">
-                    <Label for="sql-formatter-update-list-layout">{{ t("settings.sqlFormatterUpdateListLayout") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-update-list-layout">{{ t("settings.sqlFormatterUpdateListLayout") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterUpdateListLayout')" :description="'SET a = 1, b = 2\n↔\nSET a = 1,\n    b = 2'"
+                    /></span>
                     <Select :model-value="settings.updateListLayout" @update:model-value="(value) => updateOption('updateListLayout', value as SqlFormatterSettings['updateListLayout'])">
                       <SelectTrigger id="sql-formatter-update-list-layout" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -880,7 +942,10 @@ onBeforeUnmount(() => {
                     </Select>
                   </div>
                   <div data-settings-search-id="formatter-list-alignment" class="space-y-1">
-                    <Label for="sql-formatter-list-item-alignment">{{ t("settings.sqlFormatterListItemAlignment") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-list-item-alignment">{{ t("settings.sqlFormatterListItemAlignment") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterListItemAlignment')" :description="'SELECT id,\n       name\n↔\nSELECT id,\n  name'"
+                    /></span>
                     <Select :model-value="settings.listItemAlignment" @update:model-value="(value) => updateOption('listItemAlignment', value as SqlFormatterSettings['listItemAlignment'])">
                       <SelectTrigger id="sql-formatter-list-item-alignment" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -889,7 +954,10 @@ onBeforeUnmount(() => {
                     </Select>
                   </div>
                   <div data-settings-search-id="formatter-empty-line-mode" class="space-y-1">
-                    <Label for="sql-formatter-empty-line-mode">{{ t("settings.sqlFormatterEmptyLineMode") }}</Label>
+                    <span class="inline-flex min-w-0 items-center gap-1.5"
+                      ><Label for="sql-formatter-empty-line-mode">{{ t("settings.sqlFormatterEmptyLineMode") }}</Label
+                      ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterEmptyLineMode')" :description="'SELECT 1;\n\n\nSELECT 2;\n→\nSELECT 1;\n\nSELECT 2;'"
+                    /></span>
                     <Select :model-value="settings.emptyLineMode" @update:model-value="(value) => updateOption('emptyLineMode', value as SqlFormatterSettings['emptyLineMode'])">
                       <SelectTrigger id="sql-formatter-empty-line-mode" class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -902,7 +970,10 @@ onBeforeUnmount(() => {
                   <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterDmlRules") }}</summary>
                   <div class="grid gap-3 pt-2 md:grid-cols-3">
                     <div v-for="{ key, titleKey } in dmlCommaRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="space-y-1">
-                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
+                        ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t(`settings.${titleKey}`)" :description="'a,\nb\n↔\na\n, b'"
+                      /></span>
                       <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['selectCommaPosition'])">
                         <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -911,7 +982,12 @@ onBeforeUnmount(() => {
                       </Select>
                     </div>
                     <div v-for="{ key, titleKey } in dmlToggleRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="flex items-center justify-between gap-3 rounded border px-3 py-2">
-                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
+                        ><HelpTooltip
+                          content-class="max-w-80 whitespace-pre-wrap font-mono"
+                          :label="t(`settings.${titleKey}`)"
+                          :description="key === 'alignSelectAliases' ? 'id    AS a,\ntitle AS b' : key === 'alignUpdateAssignments' ? 'id    = 1,\ntitle = …' : 'SELECT id\nFROM t → SELECT id FROM t'" /></span
                       ><Switch :id="`sql-formatter-${key}`" :model-value="settings[key]" @update:model-value="(value: boolean) => updateOption(key, value as any)" />
                     </div>
                   </div>
@@ -920,7 +996,10 @@ onBeforeUnmount(() => {
                   <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterConditionRules") }}</summary>
                   <div class="grid gap-3 pt-2 md:grid-cols-2">
                     <div v-for="{ key, titleKey } in conditionRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="space-y-1">
-                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
+                        ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t(`settings.${titleKey}`)" :description="'a = 1 AND b = 2\n↔\na = 1\nAND b = 2'"
+                      /></span>
                       <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['whereLogicalOperatorNewline'])">
                         <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
@@ -929,7 +1008,9 @@ onBeforeUnmount(() => {
                       </Select>
                     </div>
                     <div data-settings-search-id="formatter-newline-before-join-on" class="flex items-center justify-between gap-3 rounded border px-3 py-2">
-                      <Label for="sql-formatter-newline-before-join-on">{{ t("settings.sqlFormatterNewlineBeforeJoinOn") }}</Label
+                      <span class="inline-flex min-w-0 items-center gap-1.5"
+                        ><Label for="sql-formatter-newline-before-join-on">{{ t("settings.sqlFormatterNewlineBeforeJoinOn") }}</Label
+                        ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterNewlineBeforeJoinOn')" :description="'JOIN b ON a.id = b.id\n↔\nJOIN b\n  ON a.id = b.id'" /></span
                       ><Switch id="sql-formatter-newline-before-join-on" :model-value="settings.newlineBeforeJoinOn" @update:model-value="(value: boolean) => updateOption('newlineBeforeJoinOn', value)" />
                     </div>
                   </div>
@@ -938,7 +1019,10 @@ onBeforeUnmount(() => {
 
               <div data-settings-search-id="formatter-sql-formatter-advanced-options" class="text-sm font-medium">{{ t("settings.sqlFormatterAdvancedOptions") }}</div>
               <div data-settings-search-id="formatter-param-types" class="space-y-2">
-                <Label for="sql-formatter-param-types">{{ t("settings.sqlFormatterParamTypes") }}</Label>
+                <span class="inline-flex min-w-0 items-center gap-1.5"
+                  ><Label for="sql-formatter-param-types">{{ t("settings.sqlFormatterParamTypes") }}</Label
+                  ><HelpTooltip content-class="max-w-80 whitespace-pre-wrap font-mono" :label="t('settings.sqlFormatterParamTypes')" :description="'JSON · {&quot;named&quot;: [&quot;:&quot;]}\nSELECT :id'"
+                /></span>
                 <textarea
                   id="sql-formatter-param-types"
                   :value="paramTypesDraft"
@@ -959,7 +1043,10 @@ onBeforeUnmount(() => {
           <div class="settings-group-header justify-between">
             <h3 class="settings-group-title">{{ t("settings.sqlFormatterPreview") }}</h3>
             <div class="flex items-center gap-2">
-              <Label for="sql-formatter-preview-dialect" class="whitespace-nowrap">{{ t("settings.sqlFormatterPreviewDialect") }}</Label>
+              <span class="inline-flex min-w-0 items-center gap-1.5"
+                ><Label for="sql-formatter-preview-dialect" class="whitespace-nowrap">{{ t("settings.sqlFormatterPreviewDialect") }}</Label
+                ><HelpTooltip :label="t('settings.sqlFormatterPreviewDialect')" :description="t('settings.formatterDialectHelp')"
+              /></span>
               <Select v-model="previewDialect">
                 <SelectTrigger id="sql-formatter-preview-dialect" class="w-36"><SelectValue /></SelectTrigger>
                 <SelectContent>

@@ -105,6 +105,23 @@ describe("SQL formatter settings panel rules and preview", () => {
     host = null;
   });
 
+  it("keeps help for every formatter option separate from the control", () => {
+    const { root, update } = mountPanel({ ...DEFAULT_SQL_FORMATTER_SETTINGS, customRulesEnabled: true });
+    const labels = Array.from(root.querySelectorAll("label"));
+    expect(labels.some((label) => label.htmlFor === "sql-formatter-alignSelectAliases")).toBe(true);
+    for (const label of labels) {
+      const help = label.parentElement?.querySelector<HTMLButtonElement>("button[aria-describedby]");
+      expect(help?.getAttribute("aria-label")).toBe(label.textContent?.trim());
+      expect(label.contains(help!)).toBe(false);
+      const description = document.getElementById(help!.getAttribute("aria-describedby")!);
+      expect(description?.hidden).toBe(true);
+      expect(description?.textContent?.trim()).toBeTruthy();
+      expect(description?.textContent?.trim()).not.toBe(label.textContent?.trim());
+      help!.click();
+    }
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it("emits real rule values and keeps them when the feature is switched off", async () => {
     const current = { ...DEFAULT_SQL_FORMATTER_SETTINGS, selectListLayout: "wrap" as const, customRulesEnabled: true };
     const { root, update } = mountPanel(current);

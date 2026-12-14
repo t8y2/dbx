@@ -1,5 +1,5 @@
 import { uuid } from "@/lib/common/utils";
-import { filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
+import { filterModeIsSupportedForDatabase, filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import type { DatabaseType } from "@/types/database";
@@ -9,8 +9,8 @@ export interface ParseDataGridWhereConditionOptions {
   /** Dialect of the grid being filtered, used for type and pattern decisions. */
   databaseType?: DatabaseType;
   /** Declared types for `columns`, same order (drivers report them as
-   * `ResultSet.column_types`). LIKE templates require a text-family column
-   * or a known MySQL integer column with the original column reference. */
+   * `ResultSet.column_types`). LIKE templates require a text-family column,
+   * a known MySQL integer column, or a PostgreSQL grid-generated text cast. */
   columnTypes?: readonly (string | undefined)[];
 }
 
@@ -137,9 +137,16 @@ function isSingleQuotedLiteral(value: string): boolean {
 }
 
 /** The structured filter adds its own edge wildcards and escapes the body. */
-function parseLikeLiteral(value: string, tildeEscape: boolean): { mode: DataGridContextFilterMode; pattern: string } | null {
-  if (!isSingleQuotedLiteral(value)) return null;
-  const literal = value.slice(1, -1);
+function parseLikeLiteral(value: string, tildeEscape: boolean, dialect: "postgres" | "sqlite" | undefined): { mode: DataGridContextFilterMode; pattern: string } | null {
+  // PostgreSQL's grid builder uses E strings for backslashes and SUB. Decode
+  // only those spellings and doubled quotes, keeping other escapes manual.
+  const escapeString = dialect === "postgres" && /^E'(?:[^'\\\r\n]|''|\\(?:\\|x1a))*'$/i.test(value);
+  const standardString = dialect === "sqlite" ? /^'(?:[^'\r\n]|'')*'$/.test(value) : isSingleQuotedLiteral(value);
+  if (!escapeString && !standardString) return null;
+  let literal = value.slice(escapeString ? 2 : 1, -1);
+  if (escapeString) literal = literal.replace(/\\(\\|x1a)/gi, (_, escape: string) => (escape === "\\" ? "\\" : "\x1a"));
+  // With the explicit grid escape, %% is the contains template for empty text.
+  if (dialect && literal === "%%") return { mode: "like", pattern: "''" };
   const match = tildeEscape ? /^(%?)((?:[^%'_~]|''|~[%_~])+)(%?)$/.exec(literal) : /^(%?)((?:[^%'_]|'')+)(%?)$/.exec(literal);
   if (!match) return null;
   const [, leadingWildcard, body, trailingWildcard] = match;
@@ -147,11 +154,21 @@ function parseLikeLiteral(value: string, tildeEscape: boolean): { mode: DataGrid
 
   const pattern = (tildeEscape ? body!.replace(/~([%_~])/g, "$1") : body!).replaceAll("''", "'");
   // Rule values are trimmed and unquoted before the backend restores the wildcards.
-  if (pattern.trim() !== pattern || (pattern.startsWith('"') && pattern.endsWith('"'))) return null;
+  if (!dialect && (pattern.trim() !== pattern || (pattern.startsWith('"') && pattern.endsWith('"')))) return null;
 
   const mode = leadingWildcard && trailingWildcard ? "like" : leadingWildcard ? "ends-with" : "begins-with";
   return { mode, pattern: formatFilterRawValue(pattern) };
 }
+
+// Mirrors the text-column check in the SQL builder's column_like_filter_ref.
+// A cast on an already-textual column would be dropped on the next edit.
+function postgresGridUsesTextCast(columnType: string | undefined): boolean {
+  const type = columnType?.trim().toLowerCase() ?? "";
+  const base = type.split(/[(: ]/, 1)[0] ?? "";
+  return !POSTGRES_GRID_TEXT_TYPES.has(base) && !type.startsWith("national character varying");
+}
+
+const POSTGRES_GRID_TEXT_TYPES = new Set(["char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2", "nchar", "string", "text", "tinytext", "mediumtext", "longtext", "ntext", "clob", "nclob", "enum", "set"]);
 
 function isMysqlIntegerType(columnType: string | undefined): boolean {
   return /^(?:tinyint|smallint|mediumint|int(?:eger)?|bigint)\b/i.test(columnType?.trim() ?? "");
@@ -274,27 +291,38 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   const column = sameColumn(identifier, columns);
   if (!column) return null;
   const predicate = match[2]!.trimStart();
+  const postgresFamily = filterModeIsSupportedForDatabase("ilike", options.databaseType);
+  const columnType = options.columnTypes?.[columns.indexOf(column)];
+  const textCast = postgresFamily && /^::text\s+/i.test(predicate);
+  const likePredicate = textCast ? predicate.replace(/^::text\s+/i, "") : predicate;
 
-  const likeMatch = /^(NOT\s+)?LIKE\s+(.+)$/is.exec(predicate);
+  const likeMatch = /^(NOT\s+)?(I?LIKE)\s+(.+)$/is.exec(likePredicate);
   if (likeMatch) {
-    const operand = likeMatch[2]!.trim();
+    const caseInsensitive = likeMatch[2]!.toUpperCase() === "ILIKE";
+    if (caseInsensitive && !postgresFamily) return null;
+    const operand = likeMatch[3]!.trim();
     const mysql = options.databaseType === "mysql";
-    const columnType = options.columnTypes?.[columns.indexOf(column)];
-    // This is the escape clause emitted by the MySQL rule builder. Other
-    // explicit escape characters stay in the manual predicate.
-    const escape = mysql ? /^(.+)\s+ESCAPE\s+'~'$/is.exec(operand) : null;
+    const sqlite = options.databaseType === "sqlite";
+    const escape = mysql || postgresFamily || sqlite ? /^(.+)\s+ESCAPE\s+'~'$/is.exec(operand) : null;
     const literal = escape ? escape[1]!.trimEnd() : operand;
     const negative = Boolean(likeMatch[1]);
-    const supportsTemplate = columnUsesTextFamily(column, columns, options.columnTypes) || (mysql && isMysqlIntegerType(columnType));
-    const like = supportsTemplate && (mysql || !literal.slice(1, -1).includes("'")) ? parseLikeLiteral(literal, Boolean(escape)) : null;
+    const escapedDialect = escape ? (postgresFamily ? "postgres" : sqlite ? "sqlite" : undefined) : undefined;
+    let supportsTemplate = columnUsesTextFamily(column, columns, options.columnTypes) || (mysql && isMysqlIntegerType(columnType));
+    if (textCast) {
+      supportsTemplate = postgresGridUsesTextCast(columnType);
+    } else if (escapedDialect === "postgres" && columnType && postgresGridUsesTextCast(columnType)) {
+      supportsTemplate = false;
+    }
+    const like = supportsTemplate && (mysql || escape || !literal.slice(1, -1).includes("'")) ? parseLikeLiteral(literal, Boolean(escape), escapedDialect) : null;
     if (like) {
       // Negation keeps the pattern's shape, e.g. NOT LIKE 'abc%' only excludes prefixes.
-      const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
+      if (caseInsensitive && like.mode !== "like") return null;
+      const mode = caseInsensitive ? (negative ? "not-ilike" : "ilike") : negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
       return mode ? { column, mode, value: like.pattern, conjunction: "AND" } : null;
     }
     // Exact-pattern rules emit no ESCAPE clause. The canonical clause can
     // be omitted when the quoted pattern contains no tilde to interpret.
-    if (!mysql || (escape && (!isSingleQuotedLiteral(literal) || literal.includes("~")))) return null;
+    if (caseInsensitive || !mysql || (escape && (!isSingleQuotedLiteral(literal) || literal.includes("~")))) return null;
     const pattern = parseMysqlLikePattern(literal, columnType);
     return pattern === null ? null : { column, mode: negative ? "not-like-pattern" : "like-pattern", value: pattern, conjunction: "AND" };
   }

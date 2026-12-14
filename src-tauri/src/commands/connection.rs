@@ -1845,6 +1845,15 @@ pub async fn test_connection_with_info(
 }
 
 #[tauri::command]
+pub async fn change_expired_password(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    new_password: String,
+) -> Result<(), String> {
+    state.change_expired_mysql_password(&config, &new_password, None).await
+}
+
+#[tauri::command]
 pub async fn test_ssh_tunnel(state: State<'_, Arc<AppState>>, config: ConnectionConfig) -> Result<String, String> {
     state.test_connection_ssh_tunnel(&config.canonicalized()).await
 }

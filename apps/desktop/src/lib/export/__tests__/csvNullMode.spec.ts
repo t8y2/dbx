@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { csvNullLiteralForExportContext, csvNullLiteralForMode, DEFAULT_CSV_NULL_LITERAL, DEFAULT_CSV_NULL_MODE, normalizeCsvNullMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
+import { csvNullLiteralForExportContext, csvNullLiteralForMode, DEFAULT_CSV_NULL_LITERAL, DEFAULT_CSV_NULL_MODE, normalizeCsvNullMode } from "@/lib/export/csvNullMode";
 
 describe("normalizeCsvNullMode", () => {
   it("defaults to writing the NULL marker", () => {

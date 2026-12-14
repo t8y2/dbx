@@ -2992,6 +2992,72 @@ describe("hasMultipleExecutionTargets", () => {
     expect(startsHashLineComment("#bare", 0, "jdbc", parameterOptions)).toBe(false);
     expect(startsHashLineComment("# note", 0, "jdbc", { syntaxDialect: "postgres" })).toBe(false);
   });
+
+  it("ignores SQL*Plus PROMPT directive lines in Oracle-mode dialects without breaking following PL/SQL blocks", () => {
+    const plsql = `declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function;
+end;`;
+    const script = `prompt 表rdata_query_function数据变更...
+${plsql}
+/
+  PROMPT Don't fail; /* unclosed comment in display text
+SELECT 1 FROM dual;
+PROMPT`;
+
+    for (const [databaseType, options] of [
+      ["oracle", undefined],
+      ["oceanbase-oracle", undefined],
+      ["gaussdb", undefined],
+      ["dameng", undefined],
+      ["opengauss", { compatibilityMode: "A" }],
+      ["kingbase", { compatibilityMode: "oracle" }],
+      ["jdbc", { syntaxDialect: "oracle" as const }],
+    ] as const) {
+      const ranges = splitSqlStatementRanges(script, databaseType, options);
+      expect(rangeSqlTexts(ranges), `${databaseType}`).toEqual([plsql, "SELECT 1 FROM dual"]);
+      const cursor = indexOf(script, "v_rowcount from");
+      expect(statementRangeAtCursor(script, cursor, databaseType, options)?.sql.trim()).toBe(plsql);
+    }
+  });
+
+  it("preserves prompt identifiers inside SQL/PLSQL statements and in non-Oracle dialects", () => {
+    const columnQuery = `SELECT
+  id,
+  prompt
+FROM templates;`;
+    const createTable = `CREATE TABLE templates (
+  id NUMBER,
+  prompt VARCHAR2(200)
+);`;
+    const plsqlVar = `DECLARE
+  prompt VARCHAR2(100);
+BEGIN
+  prompt := 'line1
+prompt inside literal';
+END;`;
+
+    for (const sql of [columnQuery, createTable]) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, "oracle"))).toEqual([sql.slice(0, -1)]);
+    }
+    expect(rangeSqlTexts(splitSqlStatementRanges(plsqlVar, "oracle"))).toEqual([plsqlVar]);
+
+    const sameLineAfterSemi = "SELECT 1 FROM dual; PROMPT not a directive";
+    expect(rangeSqlTexts(splitSqlStatementRanges(sameLineAfterSemi, "oracle"))).toEqual(["SELECT 1 FROM dual", "PROMPT not a directive"]);
+
+    const nonOracleScript = "PROMPT hello\nSELECT 1;";
+    for (const [databaseType, options] of [
+      ["mysql", undefined],
+      ["postgres", undefined],
+      ["sqlserver", undefined],
+      ["sqlite", undefined],
+      ["opengauss", { compatibilityMode: "B" }],
+      ["kingbase", { compatibilityMode: "pg" }],
+    ] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(nonOracleScript, databaseType, options))[0]).toContain("PROMPT hello");
+    }
+  });
 });
 
 describe("supportsExecutionTargetPicker", () => {

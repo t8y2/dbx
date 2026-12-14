@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransferOwnershipPreview, TransferRequest, OraclePackageTransferRequest } from "@/lib/backend/api";
 import type { ConnectionConfig } from "@/types/database";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
-import { confirmTransferWithProductionSafety, createTransferSubmission, rebuildUnavailableReason, resolveTransferStrategy, supportsTransferUpsert, transferStrategyOptions, type TransferPackageConfirmation } from "../transferStrategy";
+import { confirmTransferWithProductionSafety, createTransferSubmission, rebuildUnavailableReason, resolveTransferStrategy, supportsTransferTargetForeignKeyChecks, supportsTransferUpsert, transferStrategyOptions, type TransferPackageConfirmation } from "../transferStrategy";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -88,6 +88,78 @@ describe("transfer strategies", () => {
     ["structureAndData", undefined, "unsupported"],
   ] as const)("explains rebuild availability for %s and %s", (content, type, reason) => {
     expect(rebuildUnavailableReason(content, type)).toBe(reason);
+  });
+
+  it("gates target foreign key check toggling to MySQL-compatible relational profiles and local SQLite", () => {
+    const conn = (overrides: Partial<ConnectionConfig>): ConnectionConfig =>
+      ({
+        id: "conn-1",
+        name: "Target",
+        db_type: "mysql",
+        host: "127.0.0.1",
+        port: 3306,
+        username: "root",
+        password: "",
+        save_password: false,
+        ...overrides,
+      }) as ConnectionConfig;
+
+    for (const profile of [undefined, "", "mysql", " MySQL ", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"]) {
+      expect(supportsTransferTargetForeignKeyChecks(conn({ db_type: "mysql", driver_profile: profile })), String(profile)).toBe(true);
+    }
+    expect(supportsTransferTargetForeignKeyChecks(conn({ db_type: "sqlite", host: "/tmp/target.db", port: 0 }))).toBe(true);
+    expect(
+      supportsTransferTargetForeignKeyChecks(
+        conn({
+          db_type: "sqlite",
+          host: "/tmp/target.db",
+          port: 0,
+          transport_layers: [{ id: "ssh-1", type: "ssh", enabled: false, host: "bastion", port: 22, username: "ops" } as any],
+        }),
+      ),
+    ).toBe(true);
+
+    // Unsupported MySQL OLAP / search profiles
+    for (const profile of ["doris", "starrocks", "selectdb", "manticoresearch", "unknown"]) {
+      expect(supportsTransferTargetForeignKeyChecks(conn({ db_type: "mysql", driver_profile: profile })), profile).toBe(false);
+    }
+    // Stateless HTTP tunnels cannot preserve session-scoped FOREIGN_KEY_CHECKS
+    for (const protocol of ["navicat_mysql", "sqlyog_mysql"] as const) {
+      expect(
+        supportsTransferTargetForeignKeyChecks(
+          conn({
+            db_type: "mysql",
+            transport_layers: [{ id: "http-1", type: "http_tunnel", enabled: true, url: "https://example.test/tunnel.php", protocol } as any],
+          }),
+        ),
+        protocol,
+      ).toBe(false);
+    }
+    // Persistent TCP HTTP tunnel keeps a real MySQL session
+    expect(
+      supportsTransferTargetForeignKeyChecks(
+        conn({
+          db_type: "mysql",
+          transport_layers: [{ id: "http-2", type: "http_tunnel", enabled: true, url: "https://example.test/dbx.php", protocol: "dbx_tcp" } as any],
+        }),
+      ),
+    ).toBe(true);
+    // Remote SQLite worker over SSH stays excluded
+    expect(
+      supportsTransferTargetForeignKeyChecks(
+        conn({
+          db_type: "sqlite",
+          host: "/remote/target.db",
+          port: 0,
+          transport_layers: [{ id: "ssh-1", type: "ssh", enabled: true, host: "bastion", port: 22, username: "ops" } as any],
+        }),
+      ),
+    ).toBe(false);
+    // Other engines without safe session-scoped FK toggle stay excluded
+    for (const db_type of ["postgres", "kingbase", "gaussdb", "opengauss", "oracle", "sqlserver", "duckdb", "doris", "mongodb"] as const) {
+      expect(supportsTransferTargetForeignKeyChecks(conn({ db_type })), db_type).toBe(false);
+    }
+    expect(supportsTransferTargetForeignKeyChecks(undefined)).toBe(false);
   });
 });
 

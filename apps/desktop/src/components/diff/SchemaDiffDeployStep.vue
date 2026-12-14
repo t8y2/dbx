@@ -8,6 +8,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { Splitpanes, Pane } from "splitpanes";
 import { oracleRoutineActiveStep, oracleRoutineDeploymentEntries, routineIdentityKey, type OracleRoutineDeployment } from "@/lib/schema/oracleRoutineDeploy";
 import { oracleRoutineOperationVerified } from "@/lib/table/oracleRoutineWrite";
@@ -262,6 +263,7 @@ async function initEditor() {
   if (!editorContainer.value) return;
 
   const [{ EditorView }, { EditorState, Compartment }, langSql, { basicSetup }] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("codemirror")]);
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   if (editorDisposed || !editorContainer.value) return;
 
   const themeComp = new Compartment();
@@ -284,6 +286,7 @@ async function initEditor() {
     extensions: [
       basicSetup,
       langSql.sql({ dialect }),
+      sqlFunctionHighlight,
       themeComp.of(themeExt),
       fontComp.of(fontExt),
       readOnlyCompartment.of(EditorState.readOnly.of(editorReadOnly.value)),

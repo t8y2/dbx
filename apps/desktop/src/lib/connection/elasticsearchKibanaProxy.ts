@@ -10,6 +10,8 @@ export interface ElasticsearchExternalConfig {
   connectivityCheckPath?: string;
   /** When true, skip the connectivity check entirely (test/open never probes). */
   connectivityCheckDisabled?: boolean;
+  /** Explicit TLS certificate verification toggle; always saved so false overrides the legacy SSL-skip behavior. */
+  skipVerify?: boolean;
   /** Regex collapsing rolling/time-series index suffixes into a `*` pattern. Empty → default; "off" → no grouping. */
   indexGroupingPattern?: string;
 }
@@ -55,12 +57,63 @@ export function elasticsearchConnectivityCheckPathFromConfig(value: unknown): st
   return typeof path === "string" ? normalizeElasticsearchConnectivityCheckPath(path) : "";
 }
 
+function readBooleanFlag(value: unknown): boolean | undefined {
+  if (value === true) return true;
+  if (value === false) return false;
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") return false;
+  return undefined;
+}
+
 export function elasticsearchConnectivityCheckDisabledFromConfig(value: unknown): boolean {
-  const disabled = externalConfigRecord(value).connectivityCheckDisabled;
-  if (disabled === true) return true;
-  if (typeof disabled !== "string") return false;
-  const normalized = disabled.trim().toLowerCase();
-  return normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on";
+  return readBooleanFlag(externalConfigRecord(value).connectivityCheckDisabled) === true;
+}
+
+/** 外部配置里显式保存的开关；缺省或无法识别时为 undefined，回退到 URL 参数 / SSL/TLS 旧行为。 */
+export function elasticsearchSkipVerifyFromConfig(value: unknown): boolean | undefined {
+  return readBooleanFlag(externalConfigRecord(value).skipVerify);
+}
+
+/** 解析 URL 参数里显式的校验开关，重复参数与互相矛盾的多个参数以最后一次出现为准（与驱动一致）。 */
+export function elasticsearchUrlParamsSkipVerify(params: string | undefined): boolean | undefined {
+  let decision: boolean | undefined;
+  for (const pair of (params || "").trim().replace(/^\?/, "").split("&")) {
+    const separator = pair.indexOf("=");
+    if (separator < 0) continue;
+    const key = pair.slice(0, separator).trim().toLowerCase();
+    const value = pair
+      .slice(separator + 1)
+      .trim()
+      .toLowerCase();
+    let skip: boolean | undefined;
+    if (key === "sslmode") {
+      if (value === "disable" || value === "allow") skip = true;
+      else if (value === "require" || value === "verify-ca" || value === "verify-full" || value === "verify_identity") skip = false;
+    } else if (key === "tlsverify" || key === "verify") {
+      const verify = readBooleanFlag(value);
+      skip = verify === undefined ? undefined : !verify;
+    } else if (key === "insecure" || key === "accept_invalid_certs") {
+      skip = readBooleanFlag(value);
+    }
+    if (skip !== undefined) decision = skip;
+  }
+  return decision;
+}
+
+/**
+ * 与驱动 `elasticsearch_accept_invalid_certs_with_config` 同序：
+ * 1. 外部配置显式开关 `skipVerify`（true/false 都生效）；
+ * 2. URL 参数里显式的校验开关；
+ * 3. 旧行为：勾选 SSL/TLS 时跳过校验。
+ */
+export function elasticsearchSkipVerifyEnabled(config: { ssl?: boolean; url_params?: string; external_config?: unknown }): boolean {
+  const explicit = elasticsearchSkipVerifyFromConfig(config.external_config);
+  if (explicit !== undefined) return explicit;
+  const fromParams = elasticsearchUrlParamsSkipVerify(config.url_params);
+  if (fromParams !== undefined) return fromParams;
+  return config.ssl === true;
 }
 
 export function elasticsearchIndexGroupingPatternFromConfig(value: unknown): string {
@@ -69,13 +122,22 @@ export function elasticsearchIndexGroupingPatternFromConfig(value: unknown): str
   return typeof pattern === "string" ? pattern.trim() : "";
 }
 
-export function buildElasticsearchExternalConfig(mode: ElasticsearchConnectionMode, kibanaBasePath: string, connectivityCheckPath = "", indexGroupingPattern = "", connectivityCheckDisabled = false, authType: ElasticsearchAuthType = "basic"): ElasticsearchExternalConfig | undefined {
+export function buildElasticsearchExternalConfig(
+  mode: ElasticsearchConnectionMode,
+  kibanaBasePath: string,
+  connectivityCheckPath = "",
+  indexGroupingPattern = "",
+  connectivityCheckDisabled = false,
+  authType: ElasticsearchAuthType = "basic",
+  skipVerify = false,
+): ElasticsearchExternalConfig | undefined {
   const checkPath = normalizeElasticsearchConnectivityCheckPath(connectivityCheckPath);
   const grouping = indexGroupingPattern.trim();
   if (mode !== "kibana") {
-    if (!checkPath && !grouping && !connectivityCheckDisabled && authType === "basic") return undefined;
     const config: ElasticsearchExternalConfig = {};
     if (authType === "apiKey") config.authType = authType;
+    // 显式保存 true/false：打开 SSL/TLS 后取消勾选要能覆盖驱动的旧默认行为。
+    config.skipVerify = skipVerify;
     if (checkPath) config.connectivityCheckPath = checkPath;
     if (connectivityCheckDisabled) config.connectivityCheckDisabled = true;
     if (grouping) config.indexGroupingPattern = grouping;
@@ -84,6 +146,7 @@ export function buildElasticsearchExternalConfig(mode: ElasticsearchConnectionMo
   const normalizedPath = normalizeKibanaBasePath(kibanaBasePath);
   const config: ElasticsearchExternalConfig = { mode: "kibana" };
   if (authType === "apiKey") config.authType = authType;
+  config.skipVerify = skipVerify;
   if (normalizedPath) config.kibanaBasePath = normalizedPath;
   if (checkPath) config.connectivityCheckPath = checkPath;
   if (connectivityCheckDisabled) config.connectivityCheckDisabled = true;

@@ -175,7 +175,7 @@ impl EsClient {
             &base_url,
             username,
             password,
-            elasticsearch_accept_invalid_certs(tls_enabled, url_params),
+            elasticsearch_accept_invalid_certs_with_config(tls_enabled, url_params, external_config),
             timeout,
             transport_mode,
             connectivity_check_path,
@@ -356,6 +356,35 @@ pub fn elasticsearch_connectivity_check_disabled(external_config: Option<&Value>
     }
 }
 
+/// 外部配置 `skipVerify` 的显式取值：`Some(true)` 跳过校验，`Some(false)` 强制校验证书；
+/// 缺省或无法识别时为 `None`，由 URL 参数 / SSL 开关的旧规则决定（见
+/// `elasticsearch_accept_invalid_certs_with_config`）。表单开关保存 true 和 false 两种值，
+/// 这样打开 SSL/TLS 后再取消勾选能真正恢复证书校验（#17013）。
+pub fn elasticsearch_skip_verify(external_config: Option<&Value>) -> Option<bool> {
+    let value = external_config.and_then(Value::as_object).and_then(|c| c.get("skipVerify"))?;
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => elasticsearch_bool_literal(s),
+        _ => None,
+    }
+}
+
+fn elasticsearch_bool_literal(value: &str) -> Option<bool> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("true") || value == "1" || value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("on")
+    {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false")
+        || value == "0"
+        || value.eq_ignore_ascii_case("no")
+        || value.eq_ignore_ascii_case("off")
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub fn elasticsearch_index_grouping(external_config: Option<&Value>) -> Option<Regex> {
     let raw = external_config
         .and_then(Value::as_object)
@@ -437,22 +466,63 @@ pub async fn test_connection(client: &mut EsClient, timeout: Duration) -> Result
     }
 }
 
-pub fn elasticsearch_accept_invalid_certs(tls_enabled: bool, url_params: Option<&str>) -> bool {
-    tls_enabled
-        || elasticsearch_url_params_flag(url_params, "sslmode", &["disable", "allow"])
-        || elasticsearch_url_params_flag(url_params, "tlsverify", &["false", "0", "no", "off"])
-        || elasticsearch_url_params_flag(url_params, "verify", &["false", "0", "no", "off"])
-        || elasticsearch_url_params_flag(url_params, "insecure", &["true", "1", "yes", "on"])
-        || elasticsearch_url_params_flag(url_params, "accept_invalid_certs", &["true", "1", "yes", "on"])
+/// 统一的证书校验跳过判定，优先级从高到低：
+/// 1. 外部配置显式开关 `skipVerify`（表单开关，true/false 都生效）；
+/// 2. URL 参数里显式的校验开关（见 `elasticsearch_url_params_skip_verify`）；
+/// 3. 旧行为：勾选 SSL/TLS（`tls_enabled`）时跳过校验。
+pub fn elasticsearch_accept_invalid_certs_with_config(
+    tls_enabled: bool,
+    url_params: Option<&str>,
+    external_config: Option<&Value>,
+) -> bool {
+    elasticsearch_skip_verify(external_config)
+        .unwrap_or_else(|| elasticsearch_accept_invalid_certs(tls_enabled, url_params))
 }
 
-fn elasticsearch_url_params_flag(params: Option<&str>, key: &str, expected_values: &[&str]) -> bool {
-    params.unwrap_or("").trim().trim_start_matches('?').split('&').filter_map(|pair| pair.split_once('=')).any(
-        |(k, v)| {
-            k.trim().eq_ignore_ascii_case(key)
-                && expected_values.iter().any(|expected| v.trim().eq_ignore_ascii_case(expected))
-        },
-    )
+/// 旧签名保留给只拿到 SSL 开关和 URL 参数的调用方：URL 参数显式值优先，其次是旧规则
+/// `tls_enabled == true` 跳过校验。
+pub fn elasticsearch_accept_invalid_certs(tls_enabled: bool, url_params: Option<&str>) -> bool {
+    elasticsearch_url_params_skip_verify(url_params).unwrap_or(tls_enabled)
+}
+
+/// 解析 URL 参数里显式的校验开关，返回 `Some(true)` 跳过校验、`Some(false)` 强制校验；
+/// 没有可识别参数时返回 `None`。重复参数与互相矛盾的多个参数都以最后一次出现为准
+/// （与前端 `parseElasticsearchUrlParamsSkipVerify` 保持一致）。
+fn elasticsearch_url_params_skip_verify(url_params: Option<&str>) -> Option<bool> {
+    let mut decision = None;
+    let pairs = url_params
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|pair| pair.split_once('='));
+    for (key, value) in pairs {
+        let key = key.trim();
+        let value = value.trim();
+        let skip = if key.eq_ignore_ascii_case("sslmode") {
+            if value.eq_ignore_ascii_case("disable") || value.eq_ignore_ascii_case("allow") {
+                Some(true)
+            } else if value.eq_ignore_ascii_case("require")
+                || value.eq_ignore_ascii_case("verify-ca")
+                || value.eq_ignore_ascii_case("verify-full")
+                || value.eq_ignore_ascii_case("verify_identity")
+            {
+                Some(false)
+            } else {
+                None
+            }
+        } else if key.eq_ignore_ascii_case("tlsverify") || key.eq_ignore_ascii_case("verify") {
+            elasticsearch_bool_literal(value).map(|verify| !verify)
+        } else if key.eq_ignore_ascii_case("insecure") || key.eq_ignore_ascii_case("accept_invalid_certs") {
+            elasticsearch_bool_literal(value)
+        } else {
+            None
+        };
+        if skip.is_some() {
+            decision = skip;
+        }
+    }
+    decision
 }
 
 fn elasticsearch_base_url_fallbacks(base_url: &str) -> Vec<String> {
@@ -3415,8 +3485,9 @@ fn parse_aggregations(aggs: &serde_json::Map<String, serde_json::Value>) -> (Vec
 mod tests {
     use super::{
         build_count_documents_body, build_find_documents_body, elasticsearch_accept_invalid_certs,
-        elasticsearch_base_url_fallbacks, elasticsearch_index_grouping, group_index_names, merge_index_entries,
-        normalize_index_names, redact_elasticsearch_url, ElasticsearchIndexEntry, EsClient, SearchResponse,
+        elasticsearch_accept_invalid_certs_with_config, elasticsearch_base_url_fallbacks, elasticsearch_index_grouping,
+        elasticsearch_skip_verify, group_index_names, merge_index_entries, normalize_index_names,
+        redact_elasticsearch_url, ElasticsearchIndexEntry, EsClient, SearchResponse,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -3795,6 +3866,51 @@ mod tests {
     #[test]
     fn tls_checkbox_keeps_legacy_insecure_elasticsearch_behavior() {
         assert!(elasticsearch_accept_invalid_certs(true, None));
+    }
+
+    #[test]
+    fn url_params_override_tls_checkbox_and_last_value_wins() {
+        assert!(!elasticsearch_accept_invalid_certs(true, Some("verify=true")));
+        assert!(!elasticsearch_accept_invalid_certs(true, Some("insecure=false")));
+        assert!(!elasticsearch_accept_invalid_certs(true, Some("sslmode=verify-full")));
+        assert!(!elasticsearch_accept_invalid_certs(false, Some("insecure=true&insecure=false")));
+        assert!(elasticsearch_accept_invalid_certs(false, Some("insecure=false&insecure=true")));
+        assert!(elasticsearch_accept_invalid_certs(true, Some("verify=true&insecure=true")));
+        assert!(elasticsearch_accept_invalid_certs(true, Some("insecure=unexpected")));
+    }
+
+    #[test]
+    fn external_config_skip_verify_is_tri_state() {
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": true }))), Some(true));
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": "yes" }))), Some(true));
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": false }))), Some(false));
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": "0" }))), Some(false));
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": "maybe" }))), None);
+        assert_eq!(elasticsearch_skip_verify(Some(&json!({ "skipVerify": 1 }))), None);
+        assert_eq!(elasticsearch_skip_verify(None), None);
+    }
+
+    #[test]
+    fn explicit_skip_verify_toggle_overrides_url_params_and_tls_checkbox() {
+        let skip = json!({ "skipVerify": false });
+        let keep = json!({ "skipVerify": true });
+        assert!(!elasticsearch_accept_invalid_certs_with_config(true, None, Some(&skip)));
+        assert!(!elasticsearch_accept_invalid_certs_with_config(true, Some("insecure=true"), Some(&skip)));
+        assert!(!elasticsearch_accept_invalid_certs_with_config(false, Some("sslmode=disable"), Some(&skip)));
+        assert!(elasticsearch_accept_invalid_certs_with_config(false, None, Some(&keep)));
+        assert!(elasticsearch_accept_invalid_certs_with_config(false, Some("verify=true"), Some(&keep)));
+    }
+
+    #[test]
+    fn skip_verify_falls_back_to_legacy_when_toggle_absent() {
+        assert!(elasticsearch_accept_invalid_certs_with_config(true, None, None));
+        assert!(elasticsearch_accept_invalid_certs_with_config(true, None, Some(&json!({}))));
+        assert!(!elasticsearch_accept_invalid_certs_with_config(false, None, Some(&json!({}))));
+        assert!(elasticsearch_accept_invalid_certs_with_config(
+            false,
+            Some("insecure=true"),
+            Some(&json!({ "skipVerify": "unknown" }))
+        ));
     }
 
     #[test]
@@ -6253,5 +6369,140 @@ mod tests {
         super::test_connection(&mut client, timeout)
             .await
             .expect("Elasticsearch TLS connection with custom CA should succeed");
+    }
+
+    // 仅用于本地 HTTPS 用例的自签测试证书（CN=localhost，SAN=DNS:localhost, IP:127.0.0.1），不保护任何真实服务。
+    const TEST_TLS_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBnDCCAUGgAwIBAgIUEdu9dhzkBdJvEO4CB3/cl+IHYxswCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIzMDAxMzMwM1oYDzIxMjYxMjA2\nMDEzMzAzWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\nPQMBBwNCAAS0HaKf/xi1xxEezRYAZ6G3/N+D2M/epUiYcKrVI3Y/Xn1VoLBnEYR9\nSB9CwT67u73x1RfjhPXMbOW5urkjTN3so28wbTAdBgNVHQ4EFgQUAU6RdlEH6HoL\nbhR2bq0nctH++O8wHwYDVR0jBBgwFoAUAU6RdlEH6HoLbhR2bq0nctH++O8wDwYD\nVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI\nzj0EAwIDSQAwRgIhAPys0Jwa8pf+JIBDqzgl3uyqYB0pNbJDdeXErpCBJ4IsAiEA\nrVWJIv151lYiKjxw/2qPOQHu98O6s4gbDYJo+ZgIMBs=\n-----END CERTIFICATE-----\n";
+    const TEST_TLS_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVg2AEV/EDsn79H13\nwifmghTcdhFBq5d/yc2qFfrXxXChRANCAAS0HaKf/xi1xxEezRYAZ6G3/N+D2M/e\npUiYcKrVI3Y/Xn1VoLBnEYR9SB9CwT67u73x1RfjhPXMbOW5urkjTN3s\n-----END PRIVATE KEY-----\n";
+
+    fn test_tls_acceptor() -> tokio_rustls::TlsAcceptor {
+        let certs = rustls_pemfile::certs(&mut TEST_TLS_CERT.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+        let key = rustls_pemfile::private_key(&mut TEST_TLS_KEY.as_bytes()).unwrap().unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config))
+    }
+
+    /// 本地自签 HTTPS 服务：每个连接读一个请求后返回 200 `{}`。
+    async fn spawn_test_https_server() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = test_tls_acceptor();
+        tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else { break };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                    let mut buf = [0u8; 1024];
+                    let _ = tls.read(&mut buf).await;
+                    let response =
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    /// 本地 HTTP 入口：308 重定向到给定的 HTTPS 端口。
+    async fn spawn_test_redirect_server(https_port: u16) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 1024];
+                    let _ = tcp.read(&mut buf).await;
+                    let response = format!(
+                        "HTTP/1.1 308 Permanent Redirect\r\nLocation: https://127.0.0.1:{https_port}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = tcp.write_all(response.as_bytes()).await;
+                    let _ = tcp.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    fn test_es_client(
+        url: &str,
+        tls_enabled: bool,
+        url_params: Option<&str>,
+        external_config: Option<serde_json::Value>,
+        timeout: Duration,
+    ) -> EsClient {
+        EsClient::from_config(
+            url,
+            None,
+            None,
+            tls_enabled,
+            url_params,
+            external_config.as_ref(),
+            timeout,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn direct_https_toggle_on_then_off_rejects_self_signed_certificate() {
+        let port = spawn_test_https_server().await;
+        let url = format!("https://127.0.0.1:{port}");
+        let timeout = Duration::from_secs(5);
+
+        // 旧行为：只勾选 SSL/TLS、没有显式开关时继续兼容跳过校验。
+        let mut legacy = test_es_client(&url, true, None, None, timeout);
+        super::test_connection(&mut legacy, timeout).await.expect("legacy ssl connection should accept the self-signed cert");
+
+        // 打开开关：跳过校验。
+        let mut checked = test_es_client(&url, true, None, Some(json!({ "skipVerify": true })), timeout);
+        super::test_connection(&mut checked, timeout).await.expect("skipVerify=true should accept the self-signed cert");
+
+        // 再取消勾选：即使 SSL/TLS 仍打开，也必须拒绝不受信任的证书。
+        let mut unchecked = test_es_client(&url, true, None, Some(json!({ "skipVerify": false })), timeout);
+        let error = super::test_connection(&mut unchecked, timeout)
+            .await
+            .expect_err("skipVerify=false must reject the self-signed cert");
+        assert!(error.to_ascii_lowercase().contains("certificate"), "unexpected error: {error}");
+
+        // URL 参数显式关闭校验同样优先于 SSL/TLS 旧行为，重复参数以最后一次为准。
+        let mut verify_param = test_es_client(&url, true, Some("verify=true"), None, timeout);
+        assert!(super::test_connection(&mut verify_param, timeout).await.is_err());
+        let mut duplicate_param = test_es_client(&url, false, Some("insecure=true&insecure=false"), None, timeout);
+        assert!(super::test_connection(&mut duplicate_param, timeout).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn http_redirect_to_self_signed_https_follows_skip_verify_toggle() {
+        let https_port = spawn_test_https_server().await;
+        let redirect_port = spawn_test_redirect_server(https_port).await;
+        let url = format!("http://127.0.0.1:{redirect_port}");
+        let timeout = Duration::from_secs(5);
+
+        // 原始问题：SSL 未启用且没有开关时，http 入口 308 跳到自签 https 后校验失败。
+        let mut legacy = test_es_client(&url, false, None, None, timeout);
+        assert!(super::test_connection(&mut legacy, timeout).await.is_err());
+
+        // 打开开关：重定向后的自签 https 可以连通。
+        let mut checked = test_es_client(&url, false, None, Some(json!({ "skipVerify": true })), timeout);
+        super::test_connection(&mut checked, timeout)
+            .await
+            .expect("skipVerify=true should follow the redirect to the self-signed HTTPS endpoint");
+
+        // 再取消勾选：重新拒绝。
+        let mut unchecked = test_es_client(&url, false, None, Some(json!({ "skipVerify": false })), timeout);
+        assert!(super::test_connection(&mut unchecked, timeout).await.is_err());
     }
 }

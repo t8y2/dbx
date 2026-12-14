@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Check, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
+import { AlertTriangle, Check, Gauge, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -1359,7 +1359,8 @@ onBeforeUnmount(() => {
             </Badge>
           </div>
           <div class="ml-auto flex items-center gap-1.5">
-            <Button v-if="supportsLimits" variant="outline" size="sm" class="h-7 px-2 text-xs" :disabled="loadingLimits" @click="openLimits">
+            <Button v-if="supportsLimits" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingLimits" @click="openLimits">
+              <Gauge class="h-3.5 w-3.5" aria-hidden="true" />
               {{ t("userAdmin.resourceLimits") }}
             </Button>
             <Button v-if="canRenameUser" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" @click="openHostDialog">

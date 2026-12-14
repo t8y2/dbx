@@ -102,6 +102,7 @@ vi.mock("@lucide/vue", () => {
     AlertTriangle: Icon,
     Check: Icon,
     ChevronDown: Icon,
+    Gauge: Icon,
     Globe2: Icon,
     KeyRound: Icon,
     Lock: Icon,

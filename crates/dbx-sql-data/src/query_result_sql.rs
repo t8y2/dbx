@@ -2818,7 +2818,12 @@ fn has_top_level_lock(sql: &str) -> bool {
 }
 
 fn oracle_rownum_wrapper_is_unsupported(statement: &str) -> bool {
-    if !rownum_wrapper_projection_is_safe(statement)
+    // A database-link statement must keep the Agent result cursor: wrapping it
+    // bounds the inline view, so the optimizer can build the outer hash join
+    // from the large user query and probe the remote link once per source row
+    // before the ROWNUM stopkey yields the first page (#16638).
+    if dbx_sql_core::sql_risk::oracle_sql_references_database_link(statement)
+        || !rownum_wrapper_projection_is_safe(statement)
         || has_top_level_rownum(statement)
         || has_top_level_fetch_first(statement)
         || has_top_level_offset_fetch_next(statement)
@@ -5920,6 +5925,87 @@ WHERE u.id = picked.id;
         }
     }
 
+    // #16638: wrapping a database-link statement in the ROWNUM derived table
+    // flips the plan (hash-join build side) and makes the remote link run once
+    // per source row, so these statements stay on the Agent result cursor.
+    #[test]
+    fn oracle_pagination_rejects_database_link_queries() {
+        for (sql, offset) in [
+            ("SELECT id FROM users@remote_db", 0),
+            ("SELECT id FROM users @remote_db", 0),
+            ("SELECT id FROM users@remote_db", 200),
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Oracle),
+                limit: 100,
+                offset,
+            });
+            assert!(!result.ok, "expected database-link query to be rejected: {sql}");
+            assert_eq!(result.reason.as_deref(), Some("unsupported"), "reason mismatch: {sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_database_link_guard_is_the_only_rejection_reason() {
+        // The issue-shaped form `table@link` without a space parses and is
+        // projection-safe, so before #16638 the wrapper was applied to it. Pin
+        // that the new database-link guard is the only predicate rejecting it.
+        let sql = "SELECT id FROM users@remote_db";
+        assert!(dbx_sql_core::sql_risk::oracle_sql_references_database_link(sql));
+        assert!(rownum_wrapper_projection_is_safe(sql));
+        assert!(!has_top_level_rownum(sql));
+        assert!(!has_top_level_fetch_first(sql));
+        assert!(!has_top_level_offset_fetch_next(sql));
+        assert!(!has_top_level_limit(sql));
+        assert!(!has_top_level_lock(sql));
+    }
+
+    #[test]
+    fn oracle_pagination_ignores_at_sign_outside_database_link_references() {
+        for sql in [
+            "SELECT 'a@b.com' FROM dual",
+            "SELECT 'it''s an @ sign' FROM dual",
+            "SELECT id FROM users -- @comment",
+            "SELECT id FROM users /* @comment */",
+            "SELECT 1 AS \"a@b\" FROM dual",
+            "SELECT 1 AS \"a\"\"@b\" FROM dual",
+            // Oracle alternative-quoted literal (`q'[...]'`); the shared
+            // stripper must drop it like any other literal.
+            "SELECT q'[@not a link]' FROM dual",
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Oracle),
+                limit: 100,
+                offset: 0,
+            });
+            assert!(result.ok, "expected query to stay wrapper-safe: {sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_database_link_plan_uses_single_agent_result_session() {
+        let sql = "SELECT id FROM users@remote_db";
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Oracle),
+            pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: true,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+
+        assert!(plan.use_agent_result_session);
+        assert_eq!(plan.sql_to_execute, sql);
+        assert_eq!(plan.page_limit, Some(100));
+        assert_eq!(plan.page_offset, Some(200));
+        assert!(plan.page_sql.is_none());
+    }
+
     #[test]
     fn top_level_rownum_row_count_bounds_rownum_filtered_queries() {
         for (sql, expected) in [
@@ -5969,6 +6055,22 @@ WHERE u.id = picked.id;
             result.sql.unwrap(),
             "SELECT * FROM (SELECT dbx_inner.*, ROWNUM AS \"__dbx_row_num\" FROM (SELECT id FROM users ORDER BY id) dbx_inner WHERE ROWNUM <= 300) WHERE \"__dbx_row_num\" > 200;"
         );
+    }
+
+    #[test]
+    fn oceanbase_oracle_database_links_keep_rownum_wrapping() {
+        // #16638 deliberately scopes the database-link guard to Oracle: the
+        // reported plan regression is Oracle-only, so OceanBase Oracle keeps
+        // its existing pagination behavior.
+        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+            original_sql: "SELECT id FROM users@remote_db".to_string(),
+            database_type: Some(DatabaseType::OceanbaseOracle),
+            limit: 100,
+            offset: 0,
+        });
+
+        assert!(result.ok);
+        assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id FROM users@remote_db) WHERE ROWNUM <= 100;");
     }
 
     #[test]

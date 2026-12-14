@@ -320,6 +320,7 @@ fn prepare(
     columns: &[db::ColumnInfo],
     schema: &str,
     table: &str,
+    strip_not_null: bool,
 ) -> Result<ddl_plan::PreparedTableDdl, String> {
     if evidence.version < 120000
         || evidence.kind != "r"
@@ -378,7 +379,10 @@ fn prepare(
         } else if let Some(default) = &catalog.default {
             definition.push_str(&format!(" DEFAULT {}", literal_default(default, source)?));
         }
-        if catalog.not_null {
+        if catalog.not_null
+            && (!strip_not_null
+                || evidence.keys.iter().any(|key| key.kind == "p" && key.columns.contains(&catalog.name)))
+        {
             definition.push_str(" NOT NULL");
         }
         definitions.push(definition);
@@ -441,7 +445,13 @@ pub(super) async fn prepare_table(
     pool: &str,
     columns: &[db::ColumnInfo],
 ) -> Result<ddl_plan::PreparedTableDdl, String> {
-    prepare(&evidence(state, pool, &request.source_schema, table).await?, columns, &request.target_schema, target)
+    prepare(
+        &evidence(state, pool, &request.source_schema, table).await?,
+        columns,
+        &request.target_schema,
+        target,
+        request.strip_not_null,
+    )
 }
 
 /// Keep exact integers/decimals and temporal fractions out of JavaScript numbers.

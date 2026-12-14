@@ -193,21 +193,21 @@ fn catalog_identity_completeness_and_unsupported_features_fail_closed() {
             "triggers" => evidence.triggers = true,
             _ => evidence.indexes = true,
         }
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err(), "{field}");
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err(), "{field}");
     }
     let mut evidence = catalog(&columns);
     evidence.columns[0].name = "other".into();
-    assert!(prepare(&evidence, &columns, "dst", "table").is_err());
-    assert!(prepare(&catalog(&[]), &[], "dst", "table").is_err());
+    assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
+    assert!(prepare(&catalog(&[]), &[], "dst", "table", false).is_err());
     for namespace in ["public", "custom"] {
         let mut evidence = catalog(&columns);
         evidence.columns[0].namespace = namespace.into();
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
     }
     for class in ["d", "e", "c"] {
         let mut evidence = catalog(&columns);
         evidence.columns[0].type_class = class.into();
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
     }
 }
 
@@ -228,11 +228,35 @@ fn names_comments_keys_nullability_and_literal_defaults_are_preserved() {
         nulls_not_distinct: false,
         plain_index: true,
     });
-    let ddl = prepare(&evidence, &columns, "DstSchema", "MixedTable").unwrap().ddl;
+    let ddl = prepare(&evidence, &columns, "DstSchema", "MixedTable", false).unwrap().ddl;
     assert!(ddl.contains("CREATE TABLE \"DstSchema\".\"MixedTable\""));
     assert!(ddl.contains("\"Odd\"\"Name\" VARCHAR(20) DEFAULT 'O''Brien\\file' NOT NULL"));
     assert!(ddl.contains("CONSTRAINT \"PrimaryKey\" PRIMARY KEY (\"Odd\"\"Name\")"));
     assert!(ddl.contains("COMMENT ON COLUMN \"DstSchema\".\"MixedTable\".\"Odd\"\"Name\" IS 'column''s comment'"));
+}
+
+#[test]
+fn strip_not_null_preserves_composite_primary_key_and_only_relaxes_non_key_columns() {
+    let columns = [col("tenant", "integer"), col("id", "integer"), col("value", "integer")];
+    let mut evidence = catalog(&columns);
+    for column in &mut evidence.columns {
+        column.not_null = true;
+    }
+    evidence.keys.push(Key {
+        name: "pk".into(),
+        kind: "p".into(),
+        columns: vec!["tenant".into(), "id".into()],
+        deferrable: false,
+        validated: true,
+        nulls_not_distinct: false,
+        plain_index: true,
+    });
+    let original = prepare(&evidence, &columns, "dst", "table", false).unwrap().ddl;
+    assert!(original.contains(r#""value" INTEGER NOT NULL"#));
+    assert!(original.contains(r#""tenant" INTEGER NOT NULL"#));
+    assert!(original.contains(r#""id" INTEGER NOT NULL"#));
+    let stripped = prepare(&evidence, &columns, "dst", "table", true).unwrap().ddl;
+    assert_eq!(stripped, original.replace(r#""value" INTEGER NOT NULL"#, r#""value" INTEGER"#));
 }
 
 #[test]
@@ -256,7 +280,7 @@ fn foreign_checks_deferrable_and_nulls_not_distinct_constraints_are_rejected() {
             nulls_not_distinct: nulls,
             plain_index: true,
         });
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
     }
 }
 
@@ -274,15 +298,15 @@ fn serial_and_by_default_identity_keep_start_and_positive_or_negative_step() {
             cycle: false,
         });
         evidence.columns[0].identity = "d".into();
-        assert!(prepare(&evidence, &columns, "dst", "table")
+        assert!(prepare(&evidence, &columns, "dst", "table", false)
             .unwrap()
             .ddl
             .contains(&format!("IDENTITY({start},{step})")));
         evidence.columns[0].identity = "a".into();
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
         evidence.columns[0].identity = "".into();
         evidence.columns[0].default = Some("nextval('src.items_id_seq'::regclass)".into());
-        assert!(prepare(&evidence, &columns, "dst", "table").is_ok());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_ok());
         for default in [
             None,
             Some("42"),
@@ -290,11 +314,11 @@ fn serial_and_by_default_identity_keep_start_and_positive_or_negative_step() {
             Some("nextval('src.items_id_seq'::regclass) + 1"),
         ] {
             evidence.columns[0].default = default.map(str::to_string);
-            assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+            assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
         }
         evidence.columns[0].default = Some("nextval('src.items_id_seq'::regclass)".into());
         evidence.columns[0].sequence.as_mut().unwrap().cycle = true;
-        assert!(prepare(&evidence, &columns, "dst", "table").is_err());
+        assert!(prepare(&evidence, &columns, "dst", "table", false).is_err());
     }
 }
 

@@ -2386,6 +2386,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Le password inserite non coincidono.",
     expiredPasswordSubmit: "Aggiorna la password e connetti",
     expiredPasswordSubmitting: "Aggiornamento della password in corso...",
+    sqlServerAuthWindowsCredentials: "Windows (account specificato)",
+    sqlServerWindowsCredentialsHint: "Inserisci un account Windows nel formato DOMAIN\\user; il formato UPN user{'@'}domain non è supportato. È supportato solo NTLM, Kerberos non è supportato. Per impostazione predefinita richiede la crittografia TLS e la convalida del certificato del server.",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",

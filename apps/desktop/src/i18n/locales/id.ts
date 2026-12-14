@@ -1841,6 +1841,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    sqlServerAuthWindowsCredentials: "Windows (akun tertentu)",
+    sqlServerWindowsCredentialsHint: "Masukkan akun Windows dalam format DOMAIN\\\\user; format UPN user{'@'}domain tidak didukung. Hanya NTLM yang didukung, Kerberos tidak. Secara default, enkripsi TLS diwajibkan dan sertifikat server divalidasi.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

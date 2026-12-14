@@ -288,7 +288,7 @@ export function createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree 
         this.decorations = buildDecorations(view);
       }
       update(update: import("@codemirror/view").ViewUpdate) {
-        if (!update.docChanged && !update.viewportChanged) return;
+        if (!update.docChanged && !update.viewportChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return;
         this.decorations = buildDecorations(update.view);
       }
     },

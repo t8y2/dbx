@@ -286,7 +286,19 @@ export default withEnglishFallback({
     log: { status: "Estado", time: "Hora", message: "Resultado", empty: "Aún no hay actividad de depuración" },
     cursorNotOpen: "El cursor no estaba abierto cuando el procedimiento retornó.",
     cursorEmpty: "El cursor no devolvió ninguna fila.",
-    outcome: { title: "Parámetros OUT / valor de retorno", name: "Nombre", mode: "Modo", type: "Tipo", value: "Valor", returnLabel: "RETURN", copy: "Copiar valor", copyAll: "Copiar todo", empty: "Los parámetros OUT / IN OUT disponibles y el valor de retorno aparecen después de la ejecución." },
+    outcome: {
+      cursorNotOpen: "El cursor no estaba abierto cuando el procedimiento retornó.",
+      cursorEmpty: "El cursor no devolvió ninguna fila.",
+      title: "Parámetros OUT / valor de retorno",
+      name: "Nombre",
+      mode: "Modo",
+      type: "Tipo",
+      value: "Valor",
+      returnLabel: "RETURN",
+      copy: "Copiar valor",
+      copyAll: "Copiar todo",
+      empty: "Los parámetros OUT / IN OUT disponibles y el valor de retorno aparecen después de la ejecución.",
+    },
   },
   objectDependencies: {
     dependencies: "Dependencias",
@@ -1389,6 +1401,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqKafkaUseBootstrapForBrokers: "Usar la dirección de arranque para conectar al broker",
+    mqKafkaUseBootstrapForBrokersHint: "Si hay un único broker detrás de NAT o del reenvío de puertos, introduce una dirección que apunte directamente a él.",
     defaultSqlSaveDirectory: "Carpeta predeterminada para guardar SQL",
     chooseSqlSaveDirectory: "Elegir carpeta para guardar SQL",
     clearSqlSaveDirectory: "Quitar carpeta para guardar SQL",
@@ -2756,6 +2770,8 @@ export default withEnglishFallback({
     scriptExecutionNoTimeout: "El script ha comenzado a ejecutarse; el cliente no establece un tiempo de espera; pulse «Detener» para cancelar si es necesario",
   },
   tabs: {
+    sqlTruncatedOnRestore: "En {count} pestaña(s), el SQL superaba el límite de restauración de la sesión y se conservó solo la primera parte. El texto completo se guardó en:\n{detail}",
+    sqlTruncatedNoPath: "(archivo de recuperación no disponible; la parte truncada no se guardó)",
     sql: "SQL",
     emptyGroup: "No hay pestañas abiertas",
     table: "Tabla",
@@ -2911,6 +2927,9 @@ export default withEnglishFallback({
     copyMongoShell: "Copiar shell",
   },
   chart: {
+    groupBy: "Agrupar por columna",
+    noGrouping: "Sin agrupación",
+    groupLimit: "La combinación de grupos y columnas Y genera más de {max} series. Reduce el número de grupos o columnas Y.",
     title: "Gráfico",
     type: "Tipo",
     line: "Línea",
@@ -2941,6 +2960,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    viewFullTextValue: "Ver texto completo",
     savingBulkChanges: "Guardando {count} cambios",
     setTablePageSizeDefault: "Fijar valor predeterminado para esta tabla",
     resetTablePageSizeDefault: "Usar el valor predeterminado global",
@@ -6461,6 +6481,10 @@ export default withEnglishFallback({
     anyPrivilegeDisabled: "Los privilegios de tipo ANY están deshabilitados por DM8 (ENABLE_DDL_ANY_PRIV=0) y no se pueden otorgar ni revocar",
   },
   objects: {
+    compileSelectedViews: "Compilar las vistas seleccionadas",
+    batchCompileViewsSuccess: "Se compilaron {count} vistas",
+    batchCompileViewsResult: "Compilación de vistas completada ({succeeded} correctas, {failed} con error, {skipped} omitidas)",
+    batchCompileViewsConnectionChanged: "La conexión cambió. Se omitieron las vistas restantes.",
     loadCapacity: "Cargar / actualizar capacidad",
     loadDetails: "Cargar detalles",
     engineChangeTitle: "Motor de almacenamiento",
@@ -8040,6 +8064,18 @@ export default withEnglishFallback({
     downloadValueJson: "Descargar como JSON",
     downloadValueNotJson: "El valor no contiene un objeto o array JSON válido",
     export: {
+      buttonPartial: "Descargar esta clave (faltan elementos por cargar)",
+      scope: "Alcance",
+      scopeLoaded: "Elementos cargados ({loaded})",
+      scopeFull: "Valor completo",
+      partialHint: "Solo se exportarán los {loaded} de {total} elementos cargados hasta ahora. El nombre del archivo llevará la marca loaded.",
+      partialHintNoTotal: "Solo se exportarán los {loaded} elementos cargados hasta ahora. Aún quedan elementos por cargar. El nombre del archivo llevará la marca loaded.",
+      fullHint: "Lee el valor completo del servidor página por página, hasta {max} elementos.",
+      fullTooLarge: "No se puede exportar el valor completo. Esta clave contiene {total} elementos y supera el límite de {max}.",
+      fullLimitExceeded: "La exportación se detuvo porque el valor completo supera los {max} elementos. Exporta los elementos cargados.",
+      searchIgnored: "El filtro de búsqueda actual no se aplica a la exportación.",
+      progress: "Se leyeron {count} elementos…",
+      cancelled: "Exportación cancelada",
       button: "Descargar esta clave",
       title: "Descargar clave",
       apply: "Descargar",
@@ -8395,6 +8431,8 @@ export default withEnglishFallback({
     confirm: "Ejecutar",
   },
   sqlParameters: {
+    requestPending: "Ya hay una solicitud de parámetros pendiente. Ejecútala o cancélala antes de iniciar otra consulta.",
+    targetChanged: "La conexión o la base de datos cambió mientras se esperaban los parámetros. Se canceló la solicitud. Vuelve a ejecutar la consulta.",
     title: "Parámetros SQL",
     description: "Completa valores para marcadores de plantilla SQL. DBX los reemplaza antes de ejecutar el SQL.",
     name: "Parámetro",
@@ -8419,6 +8457,7 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Conservar los marcadores de posición de plantilla en cadenas entre comillas simples",
   },
   transfer: {
+    postgresSourceSnapshotWarning: "Las tablas de esta transferencia no comparten la misma instantánea de transacción de origen. Si el origen cambia durante la transferencia, las tablas o páginas pueden reflejar distintos momentos de confirmación.",
     preparingReview: "Preparando el plan de transferencia",
     reviewBeforeStart: "Selecciona Iniciar transferencia para revisar el plan y confirmar antes de escribir datos.",
     log: {
@@ -11661,7 +11700,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Subir instantáneas automáticamente",
     syncSnippetAutoUploadInterval: "Intervalo",
     syncSnippetAutoUploadDescription: "Se ejecuta mientras DBX esté abierto; las descargas siguen siendo manuales. Omite las instantáneas sin cambios y se pausa si cambia el fragmento remoto. Nunca incluye credenciales cifradas. Actívelo en un solo dispositivo por fragmento.",
-    syncSnippetAutoUploadNeedsSetup: "Guarde el token y la contraseña de cifrado, y suba o descargue una vez manualmente antes de activar la carga automática.",
+    syncSnippetAutoUploadNeedsSetup: "La carga automática no está disponible. Complete estos pasos: {requirements}.",
     syncSnippetSecretsPassphrase: "Contraseña de credenciales sincronizadas",
     syncSnippetSecretsPassphraseDescription:
       "Solo se necesita al incluir o restaurar credenciales cifradas. Protege datos sensibles, como las credenciales de bases de datos. Es distinta de la contraseña de la instantánea; puede usar la misma, pero DBX no la reutiliza automáticamente. Las cargas automáticas no incluyen credenciales.",
@@ -13094,6 +13133,10 @@ export default withEnglishFallback({
     tabAcl: "ACL",
   },
   mqMessages: {
+    kafkaValue: "Valor",
+    kafkaTimestampColumn: "Marca de tiempo",
+    kafkaRaw: "Original",
+    kafkaResizePreview: "Ajustar la vista previa",
     title: "Enviar mensaje",
     clear: "Limpiar",
     selectNamespaceOrTopicFirst: "Seleccione primero un namespace o un tema",

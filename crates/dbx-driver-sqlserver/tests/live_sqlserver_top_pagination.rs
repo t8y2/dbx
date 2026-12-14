@@ -61,9 +61,12 @@ async fn sqlserver_top_preserves_order_by_unprojected_column_across_pages() {
             let results =
                 sqlserver::execute_batch_with_max_rows(&mut client, &page, Some(limit)).await.expect("execute page");
             let result = results.first().expect("page result");
-            let ids = result.rows.iter().map(|row| &row[0]).collect::<Vec<_>>();
-            let expected = baseline.rows.iter().skip(offset).take(limit).map(|row| &row[0]).collect::<Vec<_>>();
-            assert_eq!(ids, expected, "{page}");
+            // Mapped later pages can carry an internal ROW_NUMBER column.
+            let width = baseline.columns.len();
+            assert_eq!(result.columns[..width], baseline.columns, "{page}");
+            let rows = result.rows.iter().map(|row| &row[..width]).collect::<Vec<_>>();
+            let expected = baseline.rows.iter().skip(offset).take(limit).map(|row| &row[..]).collect::<Vec<_>>();
+            assert_eq!(rows, expected, "{page}");
 
             if limit == 4 && offset == 0 {
                 let follow_up = sqlserver::execute_query(&mut client, "SELECT id FROM #game_configs").await.unwrap();

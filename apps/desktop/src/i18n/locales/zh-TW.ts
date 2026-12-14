@@ -4343,7 +4343,7 @@ export default withEnglishFallback({
     catOther: "其他",
     unsupported: "目前資料庫暫不支援執行計畫",
     emptySql: "目前沒有可分析的 SQL",
-    unsafe: "第一版執行計畫僅支援 SELECT / WITH / TABLE / VALUES",
+    unsafe: "請選取一條支援的 SQL 陳述式。支援範圍取決於資料庫和執行計畫模式。",
   },
   profile: {
     title: "查詢剖析",

@@ -102,13 +102,13 @@ describe("EditorSearchPanel Tab order", () => {
     const aa = host.querySelector<HTMLButtonElement>('button[title="editor.search.caseSensitive"]')!;
     find.focus();
     expect(replace.tabIndex).toBe(-1);
-    keydown(find, { key: "Tab" });
+    expect(keydown(find, { key: "Tab" }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(replace);
-    keydown(replace, { key: "Tab" });
+    expect(keydown(replace, { key: "Tab" }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(aa);
-    keydown(aa, { key: "Tab", shiftKey: true });
+    expect(keydown(aa, { key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(replace);
-    keydown(replace, { key: "Tab", shiftKey: true });
+    expect(keydown(replace, { key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(find);
     view.destroy();
   });

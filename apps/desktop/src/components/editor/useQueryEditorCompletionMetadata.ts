@@ -638,12 +638,26 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
    * Warm the active database's table index after a tab/database switch so the
    * first keystroke can use local metadata instead of waiting for a cold remote
    * query. Best effort: a failed prefetch must never affect editing.
+   *
+   * When the tab has a database, the listing is scoped to the tab schema
+   * (props.schema) instead of being left undefined: schema-aware backends then
+   * query `schema = tab` directly, so the results are indexed under the schema
+   * scope that `lookupLocalCompletionTables` reads for this tab. An unscoped
+   * listing only covers search_path-visible relations (Postgres) or the whole
+   * database, which leaves tabs pinned to a schema outside the search path
+   * with a permanently cold local index. Root-schema editors (Dameng) keep the
+   * unscoped listing and resolve the schema through `currentSchema` (#15630).
    */
   async function prefetchCompletionTables(): Promise<void> {
     if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata()) return;
     const generation = completionCacheGeneration;
+    // Schema names are a separate cheap listing; warm them too so `schema.`
+    // qualifier completion and database/schema disambiguation do not pay a
+    // cold remote lookup on the first keystroke. Fire-and-forget: schema names
+    // are read through the store cache, so no merge is needed here.
+    void connectionStore.refreshCompletionSchemas(props.connectionId, props.database).catch(() => {});
     try {
-      const tables = await connectionStore.listCompletionTables(props.connectionId, props.database, "", Math.max(MAX_COMPLETION_TABLES, 500), undefined, false, props.schema, props.catalog, { activateConnection: false });
+      const tables = await connectionStore.listCompletionTables(props.connectionId, props.database, "", Math.max(MAX_COMPLETION_TABLES, 500), props.database ? props.schema : undefined, false, props.schema, props.catalog, { activateConnection: false });
       if (generation !== completionCacheGeneration) return;
       const scopedTables = tables.map((table) => ({
         ...table,

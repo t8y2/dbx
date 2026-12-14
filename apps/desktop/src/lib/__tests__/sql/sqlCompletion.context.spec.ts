@@ -11,10 +11,41 @@ import {
   quotedCompletionFilterPrefix,
   selectStarResultColumnsMatch,
   shouldAutoOpenSqlCompletion,
+  sqlWhitespaceCompletionContext,
 } from "@/lib/sql/sqlCompletion";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
+
+describe("SHOW CREATE TABLE completion", () => {
+  const tables = [{ name: "orders_2026", schema: "sales", type: "table" as const, comment: "Archived orders" }];
+  const metadata = { tables, schemas: ["sales"], columnsByTable: new Map() };
+
+  it.each([
+    ["SHOW CREATE TABLE ", "mysql", undefined],
+    ["SHOW CREATE TABLE sales.", "starrocks", "sales"],
+    ["SHOW CREATE TABLE `sales`.ord", "starrocks", "sales"],
+    ["SELECT 1;\nSHOW /* structure */ CREATE TABLE `sales`.", "mysql", "sales"],
+  ] as const)("only completes table names for %s", (sql, databaseType, qualifier) => {
+    const options = { databaseType };
+    const base = getSqlCompletionContext(sql, sql.length, options);
+    const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), base);
+    expect(context).toMatchObject({ qualifier, suggestTables: true, exclusiveTableSuggestions: true, suggestColumns: false });
+    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options, context)).toBe(true);
+    expect(buildSqlCompletionItemsFromContext(context, { ...metadata, ...options })).toEqual([expect.objectContaining({ label: "orders_2026", type: "table", comment: "Archived orders" })]);
+  });
+
+  it("opens after the TABLE space, then stops after the completed target", () => {
+    const options = { databaseType: "starrocks" as const };
+    const head = "SHOW CREATE TABLE ";
+    expect(sqlWhitespaceCompletionContext(head, head.length, options)).toBe("show-create-table");
+    const sql = "SHOW CREATE TABLE `sales`.orders_2026 ";
+    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options)).toBe(false);
+    expect(buildSqlCompletionItems(sql, sql.length, { ...metadata, ...options })).toEqual([]);
+    const ddl = "CREATE TABLE ";
+    expect(getSqlCompletionContext(ddl, ddl.length, options).showCreateTableTarget).toBeUndefined();
+  });
+});
 
 describe("OceanBase quoted routine lookup context", () => {
   it("does not trust a cached package owner when the current schema is unknown", () => {
@@ -336,6 +367,66 @@ describe("sqlCompletion keyword snippets", () => {
       const items = rankedItems("SELECT * FROM users WHERE id = wh", "mysql");
 
       expect(items[0]?.type).toBe("function");
+    });
+
+    it.each([
+      ["mysql", "SELECT * FROM users w", "WHERE"],
+      ["mysql", "SELECT * FROM users o", "ORDER"],
+      ["mysql", "SELECT * FROM users or", "ORDER"],
+      ["mysql", "SELECT * FROM users ord", "ORDER"],
+      ["mysql", "SELECT * FROM users g", "GROUP"],
+      ["mysql", "SELECT * FROM users le", "LEFT JOIN"],
+      ["mysql", "SELECT * FROM users left", "LEFT"],
+      ["mysql", "SELECT * FROM users ri", "RIGHT JOIN"],
+      ["mysql", "SELECT * FROM users right", "RIGHT"],
+      ["mysql", "SELECT * FROM users j", "JOIN"],
+      ["mysql", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
+      ["mysql", "SELECT * FROM users WHERE id = 1 h", "HAVING"],
+      ["mysql", "SELECT * FROM users WHERE id = 1 ord", "ORDER"],
+      ["saphana", "SELECT * FROM users w", "WHERE"],
+      ["saphana", "SELECT * FROM users o", "ORDER"],
+      ["saphana", "SELECT * FROM users g", "GROUP"],
+      ["saphana", "SELECT * FROM users le", "LEFT JOIN"],
+      ["saphana", "SELECT * FROM users left", "LEFT"],
+      ["saphana", "SELECT * FROM users right", "RIGHT"],
+      ["saphana", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
+    ] as const)("ranks SQL clause keyword %s ahead of built-in functions for %s (#16951)", (databaseType, sql, expectedKeyword) => {
+      const legacy = getSqlCompletionContext(sql, sql.length, { databaseType });
+      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType }), legacy);
+      const items = buildSqlCompletionItemsFromContext(context, {
+        databaseType,
+        tables: [{ name: "users" }],
+        columnsByTable: new Map([["users", [{ name: "id", table: "users" }]]]),
+        keywordCase: "upper",
+      });
+      const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
+      const firstFunctionIndex = items.findIndex((item) => item.type === "function");
+      expect(keywordIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
+      if (firstFunctionIndex >= 0) {
+        expect(keywordIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
+      }
+      if (expectedKeyword === "LEFT" || expectedKeyword === "RIGHT") {
+        const joinIndex = items.findIndex((item) => item.type === "keyword" && item.label === `${expectedKeyword} JOIN`);
+        expect(joinIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
+        if (firstFunctionIndex >= 0) expect(joinIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
+      }
+    });
+
+    it("keeps built-in functions prioritized in expression contexts (#16951)", () => {
+      for (const sql of ["SELECT ord", "SELECT * FROM users WHERE ord", "SELECT * FROM users WHERE id = ord"]) {
+        const items = buildSqlCompletionItems(sql, sql.length, {
+          databaseType: "mysql",
+          tables: [{ name: "users" }],
+          columnsByTable: new Map([["users", [{ name: "id", table: "users" }]]]),
+        });
+        expect(items[0], sql).toMatchObject({ label: "ORD", type: "function" });
+      }
+      const leftExpr = buildSqlCompletionItems("SELECT left", "SELECT left".length, {
+        databaseType: "saphana",
+        tables: [],
+        columnsByTable: new Map(),
+      });
+      expect(leftExpr[0]).toMatchObject({ label: "LEFT", type: "function" });
     });
   });
 

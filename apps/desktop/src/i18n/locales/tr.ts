@@ -3310,7 +3310,7 @@ export default withEnglishFallback({
     catOther: "Diğer",
     unsupported: "Yürütme planı bu veritabanı için henüz desteklenmiyor",
     emptySql: "Açıklanacak SQL yok",
-    unsafe: "Desteklenen tek bir SQL ifadesi seçin. Yazma işlemleri için tahmini yürütme planını kullanın.",
+    unsafe: "Desteklenen tek bir SQL ifadesi seçin. Desteklenen ifadeler veritabanına ve yürütme planı moduna göre değişir.",
   },
   profile: {
     title: "Profil",

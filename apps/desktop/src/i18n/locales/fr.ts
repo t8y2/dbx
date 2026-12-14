@@ -4438,7 +4438,7 @@ export default withEnglishFallback({
     catOther: "Autre",
     unsupported: "Le plan d'exécution n'est pas encore pris en charge pour cette base de données",
     emptySql: "Aucun SQL à analyser",
-    unsafe: "Sélectionnez une seule instruction SQL prise en charge. Pour les écritures, utilisez un plan d’exécution estimé.",
+    unsafe: "Sélectionnez une seule instruction SQL prise en charge. La prise en charge dépend de la base de données et du mode du plan d’exécution.",
   },
   profile: {
     title: "Profil",

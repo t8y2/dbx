@@ -4341,7 +4341,7 @@ export default withEnglishFallback({
     catOther: "其他",
     unsupported: "目前資料庫暫不支援執行計畫",
     emptySql: "目前沒有可分析的 SQL",
-    unsafe: "請選取一條支援的 SQL 陳述式。寫入陳述式僅支援預估執行計畫。",
+    unsafe: "請選取一條支援的 SQL 陳述式。支援範圍取決於資料庫和執行計畫模式。",
   },
   profile: {
     title: "查詢剖析",

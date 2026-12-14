@@ -3333,7 +3333,7 @@ export default withEnglishFallback({
     catOther: "Digər",
     unsupported: "Bu verilənlər bazası üçün icra planı hələ dəstəklənmir",
     emptySql: "İzah ediləcək SQL yoxdur",
-    unsafe: "Dəstəklənən bir SQL əmri seçin. Yazma əmrləri üçün yalnız təxmini icra planı mövcuddur.",
+    unsafe: "Dəstəklənən bir SQL əmri seçin. Hansı əmrlərin dəstəkləndiyi verilənlər bazasından və icra planı rejimindən asılıdır.",
   },
   profile: {
     title: "Profil",

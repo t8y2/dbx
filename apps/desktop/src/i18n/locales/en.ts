@@ -4818,7 +4818,7 @@ export default {
     catOther: "Other",
     unsupported: "Explain plan is not supported for this database yet",
     emptySql: "No SQL to explain",
-    unsafe: "Select a single supported SQL statement. For writes, use an estimated plan.",
+    unsafe: "Select a single supported SQL statement. Support varies by database and plan mode.",
   },
   profile: {
     title: "Profile",

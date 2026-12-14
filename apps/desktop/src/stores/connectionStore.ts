@@ -144,9 +144,11 @@ import {
   connectionObjectTreeQuerySchema,
   connectionShouldDiscoverJdbcSchemas,
   connectionShouldLoadIdentifierQuote,
+  connectionUsesConnectionRootSchemaMode,
   connectionUsesDatabaseObjectTreeMode,
   effectiveDatabaseTypeForConnection,
   gaussdbIdentifierQuoteOverride,
+  objectListSchemaForConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
@@ -207,6 +209,7 @@ import { decodeSchemaTreeCache, decodeTableSearchIndexManifest, encodeSchemaTree
 import { invalidateQuickOpenMetadataCache, quickOpenMetadataCacheKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
+import { supportsMysqlTablePartitions } from "@/lib/database/mysqlBrowserLoading";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
@@ -790,8 +793,12 @@ export const useConnectionStore = defineStore("connection", () => {
   /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
   const pendingPagedTreeRequests = new Map<string, Array<(node: TreeNode) => boolean>>();
   const lastDataGripFallbackUsernamesCount = ref(0);
-  /** Recovered SQLark passwords / skipped connection count from the last SQLark import. */
-  const lastSqlarkImportStats = ref({ passwords: 0, skipped: 0 });
+  /** Recovered SQLark passwords and skipped connection diagnostics from the last SQLark import. */
+  const lastSqlarkImportStats = ref<{
+    passwords: number;
+    skipped: number;
+    skippedSsh: Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }>;
+  }>({ passwords: 0, skipped: 0, skippedSsh: [] });
   const dirtyTableVGroupScopeKeys = new Set<string>();
   let tableVGroupPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionGroupPaths = computed(() => buildConnectionGroupPathMap(sidebarLayout.value));
@@ -9375,9 +9382,7 @@ export const useConnectionStore = defineStore("connection", () => {
           }
         }
         const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
-        const mysqlProfile = config?.driver_profile?.trim().toLowerCase();
-        const supportsMysqlPartitions = config?.db_type === "mysql" && (!mysqlProfile || mysqlProfile === "mysql") && !usesProxyLogicalTables(config.database_info);
-        if (supportsLegacyPartitionGroups || supportsMysqlPartitions) {
+        if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
             label: "tree.partitions",
@@ -10875,12 +10880,27 @@ export const useConnectionStore = defineStore("connection", () => {
   function lookupLocalCompletionTables(connectionId: string, database: string, filter = "", limit?: number, schema?: string, catalog?: string): SqlCompletionTable[] {
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
-    const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
-    const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
-    const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
-    const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
-    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog);
-    return rankCompletionTables(scopes.flatMap((entry) => entry.tables).concat(treeTables), filter, limit ?? 200, schema);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    let indexedTables: SqlCompletionTable[];
+    if (matchAnyDatabase) {
+      // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
+      // even when tabs and sidebar tree nodes carry different database labels ("" vs schema vs service).
+      const connectionPrefix = `${connectionId}:`;
+      const preferredCatalog = catalog?.toLowerCase() ?? "";
+      const preferredSchema = schema?.toLowerCase();
+      indexedTables = [...completionTableIndex.entries()]
+        .filter(([key]) => key.startsWith(connectionPrefix))
+        .flatMap(([, entry]) => entry.tables)
+        .filter((table) => (table.catalog?.toLowerCase() ?? "") === preferredCatalog && (!preferredSchema || table.schema?.toLowerCase() === preferredSchema));
+    } else {
+      const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
+      const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
+      const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
+      const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
+      indexedTables = scopes.flatMap((entry) => entry.tables);
+    }
+    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog, { matchAnyDatabase });
+    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, schema);
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
@@ -10905,7 +10925,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function lookupLocalCompletionSchemas(connectionId: string, database: string, filter = "", limit = 50): string[] {
-    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database)]);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase })]);
     const normalized = filter.trim().toLowerCase();
     return schemas
       .filter((schema) => fuzzyTextMatch(schema, normalized))
@@ -11406,7 +11427,7 @@ export const useConnectionStore = defineStore("connection", () => {
               }
             } catch (error) {
               if (options.requireComplete) throw error;
-              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() : undefined);
+              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
@@ -12487,6 +12508,15 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function updateLayoutWithoutRebuild(nextLayout: SidebarLayout) {
+    // Bump before touching the layout: a poll that started while this edit was in
+    // flight must not be allowed to overwrite it just because the debounce has not
+    // fired yet.
+    sidebarLayoutRevision += 1;
+    sidebarLayout.value = nextLayout;
+    persistSidebarLayoutDebounced();
+  }
+
   function updateLayoutAndRebuild(nextLayout: SidebarLayout) {
     // Bump before touching the layout: a poll that started while this edit was in
     // flight must not be allowed to overwrite it just because the debounce has not
@@ -12551,8 +12581,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function collapseAllTreeNodes() {
-    updateLayoutAndRebuild(collapseAllGroupsOp(sidebarLayout.value));
+    const nextLayout = collapseAllGroupsOp(sidebarLayout.value);
     collapseExpandedTreeNodes(treeNodes.value);
+    updateLayoutWithoutRebuild(nextLayout);
   }
 
   async function refreshAllTree() {
@@ -12822,24 +12853,26 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function readSqlarkImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
-    let zipBase64: string;
+    let bytes: Uint8Array;
+    let fileName = "";
 
     if (isTauriRuntime()) {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const { readFile } = await import("@tauri-apps/plugin-fs");
       const path = await open({
-        filters: [{ name: "SQLark 配置备份", extensions: ["zip"] }],
+        filters: [{ name: "SQLark (.zip, .xml)", extensions: ["zip", "xml"] }],
         multiple: false,
       });
       if (!path) return null;
-      // The backup is a ZIP, so it must be read as bytes: the parser needs the
-      // raw member bytes, not a decoded text form.
-      zipBase64 = bytesToBase64(await readFile(path as string));
+      fileName = String(path);
+      // Read raw bytes so ZIP archives stay intact and XML files can be decoded
+      // regardless of UTF-8 BOM or UTF-16 encoding.
+      bytes = await readFile(fileName);
     } else {
-      zipBase64 = await new Promise<string>((resolve, reject) => {
+      const picked = await new Promise<{ bytes: Uint8Array; name: string }>((resolve, reject) => {
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = ".zip";
+        input.accept = ".zip,.xml";
         input.onchange = () => {
           const file = input.files?.[0];
           if (!file) {
@@ -12848,14 +12881,27 @@ export const useConnectionStore = defineStore("connection", () => {
           }
           file
             .arrayBuffer()
-            .then((buffer) => resolve(bytesToBase64(new Uint8Array(buffer))))
+            .then((buffer) => resolve({ bytes: new Uint8Array(buffer), name: file.name }))
             .catch(reject);
         };
         input.click();
       });
+      bytes = picked.bytes;
+      fileName = picked.name;
     }
 
-    return { content: JSON.stringify({ format: "sqlark-import", zipBase64 }), encrypted: false };
+    const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    const isZipExt = /\.zip$/i.test(fileName);
+    const isXmlExt = /\.xml$/i.test(fileName);
+    if (!isZipMagic && (isXmlExt || !isZipExt)) {
+      const { decodeImportFileText } = await import("@/lib/common/decodeText");
+      const xmlContent = decodeImportFileText(bytes);
+      if (isXmlExt || xmlContent.trimStart().startsWith("<")) {
+        return { content: JSON.stringify({ format: "sqlark-import", xmlContent }), encrypted: false };
+      }
+    }
+
+    return { content: JSON.stringify({ format: "sqlark-import", zipBase64: bytesToBase64(bytes) }), encrypted: false };
   }
 
   async function readImportFile(source: ImportSource = "dbx"): Promise<{ content: string; encrypted: boolean } | null> {
@@ -12910,7 +12956,14 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function parseConnectionsImport(content: string, passphrase: string | null): Promise<ConnectionConfigBundle> {
+    lastSqlarkImportStats.value = { passwords: 0, skipped: 0, skippedSsh: [] };
     if (!passphrase && content.trimStart().startsWith("<")) {
+      const { isSqlarkXmlDocument, parseSqlarkXmlImport } = await import("@/lib/imports/sqlarkImport");
+      if (isSqlarkXmlDocument(content)) {
+        const result = await parseSqlarkXmlImport(content);
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
+        return { connections: result.connections, layout: result.layout };
+      }
       const { parseNavicatConnections } = await import("@/lib/imports/navicatImport");
       return { connections: await parseNavicatConnections(content) };
     }
@@ -12930,7 +12983,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const { isSqlarkImportPayload, parseSqlarkImport } = await import("@/lib/imports/sqlarkImport");
       if (isSqlarkImportPayload(payload)) {
         const result = await parseSqlarkImport(payload);
-        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount };
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
         return { connections: result.connections, layout: result.layout };
       }
       const { isDbeaverImportPayload, parseDbeaverImport } = await import("@/lib/imports/dbeaverImport");
@@ -13448,14 +13501,31 @@ export const useConnectionStore = defineStore("connection", () => {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);
     },
     toggleConnectionGroupCollapsed(groupId: string) {
+      const nextLayout = toggleGroupCollapsedOp(sidebarLayout.value, groupId);
+      const nextGroup = nextLayout.groups.find((group) => group.id === groupId);
       const groupNode = findNode(treeNodes.value, groupId);
-      if (groupNode) {
-        collapseSubtreeDescendants(groupNode);
+      if (groupNode && groupNode.type === "connection-group") {
+        const nextExpanded = nextGroup ? !nextGroup.collapsed : !groupNode.isExpanded;
+        groupNode.isExpanded = nextExpanded;
+        if (!nextExpanded) {
+          collapseSubtreeDescendants(groupNode);
+        }
+        updateLayoutWithoutRebuild(nextLayout);
+        return;
       }
-      updateLayoutAndRebuild(toggleGroupCollapsedOp(sidebarLayout.value, groupId));
+      updateLayoutAndRebuild(nextLayout);
     },
     expandConnectionGroups(groupIds: Iterable<string>) {
-      updateLayoutAndRebuild(expandGroupsOp(sidebarLayout.value, groupIds));
+      const ids = [...new Set(groupIds)];
+      if (!ids.length) return;
+      const nextLayout = expandGroupsOp(sidebarLayout.value, ids);
+      const groupNodes = ids.map((id) => findNode(treeNodes.value, id));
+      if (groupNodes.every((node): node is TreeNode => node?.type === "connection-group")) {
+        for (const groupNode of groupNodes) groupNode.isExpanded = true;
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

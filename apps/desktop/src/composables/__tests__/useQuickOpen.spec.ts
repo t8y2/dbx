@@ -3076,6 +3076,75 @@ describe("useQuickOpen", () => {
       expect(filteredItems.value.map((item) => item.label)).not.toContain("alpha_table");
     });
 
+    it("reports the remote search as in flight from the debounce window until it settles", async () => {
+      const pending = deferred<Array<{ name: string; type: "table" }>>();
+      const listCompletionTables = vi.fn().mockReturnValue(pending.promise);
+      const mockStore = remoteSearchStore({ listCompletionTables });
+      vi.mocked(useConnectionStore).mockReturnValue(mockStore as any);
+
+      const { filteredItems, remoteSearching, setQuery } = useQuickOpen();
+      expect(remoteSearching.value).toBe(false);
+
+      // The searchQuery watcher flushes synchronously, so the debounce window already reads as "searching".
+      setQuery("users");
+      expect(remoteSearching.value).toBe(true);
+      expect(filteredItems.value.some((item) => item.type === "table" || item.type === "column")).toBe(false);
+
+      await runDebouncedSearch();
+      for (let turn = 0; turn < 10 && listCompletionTables.mock.calls.length === 0; turn += 1) await flushAsyncWork();
+      expect(listCompletionTables).toHaveBeenCalledTimes(1);
+      expect(remoteSearching.value).toBe(true);
+
+      pending.resolve([]);
+      for (let turn = 0; turn < 10 && remoteSearching.value; turn += 1) await flushAsyncWork();
+      expect(remoteSearching.value).toBe(false);
+    });
+
+    it("only lets the current generation clear the remote searching state", async () => {
+      const alpha = deferred<Array<{ name: string; type: "table" }>>();
+      const beta = deferred<Array<{ name: string; type: "table" }>>();
+      const mockStore = remoteSearchStore({
+        listCompletionTables: vi.fn((_connectionId, _database, query) => (query === "alpha" ? alpha.promise : beta.promise)),
+      });
+      vi.mocked(useConnectionStore).mockReturnValue(mockStore as any);
+
+      const { remoteSearching, setQuery } = useQuickOpen();
+      setQuery("alpha");
+      await runDebouncedSearch();
+      setQuery("beta");
+      await runDebouncedSearch();
+      expect(remoteSearching.value).toBe(true);
+
+      // The superseded request settles first while the newer one is still in flight.
+      alpha.resolve([{ name: "alpha_table", type: "table" }]);
+      await flushAsyncWork();
+      expect(remoteSearching.value).toBe(true);
+
+      beta.resolve([{ name: "beta_table", type: "table" }]);
+      for (let turn = 0; turn < 10 && remoteSearching.value; turn += 1) await flushAsyncWork();
+      expect(remoteSearching.value).toBe(false);
+    });
+
+    it("does not report searching without a remote request and clears it when the request fails", async () => {
+      const listCompletionTables = vi.fn().mockRejectedValue(new Error("permission denied"));
+      const mockStore = remoteSearchStore({ listCompletionTables });
+      vi.mocked(useConnectionStore).mockReturnValue(mockStore as any);
+
+      const { remoteSearching, setQuery } = useQuickOpen();
+      // Below the minimum remote query length nothing is scheduled.
+      setQuery("a");
+      expect(remoteSearching.value).toBe(false);
+      await runDebouncedSearch();
+      expect(listCompletionTables).not.toHaveBeenCalled();
+
+      setQuery("users");
+      expect(remoteSearching.value).toBe(true);
+      await runDebouncedSearch();
+      for (let turn = 0; turn < 10 && remoteSearching.value; turn += 1) await flushAsyncWork();
+      expect(listCompletionTables).toHaveBeenCalledTimes(1);
+      expect(remoteSearching.value).toBe(false);
+    });
+
     it("cancels stale structure queries and keeps the newer generation", async () => {
       const alpha = deferred<any>();
       const beta = deferred<any>();

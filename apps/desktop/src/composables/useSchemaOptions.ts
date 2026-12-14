@@ -2,7 +2,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { isSchemaAware as isSchemaAwareType, isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
-import { invalidateSchemaOptionsCache, loadingSchemaOptionsByKey, schemaOptionRequestGenerations, schemaOptionRequests, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
+import { loadingSchemaOptionsByKey, schemaOptionRequestGenerations, schemaOptionRequests, schemaOptionsByKey, schemaOptionsErrorByKey, supersedeSchemaOptionsRequests } from "@/lib/database/schemaOptionsCache";
 import type { ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 
@@ -41,9 +41,12 @@ export function useSchemaOptions() {
 
     // A forced read is a metadata freshness boundary: the picker may be holding
     // a list loaded before the schema set changed, or before the AI chat was
-    // retargeted to this database (#16609). Drop both in-flight and cached
-    // answers for the scope before starting the replacement request.
-    if (force) invalidateSchemaOptionsCache(connectionId, database);
+    // retargeted to this database (#16609). Supersede the in-flight reads so a
+    // slow answer cannot land after the fresh one, but keep the cached list: it
+    // stays on screen until the replacement arrives, and survives a failed read
+    // instead of turning the picker (and the editor toolbar, which shares the
+    // key) blank (#16628).
+    if (force) supersedeSchemaOptionsRequests(connectionId, database);
     const key = cacheKey(connectionId, database);
     if (!force && hasSchemaOptionsCacheEntry(schemaOptions.value, key)) return;
     const pending = schemaOptionRequests.get(key);
@@ -57,9 +60,18 @@ export function useSchemaOptions() {
       try {
         await connectionStore.ensureConnected(connectionId, { activate: false });
         const names = schemaOptionsForConnection(await api.listSchemas(connectionId, database), connection, database);
-        if (schemaOptionRequestGenerations.get(key) === generation) schemaOptions.value[key] = names;
+        if (schemaOptionRequestGenerations.get(key) === generation) {
+          schemaOptions.value[key] = names;
+          delete schemaOptionsErrorByKey.value[key];
+        }
       } catch (e) {
-        if (schemaOptionRequestGenerations.get(key) === generation) schemaOptions.value[key] = [];
+        if (schemaOptionRequestGenerations.get(key) === generation) {
+          // Keep whatever list is already there. A stale list is still navigable and
+          // is shared with the editor toolbar; an empty one is not, and hiding the
+          // failure behind `[]` was the user-visible part of the bug.
+          if (!hasSchemaOptionsCacheEntry(schemaOptions.value, key)) schemaOptions.value[key] = [];
+          schemaOptionsErrorByKey.value[key] = e;
+        }
         throw e;
       } finally {
         if (schemaOptionRequestGenerations.get(key) === generation) {
@@ -76,6 +88,11 @@ export function useSchemaOptions() {
     return schemaOptions.value[cacheKey(connectionId, database)] ?? [];
   }
 
+  /** The last refresh failure for a picker target, or `undefined` when it is fresh. */
+  function getSchemaOptionsError(connectionId: string, database: string): unknown {
+    return schemaOptionsErrorByKey.value[cacheKey(connectionId, database)];
+  }
+
   function isLoadingSchemas(connectionId: string, database: string): boolean {
     return !!loadingSchemaOptions.value[cacheKey(connectionId, database)];
   }
@@ -85,6 +102,7 @@ export function useSchemaOptions() {
     loadingSchemaOptions,
     loadSchemaOptions,
     getSchemaOptionsForDb,
+    getSchemaOptionsError,
     isLoadingSchemas,
     isSchemaAware,
   };

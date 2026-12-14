@@ -13,6 +13,18 @@ describe("SQL TODO comments", () => {
     ]);
   });
 
+  it.each(["mysql", "doris"])("requires whitespace after double dashes in %s", (dialect) => {
+    const sql = "SELECT a--TODO\n-- TODO: dash comment\n# TODO: hash comment";
+    const result = findSqlTodoComments(sql, 100, dialect);
+    expect(result.matches.map(({ lineNumber }) => lineNumber)).toEqual([2, 3]);
+  });
+
+  it.each(["postgres", "sqlserver"])("allows bare double dashes and excludes hash lines in %s", (dialect) => {
+    const sql = "SELECT a--TODO\n-- TODO: dash comment\n# TODO: hash comment";
+    const result = findSqlTodoComments(sql, 100, dialect);
+    expect(result.matches.map(({ lineNumber }) => lineNumber)).toEqual([1, 2]);
+  });
+
   it("counts every matching line after reaching the preview limit", () => {
     expect(findSqlTodoComments("# TODO: a\n-- TODO: b\n/* TODO: c */", 1)).toMatchObject({ totalMatches: 3, matches: [{ lineNumber: 1, column: 3 }] });
   });

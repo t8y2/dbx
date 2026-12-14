@@ -11,7 +11,8 @@ export function findSqlTodoComments(sql: string, maxMatches = 100, dialect = "my
   let previousMatchLine = 0;
 
   if (!/todo/i.test(sql)) return { matches, totalMatches };
-  const tokens = tokenizeSqlSemantic(sql, dialect, { mysqlBackslashEscape: dialect === "mysql" || dialect === "doris" });
+  const mysqlLike = dialect === "mysql" || dialect === "doris";
+  const tokens = tokenizeSqlSemantic(sql, dialect, { mysqlBackslashEscape: mysqlLike, mysqlDashCommentRequiresWhitespace: mysqlLike });
   for (const token of tokens) {
     if (token.kind !== "comment") continue;
     for (const match of token.text.matchAll(marker)) {

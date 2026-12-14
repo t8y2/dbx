@@ -217,7 +217,7 @@ fn modified_ns(metadata: &std::fs::Metadata) -> String {
         .to_string()
 }
 
-fn content_hash(bytes: &[u8]) -> String {
+pub(super) fn content_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 

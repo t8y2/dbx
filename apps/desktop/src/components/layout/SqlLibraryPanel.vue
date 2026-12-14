@@ -116,14 +116,22 @@ const searchQuery = computed(() => (todoMode.value ? "todo" : typedSearchQuery.v
 const loadingSearchContent = ref(false);
 const unloadedSearchFiles = computed(() => savedSqlStore.allFiles.filter((file) => file.sqlLoaded === false));
 const contentSearchActive = computed(() => searchMode.value !== "name" && !!searchQuery.value);
+type SavedSqlTodoMatch = { sql: string; dialect: string; result: SavedSqlSearchMatchResult };
+let todoMatchCache = new Map<string, SavedSqlTodoMatch>();
 const todoMatchesByFile = computed(() => {
   const matches = new Map<string, SavedSqlSearchMatchResult>();
   if (!todoMode.value) return matches;
+  const nextCache = new Map<string, SavedSqlTodoMatch>();
   for (const file of savedSqlStore.allFiles) {
-    const databaseType = connectionStore.getConfig(file.connectionId)?.db_type;
-    const result = findSqlTodoComments(file.sql, 100, databaseType ? resolveSqlDialectId({ databaseType }) : undefined);
-    if (result.totalMatches) matches.set(file.id, result);
+    if (file.sqlLoaded === false) continue;
+    const sql = file.sql;
+    const dialect = resolveSqlDialectId({ databaseType: connectionStore.getConfig(file.connectionId)?.db_type });
+    const cached = todoMatchCache.get(file.id);
+    const entry = cached && cached.sql === sql && cached.dialect === dialect ? cached : { sql, dialect, result: findSqlTodoComments(sql, 100, dialect) };
+    nextCache.set(file.id, entry);
+    if (entry.result.totalMatches) matches.set(file.id, entry.result);
   }
+  todoMatchCache = nextCache;
   return matches;
 });
 let lastClickedKey: string | null = null;

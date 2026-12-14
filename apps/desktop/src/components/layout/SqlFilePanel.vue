@@ -48,10 +48,12 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { useSqlFileContentSearch } from "@/composables/useSqlFileContentSearch";
 import type { SavedSqlLineMatch } from "@/lib/savedSql/savedSqlSearch";
+import type { DatabaseType } from "@/types/database";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import {
+  externalSqlFileConnectionIds,
   forgetExternalSqlFileTarget,
   forgetExternalSqlFolderTargets,
   MAX_EXTERNAL_SQL_FILE_TARGETS,
@@ -155,6 +157,14 @@ const {
   () => folders.value,
   () => searchInputPending.value,
   () => searchMode.value === "todo",
+  () => {
+    const databaseTypes = new Map<string, DatabaseType>();
+    for (const [path, connectionId] of externalSqlFileConnectionIds()) {
+      const databaseType = connectionStore.getConfig(connectionId)?.db_type;
+      if (databaseType) databaseTypes.set(path, databaseType);
+    }
+    return databaseTypes;
+  },
 );
 const searching = computed(() => searchInputPending.value || scanning.value);
 const searchIncompleteHelp = computed(() => {
@@ -265,7 +275,7 @@ async function locateFileTarget(path: string) {
   if (disposed) return;
   const target = findFileTarget(path);
   if (!target) return;
-  if (searchInput.value?.text) {
+  if (searchMode.value === "todo" || searchInput.value?.text) {
     const isVisibleNow =
       displayMode.value === "connection"
         ? expandedConnectionRows.value.some((item) => item.folder === target.folder && normalizeExternalSqlPath(item.entry.path) === target.path)

@@ -2451,6 +2451,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Seçilenleri göster",
     showSelectedColumnsHint: "Yalnızca mevcut aramayla eşleşen alanları göster.",
     viewOptions: "Görünüm seçenekleri",
+    showQueryResultDdlButton: "DDL düğmesini göster",
     resultRunDisplayMode: "Sonuç sekmeleri",
     resultRunDisplayList: "Liste",
     resultRunDisplayTabs: "Döşeli",

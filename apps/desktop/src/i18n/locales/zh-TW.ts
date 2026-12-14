@@ -3250,6 +3250,7 @@ export default withEnglishFallback({
     showSelectedColumns: "顯示選中",
     showSelectedColumnsHint: "僅顯示目前搜尋符合的欄位。",
     viewOptions: "檢視選項",
+    showQueryResultDdlButton: "顯示 DDL 按鈕",
     resultRunDisplayMode: "結果標籤",
     resultRunDisplayList: "清單",
     resultRunDisplayTabs: "平鋪",

@@ -3641,6 +3641,7 @@ export default withEnglishFallback({
     showSelectedColumns: "แสดงที่เลือก",
     showSelectedColumnsHint: "แสดงเฉพาะฟิลด์ที่ตรงกับการค้นหาปัจจุบัน",
     viewOptions: "ตัวเลือกมุมมอง",
+    showQueryResultDdlButton: "แสดงปุ่ม DDL",
     resultRunDisplayMode: "แท็บผลลัพธ์",
     resultRunDisplayList: "List",
     resultRunDisplayTabs: "แท็บ",

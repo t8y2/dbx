@@ -3360,6 +3360,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Mostrar selecionadas",
     showSelectedColumnsHint: "Mostrar apenas os campos correspondentes à pesquisa atual.",
     viewOptions: "Opções de visualização",
+    showQueryResultDdlButton: "Mostrar botão DDL",
     resultRunDisplayMode: "Abas de resultados",
     resultRunDisplayList: "Lista",
     resultRunDisplayTabs: "Abas",

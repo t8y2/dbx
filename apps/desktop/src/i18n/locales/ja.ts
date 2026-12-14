@@ -3519,6 +3519,7 @@ export default withEnglishFallback({
     showSelectedColumns: "選択項目を表示",
     showSelectedColumnsHint: "現在の検索に一致する列のみを表示します。",
     viewOptions: "表示オプション",
+    showQueryResultDdlButton: "DDL ボタンを表示",
     resultRunDisplayMode: "実行結果",
     resultRunDisplayList: "リスト",
     resultRunDisplayTabs: "タブ",

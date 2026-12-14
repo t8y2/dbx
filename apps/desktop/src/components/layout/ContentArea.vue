@@ -2885,7 +2885,7 @@ defineExpose({
                       <span v-if="resultToolbarTier < 3 && !hideToolbarLabels">{{ dataGridRef.goToColumnToolbarCapability.label }}</span>
                     </Button>
                   </LightTooltip>
-                  <LightTooltip v-if="dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
+                  <LightTooltip v-if="settingsStore.editorSettings.showQueryResultDdlButton !== false && dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
                     <Button
                       data-query-result-ddl
                       variant="ghost"
@@ -2916,6 +2916,13 @@ defineExpose({
                   >
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
+                    </div>
+                    <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
+                      <div class="min-w-0 flex items-center gap-2 font-medium">
+                        <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{{ t("grid.showQueryResultDdlButton") }}</span>
+                      </div>
+                      <Switch size="sm" :model-value="settingsStore.editorSettings.showQueryResultDdlButton !== false" :aria-label="t('grid.showQueryResultDdlButton')" @update:model-value="settingsStore.updateEditorSettings({ showQueryResultDdlButton: $event })" />
                     </div>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">

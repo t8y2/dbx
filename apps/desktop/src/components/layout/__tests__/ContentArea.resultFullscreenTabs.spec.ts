@@ -7,7 +7,15 @@ import type { QueryResult, QueryTab } from "@/types/database";
 
 vi.mock("@/components/editor/QueryEditor.vue", () => ({ __esModule: true, default: { render: () => null } }));
 vi.mock("@/components/transfer/QueryResultTransferDialog.vue", () => ({ __esModule: true, default: { render: () => null } }));
-vi.mock("@/components/grid/DataGrid.vue", () => ({ __esModule: true, default: { render: () => h("div", { "data-test": "data-grid" }) } }));
+vi.mock("@/components/grid/DataGrid.vue", () => ({
+  __esModule: true,
+  default: defineComponent({
+    setup(_, { expose }) {
+      expose({ tableInfoToolbarCapability: { visible: true, active: false, onTrigger: () => {} } });
+      return () => h("div", { "data-test": "data-grid" });
+    },
+  }),
+}));
 vi.mock("@/composables/useToolbarOverflow", async () => {
   const { ref } = await import("vue");
   return { useToolbarOverflow: () => ({ tier: ref(0) }) };
@@ -19,6 +27,7 @@ vi.mock("@/lib/tabs/tabResultCache", async (importOriginal) => ({
 
 import ContentArea from "../ContentArea.vue";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 const cleanups: Array<() => void> = [];
 afterEach(async () => {
@@ -105,6 +114,20 @@ async function mountResultSurface(initialFullscreen: boolean) {
   await nextTick();
   return { host, state, tab };
 }
+
+it("can hide and restore the DDL toolbar button without replacing result tabs", async () => {
+  const { host } = await mountResultSurface(false);
+  const settings = useSettingsStore();
+  await vi.waitFor(() => expect(host.querySelector("[data-query-result-ddl]")).not.toBeNull());
+  const tabs = host.querySelectorAll("[data-result-run-tab]").length;
+  settings.updateEditorSettings({ showQueryResultDdlButton: false });
+  await nextTick();
+  expect(host.querySelector("[data-query-result-ddl]")).toBeNull();
+  expect(host.querySelectorAll("[data-result-run-tab]")).toHaveLength(tabs);
+  settings.updateEditorSettings({ showQueryResultDdlButton: true });
+  await nextTick();
+  expect(host.querySelector("[data-query-result-ddl]")).not.toBeNull();
+});
 
 function mockTabAndTooltipRects(buttons: HTMLButtonElement[], buttonTop: number) {
   return vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {

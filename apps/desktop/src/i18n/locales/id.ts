@@ -2750,6 +2750,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Tampilkan yang dipilih",
     showSelectedColumnsHint: "Tampilkan hanya bidang yang cocok dengan pencarian saat ini.",
     viewOptions: "Opsi tampilan",
+    showQueryResultDdlButton: "Tampilkan tombol DDL",
     resultRunDisplayMode: "Tab hasil",
     resultRunDisplayList: "Daftar",
     resultRunDisplayTabs: "Berjajar",

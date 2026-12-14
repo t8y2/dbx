@@ -2815,6 +2815,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Pokaż wybrane",
     showSelectedColumnsHint: "Pokaż tylko pola pasujące do bieżącego wyszukiwania.",
     viewOptions: "Opcje widoku",
+    showQueryResultDdlButton: "Pokaż przycisk DDL",
     resultRunDisplayMode: "Karty wyników",
     resultRunDisplayList: "Lista",
     resultRunDisplayTabs: "Układ kafelkowy",

@@ -11635,7 +11635,7 @@ export default {
     autoConnectAfterCreateModeDeepLinkDescription:
       "Only connections created or updated from a dbx://connection/new link (including one pasted into the connection dialog) are connected automatically after saving. Bastion credentials are often short-lived, so set the deep link confirmation mode to save without confirmation separately if you need to connect before they expire.",
     autoConnectAfterCreateModeAll: "All new connections",
-    autoConnectAfterCreateModeAllDescription: "Every new connection is connected immediately after saving (the historical default). JDBC connections still need to be connected manually.",
+    autoConnectAfterCreateModeAllDescription: "Connect after saving a new connection in the dialog or updating one via a deep link. Duplicated, pasted and JDBC connections require a manual connection.",
     duplicateTabTitleMode: "Duplicate tab titles",
     duplicateTabTitleModeDescription: "Choose how tabs with the same name are told apart. Applies only when two or more tabs would show the same title.",
     duplicateTabTitleModeOrdinal: "Object name + number",

@@ -9246,7 +9246,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLink: "DeepLink 深鏈",
     autoConnectAfterCreateModeDeepLinkDescription: "僅對透過 dbx://connection/new 深鏈（含在連線對話框中貼上的連線連結）新建的連線自動連線。堡壘機核發的深鏈憑證通常有時效，建議同時把「透過連結開啟連線時的確認方式」設為免確認，以便在時限內連上。",
     autoConnectAfterCreateModeAll: "全部",
-    autoConnectAfterCreateModeAllDescription: "所有新建連線儲存後立即自動連線（歷史預設行為）。JDBC 連線仍需手動連線。",
+    autoConnectAfterCreateModeAllDescription: "在對話框中新增連線或透過深層連結更新連線，儲存後立即連線。複製、貼上連線設定及 JDBC 連線仍需手動連線。",
     duplicateTabTitleMode: "重名標籤頁的區分方式",
     duplicateTabTitleModeDescription: "選擇同名標籤頁如何區分。僅在有兩個以上標籤頁顯示相同標題時生效。",
     duplicateTabTitleModeOrdinal: "物件名稱 + 序號",

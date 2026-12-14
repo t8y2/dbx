@@ -13568,7 +13568,7 @@ export default withEnglishFallback({
     autoConnectAfterCreateModeDeepLink: "เฉพาะ DeepLink",
     autoConnectAfterCreateModeDeepLinkDescription: "เฉพาะการเชื่อมต่อที่สร้างจากลิงก์ dbx://connection/new (รวมลิงก์ที่วางในหน้าต่างการเชื่อมต่อ) จะเชื่อมต่ออัตโนมัติ ข้อมูลรับรองจาก Bastion host มักมีอายุสั้น จึงควรตั้งค่าการยืนยันลิงก์เป็นบันทึกโดยไม่ต้องยืนยัน เพื่อให้เชื่อมต่อทันก่อนหมดอายุ",
     autoConnectAfterCreateModeAll: "การเชื่อมต่อใหม่ทั้งหมด",
-    autoConnectAfterCreateModeAllDescription: "การเชื่อมต่อใหม่ทุกอันจะเชื่อมต่อทันทีหลังบันทึก (ค่าเริ่มต้นเดิม) ส่วนการเชื่อมต่อ JDBC ยังต้องเชื่อมต่อด้วยตนเอง",
+    autoConnectAfterCreateModeAllDescription: "เชื่อมต่อทันทีหลังบันทึกการเชื่อมต่อใหม่ในกล่องโต้ตอบหรืออัปเดตผ่านดีปลิงก์ สำหรับการเชื่อมต่อที่ทำสำเนา วาง หรือใช้ JDBC ต้องเชื่อมต่อเอง",
     duplicateTabTitleMode: "การแยกแท็บชื่อซ้ำ",
     duplicateTabTitleModeDescription: "เลือกวิธีแยกแท็บที่มีชื่อเหมือนกัน ใช้เฉพาะเมื่อมีแท็บตั้งแต่สองแท็บขึ้นไปที่แสดงชื่อเดียวกัน",
     duplicateTabTitleModeOrdinal: "ชื่อวัตถุ + หมายเลข",

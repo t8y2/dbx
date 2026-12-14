@@ -92,6 +92,13 @@ impl DbxBackend for PolicyBackend {
         Ok(config)
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err("not exercised".to_string())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -163,6 +170,13 @@ impl DbxBackend for CapturingBackend {
 
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err("not exercised".to_string())
     }
 
     async fn duplicate_connection_for_mcp(
@@ -492,15 +506,16 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 50);
+    assert_eq!(names.len(), 51);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 48);
+    assert_eq!(names.len(), 49);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
     assert!(!names.contains(&"dbx_peek_messages"));
     assert!(names.contains(&"dbx_list_connections"));
     assert!(names.contains(&"dbx_list_databases"));
+    assert!(names.contains(&"dbx_update_connection"));
     assert!(names.contains(&"dbx_duplicate_connection"));
     assert!(names.contains(&"dbx_execute_redis_command"));
     assert!(names.contains(&"dbx_salesforce_current_user"));
@@ -776,6 +791,13 @@ async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
         }
 
         async fn duplicate_connection_for_mcp(
@@ -1161,6 +1183,95 @@ async fn duplicate_connection_rejects_ambiguous_source_names() {
         .expect("call duplicate connection");
     assert_eq!(result.is_error, Some(true));
     assert!(result.content[0].as_text().expect("ambiguous result").text.contains("AMBIGUOUS_CONNECTION"));
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn update_connection_rejects_ambiguous_name_and_read_only_over_protocol() {
+    let backend = PolicyBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![test_connection("first", "shared"), test_connection("second", "shared")],
+        group_paths: Ok(HashMap::new()),
+    };
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    let ambiguous = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({ "connection_name": "shared", "password": "secret-should-not-echo" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call update connection");
+    assert_eq!(ambiguous.is_error, Some(true));
+    let ambiguous_text = &ambiguous.content[0].as_text().expect("ambiguous result").text;
+    assert!(ambiguous_text.contains("AMBIGUOUS_CONNECTION"));
+    assert!(!ambiguous_text.contains("secret-should-not-echo"));
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+
+    let ro_backend = PolicyBackend {
+        policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+        connections: vec![test_connection("first", "only")],
+        group_paths: Ok(HashMap::new()),
+    };
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(ro_backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    let denied = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({ "connection_id": "first", "password": "ro-secret-should-not-echo" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call read-only update connection");
+    assert_eq!(denied.is_error, Some(true));
+    let denied_text = &denied.content[0].as_text().expect("denied result").text;
+    assert!(denied_text.contains("MCP_READ_ONLY"));
+    assert!(!denied_text.contains("ro-secret-should-not-echo"));
+
+    // Empty password and empty username must fail with INVALID_ARGUMENTS over protocol.
+    let empty_backend = PolicyBackend {
+        policy: McpGlobalPolicy { read_only: false, ..Default::default() },
+        connections: vec![test_connection("first", "only")],
+        group_paths: Ok(HashMap::new()),
+    };
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(Arc::new(empty_backend), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+    for args in [
+        json!({ "connection_id": "first", "password": "" }),
+        json!({ "host": "127.0.0.1", "password": "" }),
+        json!({ "connection_id": "first", "username": "" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call empty credential update");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
     client.cancel().await.expect("close MCP client");
     server_task.abort();
 }

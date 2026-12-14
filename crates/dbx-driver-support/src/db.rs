@@ -379,11 +379,12 @@ where
 }
 
 pub async fn probe_tcp_endpoint(label: &str, host: &str, port: u16, timeout: Duration) -> Result<(), String> {
-    tokio::time::timeout(timeout, tokio::net::TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| format!("{label} TCP connection timed out ({}s)", timeout.as_secs()))?
-        .map(|_| ())
-        .map_err(|e| format!("{label} TCP connection failed: {e}"))
+    crate::dns_cache::connect_tcp_cached(host, port, timeout).await.map(|_| ()).map_err(|err| match err {
+        crate::dns_cache::TcpConnectError::Timeout => {
+            format!("{label} TCP connection timed out ({}s)", timeout.as_secs())
+        }
+        crate::dns_cache::TcpConnectError::Io(io_err) => format!("{label} TCP connection failed: {io_err}"),
+    })
 }
 
 #[cfg(test)]

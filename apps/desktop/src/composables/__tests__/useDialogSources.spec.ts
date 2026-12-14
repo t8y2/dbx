@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     applyConnectionsImport: vi.fn(),
     applyDataGripKeychainPasswords: vi.fn(),
     lastDataGripFallbackUsernamesCount: 0,
+    lastSqlarkImportStats: { passwords: 0, skipped: 0, skippedSsh: [] as Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }> },
     exportConnectionsToFile: vi.fn(),
   },
 }));
@@ -40,6 +41,7 @@ const mountedApps: App[] = [];
 
 beforeEach(() => {
   mocks.store.connections = [];
+  mocks.store.lastSqlarkImportStats = { passwords: 0, skipped: 0, skippedSsh: [] };
   mocks.store.exportConnectionsToFile.mockReset().mockResolvedValue("saved");
   clearRememberedExportPassphrase();
 });
@@ -229,5 +231,27 @@ describe("useDialogSources", () => {
 
     await dialogs.onExportConfirm("passphrase");
     expect(getRememberedExportPassphrase()).toBe("passphrase");
+  });
+
+  it("shows a persistent warning listing skipped SQLark connections when SSH details are missing or incomplete", async () => {
+    mocks.store.readImportFile.mockResolvedValue({ content: '{"format":"sqlark-import","xmlContent":"<CONNECTIONS/>"}', encrypted: false });
+    mocks.store.parseConnectionsImport.mockImplementation(async () => {
+      mocks.store.lastSqlarkImportStats = {
+        passwords: 1,
+        skipped: 0,
+        skippedSsh: [
+          { name: "Prod DM", reason: "missing" },
+          { name: "Staging Oracle", reason: "incomplete" },
+        ],
+      };
+      return { connections: [conn("direct-1")] };
+    });
+    mocks.store.applyConnectionsImport.mockResolvedValue({ count: 1 });
+    const dialogs = await mountDialogs();
+
+    await dialogs.onImportClick("sqlark");
+
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("Imported 1 SQLark connection"), 4000);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringMatching(/Prod DM \(SSH details missing\).*Staging Oracle \(SSH host or username missing\)/), { persistent: true });
   });
 });

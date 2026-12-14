@@ -1352,3 +1352,38 @@ test("does not leak migrated SQL formatter mutations into defaults", async () =>
     }
   });
 });
+
+test("normalizes tabMenuPreferences allowing closeAll promotion and reordering while keeping close fixed", () => {
+  const normalized = normalizeEditorSettings({
+    tabMenuPreferences: {
+      placements: {
+        close: "hidden",
+        closeAfter: "top",
+        closeAll: "top",
+      },
+      order: ["close", "closeAfter", "closeAll"],
+    },
+  });
+
+  assert.deepEqual(normalized.tabMenuPreferences, {
+    placements: {
+      closeAfter: "top",
+      closeAll: "top",
+    },
+    order: ["close", "closeAfter", "closeAll"],
+  });
+});
+
+test("normalizes and updates the default DDL display mode (#16751)", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode, "original");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "invalid" as any }).ddlDisplayMode, "formatted");
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ ddlDisplayMode: "original" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "original");
+  store.updateEditorSettings({ ddlDisplayMode: "formatted" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
+});

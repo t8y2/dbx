@@ -90,6 +90,12 @@ afterEach(() => {
 });
 
 describe("TreeItem schema folder icon state", () => {
+  it("renders the green table icon for ordinary tables", async () => {
+    const container = await mountTreeItem({ id: "conn-1:app:public:orders", label: "orders", type: "table", connectionId: "conn-1", database: "app", schema: "public", isExpanded: false, children: [] });
+    expect(nodeIconSvg(container)?.classList.contains("lucide-table")).toBe(true);
+    expect(nodeIconSvg(container)?.classList.contains("text-green-500")).toBe(true);
+  });
+
   it.each(["postgres", "opengauss", "gaussdb", "sqlserver", "oracle", "duckdb"] as const)("renders FolderClosed while collapsed and toggles to FolderOpen when expanded for %s schemas", async (dbType) => {
     databaseType = dbType;
     const schemaNode = reactive<TreeNode>({

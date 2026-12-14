@@ -13,6 +13,7 @@ import {
   joinExportPath,
   LAST_BACKUP_DIRECTORY_STORAGE_KEY,
   LAST_EXPORT_DIRECTORY_STORAGE_KEY,
+  multiQueryExportFileNames,
   promptExportSavePath,
   rememberLastExportPath,
   resolveExportDefaultPath,
@@ -85,6 +86,18 @@ describe("exportPath", () => {
     it("returns empty string when there is no directory component", () => {
       expect(getParentDirectory("test.csv")).toBe("");
       expect(getParentDirectory("")).toBe("");
+    });
+  });
+
+  describe("multiQueryExportFileNames", () => {
+    it("numbers the files of one batch under a shared timestamp", () => {
+      expect(multiQueryExportFileNames(2, "csv", new Date(2026, 0, 2, 3, 4, 5))).toEqual(["query-result-20260102-030405-1.csv", "query-result-20260102-030405-2.csv"]);
+    });
+
+    it("pads the index so the files sort in statement order", () => {
+      const names = multiQueryExportFileNames(10, "xlsx", new Date(2026, 10, 12, 13, 14, 15));
+      expect(names[0]).toBe("query-result-20261112-131415-01.xlsx");
+      expect(names[9]).toBe("query-result-20261112-131415-10.xlsx");
     });
   });
 

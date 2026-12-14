@@ -3335,6 +3335,7 @@ export interface SavedSqlLibrary {
 export type TransferPackageDraft = Pick<OracleRoutinePlanDraft, "identity" | "sourceName" | "sql" | "packageBodySource" | "packageContract" | "confirmPackagePair"> & { reviewedTargetDraft?: boolean };
 
 export interface TransferTaskConfig {
+  createTargetDatabase?: boolean;
   sourceConnectionId: string;
   /** Undefined means the connection's built-in/default catalog. */
   sourceCatalog?: string;
@@ -3352,6 +3353,8 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
+  stripNotNull?: boolean;
   /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */

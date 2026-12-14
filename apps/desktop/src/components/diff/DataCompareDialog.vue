@@ -1509,6 +1509,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="sourceConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="sourceDatabase"
                 :options="sourceDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1520,6 +1521,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="sourceSchemas.length"
                 v-model="sourceSchema"
                 :options="sourceSchemas"
@@ -1555,6 +1557,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="targetConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="targetDatabase"
                 :options="targetDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1566,6 +1569,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="targetSchemas.length"
                 v-model="targetSchema"
                 :options="targetSchemas"
@@ -1581,6 +1585,7 @@ onBeforeUnmount(() => {
               <div v-if="!isBatchCompare" class="space-y-1">
                 <Label class="text-xs font-medium">{{ t("dataCompare.targetTable") }}</Label>
                 <SearchableSelect
+                  object-kind="TABLE"
                   v-model="targetTable"
                   :options="targetTables"
                   :placeholder="t('dataCompare.selectTable')"

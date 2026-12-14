@@ -1083,6 +1083,7 @@ const { tier: resultToolbarTier } = useToolbarOverflow(resultToolbarRef, [
   () => !!dataGridRef.value?.goToColumnToolbarCapability?.visible,
   () => !!dataGridRef.value?.tableInfoToolbarCapability?.visible,
   () => hideToolbarLabels.value,
+  () => settingsStore.editorSettings.showQueryResultDdlButton,
   () => dataGridRef.value?.defaultCopyPreferenceLabel,
 ]);
 const canShowResultOutput = computed(() => hasTabularResult.value || props.activeTab.isExecuting);

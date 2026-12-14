@@ -11,15 +11,14 @@ vi.mock("@/components/grid/DataGrid.vue", () => ({
   __esModule: true,
   default: defineComponent({
     setup(_, { expose }) {
-      expose({ tableInfoToolbarCapability: { visible: true, active: false, onTrigger: () => {} } });
+      expose({
+        defaultCopyPreferenceLabel: "CSV",
+        tableInfoToolbarCapability: { visible: true, active: false, onTrigger: () => {} },
+      });
       return () => h("div", { "data-test": "data-grid" });
     },
   }),
 }));
-vi.mock("@/composables/useToolbarOverflow", async () => {
-  const { ref } = await import("vue");
-  return { useToolbarOverflow: () => ({ tier: ref(0) }) };
-});
 vi.mock("@/lib/tabs/tabResultCache", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tabs/tabResultCache")>()),
   writeTabResultSnapshot: vi.fn().mockResolvedValue(false),
@@ -127,6 +126,47 @@ it("can hide and restore the DDL toolbar button without replacing result tabs", 
   settings.updateEditorSettings({ showQueryResultDdlButton: true });
   await nextTick();
   expect(host.querySelector("[data-query-result-ddl]")).not.toBeNull();
+});
+
+it("remeasures the result toolbar when the DDL button toggles at a fixed width", async () => {
+  const toolbarSelector = ".h-10.overflow-hidden";
+  const ddlButtonSelector = "[data-query-result-ddl]";
+  const copyButtonSelector = 'button[aria-label$=" · CSV"]';
+  const copyLabelSelector = `${copyButtonSelector} span`;
+  const toolbarWidth = 320;
+
+  // happy-dom has no layout, so simulate the full toolbar overflowing only when both controls are shown.
+  const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(toolbarSelector) ? toolbarWidth : 0;
+  });
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+    if (!this.matches(toolbarSelector)) return 0;
+    return this.querySelector(ddlButtonSelector) && this.querySelector(copyLabelSelector) ? toolbarWidth + 20 : toolbarWidth;
+  });
+  cleanups.push(() => {
+    clientWidth.mockRestore();
+    scrollWidth.mockRestore();
+  });
+
+  const { host } = await mountResultSurface(false);
+  const settings = useSettingsStore();
+  await vi.waitFor(() => {
+    expect(host.querySelector(ddlButtonSelector)).not.toBeNull();
+    expect(host.querySelector(copyButtonSelector)).not.toBeNull();
+    expect(host.querySelector(copyLabelSelector)).toBeNull();
+  });
+
+  settings.updateEditorSettings({ showQueryResultDdlButton: false });
+  await vi.waitFor(() => {
+    expect(host.querySelector(ddlButtonSelector)).toBeNull();
+    expect(host.querySelector(copyLabelSelector)?.textContent).toBe("CSV");
+  });
+
+  settings.updateEditorSettings({ showQueryResultDdlButton: true });
+  await vi.waitFor(() => {
+    expect(host.querySelector(ddlButtonSelector)).not.toBeNull();
+    expect(host.querySelector(copyLabelSelector)).toBeNull();
+  });
 });
 
 function mockTabAndTooltipRects(buttons: HTMLButtonElement[], buttonTop: number) {

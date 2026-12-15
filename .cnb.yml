@@ -24,5 +24,8 @@ $:
         CARGO_TERM_COLOR: always
         NODE_OPTIONS: --max-old-space-size=8192
       stages:
+        # 每次环境都是新的 clone；自动补上可 push 的 GitHub 远端。
+        - name: 配置 GitHub 远端
+          script: git remote get-url github >/dev/null 2>&1 || git remote add github https://github.com/t8y2/dbx.git
         - name: 安装前端依赖
           script: pnpm install --frozen-lockfile --prefer-offline

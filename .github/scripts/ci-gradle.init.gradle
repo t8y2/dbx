@@ -42,7 +42,9 @@ projectsEvaluated {
                     project.configurations.findAll { configuration ->
                         configuration.canBeResolved &&
                             (System.getenv('DBX_CI_GRADLE_SCOPE') != 'jdbc' ||
-                             configuration.name in ['compileClasspath', 'runtimeClasspath', 'annotationProcessor', 'shadow'])
+                             configuration.name in ['compileClasspath', 'runtimeClasspath', 'annotationProcessor', 'shadow'] ||
+                             // CNB invokes JDBC tests directly after packaging, without a second acquisition.
+                             (System.getenv('CNB_BUILD_ID') && configuration.name in ['testCompileClasspath', 'testRuntimeClasspath']))
                     }.each { configuration ->
                         def artifacts = configuration.incoming.artifactView {
                             componentFilter { identifier -> identifier instanceof ModuleComponentIdentifier }

@@ -90,6 +90,16 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],
                          ["primary", "primary", "backup", "backup"])
 
+    def test_public_parent_pom_and_jar_rate_limits(self):
+        url = "https://repo.maven.apache.org/maven2/example/a.pom"
+        for detail in [f"Could not parse POM {url}", "Could not download a.jar (example:a:1)"]:
+            with self.subTest(detail=detail):
+                output = failure(429)[1].replace("> Could not resolve example:a:1.", f"> {detail}")
+                self.assertEqual(gradle.acquisition_failure(output), "transient")
+                private = output.replace(url, "https://private.test/a.pom", 1)
+                self.assertIsNone(gradle.acquisition_failure(private))
+        self.assertIsNone(gradle.acquisition_failure(f"> Could not parse POM {url}"))
+
     def test_plugin_repository_disabled_after_central_rate_limit_uses_backup(self):
         output = """* What went wrong:
 A problem occurred configuring root project 'dbx-agents'.

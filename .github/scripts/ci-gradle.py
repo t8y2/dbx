@@ -92,14 +92,19 @@ def acquisition_failure(output, timed_out=False):
     requests = re.findall(r"Could not (?:GET|HEAD) '([^']+)'", section)
     if timed_out and "* What went wrong:" not in output and not requests:
         return "transient"
-    if not requests or not all(public_maven_url(url) for url in requests):
+    # Gradle wraps a rate-limited parent POM fetch in a "Could not parse POM"
+    # diagnostic. Require the actual failed request as well as a public POM.
+    poms = re.findall(r"^\s*>\s*Could not parse POM (\S+)$", section, re.M)
+    resources = re.findall(r"Could not get resource '([^']+)'", section)
+    if not requests or not all(public_maven_url(url) for url in requests + poms + resources):
         return None
     network = re.compile(r"timed out|Connection (?:reset|refused)|UnknownHostException|"
                          r"Temporary failure|Name or service not known|Remote host terminated|"
                          r"Received status code (?:403|429|500|502|503|504)\b", re.I)
     context = re.compile(r"^(?:A problem occurred configuring |Could not resolve |"
                          r"Repository Gradle Central Plugin Repository is disabled due to earlier error below:$|"
-                         r"Could not get resource |Could not (?:GET|HEAD) '|"
+                         r"Could not get resource |Could not (?:GET|HEAD) '|Could not parse POM \S+$|"
+                         r"Could not download \S+ \([^)]+\)|"
                          r"There (?:is|are) \d+ more failure)")
     details = re.findall(r"^\s*>\s*(.+)$", section, re.M)
     if not details or any(not context.search(line) and not network.search(line) for line in details):

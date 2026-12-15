@@ -668,6 +668,7 @@ export type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoDump
 // Database Export
 export const beginDatabaseBackupSnapshot = forward("beginDatabaseBackupSnapshot");
 export const exportDatabaseSql = forward("exportDatabaseSql");
+export const planDatabaseObjectExport = forward("planDatabaseObjectExport");
 export const cancelDatabaseExport = forward("cancelDatabaseExport");
 export const clearDatabaseExportCancellation = forward("clearDatabaseExportCancellation");
 export const databaseExportDestinationNeedsConfirmation = forward("databaseExportDestinationNeedsConfirmation");
@@ -1295,6 +1296,7 @@ export type {
   MongoExportSummary,
   DatabaseExportRequest,
   DatabaseExportSelectedObject,
+  PlannedDatabaseExportFile,
   ExportProgress,
   TableExportProgress,
   TableExportStatus,

@@ -86,8 +86,21 @@ describe("SQL export column selection across entrypoints", () => {
     vi.mocked(showSqlInsertModeDialog).mockResolvedValue({ insertMode: "single", selectedColumns: [choices[2]!] });
     const state = useDataGridExport(createOptions({ allColumns: computed(() => ["id", "name", "id"]), allColumnTypes: computed(() => ["int", "text", "bigint"]) }));
     await state.exportSql();
-    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices });
+    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices, defaultBatchSize: 1000 });
     expect(api.startQueryResultExport).toHaveBeenCalledWith(expect.objectContaining({ selectedColumns: [choices[2]!], exportColumnTypes: ["int", "text", "bigint"], insertMode: "single", keysetOptimizationEnabled: true, sql: "SELECT id, name FROM users" }), expect.any(Function), true);
+  });
+
+  it("uses the selected read batch for this SQL result export only", async () => {
+    vi.mocked(showSqlInsertModeDialog).mockResolvedValueOnce({ insertMode: "batch", batchSize: 777 });
+    await useDataGridExport(createOptions()).exportSql();
+    expect(api.startQueryResultExport).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 777, sql: "SELECT id, name FROM users" }), expect.any(Function), true);
+  });
+
+  it("does not offer a read batch when exporting VictoriaMetrics table data as SQL", async () => {
+    vi.mocked(showSqlInsertModeDialog).mockResolvedValueOnce(null);
+    await useDataGridExport(createOptions({ databaseType: computed(() => "victoriametrics"), context: computed(() => "table-data") })).exportSql();
+    expect(showSqlInsertModeDialog).toHaveBeenCalledExactlyOnceWith({ showExecutionMode: true, allowSplit: true, columns: sqlExportColumnChoices(["id", "name"]) });
+    expect(api.startTableExport).not.toHaveBeenCalled();
   });
 
   it("excludes only the exact PostgreSQL primary-key spelling", async () => {
@@ -115,14 +128,14 @@ describe("SQL export column selection across entrypoints", () => {
 
     await state.exportSql();
 
-    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices.filter((column) => column.name !== "id") });
+    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices.filter((column) => column.name !== "id"), defaultBatchSize: 1000 });
   });
 
   it("preserves full table paging keys and split options in the backend request", async () => {
     const selectedColumns = [sqlExportColumnChoices(["id", "name"])[1]!];
-    vi.mocked(showSqlInsertModeDialog).mockResolvedValue({ insertMode: "batch", selectedColumns, splitMaxMb: 128 });
+    vi.mocked(showSqlInsertModeDialog).mockResolvedValue({ insertMode: "batch", selectedColumns, splitMaxMb: 128, batchSize: 321 });
     await useDataGridExport(createOptions({ context: computed(() => "table-data") })).exportSql();
-    expect(api.startTableExport).toHaveBeenCalledWith(expect.objectContaining({ columns: ["id", "name"], columnTypes: ["int4", "text"], selectedColumns, splitMaxMb: 128 }), expect.any(Function), true);
+    expect(api.startTableExport).toHaveBeenCalledWith(expect.objectContaining({ columns: ["id", "name"], columnTypes: ["int4", "text"], selectedColumns, splitMaxMb: 128, batchSize: 321 }), expect.any(Function), true);
     expect(api.startQueryResultExport).not.toHaveBeenCalled();
   });
 
@@ -240,6 +253,29 @@ describe("SQL export column selection across entrypoints", () => {
     expect(saveTextFile).not.toHaveBeenCalled();
   });
 
+  it("preserves full Oracle type positions before backend SQL column projection", async () => {
+    const selected = sqlExportColumnChoices(["D"]);
+    vi.mocked(showSqlInsertModeDialog).mockResolvedValue({ insertMode: "single", selectedColumns: selected });
+    await useDataGridExport(
+      createOptions({
+        context: computed(() => "table-data"),
+        databaseType: computed(() => "oracle"),
+        columns: computed(() => ["ID", "D"]),
+        sourceColumns: computed(() => ["ID", "D"]),
+        columnTypes: computed(() => ["NUMBER", "DATE"]),
+        tableMeta: computed(() => ({
+          tableName: "EVENTS",
+          primaryKeys: ["ID"],
+          columns: [
+            { name: "ID", data_type: "NUMBER" },
+            { name: "D", data_type: "DATE" },
+          ],
+        })),
+      }),
+    ).exportSql({ columnIndexes: [1] });
+    expect(api.startTableExport).toHaveBeenCalledWith(expect.objectContaining({ columns: ["ID", "D"], columnTypes: ["NUMBER", "DATE"], selectedColumns: selected }), expect.any(Function), true);
+  });
+
   it("projects a table-data grid column subset onto the backend CSV export (issue #14732)", async () => {
     await useDataGridExport(
       createOptions({
@@ -325,7 +361,7 @@ describe("SQL export column selection across entrypoints", () => {
         })),
       }),
     ).exportSql();
-    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: true, columns: sqlExportColumnChoices(names).filter((column) => column.name !== "generated") });
+    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: true, columns: sqlExportColumnChoices(names).filter((column) => column.name !== "generated"), defaultBatchSize: 1000 });
   });
 
   it("prefers SQL Server table metadata types so non-insertable columns get filtered", async () => {
@@ -365,7 +401,7 @@ describe("SQL export column selection across entrypoints", () => {
   it("omits PostgreSQL tsvector fields using query metadata", async () => {
     vi.mocked(showSqlInsertModeDialog).mockResolvedValue(null);
     await useDataGridExport(createOptions({ allColumns: computed(() => ["id", "search"]), allColumnTypes: computed(() => ["int", "pg_catalog.tsvector"]) })).exportSql();
-    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: sqlExportColumnChoices(["id"]) });
+    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: sqlExportColumnChoices(["id"]), defaultBatchSize: 1000 });
   });
 
   it("does not export after cancellation or an invalid empty selection", async () => {
@@ -392,7 +428,7 @@ describe("SQL export column selection across entrypoints", () => {
       }),
     );
     await state.exportSql({ columnIndexes: [0] });
-    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices });
+    expect(showSqlInsertModeDialog).toHaveBeenCalledWith({ showExecutionMode: true, allowSplit: false, columns: choices, defaultBatchSize: 1000 });
   });
 
   it("keeps legacy omitted selection behavior", async () => {

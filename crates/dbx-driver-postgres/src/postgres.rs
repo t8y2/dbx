@@ -9094,8 +9094,9 @@ pub async fn get_custom_type_details(pool: &Pool, schema: &str, name: &str) -> R
 /// Only leaf partitions receive DML. Follow their OIDs across schemas and sum
 /// each leaf once per ancestor, even when an intermediate parent was analyzed.
 /// Prefer live counts (#10461), but an UPDATE after a stats reset leaves the
-/// live count at zero (#11072). Keep the catalog estimate unless deletes can
-/// account for the missing rows. An unmeasured nonempty heap has no estimate.
+/// live count at zero (#11072). Only trust a zero after deletes when ANALYZE
+/// established a baseline since the last reset. Neither the old reltuples nor
+/// post-reset insert/delete counters bound the number of pre-reset rows.
 const POSTGRES_OBJECT_STATISTICS_SQL: &str = "
  WITH RECURSIVE targets AS (
      SELECT c.oid, c.relname, c.relkind, c.reltuples
@@ -9113,11 +9114,7 @@ const POSTGRES_OBJECT_STATISTICS_SQL: &str = "
  ), leaves AS (
      SELECT t.root, CASE
          WHEN s.n_live_tup > 0 THEN s.n_live_tup
-         WHEN s.n_tup_del > 0 AND (
-             s.last_analyze IS NOT NULL OR s.last_autoanalyze IS NOT NULL
-             OR (t.reltuples > 0 AND s.n_tup_del >= t.reltuples)
-             OR (t.reltuples <= 0 AND s.n_tup_ins > 0)
-         ) THEN 0
+         WHEN s.n_tup_del > 0 AND (s.last_analyze IS NOT NULL OR s.last_autoanalyze IS NOT NULL) THEN 0
          WHEN t.reltuples > 0 THEN t.reltuples::pg_catalog.int8
          WHEN t.relkind <> 'f' AND pg_catalog.pg_relation_size(t.oid) = 0 THEN 0
      END AS estimate
@@ -20332,6 +20329,7 @@ cat >&3"#,
                  INSERT INTO {schema}.orders SELECT generate_series(1,391);
                  CREATE TABLE {schema}.updated AS SELECT generate_series(1,42) AS id;
                  CREATE TABLE {schema}.unknown AS SELECT generate_series(1,2) AS id;
+                 CREATE TABLE {schema}.grown AS SELECT generate_series(1,100) AS id;
                  CREATE TABLE {schema}.emptied AS SELECT 1 AS id;
                  CREATE TABLE {schema}.empty (id int PRIMARY KEY);
                  SELECT pg_catalog.pg_stat_force_next_flush();"
@@ -20342,6 +20340,8 @@ cat >&3"#,
             .batch_execute(&format!(
                 "ANALYZE {schema}.updated;
                  ANALYZE {schema}.emptied;
+                 ANALYZE {schema}.grown;
+                 INSERT INTO {schema}.grown SELECT generate_series(101,1100);
                  SELECT pg_catalog.pg_stat_force_next_flush();"
             ))
             .await
@@ -20350,7 +20350,10 @@ cat >&3"#,
             .batch_execute(&format!(
                 "SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.updated'::regclass);
                  SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.unknown'::regclass);
+                 SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.grown'::regclass);
+                 DELETE FROM {schema}.grown WHERE id <= 150;
                  UPDATE {schema}.updated SET id = 43 WHERE id = 1;
+                 INSERT INTO {schema}.unknown VALUES (3);
                  DELETE FROM {schema}.unknown WHERE id = 1;
                  DELETE FROM {schema}.emptied;
                  SELECT pg_catalog.pg_stat_force_next_flush();"
@@ -20366,6 +20369,8 @@ cat >&3"#,
         assert_eq!(rows("leaf"), Some(99));
         assert_eq!(rows("archive"), Some(292));
         assert_eq!(rows("updated"), Some(42));
+        // 950 rows remain, but only the older ANALYZE estimate survived the reset.
+        assert_eq!(rows("grown"), Some(100));
         assert_eq!(rows("unknown"), None);
         assert_eq!(rows("empty"), Some(0));
         assert_eq!(rows("emptied"), Some(0));

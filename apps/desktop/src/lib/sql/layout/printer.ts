@@ -50,10 +50,22 @@ export type { SqlLayoutContext, SqlLayoutOptions } from "./primitives";
  * or does not fit, it is laid out across multiple lines rather than truncated.
  */
 
+function isClauseOnOwnLine(ctx: SqlLayoutContext): boolean {
+  if (!ctx.options.clauseOnOwnLine) return false;
+  // Tabular indent styles align keywords beside their clause body by design.
+  if (ctx.options.rules && ctx.options.rules.indentStyle !== "standard") return false;
+  return true;
+}
+
+function isOnelineClauseName(name: string, ctx: SqlLayoutContext): boolean {
+  return Boolean(ctx.onelineClauses?.[name.trim().replace(/\s+/g, " ").toUpperCase()]);
+}
+
 /**
  * Emits one clause: its keyword, then its items — the first kept on the keyword's
- * line and the rest aligned under it. SELECT fields always split; other lists
- * stay on one line when they are short enough.
+ * line and the rest aligned under it (or every item on indented lines below the
+ * keyword when `clauseOnOwnLine` is active). SELECT fields always split; other
+ * lists stay on one line when they are short enough.
  */
 function printClause(writer: Writer, clause: ClauseNode, baseColumn: number, ctx: SqlLayoutContext): void {
   if (ctx.options.rules) {
@@ -61,19 +73,26 @@ function printClause(writer: Writer, clause: ClauseNode, baseColumn: number, ctx
     return;
   }
   const keyword = keywordText(clause.nameKw, ctx);
+  if (clause.children.length === 0) {
+    writer.write(keyword);
+    return;
+  }
   const items = splitByComma(clause.children);
-  const itemColumn = baseColumn + keyword.length + 1;
+  const clauseNewline = isClauseOnOwnLine(ctx);
+  const clauseBodyOnOwnLine = clauseNewline && !isOnelineClauseName(clause.nameKw.text, ctx);
+  const bodyColumn = baseColumn + ctx.options.indentWidth;
+  const itemColumn = clauseBodyOnOwnLine ? bodyColumn : baseColumn + keyword.length + 1;
   const projection = isProjectionClauseName(clause.nameKw.text);
-  // `FROM` is the one clause DBX lets users push its first source off of, so it
-  // skips both the collapse and the "element on the keyword's line" rule.
-  const sourceOnOwnLine = clause.nameKw.text.toUpperCase() === "FROM" && !ctx.options.fromClauseSourceOnSameLine;
+  // `FROM` is the one clause DBX lets users push its first source off of; in
+  // `clauseNewline` mode every non-oneline clause body starts on the next line.
+  const sourceOnOwnLine = clauseBodyOnOwnLine || (clause.nameKw.text.toUpperCase() === "FROM" && !ctx.options.fromClauseSourceOnSameLine);
   const childCtx = clauseChildContext(ctx, clause);
 
   // Align explicit SELECT aliases to the same column, matching the tabular
   // layout used by DBX for CREATE TABLE definitions. Only use this path when
   // every aliased item can be rendered as a single line; otherwise the normal
   // element printer preserves the formatter's existing wrapping behavior.
-  const alignedAliases = projection && items.length > 1 ? alignedProjectionItems(items, childCtx, ctx.options.lineWidth - itemColumn) : null;
+  const alignedAliases = !clauseNewline && projection && items.length > 1 ? alignedProjectionItems(items, childCtx, ctx.options.lineWidth - itemColumn) : null;
 
   if (!sourceOnOwnLine && !(projection && items.length > 1) && items.length <= ctx.options.keepElementsOnOneLine) {
     const flat = renderInline(childCtx, clause.children, ctx.options.lineWidth - writer.column - keyword.length - 1);
@@ -154,11 +173,12 @@ function printRuleClause(writer: Writer, clause: ClauseNode, baseColumn: number,
   writeRuleKeyword(writer, keywordText(clause.nameKw, ctx), ctx);
   if (clause.children.length === 0) return;
   const upperName = clause.nameKw.text.toUpperCase();
-  if (upperName === "FROM" && !ctx.options.fromClauseSourceOnSameLine) writer.newline(baseColumn + ctx.options.indentWidth);
+  const clauseBodyOnOwnLine = isClauseOnOwnLine(ctx) && !isOnelineClauseName(clause.nameKw.text, ctx);
+  if (clauseBodyOnOwnLine || (upperName === "FROM" && !ctx.options.fromClauseSourceOnSameLine)) writer.newline(baseColumn + ctx.options.indentWidth);
   else writer.write(" ");
   const baseChildCtx = clauseChildContext(ctx, clause);
   const childCtx: SqlLayoutContext = ctx.options.rules!.indentStyle === "tabularRightFirstKeyword" ? { ...baseChildCtx, logicalKeywordBaseColumn: upperName === "WHERE" || upperName === "HAVING" ? baseColumn : undefined } : baseChildCtx;
-  printRuleList(writer, splitByComma(clause.children), baseColumn, childCtx);
+  printRuleList(writer, splitByComma(clause.children), baseColumn, childCtx, clauseBodyOnOwnLine);
 }
 
 function alignedAssignmentItems(items: AstNode[][], ctx: SqlLayoutContext, width: number): Array<AlignedProjectionItem | null> | null {
@@ -176,7 +196,7 @@ function alignedAssignmentItems(items: AstNode[][], ctx: SqlLayoutContext, width
 }
 
 /** One list writer serves clauses, INSERT tuples, IN lists and function arguments. */
-function printRuleList(writer: Writer, items: AstNode[][], baseColumn: number, ctx: SqlLayoutContext): void {
+function printRuleList(writer: Writer, items: AstNode[][], baseColumn: number, ctx: SqlLayoutContext, indentedBody = false): void {
   const mode = ruleListLayout(ctx);
   const comma = ruleCommaPosition(ctx);
   const firstColumn = writer.column;
@@ -210,7 +230,7 @@ function printRuleList(writer: Writer, items: AstNode[][], baseColumn: number, c
         if (comma === "before") writer.write(", ");
         else writer.space();
       } else {
-        writer.newline(comma === "before" ? Math.max(baseColumn, continuation - 2) : continuation);
+        writer.newline(comma === "before" ? (indentedBody ? continuation : Math.max(baseColumn, continuation - 2)) : continuation);
         if (comma === "before") writer.write(", ");
       }
     }
@@ -237,6 +257,7 @@ function printRuleJoins(writer: Writer, nodes: AstNode[], baseColumn: number, ct
   if (first < 0) return false;
   if (first > 0) printRuleElement(writer, nodes.slice(0, first), baseColumn, ctx);
   const firstKeywordRight = ctx.options.rules!.indentStyle === "tabularRightFirstKeyword" && ctx.blockBaseColumn !== undefined;
+  const clauseNewline = isClauseOnOwnLine(ctx);
   let index = first;
   while (index < nodes.length) {
     const end = joinElementEnd(nodes, index + 1);
@@ -258,6 +279,25 @@ function printRuleJoins(writer: Writer, nodes: AstNode[], baseColumn: number, ct
         }
         writer.space();
         printRuleElement(writer, segment.slice(on + 1), writer.column, { ...ctx, listKind: "general", logicalContext: "on", logicalKeywordBaseColumn: ctx.blockBaseColumn });
+      }
+    } else if (clauseNewline) {
+      const joinBaseColumn = ctx.blockBaseColumn ?? baseColumn;
+      const joinBodyColumn = joinBaseColumn + ctx.options.indentWidth;
+      writer.newline(joinBaseColumn);
+      writer.write(keywordText(nodes[index], ctx));
+      if (segment.length > 0) {
+        writer.newline(joinBodyColumn);
+        if (on >= 0 && !ctx.options.rules!.newlineBeforeJoinOn) {
+          printRuleElement(writer, segment, joinBodyColumn, { ...ctx, listKind: "general", logicalContext: "on" });
+        } else {
+          printRuleElement(writer, on < 0 ? segment : segment.slice(0, on), joinBodyColumn, { ...ctx, listKind: "general", logicalContext: "expression" });
+          if (on >= 0) {
+            writer.newline(joinBodyColumn);
+            writer.write(keywordText(segment[on], ctx));
+            writer.space();
+            printRuleElement(writer, segment.slice(on + 1), joinBodyColumn, { ...ctx, listKind: "general", logicalContext: "on" });
+          }
+        }
       }
     } else {
       const joinColumn = baseColumn + ctx.options.joinIndentWidth;
@@ -424,11 +464,25 @@ function alignedProjectionItems(items: AstNode[][], ctx: SqlLayoutContext, lineW
 function printLimitClause(writer: Writer, clause: LimitClauseNode, ctx: SqlLayoutContext): void {
   const keyword = keywordText(clause.limitKw, ctx);
   const children = limitChildren(clause);
+  const clauseNewline = isClauseOnOwnLine(ctx);
   if (ctx.options.rules) {
     const baseColumn = writer.column;
     writeRuleKeyword(writer, keyword, ctx);
-    writer.space();
-    printRuleList(writer, splitByComma(children), baseColumn, { ...ctx, listKind: "general", logicalContext: "expression" });
+    if (clauseNewline) writer.newline(baseColumn + ctx.options.indentWidth);
+    else writer.space();
+    printRuleList(writer, splitByComma(children), baseColumn, { ...ctx, listKind: "general", logicalContext: "expression" }, clauseNewline);
+    return;
+  }
+  if (clauseNewline) {
+    const bodyColumn = writer.column + ctx.options.indentWidth;
+    writer.write(keyword);
+    writer.newline(bodyColumn);
+    const flat = renderInline(ctx, children, ctx.options.lineWidth - bodyColumn);
+    if (flat) {
+      writer.write(flat);
+      return;
+    }
+    emitText(writer, ctx.renderers.block(children).trim(), bodyColumn, endsWithLineComment(children));
     return;
   }
   const flat = renderInline(ctx, children, ctx.options.lineWidth - writer.column - keyword.length - 1);
@@ -479,11 +533,19 @@ function measureParen(writer: Writer, nodes: AstNode[], index: number, ctx: SqlL
  */
 function writeParenthesis(writer: Writer, nodes: AstNode[], index: number, ctx: SqlLayoutContext): void {
   const node = nodes[index] as ParenthesisNode;
+  const clauseNewline = isClauseOnOwnLine(ctx);
   if (ctx.options.rules) {
     printRuleComments(writer, node.leadingComments, writer.column, ctx);
     const inner = measureParen(writer, nodes, index, ctx);
     if (inner) writer.write(`${node.openParen}${inner}${node.closeParen}`);
-    else {
+    else if (clauseNewline && node.children.some(isBodyNode)) {
+      const blockIndent = writer.lineIndent();
+      writer.write(node.openParen);
+      writer.newline(blockIndent + ctx.options.indentWidth);
+      printBlock(writer, node.children, blockIndent + ctx.options.indentWidth, ctx);
+      writer.newline(blockIndent);
+      writer.write(node.closeParen);
+    } else {
       writer.write(node.openParen);
       const column = writer.column;
       if (node.children.some(isBodyNode)) printBlock(writer, node.children, column, ctx);
@@ -496,6 +558,15 @@ function writeParenthesis(writer: Writer, nodes: AstNode[], index: number, ctx: 
   const inner = measureParen(writer, nodes, index, ctx);
   if (inner) {
     writer.write(`${node.openParen}${inner}${node.closeParen}`);
+    return;
+  }
+  if (clauseNewline && node.children.some(isBodyNode)) {
+    const blockIndent = writer.lineIndent();
+    writer.write(node.openParen);
+    writer.newline(blockIndent + ctx.options.indentWidth);
+    printBlock(writer, node.children, blockIndent + ctx.options.indentWidth, ctx);
+    writer.newline(blockIndent);
+    writer.write(node.closeParen);
     return;
   }
   writer.write(node.openParen);
@@ -566,6 +637,25 @@ function printCondition(writer: Writer, operands: AstNode[][], baseColumn: numbe
   }
 }
 
+function printClauseNewlineJoins(writer: Writer, nodes: AstNode[], baseColumn: number, ctx: SqlLayoutContext): boolean {
+  const first = nodes.findIndex(isJoinKeyword);
+  if (first < 0) return false;
+  if (first > 0) printElement(writer, nodes.slice(0, first), baseColumn, ctx);
+  let index = first;
+  while (index < nodes.length) {
+    const end = joinElementEnd(nodes, index + 1);
+    const segment = nodes.slice(index + 1, end);
+    writer.newline(baseColumn);
+    writer.write(keywordText(nodes[index], ctx));
+    if (segment.length > 0) {
+      writer.newline(baseColumn + ctx.options.indentWidth);
+      printElement(writer, segment, baseColumn, ctx);
+    }
+    index = end;
+  }
+  return true;
+}
+
 /**
  * Emits one clause item, expanding only those parentheses that do not fit on the
  * current line.
@@ -580,6 +670,8 @@ function printElement(writer: Writer, nodes: AstNode[], baseColumn: number, ctx:
     writer.write(whole);
     return;
   }
+
+  if (isClauseOnOwnLine(ctx) && printClauseNewlineJoins(writer, nodes, baseColumn, ctx)) return;
 
   // A condition is split at its own operators before anything else is tried, so
   // `AND`/`OR` end up on the lines the setting asks for rather than wherever the
@@ -692,7 +784,7 @@ function printStatement(statement: StatementNode, ctx: SqlLayoutContext): string
     }
   }
   const hasMultiItemProjection = statement.children.some((node) => node.type === "clause" && isProjectionClauseName(node.nameKw.text) && splitByComma(node.children).length > 1);
-  const mayCollapse = ctx.options.rules ? ctx.options.rules.collapseShortStatements : !hasMultiItemProjection;
+  const mayCollapse = isClauseOnOwnLine(ctx) ? false : ctx.options.rules ? ctx.options.rules.collapseShortStatements : !hasMultiItemProjection;
   const collapsed = mayCollapse ? renderInline(collapsedContext(ctx), statement.children, ctx.options.lineWidth) : null;
   if (collapsed) {
     if (!statement.hasSemicolon) return collapsed;

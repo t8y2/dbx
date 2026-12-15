@@ -76,7 +76,7 @@ function typeInto(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function keydown(input: HTMLInputElement, init: KeyboardEventInit): KeyboardEvent {
+function keydown(input: HTMLElement, init: KeyboardEventInit): KeyboardEvent {
   const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
   input.dispatchEvent(event);
   return event;
@@ -92,6 +92,35 @@ async function openPanelWithReplace(host: HTMLElement, instance: PanelInstance, 
   // the panel's current query before the keydown fires.
   await nextTick();
 }
+
+describe("EditorSearchPanel Tab order", () => {
+  it("visits replace between find and case sensitivity in both directions", async () => {
+    const { host, view, instance } = await mountPanel("and");
+    await openPanelWithReplace(host, instance, "and", "AND");
+    const find = searchInput(host);
+    const replace = replaceInput(host);
+    const aa = host.querySelector<HTMLButtonElement>('button[title="editor.search.caseSensitive"]')!;
+    find.focus();
+    expect(replace.tabIndex).toBe(-1);
+    expect(keydown(find, { key: "Tab" }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(replace);
+    expect(keydown(replace, { key: "Tab" }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(aa);
+    expect(keydown(aa, { key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(replace);
+    expect(keydown(replace, { key: "Tab", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(find);
+    view.destroy();
+  });
+
+  it("leaves Tab to the browser when replace is collapsed", async () => {
+    const { host, view, instance } = await mountPanel("and");
+    instance.openSearch();
+    await nextTick();
+    expect(keydown(searchInput(host), { key: "Tab" }).defaultPrevented).toBe(false);
+    view.destroy();
+  });
+});
 
 describe("EditorSearchPanel Ctrl+Alt+Enter replace all", () => {
   it("replaces every match from the replace input", async () => {

@@ -151,7 +151,8 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
   });
 
   it("caches Win7 Rust compilation without wrapping C or C++ compilers", () => {
-    const releaseWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWorkflow.indexOf("  static-browser:"));
+    const releaseWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWorkflow.indexOf("  build-windows-7-static-browser:"));
+    const staticBrowserWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-static-browser:"), releaseWorkflow.indexOf("  static-browser:"));
     const ciWin7Job = ciWorkflow.slice(ciWorkflow.indexOf("  windows-win7-bundle:"), ciWorkflow.indexOf("  duckdb-windows-driver:"));
 
     expect(releaseWin7Job).toContain("swatinem/rust-cache@v2");
@@ -168,6 +169,8 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     }
     expect(ciWin7Job).not.toMatch(/^\s+(?:CC|CXX):/m);
     expect(releaseWin7Job).not.toContain("CARGO_PROFILE_RELEASE_");
+    expect(staticBrowserWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "thin"');
+    expect(staticBrowserWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "off"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"');
   });

@@ -2398,6 +2398,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    sqlServerAuthWindowsCredentials: "Windows (указанная учётная запись)",
+    sqlServerWindowsCredentialsHint: "Введите учётную запись Windows в формате DOMAIN\\user; формат UPN user{'@'}domain не поддерживается. Поддерживается только NTLM, Kerberos не поддерживается. По умолчанию требуется шифрование TLS с проверкой сертификата сервера.",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

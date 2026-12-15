@@ -1884,6 +1884,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    sqlServerAuthWindowsCredentials: "Windows (określone konto)",
+    sqlServerWindowsCredentialsHint: "Wprowadź konto Windows w formacie DOMAIN\\\\user; format UPN user{'@'}domain nie jest obsługiwany. Obsługiwany jest tylko NTLM, nie Kerberos. Domyślnie wymagane jest szyfrowanie TLS i weryfikacja certyfikatu serwera.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

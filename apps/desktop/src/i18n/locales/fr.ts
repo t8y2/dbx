@@ -2357,6 +2357,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Les mots de passe saisis ne correspondent pas.",
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
+    sqlServerAuthWindowsCredentials: "Windows (compte spécifié)",
+    sqlServerWindowsCredentialsHint: "Veuillez saisir un compte Windows au format DOMAIN\\user ; le format UPN user{'@'}domain n'est pas pris en charge. Seul NTLM est pris en charge, Kerberos ne l'est pas. Par défaut, le chiffrement TLS est requis et le certificat du serveur est vérifié.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

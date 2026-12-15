@@ -151,6 +151,70 @@ async fn live_sqlserver_windows_authentication_uses_current_identity() {
 }
 
 #[cfg(windows)]
+fn windows_credentials_params() -> (String, String, String) {
+    let user = std::env::var("DBX_LIVE_SQLSERVER_WINDOWS_USER").expect("DBX_LIVE_SQLSERVER_WINDOWS_USER");
+    let password = std::env::var("DBX_LIVE_SQLSERVER_WINDOWS_PASSWORD").expect("DBX_LIVE_SQLSERVER_WINDOWS_PASSWORD");
+    let params = windows_auth_params().replacen("sqlserverAuth=windows", "sqlserverAuth=windows-credentials", 1);
+    (user, password, params)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires SQL Server authorizing the explicit Windows account and a trusted TLS certificate"]
+async fn live_sqlserver_windows_credentials_authentication_uses_supplied_identity() {
+    let endpoint = Endpoint::from_env();
+    let (user, password, params) = windows_credentials_params();
+    let mut client = endpoint.connect(&user, &password, Some(&params)).await;
+    assert!(connection_encrypted(&mut client).await, "Windows credentials authentication must use TLS");
+    let identity = login_identity(&mut client).await;
+    assert!(matches!(identity.auth_scheme.as_str(), "NTLM" | "KERBEROS"), "unexpected identity: {identity:?}");
+    assert_ne!(identity.auth_scheme, "SQL");
+    assert!(identity.original_login.eq_ignore_ascii_case(&user), "supplied Windows account was not used: {identity:?}");
+    assert!(identity.current_login.eq_ignore_ascii_case(&user), "supplied Windows account was not used: {identity:?}");
+    assert_transaction_rollback(&mut client).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn live_sqlserver_windows_credentials_rejects_disabled_encryption() {
+    let error = native::connect_with_port_explicit(
+        "127.0.0.1",
+        1433,
+        true,
+        "ignored",
+        "ignored",
+        None,
+        Some("sqlserverAuth=windows-credentials;encrypt=false"),
+        Duration::from_secs(2),
+    )
+    .await
+    .err()
+    .expect("encrypt=false must be rejected before connecting");
+    assert!(error.contains("requires TLS encryption"), "unexpected encryption rejection: {error}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires a SQL Server rejecting the supplied explicit Windows account"]
+async fn live_sqlserver_windows_credentials_reject_invalid_account() {
+    let endpoint = Endpoint::from_env();
+    let (_, _, params) = windows_credentials_params();
+    let invalid_user = format!("DBX_INVALID\\{}", uuid::Uuid::new_v4().simple());
+    let result = native::connect_with_port_explicit(
+        &endpoint.host,
+        endpoint.port,
+        endpoint.port_explicit,
+        &invalid_user,
+        "invalid-password",
+        Some(&endpoint.database),
+        Some(&params),
+        Duration::from_secs(15),
+    )
+    .await;
+    assert!(result.is_err(), "invalid explicit Windows credentials must not authenticate");
+}
+
+#[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires a SQL Server presenting an untrusted or self-signed certificate"]
 async fn live_sqlserver_windows_authentication_rejects_untrusted_certificate() {

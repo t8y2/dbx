@@ -2550,6 +2550,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "รหัสผ่านที่กรอกทั้งสองครั้งไม่ตรงกัน",
     expiredPasswordSubmit: "อัปเดตรหัสผ่านและเชื่อมต่อ",
     expiredPasswordSubmitting: "กำลังอัปเดตรหัสผ่าน...",
+    sqlServerAuthWindowsCredentials: "Windows (บัญชีที่ระบุ)",
+    sqlServerWindowsCredentialsHint: "โปรดป้อนบัญชี Windows ในรูปแบบ DOMAIN\\user ไม่รองรับรูปแบบ UPN แบบ user{'@'}domain รองรับเฉพาะ NTLM ไม่รองรับ Kerberos โดยค่าเริ่มต้นกำหนดให้ใช้การเข้ารหัส TLS และตรวจสอบใบรับรองเซิร์ฟเวอร์",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

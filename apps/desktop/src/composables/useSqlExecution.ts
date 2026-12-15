@@ -6,7 +6,7 @@ import { useHistoryStore } from "@/stores/historyStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
-import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { resultGridInstanceKey } from "@/lib/tabs/tabPresentation";
 import { isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseFeatureSupport";
@@ -29,6 +29,7 @@ import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlPa
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { assessProductionSql } from "@/lib/database/productionSafety";
+import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -228,6 +229,8 @@ export function useSqlExecution(deps: {
   const dangerSql = ref("");
   const pendingDangerSql = ref("");
   const showDangerDialog = ref(false);
+  const dangerDialogMode = ref<"confirm" | "ddl-blocked">("confirm");
+  const dangerBlockedOperations = ref<string[]>([]);
   const showResultChangesDialog = ref(false);
   let resolveResultChanges: ((confirmed: boolean) => void) | undefined;
 
@@ -267,6 +270,36 @@ export function useSqlExecution(deps: {
 
   function cancelEditorViewportRequest(editorViewportRequestId?: number) {
     if (editorViewportRequestId !== undefined) deps.onExecutionCancelled?.(editorViewportRequestId);
+  }
+
+  function assessSqlDangerGuard(sql: string, connection?: ConnectionConfig): SqlDangerGuardDecision {
+    const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+    return evaluateSqlDangerGuard(sql, {
+      databaseType,
+      confirmDangerousSqlExecution: settingsStore.editorSettings.confirmDangerousSqlExecution,
+      blockDdlExecution: settingsStore.editorSettings.blockDdlExecution,
+      isDangerousSql,
+    });
+  }
+
+  function formatBlockedDdlMessage(operations: readonly string[]): string {
+    return t("settings.ddlExecutionBlocked", { operation: operations.join(", ") });
+  }
+
+  function openDdlBlockedDialog(sql: string, operations: string[]) {
+    dangerSql.value = sql;
+    pendingDangerSql.value = "";
+    pendingDangerSourceOffset.value = undefined;
+    pendingDangerKind.value = "sql";
+    pendingOpenInNewResultTab.value = false;
+    pendingDangerEditorViewportRequestId.value = undefined;
+    pendingDangerTabId.value = undefined;
+    pendingDangerSyntaxDialect.value = undefined;
+    pendingDangerTimeoutSecsOverride.value = undefined;
+    suppressDangerConfirm.value = false;
+    dangerDialogMode.value = "ddl-blocked";
+    dangerBlockedOperations.value = [...operations];
+    showDangerDialog.value = true;
   }
 
   function resolveExecutionTab(tabId: string | undefined): QueryTab | undefined {
@@ -394,6 +427,12 @@ export function useSqlExecution(deps: {
       return notStarted("missing-database", context.tabId);
     }
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(context.connection))) {
+      const guardDecision = assessSqlDangerGuard(sql, context.connection);
+      if (guardDecision.action === "block-ddl") {
+        openDdlBlockedDialog(sql, guardDecision.operations);
+        cancelEditorViewportRequest(editorViewportRequestId);
+        return notStarted("blocked", tab.id);
+      }
       const previousResult = queryStore.oracleTriggerSourceState(tab.id)?.result;
       const ok = await queryStore.runOracleTriggerSourceAction(tab.id, "replace", sql);
       cancelEditorViewportRequest(editorViewportRequestId);
@@ -423,6 +462,12 @@ export function useSqlExecution(deps: {
     if (!tab) {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", context.tabId);
+    }
+    const dangerDecision = assessSqlDangerGuard(sql, context.connection);
+    if (dangerDecision.action === "block-ddl") {
+      openDdlBlockedDialog(sql, dangerDecision.operations);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", context.tabId);
     }
     if (!(await ensureReadOnlyWriteAccess({ connection: context.connection, sql, source: t("production.sourceSqlEditor") }))) {
       // Compatibility denial is a policy block; ordinary unlock dismissal
@@ -463,6 +508,8 @@ export function useSqlExecution(deps: {
         pendingDangerSyntaxDialect.value = options.syntaxDialect;
         pendingDangerTimeoutSecsOverride.value = options.timeoutSecsOverride;
         suppressDangerConfirm.value = false;
+        dangerDialogMode.value = "confirm";
+        dangerBlockedOperations.value = [];
         showDangerDialog.value = true;
         // Parked on the Redis confirmation, not finished: `onDangerConfirm` reports
         // the real outcome.
@@ -485,7 +532,7 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("cancelled", context.tabId);
     }
-    if (isDangerousSql(sql, context.connection?.db_type) && settingsStore.editorSettings.confirmDangerousSqlExecution) {
+    if (dangerDecision.action === "confirm") {
       dangerSql.value = sql;
       pendingDangerSql.value = sql;
       pendingDangerKind.value = "sql";
@@ -496,6 +543,8 @@ export function useSqlExecution(deps: {
       pendingDangerSyntaxDialect.value = options.syntaxDialect;
       pendingDangerTimeoutSecsOverride.value = options.timeoutSecsOverride;
       suppressDangerConfirm.value = false;
+      dangerDialogMode.value = "confirm";
+      dangerBlockedOperations.value = [];
       showDangerDialog.value = true;
       // Parked on the danger confirmation; `onDangerConfirm` reports the outcome.
       return deferred("danger", context.tabId);
@@ -587,6 +636,32 @@ export function useSqlExecution(deps: {
     queryStore.setActiveResultIndex(executionTabId, sqlServerDataResultIndex !== undefined && sqlServerDataResultIndex >= 0 ? sqlServerDataResultIndex : sqlServerMessageResultIndex);
   }
 
+  async function confirmReplaceResultGroupChanges(tab: QueryTab, options: { allowPrompt?: boolean } = {}): Promise<"proceed" | "cancelled" | "busy"> {
+    if (showResultChangesDialog.value) return "busy";
+    const gridKey = resultGridInstanceKey(tab);
+    const previousResult = tab.result;
+    const previousResults = tab.results;
+    const state = tabResultGroupPendingChangesState(tab);
+    if (options.allowPrompt === false) return state ? "busy" : "proceed";
+    if (state === "saving") {
+      toast(t("grid.queryWhileSaving"), 5000);
+      return "busy";
+    }
+    if (state === "pending") {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        resolveResultChanges = resolve;
+        showResultChangesDialog.value = true;
+      });
+      if (!confirmed || resolveExecutionTab(tab.id) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult || tab.results !== previousResults) {
+        return "cancelled";
+      }
+      if (tab.isExecuting || tabResultGroupPendingChangesState(tab) === "saving") {
+        return "busy";
+      }
+    }
+    return "proceed";
+  }
+
   async function doExecute(sql?: string, sourceOffset?: number, options: SqlExecutionOptions = {}): Promise<SqlExecutionOutcome> {
     if (sql === undefined) {
       const context = captureExecutionContext(options.tabId);
@@ -618,36 +693,17 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("missing-database", executionTabId);
     }
+    const guardDecision = assessSqlDangerGuard(sql, executionConnection);
+    if (guardDecision.action === "block-ddl") {
+      openDdlBlockedDialog(sql, guardDecision.operations);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", executionTabId);
+    }
     if (options.openInNewResultTab !== true) {
-      const gridKey = resultGridInstanceKey(tab);
-      const previousResult = tab.result;
-      const gridKeys = Array.from({ length: Math.max(tab.results?.length ?? 0, 1) }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }));
-      const pendingState = () => {
-        const states = gridKeys.map((key) => dataGridPendingChangesState(key, tab.id, tab.resultViewGeneration));
-        return states.includes("saving") ? "saving" : states.includes("pending") ? "pending" : undefined;
-      };
-      if (showResultChangesDialog.value) {
+      const guardOutcome = await confirmReplaceResultGroupChanges(tab);
+      if (guardOutcome !== "proceed") {
         cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "saving") {
-        toast(t("grid.queryWhileSaving"), 5000);
-        cancelEditorViewportRequest(options.editorViewportRequestId);
-        return notStarted("busy", executionTabId);
-      }
-      if (pendingState() === "pending") {
-        const confirmed = await new Promise<boolean>((resolve) => {
-          resolveResultChanges = resolve;
-          showResultChangesDialog.value = true;
-        });
-        if (!confirmed || resolveExecutionTab(executionTabId) !== tab || resultGridInstanceKey(tab) !== gridKey || tab.result !== previousResult) {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("cancelled", executionTabId);
-        }
-        if (tab.isExecuting || pendingState() === "saving") {
-          cancelEditorViewportRequest(options.editorViewportRequestId);
-          return notStarted("busy", executionTabId);
-        }
+        return notStarted(guardOutcome, executionTabId);
       }
     }
     const sqlStatementParameterOptions = {
@@ -792,6 +848,12 @@ export function useSqlExecution(deps: {
     const tabCancelRequested = (count: number) => (tab.cancelRequestCount ?? 0) !== count;
     if (cancelRequested()) return finish({ status: "cancelled" });
     if (!sql.trim()) return finish({ status: "failed", errorMessage: t("explain.emptySql") });
+    const dangerDecision = assessSqlDangerGuard(sql, connection);
+    if (dangerDecision.action === "block-ddl") {
+      const blockedDdlMessage = formatBlockedDdlMessage(dangerDecision.operations);
+      toast(blockedDdlMessage, 5000);
+      return finish({ status: "skipped", errorMessage: blockedDdlMessage });
+    }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceMultiDbSql") }))) {
       return finish({ status: "skipped", errorMessage: t(mysqlDataCharsetEnabled(connection) ? "connection.mysqlDataCharsetWriteBlocked" : "dangerDialog.cancel") });
     }
@@ -856,7 +918,7 @@ export function useSqlExecution(deps: {
       if (!confirmed) return finish({ status: "skipped", errorMessage: t("dangerDialog.cancel") });
     }
 
-    if (isDangerousSql(sql, connection.db_type) && settingsStore.editorSettings.confirmDangerousSqlExecution) {
+    if (dangerDecision.action === "confirm") {
       const confirmed = await waitForConfirmation(() =>
         deps.requestDangerConfirmation?.({
           sql,
@@ -990,18 +1052,20 @@ export function useSqlExecution(deps: {
         worker.result = results[0];
         worker.resultBaseSql = sql;
         worker.lastExecutedSql = sql;
-      } else
+      } else {
+        const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
           // the editor's first page. The user's own result-row limit still wins.
-          pagination: { limit: MULTI_SOURCE_MAX_ROWS_PER_SOURCE, offset: 0 },
+          pagination: { limit: multiSourceLimit, offset: 0 },
           ...(input.targetContext ? { targetContext: input.targetContext } : {}),
           ...(sourceOffset !== undefined ? { sourceOffset } : {}),
           ...(input.syntaxDialect ? { syntaxDialect: input.syntaxDialect } : {}),
           ...(connection.db_type === "redis" ? { skipRedisSafetyCheck: !blockRedisCommands } : {}),
         });
+      }
       const latest = queryStore.getExecutionTab(executionTabId) ?? tab;
       if (cancelRequested() || tabCancelRequested(cancelRequestCount)) {
         return await failedManualResult("cancelled");
@@ -1086,6 +1150,8 @@ export function useSqlExecution(deps: {
     pendingDangerSyntaxDialect.value = connection ? codeMirrorSqlDialectForConnection(connection) : undefined;
     pendingDangerTimeoutSecsOverride.value = undefined;
     suppressDangerConfirm.value = false;
+    dangerDialogMode.value = "confirm";
+    dangerBlockedOperations.value = [];
     showDangerDialog.value = true;
   }
 
@@ -1166,6 +1232,10 @@ export function useSqlExecution(deps: {
   }
 
   async function onDangerConfirm() {
+    if (dangerDialogMode.value === "ddl-blocked") {
+      showDangerDialog.value = false;
+      return;
+    }
     const sql = pendingDangerSql.value;
     const sourceOffset = pendingDangerSourceOffset.value;
     const kind = pendingDangerKind.value;
@@ -1192,6 +1262,13 @@ export function useSqlExecution(deps: {
       return;
     }
     const connection = connectionStore.getConfig(tab.connectionId);
+    const guardDecision = assessSqlDangerGuard(sql, connection);
+    if (guardDecision.action === "block-ddl") {
+      openDdlBlockedDialog(sql, guardDecision.operations);
+      cancelEditorViewportRequest(editorViewportRequestId);
+      reportDeferredExecution(notStarted("blocked", tab.id));
+      return;
+    }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceSqlEditor") }))) {
       cancelEditorViewportRequest(editorViewportRequestId);
       reportDeferredExecution(notStarted(mysqlDataCharsetEnabled(connection) ? "blocked" : "cancelled", tab.id));
@@ -1310,14 +1387,19 @@ export function useSqlExecution(deps: {
     pendingDangerTabId.value = undefined;
     pendingDangerSyntaxDialect.value = undefined;
     suppressDangerConfirm.value = false;
+    dangerDialogMode.value = "confirm";
+    dangerBlockedOperations.value = [];
     cancelEditorViewportRequest(editorViewportRequestId);
     if (abandonedTabId) reportDeferredExecution(notStarted("cancelled", abandonedTabId));
   });
 
   return {
     dangerSql,
+    dangerDialogMode,
+    dangerBlockedOperations,
     showResultChangesDialog,
     onResultChangesConfirm,
+    confirmReplaceResultGroupChanges,
     pendingDangerSql,
     showDangerDialog,
     suppressDangerConfirm,
@@ -1326,6 +1408,7 @@ export function useSqlExecution(deps: {
     doExecute,
     cancelActiveExecution,
     requestDangerConfirmation,
+    openDdlBlockedDialog,
     tryExplain,
     onDangerConfirm,
     showSqlParameterDialog,

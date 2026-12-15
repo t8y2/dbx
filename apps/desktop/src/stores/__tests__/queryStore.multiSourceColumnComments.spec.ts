@@ -165,6 +165,72 @@ describe("queryStore multi-source result column comments", () => {
     ]);
   });
 
+  it("waits for JOIN column comments without waiting for indexes", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const columnsReady = Promise.withResolvers<void>();
+    const indexesReady = Promise.withResolvers<[]>();
+    getColumns.mockImplementation(async (_connectionId: string, _database: string, _schema: string, table: string) => {
+      await columnsReady.promise;
+      return table === "orders" ? ordersColumns : usersColumns;
+    });
+    listIndexes.mockReturnValue(indexesReady.promise);
+
+    await store.executeTabSql(tabId, "SELECT a.id, a.user_id, b.id, b.name FROM orders a JOIN users b ON a.user_id = b.id");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    const waiting = vi.fn();
+    const displayReady = store.waitForQueryDisplayMetadata(tab.result!).then(waiting);
+    try {
+      await Promise.resolve();
+      expect(waiting).not.toHaveBeenCalled();
+      columnsReady.resolve();
+      await displayReady;
+      expect(tab.resultColumnComments).toEqual(["订单ID", "下单用户", "用户ID", "用户名"]);
+      expect(tab.queryAnalysis).toBeUndefined();
+    } finally {
+      columnsReady.resolve();
+      indexesReady.resolve([]);
+    }
+    await vi.waitFor(() => expect(tab.queryAnalysis?.multiSource).toBe(true));
+  });
+
+  it("uses the Dameng query session schema for self-join comments after SET SCHEMA", async () => {
+    getConnectionConfig.mockReturnValue({ id: "dameng-1", name: "Dameng", db_type: "dameng", database: "SYSDBA", query_timeout_secs: 30 });
+    const { analyzeEditableQueryEditability: analyze } = await import("@/lib/sql/sqlAnalysis");
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyze(sql));
+    const sql = "SELECT t.REC_CREATOR, t.ITEM_CODE, t1.ITEM_CNAME FROM TDEMO1 t, TDEMO1 t1 WHERE t.CODESET_CODE = t1.CODESET_CODE";
+    const cols = [column("REC_CREATOR", "创建人"), column("ITEM_CODE", "代码明细编号"), column("ITEM_CNAME", "代码明细名称"), column("CODESET_CODE", "代码集编号", true)];
+    const result = () => ({ columns: ["REC_CREATOR", "ITEM_CODE", "ITEM_CNAME"], rows: [["user", "001", "项目"]], affected_rows: 0, execution_time_ms: 1 });
+    const statementStatus = { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 };
+    getColumns.mockImplementation(async (_connection, _database, schema, table) => (schema === "MixedSchema" && table === "TDEMO1" ? cols : []));
+    executeMulti.mockImplementation(async (_id, _database, statement: string) => {
+      if (statement.includes("MISSING_SCHEMA")) throw new Error("Schema not found");
+      if (/SET SCHEMA/i.test(statement)) return [{ ...statementStatus }];
+      return [result()];
+    });
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("dameng-1", "SYSDBA", "Query");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    await store.executeTabSql(tabId, '/* switch schema */ SET SCHEMA "MixedSchema"');
+    await store.executeTabSql(tabId, "SET SCHEMA MISSING_SCHEMA");
+    await store.executeTabSql(tabId, sql);
+    await store.waitForQueryDisplayMetadata(tab.result!);
+
+    expect(tab.schema).toBeUndefined();
+    expect(tab.resultColumnComments).toEqual(["创建人", "代码明细编号", "代码明细名称"]);
+    expect(getColumns).toHaveBeenCalledWith("dameng-1", "SYSDBA", "MixedSchema", "TDEMO1", undefined);
+    expect(getColumns).not.toHaveBeenCalledWith("dameng-1", "SYSDBA", "MISSING_SCHEMA", "TDEMO1", undefined);
+
+    const otherTabId = store.createTab("dameng-1", "SYSDBA", "Another query", "query", undefined, undefined, undefined, { forceNew: true });
+    await store.executeTabSql(otherTabId, sql);
+    const otherTab = store.tabs.find((item) => item.id === otherTabId)!;
+    await store.waitForQueryDisplayMetadata(otherTab.result!);
+    expect(otherTab.resultColumnComments).toEqual([undefined, undefined, undefined]);
+  });
+
   it("loads display comments for a joined bare-star result without enabling edits", async () => {
     getConnectionConfig.mockReturnValue({ id: "oracle-1", name: "Oracle", db_type: "oracle", database: "XE", query_timeout_secs: 30 });
     analyzeEditableQueryEditability.mockResolvedValue({ editable: false, reason: "complex-source" });

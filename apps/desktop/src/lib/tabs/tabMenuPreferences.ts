@@ -37,7 +37,7 @@ export interface TabMenuItem extends ContextMenuItem {
   children?: TabMenuItem[];
 }
 
-export const tabMenuPreferenceModel = createMenuPreferenceModel<TabMenuActionId>(TAB_MENU_ACTIONS, ["close", "closeAll"]);
+export const tabMenuPreferenceModel = createMenuPreferenceModel<TabMenuActionId>(TAB_MENU_ACTIONS, ["close"]);
 export const normalizeTabMenuPreferences = tabMenuPreferenceModel.normalize;
 
 function trimSeparators(items: TabMenuItem[]): TabMenuItem[] {
@@ -89,6 +89,7 @@ export function applyTabMenuPreferences(items: TabMenuItem[], preferences: TabMe
     if (slot === lastSlot) return ordered.slice(index);
     return [ordered[index++]!];
   });
+  if (lastSlot === -1 && ordered.length) result.unshift(...ordered);
   if (grouped.length) result.push({ ...more, children: grouped });
   return trimSeparators(result);
 }

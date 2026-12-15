@@ -460,6 +460,18 @@ function handleRightResize(delta: number) {
 const sqlConnections = computed(() => store.connections.filter((connection) => DIAGRAM_SQL_TYPES.has(connection.db_type)));
 
 const selectedConnection = computed(() => (connectionId.value ? store.getConfig(connectionId.value) : undefined));
+const diagramIdentifierQuote = computed(() => {
+  if (!connectionId.value) return undefined;
+  if (selectedConnection.value?.db_type === "kingbase") {
+    return store.connectionIdentifierQuote?.(connectionId.value, database.value) ?? store.connectionIdentifierQuote?.(connectionId.value);
+  }
+  return store.connectionIdentifierQuote?.(connectionId.value);
+});
+watch(showSyncDialog, (open) => {
+  if (open && connectionId.value && selectedConnection.value?.db_type === "kingbase") {
+    void store.ensureConnectionIdentifierQuote?.(connectionId.value, database.value);
+  }
+});
 
 const isSchemaAware = computed(() => isSchemaAwareDatabase(selectedConnection.value?.db_type));
 
@@ -2799,6 +2811,6 @@ onUnmounted(() => {
   </Dialog>
 
   <CreateDraftTableDialog v-model:open="showCreateTableDialog" :layers="layerStore.layers" :active-layer-id="layerStore.activeLayerId" :existing-names="tables.map((t) => t.name)" @create="handleCreateDraftTable" />
-  <DiagramSyncDialog v-model:open="showSyncDialog" :tables="tables" :connection-id="connectionId" :database="database" :schema="schema || selectedSchemas[0] || ''" :database-type="selectedConnection?.db_type" @synced="handleSyncedDraftTables" />
+  <DiagramSyncDialog v-model:open="showSyncDialog" :tables="tables" :connection-id="connectionId" :database="database" :schema="schema || selectedSchemas[0] || ''" :database-type="selectedConnection?.db_type" :identifier-quote="diagramIdentifierQuote" @synced="handleSyncedDraftTables" />
   <DangerConfirmDialog v-model:open="showRefreshConfirm" :title="t('diagram.refresh')" :message="t('diagram.refreshConfirm')" :confirm-label="t('diagram.refresh')" @confirm="confirmRefreshDiagram" />
 </template>

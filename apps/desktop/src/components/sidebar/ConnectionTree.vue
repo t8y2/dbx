@@ -825,7 +825,7 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
   const matchingScopes = globalTableSearchScopes.value
     .map((scope) => ({
       ...scope,
-      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name) || (includeComment && !!matcher(entry.comment || "")))),
+      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object")))),
     }))
     .filter((scope) => scope.entries.length > 0);
   // Keep the matched namespace and connections that match the literal query.

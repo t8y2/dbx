@@ -180,6 +180,16 @@ describe("ConnectionTreeSelect search collapse behavior", () => {
     expect(icon?.getAttribute("data-contribution-id")).toBe("sample.connection");
   });
 
+  it("expands matching groups and selects the pinyin prefix before a subsequence on Enter", async () => {
+    const { state } = await mountPicker([{ ...connections[0], id: "other", name: "本地库" }]);
+    state.connections[0]!.name = "本地测试库";
+    groupButton().click();
+    await setSearchText("bdk");
+    expect(groupButton().getAttribute("aria-expanded")).toBe("true");
+    document.body.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(state.modelValue).toBe("other");
+  });
+
   it("ignores group clicks during search without changing the post-search state", async () => {
     await mountPicker();
     await setSearchText("Primary");

@@ -3341,7 +3341,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
     const trimmed = query.trim();
     const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
-    pagedTreeSearch = matcher ? (label) => matcher(label) !== null : null;
+    pagedTreeSearch = matcher ? (label) => matcher(label, "object") !== null : null;
     if (pagedTreeSearch) {
       // A page restored from the persisted tree cache has no full list to search
       // yet; loading it applies the search while projecting.

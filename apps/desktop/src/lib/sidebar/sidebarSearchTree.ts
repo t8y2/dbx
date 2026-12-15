@@ -13,11 +13,19 @@ const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema",
 // its saved queries are real searchable files rather than a shortcut.
 export const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
 
-function bestMatch(matchLabel: SidebarLabelMatcher, label: string, comment?: string | null, aliases?: readonly string[]) {
-  let best = matchLabel(label);
-  for (const candidate of [comment, ...(aliases ?? [])]) {
+// Table indexes and paged object lists can contain thousands of Chinese comments.
+// Only connection and group searches should expand these labels to pinyin.
+export function sidebarSearchTarget(type: TreeNodeType) {
+  return type === "connection" || type === "connection-group" ? "connection" : "object";
+}
+
+function bestMatch(matchLabel: SidebarLabelMatcher, node: TreeNode, label: string, exactNameOnly: boolean) {
+  const target = sidebarSearchTarget(node.type);
+  let best = matchLabel(label, target);
+  if (exactNameOnly) return best;
+  for (const candidate of [node.comment, ...(node.searchAliases ?? [])]) {
     if (!candidate) continue;
-    const match = matchLabel(candidate);
+    const match = matchLabel(candidate, target);
     if (match && (!best || match.score > best.score)) best = match;
   }
   return best;
@@ -45,7 +53,7 @@ function findNodePath(nodes: readonly TreeNode[], targetNodeId: string, ancestor
 
 function nodePreservesSearchSubtree(node: TreeNode, matchLabel: SidebarLabelMatcher, searchableNodeTypes?: ReadonlySet<TreeNodeType>, exactNameOnly = false): boolean {
   if (searchableNodeTypes && !searchableNodeTypes.has(node.type)) return false;
-  return preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view") && !!bestMatch(matchLabel, normalizedLabel(node), exactNameOnly ? undefined : node.comment, exactNameOnly ? undefined : node.searchAliases);
+  return preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view") && !!bestMatch(matchLabel, node, normalizedLabel(node), exactNameOnly);
 }
 
 export function createSidebarSearchSubtreePreserver(query: string, searchableNodeTypes?: ReadonlySet<TreeNodeType>, options?: SidebarSearchMatcherOptions): (node: TreeNode) => boolean {
@@ -182,10 +190,10 @@ function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, match
   // Table comments participate in fuzzy/contains matching (mirroring global
   // sidebar search and the backend metadata filter) and are skipped in exact mode.
   return (name, comment, schema) => {
-    if (scopeMatches(schema) && (!!matchLabel(name) || (includeComment && !!comment && !!matchLabel(comment)))) {
+    if (scopeMatches(schema) && (!!matchLabel(name, "object") || (includeComment && !!comment && !!matchLabel(comment, "object")))) {
       return true;
     }
-    return !!matchFullQuery && (!!matchFullQuery(name) || (includeComment && !!comment && !!matchFullQuery(comment)));
+    return !!matchFullQuery && (!!matchFullQuery(name, "object") || (includeComment && !!comment && !!matchFullQuery(comment, "object")));
   };
 }
 
@@ -633,7 +641,7 @@ function filterSidebarTreeWithMatcher(
     if (node.type === "object-browser" && node.hiddenChildren) {
       const matches = node.hiddenChildren.flatMap((child) => {
         if (searchableNodeTypes && !searchableNodeTypes.has(child.type)) return [];
-        const match = matchLabel?.(normalizedLabel(child, resolveLabel));
+        const match = matchLabel?.(normalizedLabel(child, resolveLabel), "object");
         if (matchLabel && !match) return [];
         return [{ node: child, score: match?.score ?? 0 }];
       });
@@ -643,7 +651,7 @@ function filterSidebarTreeWithMatcher(
 
     const label = normalizedLabel(node, resolveLabel);
     const canSelfMatch = (!searchableNodeTypes || searchableNodeTypes.has(node.type)) && !hiddenUtility;
-    const selfMatch = canSelfMatch ? (matchLabel ? bestMatch(matchLabel, label, exactNameOnly ? undefined : node.comment, exactNameOnly ? undefined : node.searchAliases) : { score: 0 }) : null;
+    const selfMatch = canSelfMatch ? (matchLabel ? bestMatch(matchLabel, node, label, exactNameOnly) : { score: 0 }) : null;
     // Type-only filtering keeps matching rows and their ancestor path, but not
     // unrelated descendants that would make the selected type appear ignored.
     const preservesSubtree = !!matchLabel && !!selfMatch && preserveMatchedSubtreeTypes.has(node.type) && (!exactNameOnly || node.type === "table" || node.type === "view");

@@ -73,9 +73,11 @@ it("exports each selected statement to its own file in the picked folder", async
   await vi.waitFor(() => expect(exportDirect).toHaveBeenCalledTimes(2));
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ directory: true, multiple: false }));
   expect(mocks.save).not.toHaveBeenCalled();
+  const batch = exportDirect.mock.calls[0][3].match(/^\/exports\/query-result-20260102-030405-(\d{7,9})-1\.csv$/)?.[1];
+  expect(batch).toBeDefined();
   expect(exportDirect.mock.calls).toEqual([
-    ["source-tab", "SELECT 1", "csv", "/exports/query-result-20260102-030405-1.csv"],
-    ["source-tab", "SELECT 2", "csv", "/exports/query-result-20260102-030405-2.csv"],
+    ["source-tab", "SELECT 1", "csv", `/exports/query-result-20260102-030405-${batch}-1.csv`],
+    ["source-tab", "SELECT 2", "csv", `/exports/query-result-20260102-030405-${batch}-2.csv`],
   ]);
 });
 
@@ -110,5 +112,8 @@ it("uses plain file names without a folder picker outside the desktop runtime", 
 
   await vi.waitFor(() => expect(exportDirect).toHaveBeenCalledTimes(2));
   expect(mocks.open).not.toHaveBeenCalled();
-  expect(exportDirect.mock.calls.map((call) => call[3])).toEqual(["query-result-20260102-030405-1.txt", "query-result-20260102-030405-2.txt"]);
+  const names = exportDirect.mock.calls.map((call) => call[3]);
+  const batch = names[0].match(/^query-result-20260102-030405-(\d{7,9})-1\.txt$/)?.[1];
+  expect(batch).toBeDefined();
+  expect(names).toEqual([`query-result-20260102-030405-${batch}-1.txt`, `query-result-20260102-030405-${batch}-2.txt`]);
 });

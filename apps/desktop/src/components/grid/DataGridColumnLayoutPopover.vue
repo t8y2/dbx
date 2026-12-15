@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { DataGridColumnLayoutOption } from "@/composables/useDataGridColumnLayout";
 import { dragSortAutoScrollDelta } from "@/composables/useDragSort";
+import { DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH, isDataGridExplicitColumnWidth } from "@/lib/dataGrid/dataGridColumnWidth";
 import {
   DATA_GRID_COLUMN_LAYOUT_DRAG_THRESHOLD,
   DATA_GRID_COLUMN_LAYOUT_ROW_HEIGHT,
@@ -33,6 +34,7 @@ const props = withDefaults(
 const { t } = useI18n();
 const popoverOpen = ref(false);
 const columnSearch = ref("");
+const explicitColumnWidth = ref("");
 const listRef = ref<HTMLElement>();
 const listScrollTop = ref(0);
 const draggedDisplayPosition = ref<number | null>(null);
@@ -63,6 +65,12 @@ let columnDragState: ColumnDragState | null = null;
 const columnLayoutOptions = computed(() => props.grid?.filteredColumnLayoutOptions(columnSearch.value) ?? []);
 const hasColumnSearch = computed(() => columnSearch.value.trim().length > 0);
 const matchedColumnIndexes = computed(() => columnLayoutOptions.value.map((option) => option.index));
+const matchedVisibleIndexes = computed(() => columnLayoutOptions.value.filter((option) => option.visible).map((option) => option.index));
+const canSetColumnWidths = computed(() => matchedVisibleIndexes.value.length > 0 && isDataGridExplicitColumnWidth(Number(explicitColumnWidth.value)));
+
+function applyColumnWidths() {
+  if (canSetColumnWidths.value) props.grid?.setColumnWidths?.(matchedVisibleIndexes.value, Number(explicitColumnWidth.value));
+}
 const matchedVisibleCount = computed(() => columnLayoutOptions.value.filter((option) => option.visible).length);
 const allMatchedColumnsVisible = computed(() => columnLayoutOptions.value.length > 0 && matchedVisibleCount.value === columnLayoutOptions.value.length);
 const someMatchedColumnsVisible = computed(() => matchedVisibleCount.value > 0 && !allMatchedColumnsVisible.value);
@@ -415,11 +423,11 @@ onBeforeUnmount(resetColumnDragState);
           {{ t("grid.noSearchResults") }}
         </div>
       </div>
-      <div v-if="grid?.autoFitAllColumns" class="flex flex-col gap-1 border-t bg-muted/30 px-2 py-1.5">
+      <div v-if="grid?.autoFitAllColumns || grid?.setColumnWidths" class="flex flex-col gap-1 border-t bg-muted/30 px-2 py-1.5">
         <div class="flex items-center justify-between gap-1">
           <span class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.columnWidth") }}</span>
           <div class="flex flex-wrap items-center justify-end gap-1">
-            <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" data-column-auto-fit-all :title="t('grid.autoFitColumnWidthsHint')" @click="grid?.autoFitAllColumns?.()">
+            <Button v-if="grid?.autoFitAllColumns" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" data-column-auto-fit-all :title="t('grid.autoFitColumnWidthsHint')" @click="grid?.autoFitAllColumns?.()">
               {{ t("grid.autoFitColumnWidths") }}
             </Button>
             <Button v-if="grid?.resetColumnWidths" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" data-column-reset-widths :disabled="!grid?.hasUserSizedColumns" :title="t('grid.clearRememberedColumnWidthsHint')" @click="grid?.resetColumnWidths?.()">
@@ -427,6 +435,12 @@ onBeforeUnmount(resetColumnDragState);
             </Button>
           </div>
         </div>
+        <form v-if="grid?.setColumnWidths" class="flex items-center justify-end gap-1.5" @submit.prevent="applyColumnWidths">
+          <input v-model="explicitColumnWidth" type="number" :min="DATA_GRID_COL_MIN_WIDTH" :max="DATA_GRID_COL_AUTO_FIT_MAX_WIDTH" step="1" placeholder="px" :aria-label="t('grid.columnWidth') + ' (px)'" class="h-7 w-20 rounded border bg-background px-2 text-xs" data-column-explicit-width />
+          <Button type="submit" variant="outline" size="sm" class="min-h-7 whitespace-normal px-2 text-xs" :disabled="!canSetColumnWidths">
+            {{ t("grid.applyWidthToMatchingColumns") }}
+          </Button>
+        </form>
       </div>
       <div v-if="grid?.confirmColumnHeaderReorder !== undefined" class="flex items-center justify-between gap-2 border-t bg-muted/30 px-2 py-1.5">
         <label class="flex items-center gap-2 text-xs">

@@ -1,4 +1,5 @@
-import type { TreeNode, TreeNodeType } from "@/types/database";
+import type { DatabaseType, TreeNode, TreeNodeType } from "@/types/database";
+import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 
 const leafTypes: Set<TreeNodeType> = new Set([
   "column",
@@ -37,6 +38,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "user-admin",
   "dameng-users",
   "dameng-roles",
+  "dameng-job-admin",
+  "database-job-admin",
   "saved-sql-file",
   "table-search-control",
   "load-more",
@@ -48,7 +51,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
 // contribute their natural width when the user allows horizontal scrolling.
 const nonNaturalWidthTypes: Set<TreeNodeType> = new Set(["table-search-control", "load-more"]);
 
-const emptyContainerTypes: Set<TreeNodeType> = new Set(["redis-db", "saved-sql-root", "saved-sql-folder", "type"]);
+const emptyContainerTypes: Set<TreeNodeType> = new Set(["connection-group", "table-vgroup", "redis-db", "saved-sql-root", "saved-sql-folder", "type"]);
 
 const pinnableTypes: Set<TreeNodeType> = new Set([
   "connection-group",
@@ -188,14 +191,38 @@ export function canTreeNodeExpand(type: TreeNodeType): boolean {
   return !leafTypes.has(type);
 }
 
-export function canTreeNodeShowExpander({ type, childCount, explicitContainer = false }: { type: TreeNodeType; childCount?: number; explicitContainer?: boolean }): boolean {
+export function canTreeNodeShowExpander({ type, childCount, explicitContainer = false, childrenLoaded = false }: { type: TreeNodeType; childCount?: number; explicitContainer?: boolean; childrenLoaded?: boolean }): boolean {
   if (!canTreeNodeExpand(type) && !((type === "package" || type === "type") && explicitContainer)) return false;
-  // An empty type node only hides its expander when it is not an explicitly
-  // marked container. Xugu TYPE specifications use explicitContainer to lazy
-  // load members even when childCount is currently 0; PostgreSQL-family types
-  // without members rely on the caller's hasMembers gate instead.
-  if (childCount === 0 && emptyContainerTypes.has(type) && !explicitContainer) return false;
+  // Empty static containers and loaded nodes with zero children have nothing to
+  // expand. Unloaded lazy containers keep their expander so users can fetch
+  // children via click or ArrowRight.
+  if (childCount === 0 && (childrenLoaded || (emptyContainerTypes.has(type) && !explicitContainer))) return false;
   return true;
+}
+
+export function canSidebarTreeNodeShowExpander(
+  node: TreeNode,
+  options?: {
+    databaseType?: DatabaseType;
+    childrenLoaded?: boolean;
+    hasActiveChildSearch?: boolean;
+  },
+): boolean {
+  const childCount = node.children?.length ?? 0;
+  const childrenLoaded = Boolean(options?.childrenLoaded) && !node.isLoading && !options?.hasActiveChildSearch;
+  // PostgreSQL-family custom types: only show the expander when the type has
+  // loadable members; types without members (enum/domain/range/base) do not
+  // expand even if the catalog row lists child metadata.
+  if (node.type === "type" && customTypeCapabilities(options?.databaseType).details) {
+    if (childCount === 0 && childrenLoaded) return false;
+    return node.hasMembers === true || (node.hasMembers === undefined && supportsOracleTypeAttributeExpansion(options?.databaseType));
+  }
+  return canTreeNodeShowExpander({
+    type: node.type,
+    childCount,
+    childrenLoaded,
+    explicitContainer: node.type === "oracle-db-links" || (node.type === "package" && node.children !== undefined) || node.xuguTypeMembersExpandable === true,
+  });
 }
 
 export function canTreeNodePin(type: TreeNodeType): boolean {

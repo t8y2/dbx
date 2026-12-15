@@ -10,6 +10,7 @@ import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -87,6 +88,8 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import StarRocksAlterStatus from "@/components/structure/StarRocksAlterStatus.vue";
 import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEditor.vue";
 import StarRocksLayoutCopyDialog from "@/components/structure/StarRocksLayoutCopyDialog.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import StarRocksPhysicalOptionsEditor from "@/components/structure/StarRocksPhysicalOptionsEditor.vue";
 import { buildStarRocksDialectOptions, emptyStarRocksPhysicalOptions, hasStarRocksPhysicalOptions, restoreStarRocksPhysicalOptions } from "@/lib/table/starrocksPhysicalOptions";
 import StructureErrorBanner from "./StructureErrorBanner.vue";
@@ -98,6 +101,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import { useQueryStore } from "@/stores/queryStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
@@ -110,6 +114,7 @@ import { useTheme } from "@/composables/useTheme";
 import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { useToast } from "@/composables/useToast";
 import { fetchNamespaceOptionsForConnection, fetchCatalogNamespaceOptions, namespaceOptionsAreSchemas, normalizedQueryTabCatalog, selectedQueryCatalogName } from "@/composables/useDatabaseOptions";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
@@ -181,7 +186,23 @@ import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, re
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
-import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, ObjectStatistics, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
+import type {
+  CatalogInfo,
+  ColumnInfo,
+  ConnectionConfig,
+  ConstraintInfo,
+  DorisTableLayout,
+  ObjectSourceKind,
+  ObjectStatistics,
+  PgPartitionKind,
+  PgPartitionNode,
+  PgTablePartitioning,
+  TableInfo,
+  TableInfoTab,
+  TableStructureEditorDraft,
+  TableStructureEditorTarget,
+  TableStructureEditorViewport,
+} from "@/types/database";
 import {
   displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
@@ -386,13 +407,17 @@ const ddlDraft = ref<string | null>(null);
  */
 const ddlEditingEnabled = computed(() => !isCreateMode.value && !ddlLoading.value && !ddlLoadError.value && !!ddlContent.value.trim());
 const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim() !== ddlContent.value.trim());
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, ddlDirty], ([include, compact, separate, dirty]) => {
-  if (!dirty && (ddlStorageIncluded.value !== include || ddlCompacted.value !== compact || ddlIndexesSeparated.value !== separate)) {
-    const indexesChanged = ddlIndexesSeparated.value !== separate;
-    ddlDraft.value = null;
-    ddlStorageIncluded.value = include;
-    ddlCompacted.value = compact;
-    ddlIndexesSeparated.value = separate;
+// #16698: the DDL tab owns the three switches. They used to mirror the global
+// editor settings, so flipping a switch in another DDL surface (dialog, sidebar
+// panel, data grid) silently changed this tab, and the other way round.
+const ddlPreferences = computed<DdlTextPreferences>({
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  set: (next) => {
+    const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
+    if (!ddlDirty.value) ddlDraft.value = null;
+    ddlStorageIncluded.value = next.includeDdlStorage;
+    ddlCompacted.value = next.compactDdlSql;
+    ddlIndexesSeparated.value = next.separateDdlIndexes;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -401,7 +426,7 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
       ddlFetched.value = false;
       if (structureEditorReady && activeTab.value === "ddl") void fetchDdl();
     }
-  }
+  },
 });
 
 function ddlEditorDocument(): string {
@@ -505,6 +530,7 @@ async function initDdlEditor(content: string) {
 
   const requestId = ++ddlEditorInitRequestId;
   const [{ EditorView, keymap }, { EditorState, Prec }, langSql, { basicSetup }, { search: cmSearch }] = await Promise.all([import("@codemirror/view"), import("@codemirror/state"), import("@codemirror/lang-sql"), import("codemirror"), import("@codemirror/search")]);
+  const sqlFunctionHighlight = await loadSqlFunctionHighlight();
   if (requestId !== ddlEditorInitRequestId || activeTab.value !== "ddl" || loading.value || ddlLoading.value || ddlEditorContainer.value !== container) return;
 
   const editorSettings = settingsStore.editorSettings;
@@ -529,6 +555,7 @@ async function initDdlEditor(content: string) {
       basicSetup,
       EditorState.allowMultipleSelections.of(true),
       langSql.sql({ dialect }),
+      sqlFunctionHighlight,
       themeExt,
       fontExt,
       ddlEditorShortcut.of(keymap.of([{ key: shortcutToCodeMirrorKey(selectLineEndsShortcut()), preventDefault: true, run: selectLineEnds }])),
@@ -755,7 +782,7 @@ async function probePartitionsTabVisibility() {
   const connectionId = props.connectionId;
   const database = props.database;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) {
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) {
     partitionStatusResolved.value = true;
     return;
   }
@@ -808,6 +835,14 @@ const constraintsLoaded = ref(false);
 const partitioning = ref<PgTablePartitioning | null>(null);
 const partitionsLoading = ref(false);
 const partitionsError = ref("");
+// Doris partition/bucket layout. Loaded lazily when the tab is opened; a
+// SHOW PARTITIONS failure still leaves the DDL-derived table summary visible.
+const dorisLayout = ref<DorisTableLayout | null>(null);
+const dorisLayoutLoading = ref(false);
+const dorisLayoutError = ref("");
+let dorisLayoutLoaded = false;
+let dorisLayoutGeneration = 0;
+const dorisLayoutSearch = ref("");
 // Pending partition operations (not yet saved). Unlike columns/indexes these
 // are explicit actions on the live catalog, so they are never diffed — they
 // accumulate here until Save, then are cleared and the tree reloaded.
@@ -1093,6 +1128,10 @@ async function refreshPartitionDialogSql() {
   }
   const requestId = ++partitionDialogSqlRequestId;
   try {
+    if (databaseType.value === "kingbase" && props.connectionId && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+      await ensureStructureIdentifierQuote();
+      if (requestId !== partitionDialogSqlRequestId) return;
+    }
     const result = await api.buildTablePartitionOperationSql({ ...partitionSqlOptions(), operations: [operation] });
     if (requestId !== partitionDialogSqlRequestId) return;
     partitionDialogSql.value = result.statements.join("\n");
@@ -2528,6 +2567,9 @@ const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
 const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
+// Doris/SelectDB OLAP tables always have a bucket layout, even when they are
+// unpartitioned, so this tab is not gated on a partition probe.
+const showLayoutTab = computed(() => tableMetadataCapabilities.value.layout && !isCreateMode.value);
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.
@@ -3708,10 +3750,29 @@ function scheduleSqlPreviewRefresh() {
   }, SQL_PREVIEW_DEBOUNCE_MS);
 }
 
+function structureIdentifierQuote(): string | undefined {
+  if (!props.connectionId) return undefined;
+  if (databaseType.value === "kingbase") {
+    return store.connectionIdentifierQuote?.(props.connectionId, props.database) ?? store.connectionIdentifierQuote?.(props.connectionId);
+  }
+  return store.connectionIdentifierQuote?.(props.connectionId);
+}
+
+async function ensureStructureIdentifierQuote(): Promise<string | undefined> {
+  if (!props.connectionId) return undefined;
+  if (databaseType.value === "kingbase" && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+    const quote = await store.ensureConnectionIdentifierQuote?.(props.connectionId, props.database);
+    if (quote !== undefined) return quote;
+  }
+  return structureIdentifierQuote();
+}
+
 function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
+  const identifierQuote = structureIdentifierQuote();
   return {
     databaseType: databaseType.value,
     driverProfile: connection.value?.driver_profile,
+    ...(identifierQuote !== undefined ? { identifierQuote } : {}),
     schema: props.schema,
     tableName: isCreateMode.value ? newTableName.value.trim() : props.tableName || "",
     // User-entered names are normalized here so the preview and the executed
@@ -3765,9 +3826,11 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
 }
 
 function partitionSqlOptions(): TablePartitionSqlOptions {
+  const identifierQuote = structureIdentifierQuote();
   return {
     databaseType: databaseType.value,
     driverProfile: connection.value?.driver_profile,
+    ...(identifierQuote !== undefined ? { identifierQuote } : {}),
     // `metadataSchema` normalizes the fallback (database as schema, empty → public
     // on the backend), so DDL stays schema-qualified like every other statement.
     schema: metadataSchema.value,
@@ -4040,6 +4103,10 @@ async function refreshSqlPreview() {
     return;
   }
   sqlPreviewLoading.value = true;
+  if (databaseType.value === "kingbase" && props.connectionId && store.connectionIdentifierQuote?.(props.connectionId, props.database) === undefined) {
+    await ensureStructureIdentifierQuote();
+    if (requestId !== sqlPreviewRequestId) return;
+  }
   const options = structureChangeOptions();
   const tableCharsetChange = mysqlTableCharsetChange.value;
   const partitionResultPromise = partitionOperations.value.length > 0 ? api.buildTablePartitionOperationSql(partitionSqlOptions()) : Promise.resolve({ statements: [], warnings: [] });
@@ -4083,6 +4150,7 @@ async function refreshSqlPreview() {
       supportsTableOwner.value
         ? api.buildTableOwnerChangeSql({
             databaseType: databaseType.value,
+            ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
             schema: metadataSchema.value,
             tableName: props.tableName || "",
             owner: tableOwner.value,
@@ -4316,12 +4384,18 @@ async function reloadStructureFromDatabase() {
   if (activeTab.value !== "partitions") {
     partitioning.value = null;
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
   // Refreshing from the database discards every other draft; pending partition
   // operations must not survive it and still be applied on save.
   partitionOperations.value = [];
   starrocksAlterContext.value = undefined;
   starrocksSortColumns.value = undefined;
   const refreshDdl = activeTab.value === "ddl";
+  const refreshLayout = activeTab.value === "layout";
   const preserveOracleIndexDraft = oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget());
   const metadataMatch = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName };
   invalidateTableMetadataCache(metadataMatch);
@@ -4333,6 +4407,10 @@ async function reloadStructureFromDatabase() {
   if (refreshDdl) {
     ddlFetched.value = false;
     await Promise.all([fetchDdl(true), loadVisibleTableComment(true), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (refreshLayout) {
+    dorisLayoutLoaded = false;
+    await Promise.all([fetchDorisLayout(true), loadVisibleTableComment(true)]);
     markDraftHydratedAndSync();
   } else {
     await Promise.all([loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: true, forceMetadata: true, preserveDraft: preserveOracleIndexDraft }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
@@ -6085,6 +6163,7 @@ function canCopyColumnDdl(targets: EditableStructureColumn[]): boolean {
 
 async function copyColumnDdl(targets: EditableStructureColumn[]) {
   if (!canCopyColumnDdl(targets)) return;
+  await ensureStructureIdentifierQuote();
   const options = structureChangeOptions();
   const selectedIds = new Set(targets.map((column) => column.id));
   const drafts = options.columns.filter((column) => selectedIds.has(column.id));
@@ -6094,6 +6173,7 @@ async function copyColumnDdl(targets: EditableStructureColumn[]) {
         api.buildSingleColumnAlterSql({
           databaseType: options.databaseType,
           driverProfile: options.driverProfile,
+          ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
           schema: options.schema,
           tableName: options.tableName,
           // Retain original metadata for generated column definitions.
@@ -6481,6 +6561,17 @@ function toggleIndexColumn(index: EditableStructureIndex, col: string) {
     index.columnOpclasses.push(null);
   }
   refreshAutoIndexName(index);
+}
+
+function moveIndexColumn(index: EditableStructureIndex, name: string, direction: -1 | 1) {
+  if (databaseType.value !== "mysql" || !canEditIndexDraft(index) || new Set(index.columns).size !== index.columns.length) return;
+  const from = index.columns.indexOf(name);
+  const to = from + direction;
+  if (from < 0 || to < 0 || to >= index.columns.length) return;
+  [index.columns[from], index.columns[to]] = [index.columns[to], index.columns[from]];
+  if (index.columnOpclasses?.length) {
+    [index.columnOpclasses[from], index.columnOpclasses[to]] = [index.columnOpclasses[to], index.columnOpclasses[from]];
+  }
 }
 
 function indexColumnsIssue(index: EditableStructureIndex, names = index.columns, indexType = index.indexType, isUnique = index.isUnique) {
@@ -7954,6 +8045,15 @@ async function applyChanges() {
       store.connectionStateRevision(exactTarget.connectionId) === exactRevision &&
       (store.getConfig(exactTarget.connectionId) ? connectionConfigFingerprint(store.getConfig(exactTarget.connectionId)!) : "") === exactConfig);
   const exactDraftCurrent = () => exactContextCurrent() && (!exactTarget || (sql === previewSqlText.value && exactDraft === JSON.stringify(structureChangeOptions())));
+  if (isInteractiveDdlBlockingEnabled(settingsStore.editorSettings.confirmDangerousSqlExecution, settingsStore.editorSettings.blockDdlExecution)) {
+    const ddlAssessment = detectBlockedDdl(sql, databaseType.value);
+    if (ddlAssessment.blocked) {
+      const message = `${t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") })} ${t("settings.blockDdlExecutionScopeHint")}`;
+      errorMessage.value = message;
+      toast(message, 5000);
+      return false;
+    }
+  }
   const productionContext = productionContextForDatabase(connection, props.database);
   if (productionContext.active) {
     const confirmed = await productionSafetyStore.requestConfirmation({
@@ -8074,6 +8174,10 @@ async function applyChanges() {
       skipNextRefreshVersion = true;
       emit("saved", tableComment.value !== originalTableComment.value);
       await refreshStructureAfterSave(refreshScope, characterLengthUnitsAfterSave);
+      if (showLayoutTab.value) {
+        dorisLayoutLoaded = false;
+        void fetchDorisLayout(true);
+      }
     }
     return true;
   } catch (e: any) {
@@ -8314,7 +8418,7 @@ onMounted(() => {
     });
   } else if (isCreateMode.value) {
     markDraftHydratedAndSync();
-  } else if (activeTab.value === "ddl") {
+  } else if (activeTab.value === "ddl" || activeTab.value === "layout") {
     void loadActiveTableStructureMetadataIfNeeded().then(markDraftHydratedAndSync);
   } else {
     void loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true }).then(() => applyInitialStructureTarget());
@@ -8544,7 +8648,7 @@ watch(draftTargetIdentity, () => {
 });
 
 const tableStatisticsScope = computed(() => {
-  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
+  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !hasStructureDatabaseContext.value || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
   const config = connection.value;
   const type = databaseType.value;
   // The backend recognizes Dameng and Kingbase JDBC statistics by URL prefix.
@@ -8671,6 +8775,15 @@ watch(
   { deep: true, immediate: true },
 );
 
+watch([() => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.tableName, databaseType], () => {
+  dorisLayoutGeneration++;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  dorisLayoutLoading.value = false;
+  dorisLayoutSearch.value = "";
+});
+
 watch(activeTab, () => {
   stopStructureHorizontalScrollbarDrag();
   if (activeTab.value !== "columns") {
@@ -8690,7 +8803,7 @@ watch([activeTab, loading, indexesLoading, visibleColWidths, indexColWidths], ob
 
 // Tab availability, density and translations all change the space the actions
 // need. Re-measure the full layout instead of keeping widths from another view.
-watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, localStructureDensity, structureDensityOptions], () => {
+watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
   structureToolbarRequiredWidths = {};
   structureToolbarCondensedAtWidth = 0;
   structureToolbarTier.value = 0;
@@ -8744,6 +8857,16 @@ watch(refreshVersion, (version, previous) => {
     partitioning.value = null;
     loadedMetadataFacets.delete("partitions");
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
+  if (activeTab.value === "layout") {
+    dorisLayoutLoaded = false;
+    void fetchDorisLayout(true);
+    return;
+  }
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
 });
 
@@ -8776,8 +8899,38 @@ async function refreshIndexesFromQuery() {
 
 watch([pendingIndexRefreshToken, saving, loading, secondaryMetadataLoading, oracleIndexRefreshGuard], () => void refreshIndexesFromQuery());
 
+async function fetchDorisLayout(force = false) {
+  if (!props.connectionId || !props.tableName || (!force && dorisLayoutLoaded)) return;
+  const generation = ++dorisLayoutGeneration;
+  dorisLayoutLoading.value = true;
+  dorisLayoutError.value = "";
+  try {
+    const next = await loadDorisTableLayout({
+      connectionId: props.connectionId,
+      database: props.database,
+      schema: metadataSchema.value,
+      tableName: props.tableName,
+      catalog: props.catalog,
+      queryTimeoutSecs: connection.value?.query_timeout_secs,
+      forceDdl: force,
+    });
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = next;
+    dorisLayoutLoaded = true;
+  } catch (error) {
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = null;
+    dorisLayoutError.value = String((error as Error)?.message ?? error);
+  } finally {
+    if (generation === dorisLayoutGeneration) dorisLayoutLoading.value = false;
+  }
+}
 async function loadActiveTableStructureMetadataIfNeeded() {
   if (!structureEditorReady || isCreateMode.value) return;
+  if (activeTab.value === "layout") {
+    await fetchDorisLayout();
+    return;
+  }
   if (activeTab.value === "ddl") {
     // Explicit navigation refreshes a clean editor; ordinary tab switches keep its baseline.
     const refreshNavigation = pendingDdlNavigation;
@@ -9081,6 +9234,7 @@ watch(
               <TabsTrigger v-if="tableMetadataCapabilities.constraints" value="constraints">{{ t("structureEditor.constraints") }}</TabsTrigger>
               <TabsTrigger v-if="tableMetadataCapabilities.triggers" value="triggers">{{ t("structureEditor.triggers") }}</TabsTrigger>
               <TabsTrigger v-if="showPartitionsTab" value="partitions">{{ t("structureEditor.partitions") }}</TabsTrigger>
+              <TabsTrigger v-if="showLayoutTab" value="layout">{{ t("dorisLayout.tab") }}</TabsTrigger>
             </TabsList>
             <div class="structure-toolbar-actions flex shrink-0 items-center gap-1.5">
               <Button v-if="!isCreateMode" size="sm" variant="outline" :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']" :title="t('contextMenu.viewData')" :aria-label="t('contextMenu.viewData')" data-structure-view-data @click="emit('viewData')">
@@ -10058,7 +10212,16 @@ watch(
                     </div>
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
-                    <StructureIndexColumnPicker v-if="canEditIndexDraft(index)" :selected="index.columns" :options="indexColumnPickerOptions(index)" :placeholder="t('structureEditor.indexColumnsPlaceholder')" :trigger-class="structureMonoControlClass" @toggle="toggleIndexColumn(index, $event)">
+                    <StructureIndexColumnPicker
+                      v-if="canEditIndexDraft(index)"
+                      :reorderable="databaseType === 'mysql'"
+                      :selected="index.columns"
+                      :options="indexColumnPickerOptions(index)"
+                      :placeholder="t('structureEditor.indexColumnsPlaceholder')"
+                      :trigger-class="structureMonoControlClass"
+                      @toggle="toggleIndexColumn(index, $event)"
+                      @move="(name, direction) => moveIndexColumn(index, name, direction)"
+                    >
                       <template #type="{ column }">
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
@@ -10775,6 +10938,13 @@ watch(
             </template>
           </TabsContent>
 
+          <TabsContent v-if="showLayoutTab" value="layout" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('layout', $event)">
+            <div class="mb-2 max-w-sm">
+              <Input v-model="dorisLayoutSearch" :placeholder="t('dorisLayout.searchPlaceholder')" class="h-8" />
+            </div>
+            <DorisLayoutPanel :layout="dorisLayout" :loading="dorisLayoutLoading" :error="dorisLayoutError" :search-query="dorisLayoutSearch" />
+          </TabsContent>
+
           <TabsContent
             ref="ddlScrollerRef"
             v-if="tableMetadataCapabilities.ddl"
@@ -10789,7 +10959,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="{ includeDdlStorage: ddlStorageIncluded, compactDdlSql: ddlCompacted, separateDdlIndexes: ddlIndexesSeparated }" />
+                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}
@@ -11218,7 +11388,9 @@ watch(
 .structure-ddl-editor :deep(.cm-scroller::-webkit-scrollbar-thumb:hover) {
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
+  /* Full-track thickness on hover, as the card scrollers do (#15585). Keeping an
+     inset here left the DDL thumb visibly thinner than the fields/indexes tabs. */
+  border-width: 0;
   background-clip: padding-box;
 }
 

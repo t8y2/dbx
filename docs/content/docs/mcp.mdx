@@ -153,6 +153,7 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_list_connections` | List connections visible to the MCP session, including saved notes |
 | `dbx_list_databases` | List databases available through a connection, respecting its MCP database scope |
 | `dbx_add_connection` | Add a connection to DBX storage |
+| `dbx_update_connection` | Update saved credentials (non-empty username and/or password) by connection ID/name, or batch-refresh matching writable in-scope connections by host (requires effective Write access) |
 | `dbx_duplicate_connection` | Duplicate a DBX connection with its complete settings |
 | `dbx_remove_connection` | Remove a connection from DBX storage |
 | `dbx_list_tables` | List tables, views, or collections |
@@ -160,9 +161,10 @@ DBX MCP provides the following tools (availability depends on build features and
 | `dbx_list_routines` | List stored procedures and functions in a schema, with an optional `routine_type` filter (PROCEDURE or FUNCTION) |
 | `dbx_get_routine_source` | Return the source of a stored procedure or function by name, with an optional `signature` for overloaded names |
 | `dbx_get_schema_context` | Return compact schema context for an AI model |
-| `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with the `max_rows` parameter) |
-| `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
-| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script) |
+| `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with `max_rows`), with optional per-call `timeout_secs` (1–3600) |
+| `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH), with optional per-call `timeout_secs` (1–3600); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
+| `dbx_explain_query` | Return the dialect-aware estimated execution plan (structured summary and raw plan) for one read-only SQL query without executing it (no EXPLAIN ANALYZE), with optional `timeout_secs` (1–60) |
+| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600) |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_begin_transaction` | Begin a transaction on a transaction-enabled native MySQL session |
 | `dbx_commit_transaction` | Commit the active session transaction after MySQL acknowledges `COMMIT` |
@@ -231,9 +233,11 @@ DBX plugins whose sidecar implements the `mcp/tools` bridge can be served by the
 - The tool allowlist supports exact names and plugin wildcards: `dbx_<prefix>__<tool>` allows one tool, `dbx_<prefix>__*` one plugin, and `dbx_*__*` every plugin.
 - The Web / Docker backend does not serve plugin tools.
 
+The count on a plugin card reflects that plugin's grants only. After applying changes, request `tools/list` again to see what the current session can discover. DBX rebuilds the list using the current policy but does not send `notifications/tools/list_changed`. If your client only fetches the list at startup, reconnect it.
+
 ### Lazy discovery (`DBX_MCP_PLUGIN_TOOLS`)
 
-With many plugins, one flat `tools/list` spends a lot of context on argument schemas. Set `DBX_MCP_PLUGIN_TOOLS=lazy` to expose only three meta tools — `dbx_plugin_list` (filterable plugin catalog), `dbx_plugin_tools` (one plugin's tools and schemas), and `dbx_plugin_call` (call by **plugin id** + tool) — so schemas enter the context on demand. `both` advertises the flat tools and the meta tools at once. Without the environment variable, new configurations list tools directly and saved modes remain unchanged. **Automatic (compatibility)** preserves the existing threshold: list directly with up to 40 plugin tools in total, otherwise use on-demand discovery.
+With many plugins, one flat `tools/list` spends a lot of context on argument schemas. Set `DBX_MCP_PLUGIN_TOOLS=lazy` to expose only three meta tools — `dbx_plugin_list` (filterable plugin catalog), `dbx_plugin_tools` (one plugin's tools and schemas), and `dbx_plugin_call` (call by **plugin id** + tool) — so schemas enter the context on demand. `both` advertises the flat tools and the meta tools at once. Without the environment variable, new configurations list tools directly and saved modes remain unchanged. **Automatic (compatibility)** counts only plugin tools the current session can list after applying the tool allowlist and resource permissions. It lists up to 40 tools directly and switches to on-demand discovery above 40.
 
 ## Resources
 
@@ -468,7 +472,7 @@ Plugin cards show the plugin name, version, plugin ID, level badges, and the **M
 
 Plugin tool entries add another layer to the global MCP tool allowlist: `dbx_<prefix>__<tool>` allows one exact tool, `dbx_<prefix>__*` allows every tool from one plugin, and `dbx_*__*` allows every plugin tool. When an explicit allowlist is active, plugin tools without a matching entry stay hidden. Selecting all tools requires no individual entries. The plugin switch, ceiling, and per-tool switch always apply.
 
-Expand **External plugin tool delivery** under **Capabilities → Advanced settings** to choose how DBX provides authorized plugin tools to MCP clients. Click **Apply** at the bottom to save. New configurations default to **List directly** (`flat`), which lists each authorized tool in `tools/list`. **Lazy discovery** (`lazy`) provides the shared `dbx_plugin_list`, `dbx_plugin_tools`, and `dbx_plugin_call` entry points; enable **Plugin discovery and invocation** under **DBX general**. Both paths enforce the same plugin grants and resource permissions. Saved modes remain unchanged, and legacy saved policies without this field retain their previous automatic behavior. **Automatic (compatibility)** lists directly with up to 40 plugin tools in total and uses on-demand discovery above that. The `DBX_MCP_PLUGIN_TOOLS` environment variable takes priority over the page setting and accepts `flat`, `lazy`, or `both`; `both` advertises both the flat tools and the discovery tools.
+Expand **External plugin tool delivery** under **Capabilities → Advanced settings** to choose how DBX provides authorized plugin tools to MCP clients. Click **Apply** at the bottom to save. New configurations default to **List directly** (`flat`), which lists each authorized tool in `tools/list`. **Lazy discovery** (`lazy`) provides the shared `dbx_plugin_list`, `dbx_plugin_tools`, and `dbx_plugin_call` entry points; enable **Plugin discovery and invocation** under **DBX general**. Both paths enforce the same plugin grants and resource permissions. Saved modes remain unchanged. Older policies without this field still use **Automatic (compatibility)**. This mode lists plugin tools directly if the current session can see 40 or fewer, and uses on-demand discovery if it can see more than 40. Tools excluded by the allowlist or resource permissions do not count toward the threshold. The `DBX_MCP_PLUGIN_TOOLS` environment variable takes priority over the page setting and accepts `flat`, `lazy`, or `both`; `both` advertises both the flat tools and the discovery tools.
 
 #### Permission management
 

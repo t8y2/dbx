@@ -21,13 +21,14 @@ describe("settings shared between workspaces", () => {
     const second = useSettingsStore(createPinia());
     await Promise.all([first.initEditorSettings(), second.initEditorSettings()]);
     mocks.save.mockResolvedValue(null);
-    await first.updateEditorSettingsAndPersist({ tabPlacement: "right", tabGroupRows: "two-row", tabGroupMode: "connection" });
-    expect(mocks.emit).toHaveBeenCalledWith("dbx:editor-settings-changed", expect.objectContaining({ tabPlacement: "right", tabGroupRows: "two-row" }));
+    await first.updateEditorSettingsAndPersist({ tabPlacement: "right", tabGroupRows: "two-row", tabGroupMode: "connection", connectionTabTitleFormat: "user-at-connection" });
+    expect(mocks.emit).toHaveBeenCalledWith("dbx:editor-settings-changed", expect.objectContaining({ tabPlacement: "right", tabGroupRows: "two-row", connectionTabTitleFormat: "user-at-connection" }));
     const snapshot = mocks.emit.mock.calls.find(([event]) => event === "dbx:editor-settings-changed")![1];
     second.applySharedEditorSettings(snapshot);
     expect(second.editorSettings.tabPlacement).toBe("right");
     expect(second.editorSettings.tabGroupRows).toBe("two-row");
     expect(second.editorSettings.tabGroupMode).toBe("connection");
+    expect(second.editorSettings.connectionTabTitleFormat).toBe("user-at-connection");
   });
 
   it("saves only locally changed fields and applies remote fonts and zoom without saving again", async () => {

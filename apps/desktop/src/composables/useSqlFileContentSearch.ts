@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { SqlFileContentMatch, SqlFileEntry } from "@/lib/backend/api";
-import { contentMatchPathSet, searchSqlFileContents, type SqlFileContentSearchResult } from "@/lib/sql/sqlFileContentSearch";
+import { contentMatchPathSet, searchSqlFileContents, type SearchSqlFileContentsOptions, type SqlFileContentSearchResult, type SqlTodoMatchCache } from "@/lib/sql/sqlFileContentSearch";
 import { getSqlFileFilter } from "@/lib/sqlFile/sqlFileFolders";
 
 interface SearchFolder {
@@ -10,15 +10,13 @@ interface SearchFolder {
   refreshing: boolean;
 }
 
-interface SearchRequest {
+interface SearchRequest extends SearchSqlFileContentsOptions {
   generation: number;
-  roots: string[];
-  query: string;
-  fileFilter: string;
+  todoOnly: boolean;
 }
 
 /** Keep disk reads off the render path and serialize scans while typing. */
-export function useSqlFileContentSearch(getQuery: () => string, getFolders: () => SearchFolder[], getInputPending: () => boolean = () => false) {
+export function useSqlFileContentSearch(getQuery: () => string, getFolders: () => SearchFolder[], getInputPending: () => boolean = () => false, getTodoOnly: () => boolean = () => false, getTodoDatabaseTypes?: () => SearchSqlFileContentsOptions["todoDatabaseTypes"]) {
   const result = shallowRef<SqlFileContentSearchResult | null>(null);
   const searching = ref(false);
   const error = ref("");
@@ -28,6 +26,8 @@ export function useSqlFileContentSearch(getQuery: () => string, getFolders: () =
   let pending: SearchRequest | null = null;
   let resultQuery = "";
   let resultFileFilter = "";
+  let resultTodoOnly = false;
+  const todoCache: SqlTodoMatchCache = new Map();
 
   async function runPending() {
     if (disposed || running || !pending) return;
@@ -35,10 +35,11 @@ export function useSqlFileContentSearch(getQuery: () => string, getFolders: () =
     pending = null;
     running = true;
     try {
-      const response = await searchSqlFileContents(request);
+      const response = await searchSqlFileContents(request, () => !disposed && request.generation === generation);
       if (!disposed && request.generation === generation) {
         resultQuery = request.query;
         resultFileFilter = request.fileFilter;
+        resultTodoOnly = request.todoOnly;
         result.value = response;
       }
     } catch (cause) {
@@ -54,23 +55,25 @@ export function useSqlFileContentSearch(getQuery: () => string, getFolders: () =
   watch(
     () => ({
       query: getQuery(),
+      todoOnly: getTodoOnly(),
       inputPending: getInputPending(),
+      todoDatabaseTypes: getTodoOnly() ? getTodoDatabaseTypes?.() : undefined,
       // Track entry replacement and refresh state, not expansion/selection.
       folders: getFolders().map((folder) => ({ path: folder.path, entries: folder.entries, loading: folder.loading, refreshing: folder.refreshing })),
     }),
-    ({ query, folders, inputPending }) => {
+    ({ query, folders, inputPending, todoOnly, todoDatabaseTypes }) => {
       const current = ++generation;
       pending = null;
       const fileFilter = getSqlFileFilter();
       // Refresh in place: removing content-only hits while rescanning shrinks
       // the scroll container and destroys its rows and expanded snippets.
       // A different query/filter must never display the previous search's hits.
-      if (!query || query !== resultQuery || fileFilter !== resultFileFilter || folders.length === 0) result.value = null;
+      if (!query || query !== resultQuery || fileFilter !== resultFileFilter || todoOnly !== resultTodoOnly || folders.length === 0) result.value = null;
       error.value = "";
       searching.value = !inputPending && !!query && folders.length > 0;
       if (!searching.value || folders.some((folder) => folder.loading || folder.refreshing)) return;
 
-      pending = { generation: current, roots: folders.map((folder) => folder.path), query, fileFilter };
+      pending = { generation: current, roots: folders.map((folder) => folder.path), query, fileFilter, todoOnly, todoDatabaseTypes, todoCache };
       void runPending();
     },
     { immediate: true, flush: "sync" },

@@ -8,7 +8,7 @@ import { useQueryStore } from "@/stores/queryStore";
 import type { ConnectionConfig } from "@/types/database";
 import type { OracleRoutineOperation, OracleRoutineSaveInput } from "@/types/schemaDiff";
 
-vi.mock("@/i18n", () => ({ default: { global: { t: (key: string) => key, locale: { value: "en-US" } } } }));
+vi.mock("@/i18n", () => ({ currentLocale: () => "en", default: { global: { t: (key: string) => key, locale: { value: "en-US" } } } }));
 vi.mock("@/lib/backend/api", () => ({
   buildExecutableObjectSourceStatements: vi.fn(),
   buildNewObjectSourceStatements: vi.fn(),

@@ -22,7 +22,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/backend/api", () => api);
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key, locale: ref("en-US") }) }));
-vi.mock("@/i18n", () => ({ default: { install: () => undefined, global: { t: (key: string) => key } } }));
+vi.mock("@/i18n", () => ({ currentLocale: () => "en", default: { install: () => undefined, global: { t: (key: string) => key } } }));
 vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (sql: string) => sql }) }));
 vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: defineComponent({

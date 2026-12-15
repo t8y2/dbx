@@ -8890,6 +8890,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :database-type="props.connection.db_type"
     :schema="procedureExecutionTarget.schema || selectedSchema"
     :routine-name="procedureExecutionTarget.name"
+    :routine-signature="procedureExecutionTarget.signature ?? undefined"
     @open-sql="openProcedureExecutionSql"
     @execute="executeProcedureSql"
   />

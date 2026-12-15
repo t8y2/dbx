@@ -9,12 +9,16 @@ export interface LoadRoutineParametersOptions {
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  routineSignature?: string;
 }
 
 export async function loadRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
   if (options.databaseType === "xugu") {
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
     return xuguRoutineMetadataFromDefinition(source.source).parameters;
+  }
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return loadGaussRoutineParameters(options);
   }
   const sql = routineParametersQuery(options);
   if (!sql) return [];
@@ -23,6 +27,57 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
     pageSize: 200,
   });
   return routineParametersFromResult(result, options.databaseType);
+}
+
+async function loadGaussRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
+  const { connectionId, database, routineName, routineSignature } = options;
+  const schema = options.schema || "public";
+  const quote = (value: string) => `E${quoteSqlLiteral(value.replaceAll("\\", "\\\\"))}`;
+  const query = (formatter: "pg_get_function_identity_arguments" | "pg_get_function_arguments") => {
+    const signatureExpression = `pg_catalog.${formatter}(p.oid)`;
+    const signatureFilter = routineSignature === undefined ? "" : routineSignature === "" ? `AND length(${signatureExpression}) = 0` : `AND ${signatureExpression} = ${quote(routineSignature)}`;
+    return `
+WITH routines AS (
+  SELECT p.proargnames, p.proargmodes, p.proallargtypes, p.proargtypes, p.prodefaultargpos,
+         COALESCE(array_length(p.proallargtypes, 1), p.pronargs::integer) AS arg_count,
+         COUNT(*) OVER () AS signature_count
+  FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = ${quote(schema)}
+    AND p.proname = ${quote(routineName)}
+    AND (pg_catalog.row_to_json(p)->>'prokind' = 'p' OR pg_catalog.row_to_json(p)->>'prosp' = 'true')
+    AND COALESCE(pg_catalog.row_to_json(p)->>'propackageid', '0') = '0'
+    ${signatureFilter}
+), args AS (
+  SELECT routines.*, pg_catalog.generate_series(1, greatest(arg_count, 1)) AS ordinal
+  FROM routines
+)
+SELECT proargnames[ordinal] AS name,
+       pg_catalog.format_type(COALESCE(proallargtypes[ordinal], proargtypes[ordinal - 1]), NULL) AS data_type,
+       CASE proargmodes[ordinal] WHEN 'o' THEN 'OUT' WHEN 'b' THEN 'INOUT' ELSE 'IN' END AS mode,
+       ordinal,
+       (ordinal - 1)::smallint = ANY(prodefaultargpos::smallint[]) AS has_default,
+       signature_count
+FROM args
+ORDER BY ordinal`.trim();
+  };
+
+  const execute = async (formatter: Parameters<typeof query>[0]) => {
+    const result = await api.executeQuery(connectionId, database, query(formatter), schema, undefined, { maxRows: 1024, pageSize: 1024 });
+    if (result.execution_error) throw new Error(result.error?.detail || String(result.rows[0]?.[0] ?? "Procedure parameter lookup failed"));
+    return result;
+  };
+
+  let result: QueryResult;
+  try {
+    result = await execute("pg_get_function_identity_arguments");
+  } catch (error) {
+    if (!/pg_get_function_identity_arguments/i.test(String(error)) || !/does not exist|undefined function/i.test(String(error))) throw error;
+    result = await execute("pg_get_function_arguments");
+  }
+  if (Number(result.rows[0]?.[5]) !== 1) throw new Error("Could not identify the selected procedure signature");
+  const rows = result.rows.filter((row) => row[1] != null);
+  return routineParametersFromResult({ ...result, rows }).map((parameter, index) => (rows[index][0] ? parameter : { ...parameter, isUnnamed: true }));
 }
 
 export type OraclePackageProcedureTarget = {
@@ -88,6 +143,8 @@ export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): b
     databaseType === "dameng" ||
     databaseType === "oceanbase-oracle" ||
     databaseType === "databend" ||
+    databaseType === "gaussdb" ||
+    databaseType === "opengauss" ||
     databaseType === "xugu"
   );
 }

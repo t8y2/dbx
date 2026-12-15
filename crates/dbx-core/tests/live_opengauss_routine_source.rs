@@ -85,6 +85,14 @@ async fn verify_sources(state: &AppState, connection_id: &str, database: &str, s
             "CREATE PROCEDURE \"{schema}\".source_out_only(OUT result text) AS \
              BEGIN result := 'dbx_out_only_marker'; END;"
         ),
+        format!(
+            "CREATE PROCEDURE \"{schema}\".source_array(IN integer[], OUT result integer) PACKAGE AS \
+             BEGIN result := 17; END;"
+        ),
+        format!(
+            "CREATE PROCEDURE \"{schema}\".source_array(IN items text[], OUT result text) PACKAGE AS \
+             BEGIN result := items[1]; END;"
+        ),
     ];
     for sql in fixtures {
         execute_sql_statement(state, connection_id, database, &sql, Some(schema), None)
@@ -95,8 +103,8 @@ async fn verify_sources(state: &AppState, connection_id: &str, database: &str, s
     let routine_types = ["PROCEDURE".to_string(), "FUNCTION".to_string()];
     let objects =
         list_objects_core(state, connection_id, database, schema, None, None, None, Some(&routine_types), None).await?;
-    if objects.len() != 7 {
-        return Err(format!("expected three procedures and four functions, got {objects:?}"));
+    if objects.len() != 9 {
+        return Err(format!("expected five procedures and four functions, got {objects:?}"));
     }
 
     let expected = [
@@ -107,6 +115,8 @@ async fn verify_sources(state: &AppState, connection_id: &str, database: &str, s
         ("source_overloaded", "", "FUNCTION", "dbx_noargs_function_marker"),
         ("source_noargs_procedure", "", "PROCEDURE", "dbx_noargs_procedure_marker"),
         ("source_out_only", "OUT result text", "PROCEDURE", "dbx_out_only_marker"),
+        ("source_array", "integer[]", "PROCEDURE", "result := 17"),
+        ("source_array", "text[]", "PROCEDURE", "result := items[1]"),
     ];
     for (name, argument_type, object_type, marker) in expected {
         let matches: Vec<_> = objects
@@ -154,6 +164,19 @@ async fn verify_sources(state: &AppState, connection_id: &str, database: &str, s
             return Err("default parameter was lost from the function source".to_string());
         }
         eprintln!("{connection_id}: loaded {object_type} {name}({})", object.signature.as_deref().unwrap_or_default());
+    }
+
+    for (call, expected) in [
+        ("source_out_only(NULL)", json!("dbx_out_only_marker")),
+        ("source_array(CAST(E'{17,29}' AS integer[]), NULL)", json!(17)),
+        (r#"source_array(CAST(E'{"alpha","beta"}' AS text[]), NULL)"#, json!("alpha")),
+        ("source_array(CAST(NULL AS integer[]), NULL)", json!(17)),
+    ] {
+        let sql = format!("CALL \"{schema}\".{call}");
+        let result = execute_sql_statement(state, connection_id, database, &sql, Some(schema), None).await?;
+        if result.rows != vec![vec![expected]] {
+            return Err(format!("{sql} returned unexpected OUT rows: {:?}", result.rows));
+        }
     }
 
     // An unmatched signature must not lose its identity filter. In particular,

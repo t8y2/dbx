@@ -1584,7 +1584,8 @@ public final class DbxJdbcPlugin {
             urlMatchesPrefix(url, "jdbc:mysql:") ||
             urlMatchesPrefix(url, "jdbc:mariadb:") ||
             urlMatchesPrefix(url, "jdbc:starrocks:") ||
-            urlMatchesPrefix(url, "jdbc:doris:")
+            urlMatchesPrefix(url, "jdbc:doris:") ||
+            urlMatchesPrefix(url, "jdbc:dm:")
         ) {
             return true;
         }
@@ -1595,7 +1596,8 @@ public final class DbxJdbcPlugin {
         String normalized = driverClass.toLowerCase(Locale.ROOT);
         return normalized.equals("com.mysql.cj.jdbc.driver") ||
             normalized.equals("com.mysql.jdbc.driver") ||
-            normalized.equals("org.mariadb.jdbc.driver");
+            normalized.equals("org.mariadb.jdbc.driver") ||
+            normalized.equals("dm.jdbc.driver.dmdriver");
     }
 
     private static boolean isPostgresConnection(JsonNode connection) {

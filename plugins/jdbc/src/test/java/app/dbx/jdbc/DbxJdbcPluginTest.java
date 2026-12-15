@@ -1747,6 +1747,25 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void damengConnectTimeoutSecondsAreMappedToMilliseconds() throws Exception {
+        Method method = DbxJdbcPlugin.class.getDeclaredMethod("applyConnectTimeout", JsonNode.class, Properties.class);
+        method.setAccessible(true);
+
+        for (String settings : List.of(
+            "\"connection_string\": \"jdbc:dm://db.example.test:5236\"",
+            "\"jdbc_driver_class\": \"dm.jdbc.driver.DmDriver\""
+        )) {
+            JsonNode connection = MAPPER.readTree("{\"connect_timeout_secs\":10," + settings + "}");
+            Properties properties = new Properties();
+
+            method.invoke(null, connection, properties);
+
+            assertEquals("10", properties.getProperty("loginTimeout"));
+            assertEquals("10000", properties.getProperty("connectTimeout"));
+        }
+    }
+
+    @Test
     void explicitJdbcUrlConnectTimeoutIsNotOverridden() throws Exception {
         Method method = DbxJdbcPlugin.class.getDeclaredMethod("applyConnectTimeout", JsonNode.class, Properties.class);
         method.setAccessible(true);

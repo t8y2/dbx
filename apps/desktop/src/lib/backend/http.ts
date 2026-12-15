@@ -2059,8 +2059,20 @@ export async function executeInManualTransaction(
 ): Promise<QueryResult[]> {
   requireDesktopTransactions();
   return post("/api/query/manual/execute", {
-    txnSessionId, sql, database, schema, maxRows, tableDataPreview, pageSize, resultSessionId,
-    classificationSql, executionId, timeoutSecs, boundStatements, deferLobs, reportCompilationErrors,
+    txnSessionId,
+    sql,
+    database,
+    schema,
+    maxRows,
+    tableDataPreview,
+    pageSize,
+    resultSessionId,
+    classificationSql,
+    executionId,
+    timeoutSecs,
+    boundStatements,
+    deferLobs,
+    reportCompilationErrors,
   });
 }
 

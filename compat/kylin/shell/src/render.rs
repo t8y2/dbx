@@ -39,7 +39,9 @@ fn diagnostics_file(data_dir: &Path) -> PathBuf {
 }
 
 pub fn safe_render_requested_by_env() -> bool {
-    std::env::var("DBX_SHELL_SAFE_RENDER").map(|value| matches!(value.trim(), "1" | "true" | "yes" | "on")).unwrap_or(false)
+    std::env::var("DBX_SHELL_SAFE_RENDER")
+        .map(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
 }
 
 pub fn safe_render_marker_present(data_dir: &Path) -> bool {
@@ -77,17 +79,16 @@ pub fn log(data_dir: &Path, message: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     let trimmed = if path.metadata().map(|meta| meta.len() > 64 * 1024).unwrap_or(false) {
-        std::fs::read_to_string(&path).map(|existing| {
-            let keep_from = existing.len().saturating_sub(48 * 1024);
-            existing[keep_from..].to_string()
-        }).unwrap_or_default()
+        std::fs::read_to_string(&path)
+            .map(|existing| {
+                let keep_from = existing.len().saturating_sub(48 * 1024);
+                existing[keep_from..].to_string()
+            })
+            .unwrap_or_default()
     } else {
         String::new()
     };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let line = format!("[{stamp}] {message}\n");
     let _ = std::fs::write(&path, format!("{trimmed}{line}"));
 }
@@ -138,7 +139,10 @@ pub fn write_report(data_dir: &Path, probe: &str, webkit: Option<String>) {
         env!("CARGO_PKG_VERSION"),
         std::fs::read_to_string("/etc/os-release")
             .ok()
-            .and_then(|text| text.lines().find(|line| line.starts_with("PRETTY_NAME=")).map(|line| line.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string()))
+            .and_then(|text| text
+                .lines()
+                .find(|line| line.starts_with("PRETTY_NAME="))
+                .map(|line| line.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string()))
             .unwrap_or_else(|| "unknown".to_string()),
         webkit.unwrap_or_else(|| "unknown".to_string()),
         probe,

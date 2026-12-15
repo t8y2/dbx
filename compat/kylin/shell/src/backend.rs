@@ -191,7 +191,8 @@ impl Backend {
             spawn_log_reader(stderr, log.clone(), verbose);
         }
 
-        let mut backend = Backend { child: Some(child), port, password: password.to_string(), session_cookie: None, log };
+        let mut backend =
+            Backend { child: Some(child), port, password: password.to_string(), session_cookie: None, log };
 
         match backend.wait_ready() {
             Ok(()) => Ok(backend),

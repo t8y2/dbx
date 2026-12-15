@@ -13,9 +13,9 @@ use gio::prelude::*;
 use glib::Cast;
 use gtk::prelude::*;
 use webkit2gtk::{
-    CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
-    NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt,
-    UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext,
+    CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    NavigationType, NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt,
+    URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext,
     WebContextExt, WebContextExtManual, WebView, WebViewExt,
 };
 
@@ -252,27 +252,35 @@ pub fn run(
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
             let tray_available = Rc::new(std::cell::Cell::new(false));
-            let (window, webview) = build_window(app, tray_available.clone(), &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone(), plugin_debug_js.clone());
+            let (window, webview) = build_window(
+                app,
+                tray_available.clone(),
+                &launch,
+                data_dir.clone(),
+                watchdog,
+                sink.clone(),
+                windows.clone(),
+                new_window_url.clone(),
+                plugin_debug_js.clone(),
+            );
             if pty_test {
                 let registry = crate::pty::registry();
                 let sink_log = data_dir.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
                 {
                     let sink_log = sink_log.clone();
-                    glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
-                        loop {
-                            match rx.try_recv() {
-                                Ok((_, data)) => {
-                                    use base64::Engine as _;
-                                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&data) {
-                                        let text = String::from_utf8_lossy(&bytes);
-                                        eprintln!("[dbx-shell] PTY 输出: {text:?}");
-                                        crate::render::log(&sink_log, &format!("PTY 输出: {text:?}"));
-                                    }
+                    glib::timeout_add_local(std::time::Duration::from_millis(60), move || loop {
+                        match rx.try_recv() {
+                            Ok((_, data)) => {
+                                use base64::Engine as _;
+                                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&data) {
+                                    let text = String::from_utf8_lossy(&bytes);
+                                    eprintln!("[dbx-shell] PTY 输出: {text:?}");
+                                    crate::render::log(&sink_log, &format!("PTY 输出: {text:?}"));
                                 }
-                                Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
-                                Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
                             }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
                         }
                     });
                 }
@@ -305,10 +313,12 @@ pub fn run(
                     attach_ui_smoke(&webview, &out_dir, hold_seconds, smoke_result_for_ui.clone(), app.clone())
                 }
                 None => {
-                    window.connect_delete_event(glib::clone!(@weak webview => @default-return glib::signal::Inhibit(true), move |window, _| {
-                        crate::workspace::request_close(window, &webview, false);
-                        glib::signal::Inhibit(true)
-                    }));
+                    window.connect_delete_event(
+                        glib::clone!(@weak webview => @default-return glib::signal::Inhibit(true), move |window, _| {
+                            crate::workspace::request_close(window, &webview, false);
+                            glib::signal::Inhibit(true)
+                        }),
+                    );
                 }
             }
 
@@ -342,7 +352,6 @@ pub fn run(
             }
 
             webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));
-
         });
     }
 
@@ -464,20 +473,18 @@ fn build_window(
                     let command = parts.get(3).map(|v| v.to_string()).filter(|v| !v.is_empty());
                     let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
                     let view_for_pty = view_for_bridge.clone();
-                    glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
-                        loop {
-                            match rx.try_recv() {
-                                Ok((session, data)) => {
-                                    let script = format!(
-                                        "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
-                                        session.replace('"', ""),
-                                        data.replace('"', "")
-                                    );
-                                    view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
-                                }
-                                Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
-                                Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
+                    glib::timeout_add_local(std::time::Duration::from_millis(40), move || loop {
+                        match rx.try_recv() {
+                            Ok((session, data)) => {
+                                let script = format!(
+                                    "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
+                                    session.replace('"', ""),
+                                    data.replace('"', "")
+                                );
+                                view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
                             }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
                         }
                     });
                     let registry = pty_registry.clone();
@@ -538,7 +545,13 @@ fn build_window(
                         Some(parts) => parts,
                         None => return,
                     };
-                    open_secondary_window(app_for_bridge.upcast_ref(), &context_for_bridge, label, url, registry_for_bridge.clone());
+                    open_secondary_window(
+                        app_for_bridge.upcast_ref(),
+                        &context_for_bridge,
+                        label,
+                        url,
+                        registry_for_bridge.clone(),
+                    );
                 }
                 other if other.starts_with("close-window:") => {
                     let label = other.trim_start_matches("close-window:");
@@ -617,7 +630,13 @@ fn build_window(
             let uri = action.request().and_then(|request| request.uri());
             if let Some(uri) = uri {
                 if uri.starts_with(&origin_for_new) {
-                    open_secondary_window(&app_for_new, &context_for_new, &format!("popup-{uri}"), &uri, windows_for_new.clone());
+                    open_secondary_window(
+                        &app_for_new,
+                        &context_for_new,
+                        &format!("popup-{uri}"),
+                        &uri,
+                        windows_for_new.clone(),
+                    );
                 } else if uri.starts_with("http://") || uri.starts_with("https://") {
                     if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
                         eprintln!("[dbx-shell] 无法打开外部链接 {uri}: {error}");
@@ -746,7 +765,8 @@ fn build_window(
         let window_for_queue = window.clone();
         glib::timeout_add_local(Duration::from_millis(700), move || {
             if let Ok(entries) = std::fs::read_dir(&queue_dir) {
-                let mut files: Vec<std::path::PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
+                let mut files: Vec<std::path::PathBuf> =
+                    entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
                 files.sort();
                 for path in files {
                     let payload = std::fs::read_to_string(&path).ok();
@@ -968,9 +988,8 @@ impl TargetSink {
                 return;
             }
         };
-        let script = format!(
-            "window.__dbxPendingOpen = {payload}; window.dispatchEvent(new Event('dbx-shell-open-target'));"
-        );
+        let script =
+            format!("window.__dbxPendingOpen = {payload}; window.dispatchEvent(new Event('dbx-shell-open-target'));");
         view.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
     }
 }
@@ -1206,7 +1225,9 @@ fn open_secondary_window(
     url: &str,
     windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
 ) {
-    if crate::update_bridge::installing() { return; }
+    if crate::update_bridge::installing() {
+        return;
+    }
     if let Some(existing) = windows.borrow().get(label) {
         existing.present();
         return;
@@ -1316,24 +1337,21 @@ fn set_clipboard(text: &str, html: &str, data_dir: &Path) {
     let html_owned = html.to_string();
     let data_dir_owned = data_dir.to_path_buf();
     let stored = std::rc::Rc::new(std::cell::RefCell::new(Some((html_owned, text_owned))));
-    clipboard.set_with_data(
-        &targets,
-        move |_, selection, info| {
-            let guard = stored.borrow();
-            let Some((html, text)) = guard.as_ref() else { return };
-            let payload = match info {
-                0 => html.as_bytes().to_vec(),
-                _ => text.as_bytes().to_vec(),
-            };
-            let target = gtk::gdk::Atom::intern(match info {
-                0 => "text/html",
-                1 => "UTF8_STRING",
-                2 => "text/plain;charset=utf-8",
-                _ => "text/plain",
-            });
-            selection.set(&target, 8, &payload);
-        },
-    );
+    clipboard.set_with_data(&targets, move |_, selection, info| {
+        let guard = stored.borrow();
+        let Some((html, text)) = guard.as_ref() else { return };
+        let payload = match info {
+            0 => html.as_bytes().to_vec(),
+            _ => text.as_bytes().to_vec(),
+        };
+        let target = gtk::gdk::Atom::intern(match info {
+            0 => "text/html",
+            1 => "UTF8_STRING",
+            2 => "text/plain;charset=utf-8",
+            _ => "text/plain",
+        });
+        selection.set(&target, 8, &payload);
+    });
     crate::render::log(&data_dir_owned, "剪贴板已写入（text/html + text/plain）");
 }
 

@@ -5,18 +5,18 @@
 //! 所以桌面壳与后端运行时在这里被拆开：后端是零 glibc 依赖的静态二进制，
 //! 外壳只链接系统自带的 GTK3 / WebKitGTK 4.0。
 
-mod deb_update;
-mod update_bridge;
 mod backend;
-mod render;
+mod deb_update;
 mod pty;
+mod render;
 mod tray;
+mod update_bridge;
 // 见 compat_shim.rs：去掉 glibc 2.29 唯一符号依赖
 mod compat_shim;
+mod file_bridge;
+mod sql_files;
 mod ui;
 mod workspace;
-mod sql_files;
-mod file_bridge;
 
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -222,7 +222,9 @@ fn real_main() -> i32 {
             payload.push(serde_json::json!({ "kind": "activate" }));
         }
         let path = queue_dir.join(format!("{stamp}-{}.json", std::process::id()));
-        match std::fs::File::create(&path).and_then(|mut file| file.write_all(serde_json::to_string(&payload)?.as_bytes())) {
+        match std::fs::File::create(&path)
+            .and_then(|mut file| file.write_all(serde_json::to_string(&payload)?.as_bytes()))
+        {
             Ok(()) => eprintln!("[dbx-shell] 已有实例在运行，已把 {} 个请求转交", payload.len()),
             Err(error) => {
                 eprintln!("[dbx-shell] 转交请求失败: {error}");

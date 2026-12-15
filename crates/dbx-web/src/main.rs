@@ -1651,7 +1651,8 @@ async fn serve() -> Result<(), String> {
     let api =
         api.route("/query/build-duckdb-attach-database-sql", post(routes::query::build_duckdb_attach_database_sql));
 
-    let api = if !password_disabled && !demo_mode
+    let api = if !password_disabled
+        && !demo_mode
         && std::env::var("DBX_KYLIN_DESKTOP").as_deref() == Ok("1")
         && std::env::var("DBX_BIND_ADDR").as_deref() == Ok("127.0.0.1")
     {

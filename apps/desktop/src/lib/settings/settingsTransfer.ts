@@ -175,6 +175,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "batchColumnSelectionEnabled",
     "tableCompletionSchemaQualification",
     "insertSpaceAfterCompletion",
+    "snippetCompletionSingleLine",
     "sqlServerSpaceConfirmsCompletion",
     "functionCompletionIncludeParams",
     "sequenceCompletionEnabled",
@@ -193,6 +194,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "restoreSqlFromSourcePasteEnabled",
     "sqlSemanticDiagnosticsMode",
     "confirmDangerousSqlExecution",
+    "blockDdlExecution",
     "continueOnErrorOnBatch",
     "confirmUnsavedSqlClose",
     "appCloseUnsavedTabsMode",
@@ -204,6 +206,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "generateSqlQuoteIdentifiers",
     "formatSqlOnSqlFileSave",
     "ddlOpenMode",
+    "ddlDisplayMode",
     "showTableDdlHoverPreview",
     "tableHoverLookupMode",
     "sqlVariableSubstitutionEnabled",
@@ -298,6 +301,10 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridStripedRows",
     "dataGridZebraRowBg",
     "dataGridResultBackground",
+    "dataGridPrimaryKeyColumnColorEnabled",
+    "dataGridPrimaryKeyColumnColor",
+    "dataGridNotNullColumnColorEnabled",
+    "dataGridNotNullColumnColor",
     "flatteningMultiLineText",
     "dataGridShowWhitespace",
     "pageSize",
@@ -425,6 +432,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "qualifyColumnCompletions",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",
+  "snippetCompletionSingleLine",
   "fontSmoothing",
   "confirmDangerousSqlExecution",
   "confirmUnsavedSqlClose",
@@ -441,6 +449,8 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "compactColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridStripedRows",
+  "dataGridPrimaryKeyColumnColorEnabled",
+  "dataGridNotNullColumnColorEnabled",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
   "infiniteScroll",
@@ -510,7 +520,7 @@ const CUSTOM_THEME_DDL_COLORS_SHAPE = valueKindShape(DEFAULT_CUSTOM_THEME_DDL_CO
  * cover them and a wrong-typed value (e.g. `background: {}`) would otherwise
  * pass validation and reach the persisted settings.
  */
-const CUSTOM_THEME_OPTIONAL_COLOR_KEYS = ["background", "foreground", "activeLine", "selection", "cursor", "gutterBackground", "lineNumber", "matchingBracket"] as const;
+const CUSTOM_THEME_OPTIONAL_COLOR_KEYS = ["schema", "alias", "background", "foreground", "activeLine", "selection", "cursor", "gutterBackground", "lineNumber", "matchingBracket"] as const;
 
 function hasValidOptionalColorKinds(value: unknown): boolean {
   if (!isPlainObject(value)) return false;

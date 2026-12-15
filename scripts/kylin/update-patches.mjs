@@ -33,11 +33,11 @@ export const updatePatches = [
     `        const { listen } = await import("@tauri-apps/api/event");
         unlisten = await listen<UpdateDownloadProgress>("update-download-progress", ({ payload }) => {
           if (token !== generation || payload.attempt_id !== attemptId || payload.version !== version) return;
-          downloadProgress.value = updateProgressPercent(payload);
+          applyDownloadProgress(payload);
         });`,
     `        const onProgress = (payload: UpdateDownloadProgress) => {
           if (token !== generation || payload.attempt_id !== attemptId || payload.version !== version) return;
-          downloadProgress.value = updateProgressPercent(payload);
+          applyDownloadProgress(payload);
         };
         if (debUpdate) {
           const listener = (event: Event) => onProgress((event as CustomEvent<UpdateDownloadProgress>).detail);
@@ -47,7 +47,7 @@ export const updatePatches = [
           const { listen } = await import("@tauri-apps/api/event");
           unlisten = await listen<UpdateDownloadProgress>("update-download-progress", ({ payload }) => onProgress(payload));
         }`),
-  patch(updater, "release-link", "  // Beta releases are mirrored", "  if (" + bridge + ") return info?.release_url || fallbackUrl;\n  // Beta releases are mirrored"),
+  patch(updater, "release-link", "  const normalizedSource = normalizeUpdateDownloadSource(source);", "  if (" + bridge + ") return info?.release_url || fallbackUrl;\n  const normalizedSource = normalizeUpdateDownloadSource(source);"),
   patch(app, "startup", "        if (isDesktop) {\n          updateWindowReady = true;", '        if (isDesktop || "__DBX_DEB_UPDATE__" in window) {\n          updateWindowReady = true;'),
   patch(app, "prepare", "  if (!isDesktop || updatePreparation) return;", '  if ((!isDesktop && !("__DBX_DEB_UPDATE__" in window)) || updatePreparation) return;'),
   patch(app, "transactions", "tab.isCancelling || tab.isExplaining || tab.txnSessionId", 'tab.isCancelling || tab.isExplaining || tab.txnSessionId || tab.autoCommitOpenTransaction || tab.txnStatus === "opening" || tab.txnStatus === "ending"'),

@@ -101,7 +101,7 @@ export const sqlFilePatches = [
     'shellFiles("renameDir", { root: _rootPath, path: _folderPath, name: _folderName })'),
   route("shell-deleteDir", 'export async function deleteSqlFolderInFolder(_rootPath: string, _folderPath: string): Promise<void> {',
     'shellFiles("deleteDir", { root: _rootPath, path: _folderPath })'),
-  route("shell-search", 'export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {',
+  route("shell-search", 'export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string, _includeContentHash?: boolean): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {',
     'shellFiles("search", { roots: _roots, query: _query, filter: _fileFilter })'),
   route("shell-global", 'export async function globalSearch(_request: GlobalSearchRequest): Promise<GlobalSearchResponse> {',
     'shellFiles("global", { ..._request })'),

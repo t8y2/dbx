@@ -481,6 +481,15 @@ export type TreeClipboard =
       viewName: string;
     }
   | {
+      kind: "routine-copy";
+      connectionId: string;
+      database: string;
+      schema?: string;
+      objectName: string;
+      objectType: "PROCEDURE" | "FUNCTION";
+      signature?: string;
+    }
+  | {
       kind: "connection-copy";
       connections: TreeClipboardConnectionEntry[];
     }

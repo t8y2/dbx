@@ -4856,6 +4856,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Hapus setelah memaksa menutup koneksi yang ada",
     dropDatabaseCloseConnectionsHint:
       "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
+    copyRoutine: "Salin {type}",
+    pasteRoutine: "Tempel sebagai backup",
+    createRoutineBackup: "Buat backup",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",
@@ -5829,6 +5832,15 @@ export default withEnglishFallback({
     sortAsc: "Menaik",
     sortDesc: "Menurun",
     sortBy: "Urutkan berdasarkan",
+    routineBackupTitle: "Backup {type}",
+    routineBackupNameLabel: "Nama backup",
+    routineBackupHint: "Buat objek baru sesuai definisi asli, pertahankan DEFINER dan badan prosedur, agar dapat dipulihkan persis seperti semula.",
+    routineBackupNameRequired: "Masukkan nama backup yang valid",
+    routineBackupUnsupported: "Database saat ini tidak mendukung backup prosedur",
+    routineBackupSourceUnavailable: "Tidak dapat membaca definisi «{name}»",
+    routineBackupGuardSource: "Buat backup prosedur",
+    routineBackupSuccess: "Telah dibackup sebagai «{name}»",
+    routineBackupFailed: "Backup gagal: {message}",
   },
   structureEditor: {
     createTitle: "Buat Tabel",

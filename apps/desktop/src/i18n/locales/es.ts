@@ -5867,6 +5867,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Eliminar forzando el cierre de las conexiones existentes",
     dropDatabaseCloseConnectionsHint:
       "SQL Server no permite eliminar una base de datos que todavía está en uso por otras sesiones. Antes de eliminarla, se forzará la desconexión de esas sesiones (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); las consultas que estén ejecutando y las transacciones sin confirmar se revertirán.",
+    copyRoutine: "Copiar {type}",
+    pasteRoutine: "Pegar como copia de seguridad",
+    createRoutineBackup: "Crear copia de seguridad",
   },
   visibleDatabases: {
     title: "Bases de datos visibles",
@@ -6718,6 +6721,15 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "No se pudo verificar el procedimiento del paquete ni leer los parámetros. Vuelva a abrir el cuadro de diálogo e inténtelo de nuevo.",
     packageProcedureNotCallable: "No se puede llamar a este procedimiento desde fuera del paquete. Verifique que su declaración coincida con la especificación del paquete en la base de datos.",
     packageProcedureOverloaded: "Este procedimiento tiene varias sobrecargas. En el editor SQL, escriba una llamada PL/SQL indicando la sobrecarga que desea ejecutar.",
+    routineBackupTitle: "Copia de seguridad de {type}",
+    routineBackupNameLabel: "Nombre de la copia de seguridad",
+    routineBackupHint: "Crea un nuevo objeto según la definición original, conservando DEFINER y el cuerpo de la rutina para poder restaurarla tal cual.",
+    routineBackupNameRequired: "Introduce un nombre de copia de seguridad válido",
+    routineBackupUnsupported: "La base de datos actual no admite copias de seguridad de rutinas",
+    routineBackupSourceUnavailable: "No se puede leer la definición de «{name}»",
+    routineBackupGuardSource: "Crear copia de seguridad de rutina",
+    routineBackupSuccess: "Se ha creado una copia de seguridad como «{name}»",
+    routineBackupFailed: "Error al crear la copia de seguridad: {message}",
   },
   postgresForeignTable: {
     tableKind: "Tipo de tabla",

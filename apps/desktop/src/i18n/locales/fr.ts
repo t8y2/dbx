@@ -5784,6 +5784,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Supprimer après avoir fermé de force les connexions existantes",
     dropDatabaseCloseConnectionsHint:
       "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
+    copyRoutine: "Copier {type}",
+    pasteRoutine: "Coller comme sauvegarde",
+    createRoutineBackup: "Créer une sauvegarde",
   },
   visibleDatabases: {
     title: "Bases de données visibles",
@@ -6971,6 +6974,15 @@ export default withEnglishFallback({
     typeManagementTitle: "Modifications TYPE",
     typeManagementUseSave: "Utilisez « Prévisualiser et enregistrer » pour la source TYPE ; ne l'exécutez pas directement.",
     typeManagementValidationPending: "Corrigez la définition ou les dépendances, puis revalidez. Confirmez l'exécution après le succès de la validation.",
+    routineBackupTitle: "Sauvegarde {type}",
+    routineBackupNameLabel: "Nom de la sauvegarde",
+    routineBackupHint: "Crée un nouvel objet à partir de la définition d'origine, en conservant le DEFINER et le corps de la routine, afin de permettre une restauration à l'identique.",
+    routineBackupNameRequired: "Veuillez saisir un nom de sauvegarde valide",
+    routineBackupUnsupported: "La base de données actuelle ne prend pas en charge la sauvegarde des routines",
+    routineBackupSourceUnavailable: "Impossible de lire la définition de « {name} »",
+    routineBackupGuardSource: "Créer une sauvegarde de routine",
+    routineBackupSuccess: "Sauvegardé sous « {name} »",
+    routineBackupFailed: "Échec de la sauvegarde : {message}",
   },
   structureEditor: {
     unsetDefault: "Aucune valeur par défaut",

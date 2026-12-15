@@ -4904,6 +4904,9 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Usuń po wymuszeniu zamknięcia istniejących połączeń",
     dropDatabaseCloseConnectionsHint:
       "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
+    copyRoutine: "Kopiuj {type}",
+    pasteRoutine: "Wklej jako kopię zapasową",
+    createRoutineBackup: "Utwórz kopię zapasową",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",
@@ -5845,6 +5848,15 @@ export default withEnglishFallback({
     sortAsc: "Rosnąco",
     sortDesc: "Malejąco",
     sortBy: "Sortuj według",
+    routineBackupTitle: "Kopia zapasowa {type}",
+    routineBackupNameLabel: "Nazwa kopii zapasowej",
+    routineBackupHint: "Utwórz nowy obiekt według oryginalnej definicji, zachowując DEFINER i ciało procedury, aby umożliwić przywrócenie w oryginalnej postaci.",
+    routineBackupNameRequired: "Wprowadź prawidłową nazwę kopii zapasowej",
+    routineBackupUnsupported: "Bieżąca baza danych nie obsługuje kopii zapasowej procedur",
+    routineBackupSourceUnavailable: "Nie można odczytać definicji „{name}”",
+    routineBackupGuardSource: "Utwórz kopię zapasową procedury",
+    routineBackupSuccess: "Utworzono kopię zapasową jako „{name}”",
+    routineBackupFailed: "Tworzenie kopii zapasowej nie powiodło się: {message}",
   },
   structureEditor: {
     createTitle: "Utwórz tabelę",

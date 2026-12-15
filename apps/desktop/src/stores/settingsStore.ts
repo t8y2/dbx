@@ -731,7 +731,7 @@ const OFFICIAL_AI_PROVIDER_HOSTS: Partial<Record<AiProvider, readonly string[]>>
   openai: ["api.openai.com"],
   gemini: ["generativelanguage.googleapis.com"],
   deepseek: ["api.deepseek.com"],
-  kimi: ["api.moonshot.cn", "api.moonshot.ai"],
+  kimi: ["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
   qwen: ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
   zhipu: ["open.bigmodel.cn", "api.z.ai"],
   minimax: ["api.minimax.io", "api.minimaxi.com"],

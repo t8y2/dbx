@@ -1917,7 +1917,7 @@ fn official_provider_hosts(provider: &AiProvider) -> &'static [&'static str] {
         AiProvider::Openai => &["api.openai.com"],
         AiProvider::Gemini => &["generativelanguage.googleapis.com"],
         AiProvider::Deepseek => &["api.deepseek.com"],
-        AiProvider::Kimi => &["api.moonshot.cn", "api.moonshot.ai"],
+        AiProvider::Kimi => &["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
         AiProvider::Qwen => &["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
         AiProvider::Zhipu => &["open.bigmodel.cn", "api.z.ai"],
         AiProvider::MiniMax => &["api.minimax.io", "api.minimaxi.com"],
@@ -6944,6 +6944,7 @@ mod tests {
             (AiProvider::Openai, "https://api.openai.com/v1/chat/completions"),
             (AiProvider::Gemini, "https://generativelanguage.googleapis.com"),
             (AiProvider::Deepseek, "https://api.deepseek.com/v1"),
+            (AiProvider::Kimi, "https://api.kimi.com/coding/"),
             (AiProvider::Qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1"),
             (AiProvider::MiniMax, "https://api.minimax.io/v1"),
         ] {

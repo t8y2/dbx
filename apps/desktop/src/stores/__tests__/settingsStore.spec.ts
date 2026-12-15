@@ -1882,6 +1882,7 @@ describe("settingsStore AI API key normalization", () => {
     expect(aiConfigRequiresApiKey("openai", "http://127.0.0.1:18090/v1/chat/completions")).toBe(false);
     expect(aiConfigRequiresApiKey("claude", "https://api.anthropic.com/v1/messages")).toBe(true);
     expect(aiConfigRequiresApiKey("claude", "http://127.0.0.1:8080/v1/messages")).toBe(false);
+    expect(aiConfigRequiresApiKey("kimi", "https://api.kimi.com/coding/")).toBe(true);
     expect(aiConfigRequiresApiKey("zhipu", "https://api.z.ai/api/coding/paas/v4")).toBe(true);
     expect(aiConfigRequiresApiKey("minimax", "https://api.minimaxi.com/v1")).toBe(true);
     expect(aiConfigRequiresApiKey("openai-compatible", "https://www.packyapi.ai/v1")).toBe(true);

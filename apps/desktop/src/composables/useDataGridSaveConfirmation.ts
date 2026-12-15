@@ -11,6 +11,7 @@ export function useDataGridSaveConfirmation(): {
   total: ComputedRef<number>;
   targetLabel: ComputedRef<string | undefined>;
   statements: ComputedRef<string[]>;
+  warning: ComputedRef<string | undefined>;
   request: (request: DataGridSaveConfirmationRequest) => Promise<boolean>;
   confirm: () => void;
   cancel: () => void;
@@ -31,6 +32,7 @@ export function useDataGridSaveConfirmation(): {
   const total = computed(() => updates.value + inserts.value + deletes.value);
   const targetLabel = computed(() => pending.value?.targetLabel);
   const statements = computed(() => pending.value?.statements ?? []);
+  const warning = computed(() => pending.value?.warning);
 
   function settle(confirmed: boolean) {
     const resolve = resolvePending;
@@ -60,5 +62,5 @@ export function useDataGridSaveConfirmation(): {
 
   onScopeDispose(() => settle(false));
 
-  return { pending, open, updates, inserts, deletes, total, targetLabel, statements, request, confirm, cancel };
+  return { pending, open, updates, inserts, deletes, total, targetLabel, statements, warning, request, confirm, cancel };
 }

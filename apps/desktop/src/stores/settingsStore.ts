@@ -1258,6 +1258,7 @@ export interface EditorSettings {
   dataGridVisibleCopyExtractorsMigrationVersion: number;
   dataGridExtractorOptionsMigrationVersion: number;
   resultRunDisplayMode: ResultRunDisplayMode;
+  showQueryResultDdlButton: boolean;
   defaultAutoKeepResults: boolean;
   pinResultTabOnClick: boolean;
   multiStatementDefaultView: MultiStatementDefaultView;
@@ -1714,6 +1715,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
   dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
   resultRunDisplayMode: "tabs",
+  showQueryResultDdlButton: true,
   defaultAutoKeepResults: false,
   pinResultTabOnClick: true,
   multiStatementDefaultView: "result",
@@ -2574,6 +2576,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
     dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
     resultRunDisplayMode: normalizeResultRunDisplayMode(settings.resultRunDisplayMode),
+    showQueryResultDdlButton: settings.showQueryResultDdlButton !== false,
     defaultAutoKeepResults: settings.defaultAutoKeepResults === true,
     pinResultTabOnClick: settings.pinResultTabOnClick !== false,
     multiStatementDefaultView: normalizeMultiStatementDefaultView(settings.multiStatementDefaultView),
@@ -3665,6 +3668,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridVisibleCopyExtractorsMigrationVersion !== undefined) editorSettings.value.dataGridVisibleCopyExtractorsMigrationVersion = DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION;
     if (partial.dataGridExtractorOptionsMigrationVersion !== undefined) editorSettings.value.dataGridExtractorOptionsMigrationVersion = DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION;
     if (partial.resultRunDisplayMode !== undefined) editorSettings.value.resultRunDisplayMode = normalizeResultRunDisplayMode(partial.resultRunDisplayMode);
+    if (partial.showQueryResultDdlButton !== undefined) editorSettings.value.showQueryResultDdlButton = partial.showQueryResultDdlButton !== false;
     if (partial.defaultAutoKeepResults !== undefined) editorSettings.value.defaultAutoKeepResults = partial.defaultAutoKeepResults === true;
     if (partial.pinResultTabOnClick !== undefined) editorSettings.value.pinResultTabOnClick = partial.pinResultTabOnClick !== false;
     if (partial.multiStatementDefaultView !== undefined) editorSettings.value.multiStatementDefaultView = normalizeMultiStatementDefaultView(partial.multiStatementDefaultView);

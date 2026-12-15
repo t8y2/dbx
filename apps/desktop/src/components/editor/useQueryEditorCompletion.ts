@@ -1350,7 +1350,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function localSchemaTableKey(table: SqlCompletionTable & { nameQuoted?: boolean; schemaQuoted?: boolean }): string {
-    const part = (value: string | undefined, quoted: boolean | undefined) => (value === undefined ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
+    // Restored tabs can leave null scope fields in the shared table index.
+    const part = (value: string | null | undefined, quoted: boolean | undefined) => (value == null ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
     return JSON.stringify([part(table.catalog, false), part(table.database, false), part(table.schema, table.schemaQuoted), part(table.name, table.nameQuoted)]);
   }
 
@@ -2183,14 +2184,19 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   async function refreshActiveSqlCompletion(fullDoc: string, position: number, completionContext: ReturnType<typeof getSqlCompletionContext>) {
     const currentView = view.value;
-    if (!currentView || runtime.codeMirrorCompletionStatus?.(currentView.state) !== "active") return;
-    if (currentView.state.doc.toString() !== fullDoc || currentView.state.selection.main.head !== position) return;
+    if (!currentView || !runtime.codeMirrorCompletionStatus?.(currentView.state)) return;
     const doc = currentView.state.doc;
+    const epoch = completionEpoch;
+    const stillActive = () => epoch === completionEpoch && view.value === currentView && currentView.state.doc === doc && currentView.state.selection.main.head === position && runtime.codeMirrorCompletionStatus?.(currentView.state) === "active";
+    // Cached metadata can resolve before CodeMirror accepts the initial local
+    // result. Let that result settle before checking whether the list is open.
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    if (!stillActive() || doc.toString() !== fullDoc) return;
     const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentView.state);
-    if (!analysis || view.value !== currentView || currentView.state.doc !== doc || currentView.state.selection.main.head !== position) return;
+    if (!analysis || !stillActive()) return;
     const currentContext = analysis.completionContext;
     if (currentContext.prefix !== completionContext.prefix || currentContext.contextKind !== completionContext.contextKind) return;
-    scheduleSqlCompletionStart(currentView);
+    startTypedSqlCompletion(currentView);
   }
 
   return {

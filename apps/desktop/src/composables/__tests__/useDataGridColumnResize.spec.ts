@@ -81,18 +81,35 @@ describe("useDataGridColumnResize", () => {
     const state = createResizeState({ columns: ["region", "score"], rows: [["North", 8]], widthMode: "content", headerExtraWidths: extraWidths });
     state.initColumnWidths();
     const base = state.renderedColumnWidths.value.slice();
-    extraWidths.value = [28, 0];
-    expect(state.renderedColumnWidths.value).toEqual([base[0] + 28, base[1]]);
+    extraWidths.value = [12, 0];
+    expect(state.renderedColumnWidths.value).toEqual([base[0] + 12, base[1]]);
     expect(state.columnWidths.value).toEqual(base);
     extraWidths.value = [0, 0];
     expect(state.renderedColumnWidths.value).toEqual(base);
-    extraWidths.value = [28, 0];
+    extraWidths.value = [12, 0];
     state.onResizeStart(0, new MouseEvent("mousedown", { clientX: 100, cancelable: true }));
     document.dispatchEvent(new MouseEvent("mouseup", { clientX: 120 }));
     const manualWidth = state.columnWidths.value[0];
     expect(state.renderedColumnWidths.value[0]).toBe(manualWidth);
     extraWidths.value = [0, 0];
     expect(state.renderedColumnWidths.value[0]).toBe(manualWidth);
+  });
+
+  it("sets exact widths by source index and restores them without stretching", () => {
+    const options = { columns: ["a", "b", "c"], rows: [[1, 2, 3]], columnIndexes: [2, 0, 4], cacheKey: "exact-batch-width", viewportWidth: 1000 };
+    const state = createResizeState(options);
+    state.initColumnWidths();
+    const prior = [...state.columnWidths.value];
+    state.setColumnWidths([0, 4, 100], 50);
+    expect(state.columnWidths.value).toEqual(prior);
+    state.setColumnWidths([0, 4, 100], 96);
+    expect(state.renderedColumnWidths.value.slice(1)).toEqual([96, 96]);
+    expect(state.columnWidths.value[0]).toBe(prior[0]);
+    const restored = createResizeState(options);
+    restored.initColumnWidths();
+    expect(restored.renderedColumnWidths.value.slice(1)).toEqual([96, 96]);
+    restored.resetColumnWidths();
+    expect(restored.columnWidths.value).toEqual(prior);
   });
 
   it("refits sampled widths after refresh while preserving manual widths and append growth", async () => {

@@ -16,7 +16,18 @@ import {
   type TableDataGridColumnOrderChangedDetail,
 } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { buildDataGridColumnLookupItems, filterDataGridColumnLookupItems, type DataGridColumnLookupItem } from "@/lib/dataGrid/dataGridColumnLookup";
-import { hiddenColumnIndexesAfterHiding, hiddenColumnIndexesForKeys, hiddenColumnIndexesWithAllNullColumns, hiddenColumnKeysForIndexes, invertedHiddenColumnIndexes, nextHiddenColumnIndexes, removeAutoHiddenColumnIndexes, visibleColumnIndexesForFilter } from "@/lib/dataGrid/dataGridColumnVisibility";
+import {
+  hiddenColumnIndexesAfterHiding,
+  hiddenColumnIndexesAfterInverting,
+  hiddenColumnIndexesAfterShowing,
+  hiddenColumnIndexesForKeys,
+  hiddenColumnIndexesWithAllNullColumns,
+  hiddenColumnKeysForIndexes,
+  invertedHiddenColumnIndexes,
+  nextHiddenColumnIndexes,
+  removeAutoHiddenColumnIndexes,
+  visibleColumnIndexesForFilter,
+} from "@/lib/dataGrid/dataGridColumnVisibility";
 
 export type RenderedDataGridColumn = {
   visibleColIdx: number;
@@ -252,6 +263,30 @@ export function useDataGridColumnLayoutState(options: {
     persistHiddenColumnKeys();
   }
 
+  // 保持 autoHiddenNullColumnIndexes ⊆ hiddenColumnIndexes：列重新可见后必须摘除其标记。
+  function clearAutoHiddenColumnIndexes(columnIndexes: Iterable<number>) {
+    if (autoHiddenNullColumnIndexes.value.size === 0) return;
+    const next = new Set(autoHiddenNullColumnIndexes.value);
+    let changed = false;
+    for (const index of columnIndexes) {
+      if (next.delete(index)) changed = true;
+    }
+    if (changed) autoHiddenNullColumnIndexes.value = next;
+  }
+
+  // 批量显示：一次 hiddenColumnIndexes 提交、一次持久化。与 showColumn 一致，
+  // 只摘除实际变为可见列的自动隐藏标记，automaticHiddenColumnIndexes 的其它项保持不动。
+  function showColumns(columnIndexes: Iterable<number>) {
+    const availableIndexes = toValue(options.displayableColumnIndexes);
+    const available = new Set(availableIndexes);
+    const requested = [...new Set(columnIndexes)].filter((index) => Number.isInteger(index) && available.has(index) && hiddenColumnIndexes.value.has(index));
+    if (requested.length === 0) return;
+
+    hiddenColumnIndexes.value = hiddenColumnIndexesAfterShowing({ columnIndexes: requested, hiddenIndexes: hiddenColumnIndexes.value, availableIndexes });
+    clearAutoHiddenColumnIndexes(requested);
+    persistHiddenColumnKeys();
+  }
+
   function showAllColumns() {
     hiddenColumnIndexes.value = new Set();
     autoHiddenNullColumnIndexes.value = new Set();
@@ -271,9 +306,25 @@ export function useDataGridColumnLayoutState(options: {
     persistHiddenColumnKeys();
   }
 
-  function invertColumnVisibility() {
-    hiddenColumnIndexes.value = invertedHiddenColumnIndexes([...toValue(options.displayableColumnIndexes)], hiddenColumnIndexes.value);
-    autoHiddenNullColumnIndexes.value = new Set();
+  function invertColumnVisibility(columnIndexes?: Iterable<number>) {
+    const availableIndexes = [...toValue(options.displayableColumnIndexes)];
+    if (columnIndexes === undefined) {
+      hiddenColumnIndexes.value = invertedHiddenColumnIndexes(availableIndexes, hiddenColumnIndexes.value);
+      autoHiddenNullColumnIndexes.value = new Set();
+      persistHiddenColumnKeys();
+      return;
+    }
+
+    const targets = [...new Set(columnIndexes)];
+    if (targets.length === 0) return;
+    const previous = hiddenColumnIndexes.value;
+    const next = hiddenColumnIndexesAfterInverting({ columnIndexes: targets, hiddenIndexes: previous, availableIndexes });
+    const changedTargets = targets.filter((index) => previous.has(index) !== next.has(index));
+    // 反选会隐藏最后一列时纯函数会保留一列，此时无变化，不应触发持久化。
+    if (changedTargets.length === 0) return;
+
+    hiddenColumnIndexes.value = next;
+    clearAutoHiddenColumnIndexes(changedTargets);
     persistHiddenColumnKeys();
   }
 
@@ -525,6 +576,7 @@ export function useDataGridColumnLayoutState(options: {
     isColumnVisible,
     toggleColumnVisibility,
     hideColumns,
+    showColumns,
     showAllColumns,
     showOnlyColumns,
     invertColumnVisibility,

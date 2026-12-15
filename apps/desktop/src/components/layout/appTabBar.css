@@ -75,6 +75,7 @@
   height: 100% !important;
   min-height: 0;
   align-items: stretch;
+  padding-inline-end: 0;
 }
 
 .horizontal-fixed-tabs-scroll:not(.wrap-mode) {
@@ -195,8 +196,13 @@
  * the strip re-widened — an endless per-frame flicker. A constant reservation
  * keeps hasTabOverflow stable, so the arrow becomes a pure overlay that never
  * alters the layout it is measured from. The overflow control stays at the far
- * right; when the new-query button is also visible, the strip reserves both
- * adjacent 28px action slots. */
+ * right; the new-query action slot is reserved for as long as the button exists
+ * (canNewQuery), NOT only while the arrow shows. Gating the action slot on
+ * showOverflowControl made the button jump between flow and an absolute
+ * overlay, which changed the strip width by 16px and rebuilt the same loop for
+ * any tab row whose content landed in that band (#16019). Two-row mode keeps
+ * the arrow visible even with wrap enabled, so the action slot also stays
+ * reserved there — the button would otherwise sit in flow under the arrow. */
 .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):is(:not(.tab-wrap-mode), .tab-two-row-groups) .app-tab-strip {
   padding-inline-end: 2.5rem;
 }
@@ -236,15 +242,13 @@
 }
 
 /* In the fixed-row layout, only the first row shares its right edge with the
- * action controls. The fixed row must retain the full width of its own strip. */
-.horizontal-fixed-tabs .has-tab-overflow-control .app-tab-strip {
-  padding-inline-end: 0;
-}
-
-.horizontal-fixed-tabs > .has-tab-overflow-control {
-  padding-inline-end: 0;
-}
-
+ * action controls. The fixed row must retain the full width of its own strip.
+ * The frame's reservation is applied unconditionally to that first row (not
+ * only while the arrow is visible) for the same reason as the single-row
+ * reservation above — a state-dependent frame padding is itself a measurement
+ * feedback loop (#16019). Wrap mode renders neither the arrow nor the overlay
+ * button, so it never carries this class: the gutter would only steal width
+ * from the row. */
 .horizontal-fixed-tabs-scroll .tab-section-frame--with-overflow-control {
   padding-inline-end: 35px;
 }
@@ -263,6 +267,11 @@
 
 .horizontal-fixed-tabs-scroll .tab-section-frame--horizontal:not(:first-child) .app-tab-scrollbar {
   inset-inline-end: 0;
+}
+
+/* Align the new-query overlay with the center of the 2.25rem first row. */
+.horizontal-fixed-tabs:not(.tab-wrap-mode) [data-new-query-tab] {
+  top: 1.125rem;
 }
 
 .horizontal-fixed-tabs .tab-overflow-control {
@@ -514,6 +523,10 @@
 
 .tab-group-header--hidden {
   display: none;
+}
+
+.tab-group-header[data-tab-group-draggable="true"] {
+  cursor: grab;
 }
 
 .tab-group-header:focus-visible {
@@ -1539,6 +1552,62 @@ html.dbx-legacy-webview .vertical-tab-layout .app-tab-pill:not(.tab-group-tab)[d
   left: 0;
   right: 0;
   border-radius: 9999px;
+}
+
+/* Draw the rail accent against the same content box as the outline. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header::after {
+  content: none;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content {
+  position: relative;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.3;
+}
+
+/* Separate detail pills follow their own rounded outline. Center the accent
+ * over the padding box and inherit the border so both paint on the same edge
+ * even when the browser rounds the half-pixel border to a device pixel. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .app-tab-pill.tab-group-tab::after {
+  inset: 50% auto auto 50%;
+  box-sizing: content-box;
+  width: 100%;
+  height: 100%;
+  transform: translate(-50%, -50%);
+  border: inherit;
+  border-color: transparent;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content::after,
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .app-tab-pill.tab-group-tab::after {
+  border-radius: inherit;
+  background: linear-gradient(var(--tab-group-color), var(--tab-group-color)) var(--tab-underline-edge, bottom) / 100% 2px no-repeat border-box;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups[data-placement="bottom"] {
+  --tab-underline-edge: top;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header--active .tab-group-header-content::after,
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-tab[data-active-tab="true"]::after {
+  background-size: 100% 2.5px;
+  opacity: 1;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups :is(.tab-group-rail .tab-group-header[aria-pressed="false"], .app-tab-pill[data-active-tab="false"]):not(:hover, :focus-within) {
+  opacity: 0.78;
+  filter: saturate(0.55);
+}
+
+/* The detail pill already paints its accent when the strip wraps. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-entry:has(.tab-group-tab)::after {
+  content: none;
 }
 
 /* The selected grouped tab gets a very light same-hue gradient that fades

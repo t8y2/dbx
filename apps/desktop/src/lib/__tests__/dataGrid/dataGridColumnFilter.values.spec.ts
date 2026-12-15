@@ -13,14 +13,21 @@ describe("data grid filter candidate value serialization", () => {
   });
 
   it("round-trips commas, newlines, quotes, and the literal string null in lists", () => {
-    const raw = formatFilterRawValues(["north,east", "line 1\nline 2", "O'Brien", "null"]);
-    expect(parseFilterValues(raw)).toEqual(["north,east", "line 1\nline 2", "O'Brien", "null"]);
+    const values = ["north,east", "line 1\nline 2", "O'Brien", "null", " Alice ", "'quoted'", ""];
+    expect(parseFilterValues(formatFilterRawValues(values))).toEqual(values);
   });
 
   it("keeps exact decimal filter literals as text for lossless SQL generation", () => {
     const value = "9007199254740993.123456789012";
     expect(parseFilterValue(value, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toBe(value);
     expect(parseFilterValues(`'${value}', '${value}1'`, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toEqual([value, `${value}1`]);
+  });
+
+  it("preserves exact numeric spelling for ClickHouse Float32 and BFloat16 columns (#16744)", () => {
+    for (const dataType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "BFloat16", "Nullable(BFloat16)"]) {
+      expect(parseFilterValue("0.000001", { data_type: dataType }, "clickhouse"), dataType).toBe("0.000001");
+      expect(parseFilterValues("0.000001, 0.2", { data_type: dataType }, "clickhouse"), dataType).toEqual(["0.000001", "0.2"]);
+    }
   });
 
   it("keeps leading-zero text values when the column type is unknown", () => {

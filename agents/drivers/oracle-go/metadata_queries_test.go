@@ -15,9 +15,9 @@ func TestRequestedMetadataKindsExcludeUnrelatedDictionaries(t *testing.T) {
 		unrelated []string
 	}{
 		{"tables", []string{"TABLE"}, []string{"_TABLES", "_MVIEWS"}, []string{"_VIEWS", "_OBJECTS", "_INDEXES", "_SYNONYMS"}},
-		{"views", []string{"VIEW"}, []string{"_VIEWS"}, []string{"_TABLES", "_MVIEWS", "_OBJECTS", "_INDEXES", "_SYNONYMS"}},
-		{"materialized views", []string{"MATERIALIZED_VIEW"}, []string{"_MVIEWS"}, []string{"_TABLES", "_VIEWS", "_OBJECTS", "_INDEXES", "_SYNONYMS"}},
-		{"indexes", []string{"INDEX"}, []string{"_INDEXES", "I.TABLE_OWNER", "I.TABLE_NAME"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_OBJECTS", "_SYNONYMS"}},
+		{"views", []string{"VIEW"}, []string{"_OBJECTS", "'VIEW'"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_INDEXES", "_SYNONYMS"}},
+		{"materialized views", []string{"MATERIALIZED_VIEW"}, []string{"_OBJECTS", "'MATERIALIZED VIEW'"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_INDEXES", "_SYNONYMS"}},
+		{"indexes", []string{"INDEX"}, []string{"_INDEXES", "I.TABLE_OWNER", "I.TABLE_NAME", "_OBJECTS", "O.STATUS"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_SYNONYMS"}},
 		{"triggers", []string{"TRIGGER"}, []string{"_OBJECTS", "'TRIGGER'"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_INDEXES", "_SYNONYMS", "_SOURCE"}},
 		{"routines", []string{"FUNCTION", "PACKAGE_BODY"}, []string{"_OBJECTS", "'FUNCTION'", "'PACKAGE BODY'"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_INDEXES", "_SYNONYMS"}},
 		{"synonyms", []string{"SYNONYM"}, []string{"_SYNONYMS"}, []string{"_TABLES", "_VIEWS", "_MVIEWS", "_OBJECTS", "_INDEXES"}},
@@ -46,6 +46,32 @@ func TestRequestedMetadataKindsExcludeUnrelatedDictionaries(t *testing.T) {
 					t.Errorf("requested metadata lost server paging: %s", query.SQL)
 				}
 			})
+		}
+	}
+}
+
+// The same index must carry the same validity projection no matter which entry
+// point lists it: the broad object list reads ALL_OBJECTS for INDEX rows, so an
+// INDEX-only request must join ALL_OBJECTS instead of returning a NULL status.
+func TestIndexValidityProjectedForBroadAndIndexOnlyQueries(t *testing.T) {
+	for _, ownSchema := range []bool{false, true} {
+		broad := oracleListObjectsQuery("APP", metadataListConstraints{})
+		indexOnly := oracleListObjectsQuery("APP", metadataListConstraints{ObjectTypes: []string{"INDEX"}})
+		if ownSchema {
+			broad = oracleListSessionUserObjectsQuery(metadataListConstraints{})
+			indexOnly = oracleListSessionUserObjectsQuery(metadataListConstraints{ObjectTypes: []string{"INDEX"}})
+		}
+		for name, query := range map[string]oracleMetadataListQuery{"broad": broad, "index-only": indexOnly} {
+			if !strings.Contains(strings.ToUpper(query.SQL), "O.STATUS AS OBJECT_STATUS") {
+				t.Errorf("ownSchema=%t %s listing should read the object status: %s", ownSchema, name, query.SQL)
+			}
+		}
+		upperIndexOnly := strings.ToUpper(indexOnly.SQL)
+		if strings.Contains(upperIndexOnly, "CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS") {
+			t.Errorf("ownSchema=%t index-only listing must not hardcode a NULL status: %s", ownSchema, indexOnly.SQL)
+		}
+		if !strings.Contains(upperIndexOnly, "_OBJECTS") {
+			t.Errorf("ownSchema=%t index-only listing should join the object dictionary: %s", ownSchema, indexOnly.SQL)
 		}
 	}
 }

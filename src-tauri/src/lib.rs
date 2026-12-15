@@ -3,6 +3,8 @@ mod commands;
 mod data_dir;
 pub use background_backup::run_if_requested as run_backup_worker_if_requested;
 mod db;
+#[cfg(target_os = "linux")]
+mod linux_webkit;
 #[cfg(target_os = "macos")]
 mod macos_app_delegate;
 #[cfg(target_os = "macos")]
@@ -21,6 +23,8 @@ mod startup_recovery;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
+mod webview2_location;
+#[cfg(target_os = "windows")]
 mod webview2_preflight;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;
@@ -33,6 +37,8 @@ mod windows_appcompat;
 mod windows_appcompat;
 #[cfg(any(target_os = "windows", test))]
 mod windows_appcompat_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_maximize_bounds;
 mod workspace_session;
 
 use commands::connection::AppState;
@@ -195,6 +201,27 @@ pub(crate) fn apply_debug_log_level(debug_logging_enabled: bool) {
     log::set_max_level(if debug_logging_enabled { log::LevelFilter::Debug } else { log::LevelFilter::Off });
 }
 
+/// Third-party crates whose `debug!` output costs far more than it explains.
+///
+/// `sqlparser` emits one debug line per parsed expression (`parsing expr`,
+/// `prefix: {expr:?}`, `next precedence`, `infix`). A 30 MB MySQL dump holds
+/// hundreds of thousands of values, so with 调试日志 enabled the parser turns an
+/// import that parses in ~2 s into one that spends minutes formatting and
+/// writing hundreds of MB of log lines — issue #15047 measured 762 rows/s and
+/// ~2M log lines for a file that parses in 558 ms once this logging is gone.
+const SILENCED_DEBUG_LOG_TARGETS: &[&str] = &["sqlparser"];
+
+fn is_silenced_debug_log_target(target: &str, level: log::Level) -> bool {
+    // Only `debug!`/`trace!` spam is dropped; a warning or error from the parser still helps
+    // diagnose a failed statement.
+    if level < log::Level::Debug {
+        return false;
+    }
+    SILENCED_DEBUG_LOG_TARGETS
+        .iter()
+        .any(|prefix| target.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+}
+
 fn should_hide_window_on_close(target_os: &str) -> bool {
     matches!(target_os, "macos" | "windows")
 }
@@ -260,10 +287,24 @@ fn linux_desktop_supports_floating_frame(current_desktop: Option<&std::ffi::OsSt
         .unwrap_or(false)
 }
 
+/// WebKitGTK accepts any value except the literal `0` for both
+/// `WEBKIT_DISABLE_DMABUF_RENDERER` and `WEBKIT_DISABLE_COMPOSITING_MODE`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_webkit_switch_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value != "0")
+}
+
 /// `DBX_LINUX_FLOATING_FRAME=1|0` overrides the saved preference; otherwise the frame is only used on
 /// GNOME running as a native Wayland client. GNOME on X11 ("GNOME on Xorg") keeps the opaque
 /// window: there the transparent WebKitGTK window stays see-through and only repaints the regions
 /// that get damaged (e.g. under the mouse).
+///
+/// The same see-through, partially repainted window appears on native Wayland whenever WebKitGTK
+/// runs without its DMABuf renderer: the shared-memory path only pushes damaged regions of a
+/// transparent window to the compositor, so the UI flickers and collapses to a strip (FlatPark
+/// Flatpak forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1`, NVIDIA/Nouveau/AppImage workarounds). Like a
+/// missing compositor, that is a rendering constraint rather than a preference, so it wins over
+/// the `DBX_LINUX_FLOATING_FRAME=1` override as well.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn should_enable_linux_floating_frame(
     compositing: bool,
@@ -271,8 +312,9 @@ fn should_enable_linux_floating_frame(
     override_value: Option<&std::ffi::OsStr>,
     current_desktop: Option<&std::ffi::OsStr>,
     enabled: bool,
+    dmabuf_renderer_disabled: bool,
 ) -> bool {
-    if !compositing {
+    if !compositing || dmabuf_renderer_disabled {
         return false;
     }
     match override_value.and_then(|value| value.to_str()) {
@@ -285,34 +327,50 @@ fn should_enable_linux_floating_frame(
 /// The Linux config declares the main window with `create: false` so its transparency can
 /// depend at runtime on the desktop, the Wayland/X11 session and whether a compositor is available.
 #[cfg(target_os = "linux")]
-fn create_linux_main_window(app: &tauri::App, floating_frame_enabled: bool) -> tauri::Result<()> {
+fn create_linux_main_window(
+    app: &tauri::App,
+    floating_frame_enabled: bool,
+    trial: Option<linux_webkit::Trial>,
+) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.iter().find(|window| window.label == "main").cloned() else {
         return Ok(());
     };
     let compositing = linux_compositing_available();
-    let native_wayland = linux_uses_native_wayland(
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-        std::env::var_os("GDK_BACKEND").as_deref(),
-    );
+    let native_wayland = linux_webkit::uses_wayland();
     let override_value = std::env::var_os("DBX_LINUX_FLOATING_FRAME");
     let current_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
+    // `linux_webkit::configure` has already run, so this reflects both the
+    // inherited environment and the driver-specific workarounds the app applied itself.
+    let dmabuf_renderer_disabled =
+        linux_webkit_switch_enabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
     let floating_frame = should_enable_linux_floating_frame(
         compositing,
         native_wayland,
         override_value.as_deref(),
         current_desktop.as_deref(),
         floating_frame_enabled,
+        dmabuf_renderer_disabled,
     );
-    log::info!(
-        "[WINDOW] Linux main window compositing={compositing}; native_wayland={native_wayland}; floating_frame={floating_frame}"
+    // The log plugin is registered after the main window exists, so `log::info!` would be
+    // dropped here. Print like the other `[STARTUP]` lines and keep it in the startup probe so
+    // `flatpak run`/terminal output and the recovery report both show how the window was built.
+    let window_summary = format!(
+        "compositing={compositing}; native_wayland={native_wayland}; dmabuf_renderer_disabled={dmabuf_renderer_disabled}; floating_frame={floating_frame}"
     );
+    eprintln!("[WINDOW] Linux main window {window_summary}");
+    append_startup_probe(format!("linux main window {window_summary}"));
     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.transparent(floating_frame);
     if floating_frame {
         // Read by index.html before first paint to draw the rounded, shadowed frame.
         builder = builder.initialization_script("window.__DBX_LINUX_FLOATING__ = true;");
     }
-    builder.build()?;
+    // Only the primary instance reaches setup. Arm after opening storage and
+    // immediately before WebKit can fail while creating the first window.
+    let attempt = trial.and_then(linux_webkit::Trial::begin);
+    let window = builder.build()?;
+    if let Some(attempt) = attempt {
+        attempt.watch(&window);
+    }
     Ok(())
 }
 
@@ -494,18 +552,15 @@ const LINUX_DMABUF_RENDERER_PCI_QUIRKS: &[LinuxDmabufRendererPciQuirk] = &[Linux
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_nvidia_driver_from_state(
-    proprietary_control_exists: bool,
-    proprietary_proc_exists: bool,
+    nvidia_loaded: bool,
+    nvidia_node_available: bool,
     render_driver: Option<&str>,
     prime_render_offload: bool,
 ) -> LinuxNvidiaDriver {
-    // On hybrid laptops the proprietary module is loaded for the dGPU while the
-    // integrated GPU (i915/xe/amdgpu) drives the display and WebKit's renderer.
-    // Applying the NVIDIA workarounds there needlessly disables DMABuf and drops
-    // WebKitGTK to the slow shared-memory path (laggy scrolling everywhere).
-    let renders_on_nvidia =
-        prime_render_offload || render_driver.is_none_or(|driver| driver.eq_ignore_ascii_case("nvidia"));
-    if (proprietary_control_exists || proprietary_proc_exists) && renders_on_nvidia {
+    // An idle NVIDIA module alone says nothing about a known iGPU renderer.
+    if render_driver.is_some_and(|driver| driver.eq_ignore_ascii_case("nvidia"))
+        || ((nvidia_loaded || nvidia_node_available) && (prime_render_offload || render_driver.is_none()))
+    {
         LinuxNvidiaDriver::Proprietary
     } else if render_driver.is_some_and(|driver| driver.eq_ignore_ascii_case("nouveau")) {
         LinuxNvidiaDriver::Nouveau
@@ -620,39 +675,37 @@ fn linux_selected_device_has_dmabuf_quirk(
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_webkit_rendering_workarounds(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LinuxWebkitRenderer {
+    Default,
+    Disabled,
+    CheckNvidia,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_webkit_renderer(
     driver: LinuxNvidiaDriver,
     has_hardware_render_device: bool,
     selected_device: Option<&LinuxDrmRenderDevice>,
     uses_native_wayland: bool,
-) -> &'static [(&'static str, &'static str)] {
-    match driver {
-        LinuxNvidiaDriver::Proprietary => {
-            // NVIDIA's proprietary driver needs both DMABuf and explicit-sync
-            // workarounds to avoid blank windows and compositor failures.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")]
-        }
-        LinuxNvidiaDriver::Nouveau => {
-            // WebKitGTK's DMABuf renderer can produce a fully black WebView on
-            // Nouveau while the DOM remains interactive.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None if !has_hardware_render_device => {
-            // No hardware render device means Mesa can only render through
-            // llvmpipe. WebKitGTK's DMABuf compositing then drives llvmpipe's
-            // gallivm LLVM JIT, which can fail to materialize the compositing
-            // shaders (blank/white window on GPU-less VMs and servers), so
-            // disable the DMABuf renderer there as well.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None if linux_selected_device_has_dmabuf_quirk(selected_device, uses_native_wayland) => {
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None => {
-            // AMD / Intel and other Mesa drivers keep DMABuf enabled to avoid
-            // unnecessary CPU usage and UI lag on Wayland.
-            &[]
-        }
+) -> LinuxWebkitRenderer {
+    // Nouveau can present a black window with a live DOM. Software-only
+    // devices can crash in llvmpipe's LLVM JIT during compositing.
+    if driver == LinuxNvidiaDriver::Nouveau
+        || !has_hardware_render_device
+        || linux_selected_device_has_dmabuf_quirk(selected_device, uses_native_wayland)
+    {
+        return LinuxWebkitRenderer::Disabled;
+    }
+    if driver != LinuxNvidiaDriver::Proprietary {
+        return LinuxWebkitRenderer::Default;
+    }
+    // A missing node, including an unmatched explicit path, cannot opt
+    // into an accelerated launch just because a new driver is installed.
+    if uses_native_wayland && selected_device.and_then(|d| d.driver.as_deref()) == Some("nvidia") {
+        LinuxWebkitRenderer::CheckNvidia
+    } else {
+        LinuxWebkitRenderer::Disabled
     }
 }
 
@@ -670,7 +723,7 @@ fn linux_appimage_requires_dmabuf_workaround(appimage: Option<&std::ffi::OsStr>)
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_uses_native_wayland(
+fn linux_prefers_wayland(
     wayland_display: Option<&std::ffi::OsStr>,
     session_type: Option<&std::ffi::OsStr>,
     gdk_backend: Option<&std::ffi::OsStr>,
@@ -689,51 +742,6 @@ fn linux_uses_native_wayland(
             .next()
             .is_some_and(|backend| backend.trim().eq_ignore_ascii_case("wayland"))
     })
-}
-
-#[cfg(target_os = "linux")]
-fn apply_linux_webkit_rendering_workarounds() {
-    let render_devices = linux_drm_render_devices();
-    let appimage = std::env::var_os("APPIMAGE");
-    let explicit_device_file = std::env::var_os("WEBKIT_WEB_RENDER_DEVICE_FILE")
-        .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
-        // Resolve stable /dev/dri/by-path links to the renderD* node used by sysfs.
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
-    let selected_device = linux_selected_drm_render_device(explicit_device_file.as_deref(), &render_devices);
-    let nvidia_driver = linux_nvidia_driver_from_state(
-        std::path::Path::new("/dev/nvidiactl").exists(),
-        std::path::Path::new("/proc/driver/nvidia/version").exists(),
-        selected_device.and_then(|device| device.driver.as_deref()),
-        std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_some_and(|value| value == "1"),
-    );
-    let has_hardware_render_device =
-        render_devices.iter().any(|device| !linux_drm_driver_is_software_only(device.driver.as_deref()));
-    let uses_native_wayland = linux_uses_native_wayland(
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-        std::env::var_os("GDK_BACKEND").as_deref(),
-    );
-    // AppImages bundle WebKitGTK/GTK but use the host EGL/GL stack. On some
-    // combinations, WebKit's DMABUF initialization aborts the WebProcess
-    // before it can fall back to software rendering. Keep this opt-out
-    // user-overridable and use the stable shared-memory renderer instead.
-    if linux_appimage_requires_dmabuf_workaround(appimage.as_deref())
-        && linux_webkit_environment_override(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(), "1")
-            .is_some()
-    {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    for (key, value) in linux_webkit_rendering_workarounds(
-        nvidia_driver,
-        has_hardware_render_device,
-        selected_device,
-        uses_native_wayland,
-    ) {
-        if let Some(value) = linux_webkit_environment_override(std::env::var_os(key).as_deref(), value) {
-            std::env::set_var(key, value);
-        }
-    }
 }
 
 pub(crate) fn is_workspace_window_label(label: &str) -> bool {
@@ -829,12 +837,21 @@ fn main_window_probe_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Stri
     )
 }
 
-fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
     if let Some(decorations) = native_window_decorations_override(std::env::consts::OS) {
-        if let Some(window) = app.get_webview_window("main") {
+        if window.is_decorated().ok() != Some(decorations) {
             let _ = window.set_decorations(decorations);
         }
     }
+    #[cfg(target_os = "windows")]
+    windows_maximize_bounds::install_for_webview_window(&window, true);
+}
+
+fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    apply_main_window_decorations_and_maximize_guard(app);
     window_state_guard::enforce_main_window_bounds(app);
 }
 
@@ -987,6 +1004,7 @@ enum LocaleFamily {
     Spanish,
     Indonesian,
     Italian,
+    French,
     Portuguese,
     Polish,
     Russian,
@@ -1024,6 +1042,8 @@ fn locale_family(locale: &str) -> LocaleFamily {
         LocaleFamily::Turkish
     } else if is_language("it") {
         LocaleFamily::Italian
+    } else if is_language("fr") {
+        LocaleFamily::French
     } else if is_language("pt") {
         LocaleFamily::Portuguese
     } else if is_language("pl") {
@@ -1046,6 +1066,7 @@ fn tray_menu_labels_for_locale(locale: &str) -> (&'static str, &'static str) {
         LocaleFamily::Spanish => ("Mostrar DBX", "Salir de DBX"),
         LocaleFamily::Indonesian => ("Tampilkan DBX", "Keluar dari DBX"),
         LocaleFamily::Italian => ("Mostra DBX", "Esci da DBX"),
+        LocaleFamily::French => ("Afficher DBX", "Quitter DBX"),
         LocaleFamily::Turkish => ("DBX'i Göster", "DBX'ten Çık"),
         LocaleFamily::Portuguese => ("Mostrar DBX", "Sair do DBX"),
         LocaleFamily::Russian => ("Показать DBX", "Выйти из DBX"),
@@ -1067,6 +1088,7 @@ fn app_menu_copy_support_info_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Copiar información",
         LocaleFamily::Indonesian => "Salin Info Dukungan",
         LocaleFamily::Italian => "Copia informazioni",
+        LocaleFamily::French => "Copier les infos de support",
         LocaleFamily::Turkish => "Destek bilgilerini kopyala",
         LocaleFamily::Portuguese => "Copiar informações",
         LocaleFamily::Russian => "Копировать сведения о поддержке",
@@ -1087,6 +1109,7 @@ fn app_menu_close_tab_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Cerrar pestaña",
         LocaleFamily::Indonesian => "Tutup Tab",
         LocaleFamily::Italian => "Chiudi scheda",
+        LocaleFamily::French => "Fermer l’onglet",
         LocaleFamily::Turkish => "Sekmeyi kapat",
         LocaleFamily::Portuguese => "Fechar aba",
         LocaleFamily::Russian => "Закрыть вкладку",
@@ -1106,6 +1129,7 @@ fn app_menu_quit_label(locale: &str, app_name: &str) -> String {
         LocaleFamily::Spanish => format!("Salir de {app_name}"),
         LocaleFamily::Indonesian => format!("Keluar dari {app_name}"),
         LocaleFamily::Italian => format!("Esci da {app_name}"),
+        LocaleFamily::French => format!("Quitter {app_name}"),
         LocaleFamily::Turkish => format!("{app_name} Uygulamasından Çık"),
         LocaleFamily::Portuguese => format!("Sair do {app_name}"),
         LocaleFamily::Russian => format!("Выйти из {app_name}"),
@@ -1210,27 +1234,39 @@ fn apply_macos_app_icon_theme(
         let app_bundle_path = NSBundle::mainBundle().bundlePath();
         let data = NSData::with_bytes(icon_bytes);
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-            unsafe { application.setApplicationIconImage(Some(&icon)) };
-
-            // NSApplication only changes the icon for this process lifetime.
-            // Persist the selected icon on the app bundle so Finder and the
-            // Dock keep showing it after DBX exits. A nil image removes the
-            // custom icon and restores the bundle's packaged default.
-            if persist_bundle_icon {
+            // Persist the selection for Finder and the Dock after DBX exits.
+            // A nil image removes the custom icon from the app bundle.
+            let restored_bundle_default = if persist_bundle_icon
+                && app_bundle_path.hasSuffix(&NSString::from_str(".app"))
+            {
                 let persistent_icon = match icon_theme {
                     DesktopIconTheme::Default => None,
                     DesktopIconTheme::Black => Some(&*icon),
                 };
-                if app_bundle_path.hasSuffix(&NSString::from_str(".app"))
-                    && !workspace.setIcon_forFile_options(
+                let has_custom_icon =
+                    std::path::Path::new(&app_bundle_path.to_string()).join("Icon\r").try_exists().unwrap_or(true);
+                if persistent_icon.is_none() && !has_custom_icon {
+                    true
+                } else {
+                    let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
                         NSWorkspaceIconCreationOptions::empty(),
-                    )
-                {
-                    log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    );
+                    if !updated {
+                        log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    }
+                    updated && persistent_icon.is_none()
                 }
-            }
+            } else {
+                false
+            };
+
+            // Resetting the runtime override lets AppKit use the bundled
+            // default at its native Dock scale. Keep an explicit image for
+            // custom icons, unbundled builds, and failed bundle updates.
+            let runtime_icon = (!restored_bundle_default).then_some(&*icon);
+            unsafe { application.setApplicationIconImage(runtime_icon) };
         } else {
             log::warn!("Failed to decode the selected macOS application icon");
         }
@@ -1354,16 +1390,17 @@ pub(crate) fn cleanup_before_updater_forced_exit(app_handle: &tauri::AppHandle) 
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::{
-        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label,
+        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label, is_silenced_debug_log_target,
         linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only,
         linux_drm_render_devices_from_paths, linux_nvidia_driver_from_state, linux_pci_id_from_sysfs_value,
-        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_environment_override,
-        linux_webkit_rendering_workarounds, native_window_decorations_override, run_shutdown_on_dedicated_thread,
-        should_confirm_app_exit_request, should_enable_linux_floating_frame, should_enable_single_instance,
-        should_fallback_to_native_quit, should_hide_window_before_exit, should_hide_window_on_close,
-        should_route_linux_close_through_tray, should_setup_desktop_tray, should_show_main_window_after_setup,
-        should_show_main_window_before_setup_tasks, startup_data_dir_mode, tray_menu_labels_for_locale,
-        uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver, WindowOwnershipState,
+        linux_prefers_wayland, linux_selected_drm_render_device, linux_webkit_environment_override,
+        linux_webkit_renderer, linux_webkit_switch_enabled, native_window_decorations_override,
+        run_shutdown_on_dedicated_thread, should_confirm_app_exit_request, should_enable_linux_floating_frame,
+        should_enable_single_instance, should_fallback_to_native_quit, should_hide_window_before_exit,
+        should_hide_window_on_close, should_route_linux_close_through_tray, should_setup_desktop_tray,
+        should_show_main_window_after_setup, should_show_main_window_before_setup_tasks, startup_data_dir_mode,
+        tray_menu_labels_for_locale, uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver,
+        LinuxWebkitRenderer, WindowOwnershipState,
     };
     use crate::data_dir::DataDirMode;
     use std::ffi::OsStr;
@@ -1435,22 +1472,25 @@ mod tests {
     #[test]
     fn linux_floating_frame_is_enabled_by_default_on_gnome_wayland_only() {
         for desktop in ["GNOME", "ubuntu:GNOME", "gnome", "GNOME-Classic:GNOME"] {
-            assert!(should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true), "{desktop}");
-        }
-        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
             assert!(
-                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true),
+                should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
-        assert!(!should_enable_linux_floating_frame(true, true, None, None, true));
+        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
+            assert!(
+                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
+                "{desktop}"
+            );
+        }
+        assert!(!should_enable_linux_floating_frame(true, true, None, None, true, false));
     }
 
     #[test]
     fn linux_floating_frame_is_disabled_by_default_on_gnome_x11() {
         for desktop in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME"] {
             assert!(
-                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true),
+                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
@@ -1459,19 +1499,28 @@ mod tests {
             false,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
     }
 
     #[test]
     fn linux_floating_frame_override_wins_over_desktop() {
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), Some(OsStr::new("KDE")), true));
+        assert!(should_enable_linux_floating_frame(
+            true,
+            true,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            false
+        ));
         assert!(!should_enable_linux_floating_frame(
             true,
             true,
             Some(OsStr::new("0")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
         for value in ["", "true", "auto", "01"] {
             assert!(should_enable_linux_floating_frame(
@@ -1479,14 +1528,16 @@ mod tests {
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("GNOME")),
-                true
+                true,
+                false
             ));
             assert!(!should_enable_linux_floating_frame(
                 true,
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("KDE")),
-                true
+                true,
+                false
             ));
         }
     }
@@ -1498,20 +1549,49 @@ mod tests {
             true,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
-        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true));
+        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true, false));
     }
 
     #[test]
     fn linux_floating_frame_setting_can_disable_gnome_default() {
         let desktop = Some(OsStr::new("GNOME"));
-        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false));
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true));
-        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true));
-        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false, false));
+        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false, false));
+    }
+
+    #[test]
+    fn linux_floating_frame_is_disabled_without_the_webkit_dmabuf_renderer() {
+        let desktop = Some(OsStr::new("GNOME"));
+        // GNOME Wayland default: the FlatPark wrapper or the NVIDIA/AppImage workarounds disable
+        // DMABuf, after which the transparent window only repaints damaged regions.
+        assert!(should_enable_linux_floating_frame(true, true, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, true, true));
+        // Like a missing compositor, the rendering constraint wins over the explicit override.
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, true, true));
+        assert!(!should_enable_linux_floating_frame(
+            true,
+            false,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn linux_webkit_switches_accept_any_value_except_zero() {
+        assert!(!linux_webkit_switch_enabled(None));
+        assert!(!linux_webkit_switch_enabled(Some(OsStr::new("0"))));
+        for value in ["1", "true", "", "yes", "00"] {
+            assert!(linux_webkit_switch_enabled(Some(OsStr::new(value))), "{value:?}");
+        }
     }
 
     #[test]
@@ -1553,6 +1633,7 @@ mod tests {
         assert_eq!(tray_menu_labels_for_locale("es-ES"), ("Mostrar DBX", "Salir de DBX"));
         assert_eq!(tray_menu_labels_for_locale("id-ID"), ("Tampilkan DBX", "Keluar dari DBX"));
         assert_eq!(tray_menu_labels_for_locale("it-IT"), ("Mostra DBX", "Esci da DBX"));
+        assert_eq!(tray_menu_labels_for_locale("fr-FR"), ("Afficher DBX", "Quitter DBX"));
         assert_eq!(tray_menu_labels_for_locale("pt-BR"), ("Mostrar DBX", "Sair do DBX"));
         assert_eq!(tray_menu_labels_for_locale("tr-TR"), ("DBX'i Göster", "DBX'ten Çık"));
         assert_eq!(tray_menu_labels_for_locale("ru-RU"), ("Показать DBX", "Выйти из DBX"));
@@ -1574,6 +1655,7 @@ mod tests {
         assert_eq!(app_menu_quit_label("ko-KR", "DBX"), "DBX 종료");
         assert_eq!(app_menu_quit_label("tr-TR", "DBX"), "DBX Uygulamasından Çık");
         assert_eq!(app_menu_quit_label("ru-RU", "DBX"), "Выйти из DBX");
+        assert_eq!(app_menu_quit_label("fr-FR", "DBX"), "Quitter DBX");
         assert_eq!(app_menu_quit_label("az-AZ", "DBX"), "DBX-dən çıx");
         assert_eq!(app_menu_quit_label("id-ID", "DBX"), "Keluar dari DBX");
         assert_eq!(app_menu_quit_label("en-US", "DBX"), "Quit DBX");
@@ -1584,12 +1666,14 @@ mod tests {
         assert_eq!(app_menu_copy_support_info_label("ko-KR"), "지원 정보 복사");
         assert_eq!(app_menu_copy_support_info_label("tr-TR"), "Destek bilgilerini kopyala");
         assert_eq!(app_menu_copy_support_info_label("ru-RU"), "Копировать сведения о поддержке");
+        assert_eq!(app_menu_copy_support_info_label("fr-FR"), "Copier les infos de support");
         assert_eq!(app_menu_copy_support_info_label("az-AZ"), "Dəstək məlumatlarını kopyala");
         assert_eq!(app_menu_copy_support_info_label("id-ID"), "Salin Info Dukungan");
         assert_eq!(app_menu_copy_support_info_label("en-US"), "Copy Support Info");
         assert_eq!(app_menu_close_tab_label("zh-CN"), "关闭标签页");
         assert_eq!(app_menu_close_tab_label("zh-TW"), "關閉分頁");
         assert_eq!(app_menu_close_tab_label("ja-JP"), "タブを閉じる");
+        assert_eq!(app_menu_close_tab_label("fr-FR"), "Fermer l’onglet");
         assert_eq!(app_menu_close_tab_label("th-TH"), "ปิดแท็บ");
         assert_eq!(app_menu_close_tab_label("en-US"), "Close Tab");
     }
@@ -1871,23 +1955,17 @@ mod tests {
     }
 
     #[test]
-    fn applies_driver_specific_linux_webkit_rendering_workarounds() {
+    fn applies_driver_specific_linux_webkit_renderer() {
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::Proprietary, true, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::Proprietary, true, None, false),
+            LinuxWebkitRenderer::Disabled
         );
-        assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::Nouveau, true, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        );
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, None, false), &[]);
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::Nouveau, true, None, false), LinuxWebkitRenderer::Disabled);
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::None, true, None, false), LinuxWebkitRenderer::Default);
         // Without any hardware render device (GPU-less VM / server) Mesa falls
         // back to llvmpipe, whose DMABuf compositing path can crash the WebKit
         // process.
-        assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, false, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        );
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::None, false, None, false), LinuxWebkitRenderer::Disabled);
     }
 
     #[test]
@@ -1903,41 +1981,31 @@ mod tests {
         let mut strix_halo_without_driver = strix_halo.clone();
         strix_halo_without_driver.driver = None;
         let adjacent_amd = drm_pci_render_device("/dev/dri/renderD128", "amdgpu", true, 0x1002, 0x1587);
-        let native_wayland =
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
+        let native_wayland = linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
         assert!(native_wayland);
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
+            LinuxWebkitRenderer::Disabled
         );
         assert_eq!(
-            linux_webkit_rendering_workarounds(
-                LinuxNvidiaDriver::None,
-                true,
-                Some(&strix_halo_without_driver),
-                native_wayland,
-            ),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo_without_driver), native_wayland),
+            LinuxWebkitRenderer::Disabled
         );
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&adjacent_amd), native_wayland),
-            &[]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&adjacent_amd), native_wayland),
+            LinuxWebkitRenderer::Default
         );
 
         for native_wayland in [
-            linux_uses_native_wayland(
-                Some(OsStr::new("wayland-0")),
-                Some(OsStr::new("wayland")),
-                Some(OsStr::new("x11")),
-            ),
-            linux_uses_native_wayland(None, Some(OsStr::new("wayland")), None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), None, None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), Some(OsStr::new("x11"))),
+            linux_prefers_wayland(None, Some(OsStr::new("wayland")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), None, None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
         ] {
             assert!(!native_wayland);
             assert_eq!(
-                linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
-                &[]
+                linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
+                LinuxWebkitRenderer::Default
             );
         }
     }
@@ -1949,17 +2017,23 @@ mod tests {
             drm_pci_render_device("/dev/dri/renderD129", "amdgpu", false, 0x1002, 0x1586),
         ];
         let default_device = linux_selected_drm_render_device(None, &devices).unwrap();
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(default_device), true), &[]);
+        assert_eq!(
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(default_device), true),
+            LinuxWebkitRenderer::Default
+        );
 
         let explicit_device = linux_selected_drm_render_device(Some(Path::new("/dev/dri/renderD129")), &devices);
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, explicit_device, true),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, explicit_device, true),
+            LinuxWebkitRenderer::Disabled
         );
 
         let unmatched_device = linux_selected_drm_render_device(Some(Path::new("/dev/dri/renderD130")), &devices);
         assert!(unmatched_device.is_none());
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, unmatched_device, true), &[]);
+        assert_eq!(
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, unmatched_device, true),
+            LinuxWebkitRenderer::Default
+        );
     }
 
     #[test]
@@ -1967,9 +2041,9 @@ mod tests {
         let display = Some(OsStr::new("wayland-0"));
         let session = Some(OsStr::new("wayland"));
 
-        assert!(linux_uses_native_wayland(display, session, None));
-        assert!(linux_uses_native_wayland(display, session, Some(OsStr::new("wayland"))));
-        assert!(!linux_uses_native_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
+        assert!(linux_prefers_wayland(display, session, None));
+        assert!(linux_prefers_wayland(display, session, Some(OsStr::new("wayland"))));
+        assert!(!linux_prefers_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
     }
 
     #[test]
@@ -1990,6 +2064,28 @@ mod tests {
         assert!(!linux_drm_driver_is_software_only(Some("amdgpu")));
         assert!(!linux_drm_driver_is_software_only(Some("i915")));
         assert!(!linux_drm_driver_is_software_only(Some("nouveau")));
+    }
+
+    #[test]
+    fn silences_sqlparser_debug_spam_only() {
+        use log::Level::{Debug, Error, Info, Trace, Warn};
+
+        // `sqlparser` logs one debug line per parsed expression, which is what turned
+        // issue #15047 imports into minutes of log I/O.
+        assert!(is_silenced_debug_log_target("sqlparser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::parser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::dialect", Trace));
+
+        // Real problems from the parser must still reach the log file.
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Info));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Warn));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Error));
+
+        // DBX's own import diagnostics stay at debug level, and prefix matching must not
+        // swallow unrelated crates whose names merely start with the same letters.
+        assert!(!is_silenced_debug_log_target("dbx_core::data::table_import", Debug));
+        assert!(!is_silenced_debug_log_target("sqlparser_extras::parser", Debug));
+        assert!(!is_silenced_debug_log_target("tauri::app", Debug));
     }
 }
 
@@ -2015,6 +2111,12 @@ pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
+
+    let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
+    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
+    // Set process-wide EGL/WebKit variables before starting Tokio worker threads.
+    #[cfg(target_os = "linux")]
+    let linux_gpu_trial = linux_webkit::configure(&data_dir_resolution.data_dir);
 
     // Metadata/completion command chains nest very large async futures and can
     // exhaust tokio's default 2 MiB worker stack, which aborts the process with
@@ -2094,13 +2196,8 @@ pub fn run() {
     // This must run before `Builder::default().build()` because wry reads the
     // WebView2 environment variables during window creation.
     startup_recovery::run_profile_pre_tauri_hooks();
-    #[cfg(target_os = "linux")]
-    apply_linux_webkit_rendering_workarounds();
-
     let startup_begin = Instant::now();
 
-    let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
-    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
     data_dir_resolution.prepare().expect("Failed to prepare app data dir");
     let instance_secret = data_dir_resolution.single_instance_secret();
     let window_state_filename = if data_dir_resolution.uses_custom_data_dir() {
@@ -2205,6 +2302,13 @@ pub fn run() {
         .manage(promoted_build::PromotedBuildState::new())
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
+                #[cfg(target_os = "windows")]
+                if let Some(window) = webview.app_handle().get_webview_window(webview.label()) {
+                    let force_undecorated = is_workspace_window_label(webview.label())
+                        || webview.label().starts_with("detached-tab-")
+                        || webview.label().starts_with("plugin-floating-");
+                    windows_maximize_bounds::install_for_webview_window(&window, force_undecorated);
+                }
                 // A renderer that loads a page again (including a WebView2 crash
                 // recovery reload) never runs the previous renderer's unmount
                 // cleanup, so its observation interest is released here before
@@ -2229,6 +2333,10 @@ pub fn run() {
             append_startup_probe(format!("setup entered after {:?}", startup_begin.elapsed()));
             #[cfg(not(target_os = "linux"))]
             {
+                // Apply undecorated style and install the Windows WM_GETMINMAXINFO
+                // work-area guard before restoring a previously maximized window so
+                // startup maximization never overflows onto the taskbar.
+                apply_main_window_decorations_and_maximize_guard(app.handle());
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2306,7 +2414,7 @@ pub fn run() {
             {
                 // Transparency must be chosen before creating the native window. Read the saved
                 // preference first so a disabled frame is never briefly shown during startup.
-                create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled)?;
+                create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled, linux_gpu_trial)?;
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2332,6 +2440,10 @@ pub fn run() {
                         ));
                     })
                     .level(log::LevelFilter::Debug)
+                    // Keeps 调试日志 useful for DBX itself: a parser that logs one line per
+                    // value turns any sizeable import into minutes of log formatting instead of
+                    // parsing. See `is_silenced_debug_log_target`.
+                    .filter(|metadata| !is_silenced_debug_log_target(metadata.target(), metadata.level()))
                     .build(),
             )?;
             apply_debug_log_level(desktop_settings.debug_logging_enabled);
@@ -2385,6 +2497,7 @@ pub fn run() {
             } else {
                 AppState::new_with_plugin_dir_and_app_version(storage, plugin_dir, env!("CARGO_PKG_VERSION"))
             };
+            state.set_desktop_process_identity_authentication_enabled(true);
             dbx_core::db::sqlite_worker::enable_sqlite_ssh_runtime(env!("CARGO_PKG_VERSION"));
             state.set_duckdb_worker_process_isolation_enabled(desktop_settings.duckdb_worker_process_isolation);
             state.set_duckdb_worker_max_processes(desktop_settings.duckdb_worker_max_processes);
@@ -2645,6 +2758,8 @@ pub fn run() {
             commands::app_settings::update_app_appearance_settings,
             commands::app_settings::set_app_locale,
             commands::app_settings::set_promoted_build,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::get_x11_clipboard_text_limit,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2686,9 +2801,13 @@ pub fn run() {
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
             commands::app_settings::list_detached_tab_handoffs,
+            commands::app_settings::list_workspace_window_names,
+            commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
+            commands::app_settings::load_sql_document_bookmarks,
+            commands::app_settings::save_sql_document_bookmarks,
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
@@ -2737,6 +2856,7 @@ pub fn run() {
             commands::local_backup::local_backup_import,
             commands::connection::test_connection,
             commands::connection::test_connection_with_info,
+            commands::connection::change_expired_password,
             commands::connection::connection_parameters,
             commands::connection::test_ssh_tunnel,
             commands::salesforce_oauth::salesforce_oauth_browser_authorize,
@@ -2746,6 +2866,7 @@ pub fn run() {
             commands::salesforce_oauth::salesforce_oauth_password_login,
             commands::salesforce_oauth::salesforce_current_user,
             commands::connection::connect_db,
+            commands::connection::connect_db_with_info,
             commands::connection::connection_final_proxy_port,
             commands::connection::disconnect_db,
             commands::connection::close_database_connection,
@@ -2871,6 +2992,8 @@ pub fn run() {
             commands::query::commit_manual_transaction,
             commands::query::rollback_manual_transaction,
             commands::query::analyze_sql_references,
+            commands::query::analyze_sql_syntax,
+            commands::query::analyze_sql_editor,
             commands::query::find_statement_at_cursor,
             commands::query::prepare_query_pagination_execution_plan,
             commands::query::build_sorted_query_sql,
@@ -2912,6 +3035,7 @@ pub fn run() {
             commands::query::build_duplicate_table_structure_sql,
             commands::query::build_copy_table_data_sql,
             commands::query::build_executable_object_source_statements,
+            commands::query::build_new_object_source_statements,
             commands::query::validate_oracle_executable_object_source,
             commands::query::prepare_oracle_trigger_sql,
             commands::query::fingerprint_oracle_routine_object_source,
@@ -2997,6 +3121,11 @@ pub fn run() {
             commands::mongodb_dump::inspect_mongodb_database_dump,
             commands::mongodb_dump::prepare_mongodb_restore_source,
             commands::mongodb_dump::release_mongodb_restore_source,
+            commands::oracle_datapump::start_oracle_datapump,
+            commands::oracle_datapump::cancel_oracle_datapump,
+            commands::oracle_datapump::list_oracle_datapump_directories,
+            commands::oracle_datapump::create_oracle_datapump_directory,
+            commands::oracle_datapump::drop_oracle_datapump_directory,
             commands::mongodb_dump::dump_mongodb_database,
             commands::mongodb_dump::restore_mongodb_database,
             commands::mongodb_dump::cancel_mongodb_database_dump,
@@ -3005,6 +3134,9 @@ pub fn run() {
             commands::redis_cmd::redis_scan_keys_batch,
             commands::redis_cmd::redis_key_metadata_batch,
             commands::redis_cmd::redis_scan_values,
+            commands::redis_cmd::redis_start_value_scan,
+            commands::redis_cmd::redis_next_value_scan,
+            commands::redis_cmd::redis_cancel_value_scan,
             commands::redis_cmd::redis_get_value,
             commands::redis_cmd::redis_get_raw_value,
             commands::redis_cmd::redis_get_ttl,
@@ -3134,6 +3266,7 @@ pub fn run() {
             commands::mongo_cmd::mongo_list_collections,
             commands::vector_cmd::vector_collection_detail,
             commands::mongo_cmd::mongo_create_database,
+            commands::mongo_cmd::mongo_create_collection,
             commands::mongo_cmd::mongo_drop_database,
             commands::mongo_cmd::mongo_drop_collection,
             commands::vector_cmd::vector_drop_database,
@@ -3250,6 +3383,8 @@ pub fn run() {
             commands::mq_cmd::mq_update_partitions,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_stats,
+            #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_topic_message_counts,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_internal_stats,
             #[cfg(feature = "mq-admin")]
@@ -3508,6 +3643,10 @@ pub fn run() {
                     api.prevent_exit();
                     request_app_close(app_handle, "quit");
                 } else {
+                    #[cfg(target_os = "linux")]
+                    if matches!(*code, None | Some(0) | Some(tauri::RESTART_EXIT_CODE)) {
+                        linux_webkit::cancel_on_clean_exit(app_handle);
+                    }
                     // Restart exits and the no-frontend native quit bypass
                     // `complete_app_close`, so hide the window here too; the
                     // shutdown below gives WindowServer time to remove it.

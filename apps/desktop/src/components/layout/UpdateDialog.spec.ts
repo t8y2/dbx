@@ -409,6 +409,35 @@ describe("UpdateDialog download progress", () => {
     expect(cancelDownload).toHaveBeenCalledOnce();
   });
 
+  it("shows a cancellable rate limit countdown and then the actual fallback while keeping the preference", async () => {
+    const route = reactive({
+      source: "cnb.cool",
+      fallback_from: null as string | null,
+      rate_limited: false,
+      retry: { attempt: 1, limit: 2, seconds: 12 } as { attempt: number; limit: number; seconds: number } | null,
+    });
+    const { state, cancelDownload } = await mountDialog(0, { isDownloadingUpdate: true, downloadProgress: null }, undefined, { downloadRoute: route, updateDownloadSource: "cnb" });
+    const status = () => document.body.querySelector("[data-download-status]")?.textContent;
+    expect(status()).toContain("CNB rate limit reached. Retrying in 12s (1/2)");
+    expect(cancelDownloadButton()?.disabled).toBe(false);
+    route.retry = null;
+    await flushDialog();
+    expect(status()).toContain("Downloading from CNB");
+    Object.assign(route, { source: "github.com", fallback_from: "cnb.cool", rate_limited: true });
+    state.downloadProgress = 7;
+    await flushDialog();
+    expect(status()).toContain("CNB rate limit reached. Switched to GitHub.");
+    expect(document.body.querySelector('[role="combobox"]')?.textContent).toContain("CNB");
+    Object.assign(route, { source: "dl.dbxio.com", fallback_from: "github.com", rate_limited: false });
+    await flushDialog();
+    expect(status()).toContain("Download from GitHub failed. Switched to Official source.");
+    cancelDownloadButton()?.click();
+    expect(cancelDownload).toHaveBeenCalledOnce();
+    state.isDownloadingUpdate = false;
+    await flushDialog();
+    expect(status()).toBeUndefined();
+  });
+
   it("falls back to an indeterminate bar while the download size is unknown", async () => {
     await mountDialog(0, { isDownloadingUpdate: true, downloadProgress: null });
 

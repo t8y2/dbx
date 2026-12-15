@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ConnectionConfig } from "@/types/database";
@@ -25,7 +25,18 @@ const { store, settings, backend } = vi.hoisted(() => ({
     getConfig: vi.fn(),
   },
   settings: {
-    editorSettings: { sidebarShowConnectionNotes: false, globalConnectTimeoutSecs: 10, globalQueryTimeoutSecs: 0, redisValuePreviewLimitKiB: 64 },
+    editorSettings: {
+      sidebarShowConnectionNotes: false,
+      globalConnectTimeoutSecs: 10,
+      globalQueryTimeoutSecs: 0,
+      globalWriteTimeoutSecs: 0,
+      globalIdleDisconnectSecs: 0,
+      globalKeepaliveIntervalSecs: 30,
+      writeTimeoutInheritConnectionIds: [],
+      idleDisconnectInheritConnectionIds: [],
+      keepaliveIntervalInheritConnectionIds: [],
+      redisValuePreviewLimitKiB: 64,
+    },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     persistEditorSettings: vi.fn(),
     updateEditorSettings: vi.fn(),

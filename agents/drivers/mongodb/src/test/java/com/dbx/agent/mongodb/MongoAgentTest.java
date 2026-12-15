@@ -1591,6 +1591,15 @@ class MongoAgentTest {
     }
 
     @Test
+    void usesAuthSourceFromUrlParamsRegardlessOfKeyCase() {
+        JsonObject connection = new JsonObject();
+        connection.addProperty("database", "gray_lite_twin_fat");
+        connection.addProperty("url_params", "authsource=appdb&authMechanism=SCRAM-SHA-1");
+
+        assertEquals("appdb", MongoAgent.authenticationDatabase(connection));
+    }
+
+    @Test
     void fallsBackToAdminWhenAuthSourceIsMissing() {
         JsonObject connection = new JsonObject();
         connection.addProperty("database", "gray_lite_twin_fat");

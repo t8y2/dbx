@@ -20,8 +20,10 @@ import {
   supportsQueryEditorBlockComments,
   supportsShowSystemDatabases,
   supportsShowSystemObjectsSetting,
+  supportsSqlFileExecution,
   supportsSqlInListPaste,
   supportsTableImport,
+  supportsTableStructureEditing,
   supportsTableVacuum,
   supportsTransfer,
   supportsTransaction,
@@ -276,7 +278,7 @@ describe("usesOracleStickyTransactionState", () => {
 });
 
 describe("usesProvenReadOnlyStickyTransactionState", () => {
-  it("enables the sticky toolbar for the Oracle family, MySQL and the PostgreSQL family", () => {
+  it("enables the sticky toolbar for the Oracle family, MySQL, the PostgreSQL family and Dameng", () => {
     expect(usesProvenReadOnlyStickyTransactionState("oracle")).toBe(true);
     expect(usesProvenReadOnlyStickyTransactionState("oceanbase-oracle")).toBe(true);
     expect(usesProvenReadOnlyStickyTransactionState("mysql")).toBe(true);
@@ -284,6 +286,7 @@ describe("usesProvenReadOnlyStickyTransactionState", () => {
     expect(usesProvenReadOnlyStickyTransactionState("gaussdb")).toBe(true);
     expect(usesProvenReadOnlyStickyTransactionState("opengauss")).toBe(true);
     expect(usesProvenReadOnlyStickyTransactionState("kingbase")).toBe(true);
+    expect(usesProvenReadOnlyStickyTransactionState("dameng")).toBe(true);
   });
 
   it("keeps databases without manual-transaction support on the legacy toolbar", () => {
@@ -296,7 +299,7 @@ describe("usesProvenReadOnlyStickyTransactionState", () => {
   it("only enables sticky state where manual mode is reachable", () => {
     // The sticky UX gates commit/rollback in manual mode; a member without
     // transaction support could never reach it. Guards against drift.
-    for (const dbType of ["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase"]) {
+    for (const dbType of ["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase", "dameng"]) {
       expect(supportsTransaction(dbType)).toBe(true);
     }
   });
@@ -385,6 +388,12 @@ describe("supportsTableImport", () => {
 
   it("enables SAP HANA table import", () => {
     expect(supportsTableImport("saphana")).toBe(true);
+  });
+
+  it("enables Oscar database and table import capabilities", () => {
+    expect(supportsTableImport("oscar")).toBe(true);
+    expect(supportsTableStructureEditing("oscar")).toBe(true);
+    expect(supportsSqlFileExecution("oscar")).toBe(true);
   });
 });
 

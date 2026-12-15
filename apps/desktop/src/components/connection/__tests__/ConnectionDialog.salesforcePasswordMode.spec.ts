@@ -24,7 +24,17 @@ const { store, settings, backend } = vi.hoisted(() => ({
     getConfig: vi.fn(),
   },
   settings: {
-    editorSettings: { sidebarShowConnectionNotes: false, globalConnectTimeoutSecs: 10, globalQueryTimeoutSecs: 0 },
+    editorSettings: {
+      sidebarShowConnectionNotes: false,
+      globalConnectTimeoutSecs: 10,
+      globalQueryTimeoutSecs: 0,
+      globalWriteTimeoutSecs: 0,
+      globalIdleDisconnectSecs: 0,
+      globalKeepaliveIntervalSecs: 30,
+      writeTimeoutInheritConnectionIds: [],
+      idleDisconnectInheritConnectionIds: [],
+      keepaliveIntervalInheritConnectionIds: [],
+    },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     persistEditorSettings: vi.fn(),
     updateEditorSettings: vi.fn(),

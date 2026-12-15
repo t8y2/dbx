@@ -35,6 +35,8 @@ const FILTER_MODE_LIST = [
   "is-not-blank",
   "like",
   "not-like",
+  "like-pattern",
+  "not-like-pattern",
   "ilike",
   "not-ilike",
   "begins-with",

@@ -135,6 +135,17 @@ async function mountWorkspace(before: string, saved: number[]) {
 }
 
 describe("QueryEditor line bookmarks", () => {
+  it("renders bookmarks loaded asynchronously after opening a file without publishing an initial clear", async () => {
+    const { view, host, props, bookmarkChanges } = await mountEditor("one\ntwo\nthree");
+    expect(bookmarkChanges).not.toHaveBeenCalled();
+    props.bookmarkDocument = props.modelValue;
+    props.bookmarkLines = [2, 3];
+    await nextTick();
+    expect(queryEditorBookmarkLines(view)).toEqual([2, 3]);
+    expect(visibleBookmarkMarkerCount(host)).toBe(2);
+    expect(bookmarkChanges).not.toHaveBeenCalled();
+  });
+
   it.each(["external", "store"])("keeps active %s reloads and subsequent editor edits in sync", async (path) => {
     const { store, first, view } = await mountWorkspace("a\nb\nc", [2]);
     store.switchTab(first);

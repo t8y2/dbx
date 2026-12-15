@@ -97,7 +97,7 @@ interface NativeClipboardSelectionEnvironment {
 
 const EDITABLE_CLIPBOARD_TARGET_SELECTOR = "input, textarea, [contenteditable='true'], [role='textbox']";
 const NATIVE_CLIPBOARD_REGION_SELECTOR = "[data-native-clipboard]";
-const DATA_GRID_ROOT_SELECTOR = "[data-grid-root]";
+const APP_SELECT_ALL_TARGET_SELECTOR = "[data-grid-root], [data-object-browser-select-all]";
 let clipboardWriteRevision = 0;
 
 export function getClipboardWriteRevision(): number {
@@ -168,7 +168,7 @@ export function isPlainClipboardShortcut(event: ClipboardShortcutEvent, key: str
 }
 
 export function shouldBlockAppNativeSelectAll(event: ClipboardShortcutEvent): boolean {
-  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, DATA_GRID_ROOT_SELECTOR);
+  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, APP_SELECT_ALL_TARGET_SELECTOR);
 }
 
 export function hasNativeClipboardSelection(env: NativeClipboardSelectionEnvironment = globalThis as unknown as NativeClipboardSelectionEnvironment): boolean {
@@ -260,10 +260,32 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+let x11ClipboardTextLimit: Promise<number | null> | undefined;
+
+async function checkX11ClipboardTextSize(...flavors: string[]): Promise<void> {
+  x11ClipboardTextLimit ??= import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke<number | null>("get_x11_clipboard_text_limit"))
+    .catch(() => {
+      x11ClipboardTextLimit = undefined;
+      return null;
+    });
+  const limit = await x11ClipboardTextLimit;
+  if (limit === null) return;
+
+  // Each UTF-16 code unit contributes at most three UTF-8 bytes.
+  const encoder = new TextEncoder();
+  if (flavors.some((flavor) => flavor.length * 3 > limit && encoder.encode(flavor).byteLength > limit)) {
+    const { default: i18n } = await import("@/i18n");
+    throw new Error(i18n.global.t("common.x11ClipboardTextTooLarge"));
+  }
+}
+
 export async function copyToClipboard(text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
-  text = clipboardLineEndings(text);
+  const platform = getPlatform();
+  text = clipboardLineEndings(text, platform);
 
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
+    if (platform === "linux") await checkX11ClipboardTextSize(text);
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(text);
@@ -335,8 +357,10 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
  *    rather than fail.
  */
 export async function copyRichTextToClipboard(html: string, text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
-  text = clipboardLineEndings(text);
+  const platform = getPlatform();
+  text = clipboardLineEndings(text, platform);
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
+    if (platform === "linux") await checkX11ClipboardTextSize(html, text);
     try {
       const { writeHtml } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeHtml(html, text);

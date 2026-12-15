@@ -10,11 +10,11 @@ import type { QueryEditorProps } from "../queryEditorTypes";
 import type { QueryResult, SqlReferenceAnalysis } from "@/types/database";
 import { graphQueryDatabases } from "@/lib/graph/graphQueryProfiles";
 import { createSqlUnknownObjectHighlights, setSqlUnknownObjectSpans } from "@/lib/editor/codemirrorSqlUnknownObjectHighlights";
-import { sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
+import { MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
 import { maskSqlParametersForAnalysis, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
 
-const { analyze, buildDiagnostics } = vi.hoisted(() => ({ analyze: vi.fn(), buildDiagnostics: vi.fn() }));
-vi.mock("@/lib/backend/api", () => ({ analyzeSqlReferences: analyze }));
+const { analyze, analyzeEditor, buildDiagnostics } = vi.hoisted(() => ({ analyze: vi.fn(), analyzeEditor: vi.fn(), buildDiagnostics: vi.fn() }));
+vi.mock("@/lib/backend/api", () => ({ analyzeSqlReferences: analyze, analyzeSqlEditor: analyzeEditor }));
 vi.mock("@/lib/sql/semantic/diagnostics", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/sql/semantic/diagnostics")>()),
   buildSqlSemanticDiagnostics: buildDiagnostics,
@@ -27,6 +27,7 @@ const diagnostic: SqlSemanticDiagnostic = { message: "missing field", severity: 
 beforeEach(() => {
   vi.useFakeTimers();
   analyze.mockResolvedValue({ tables: [], columns: [] });
+  analyzeEditor.mockImplementation(async (sql: string, dialect?: string) => ({ references: await analyze(sql, dialect), syntax: [] }));
   buildDiagnostics.mockReturnValue([diagnostic]);
 });
 
@@ -124,6 +125,38 @@ describe("QueryEditor diagnostic scheduling ownership", () => {
     expect(currentView.state.doc.toString()).toBe(sql);
   });
 
+  it("prefers a verified keyword repair over the generic parser diagnostic", async () => {
+    const sql = "SELECT * FRO rules WHERE rule_bod = 1";
+    const repaired = sql.replace("FRO", "FROM");
+    const referenceSpan = (text: string) => ({ start_line: 1, start_column: repaired.indexOf(text) + 1, end_line: 1, end_column: repaired.indexOf(text) + text.length });
+    analyzeEditor.mockImplementation(async (statement: string) => {
+      if (statement !== repaired) {
+        return {
+          parserError: "sql parser error: Expected: end of statement, found: rules at Line: 1, Column: 14",
+          syntax: [{ message: "Expected: end of statement, found: rules", severity: "error", span: { start_line: 1, start_column: 9, end_line: 1, end_column: 11 } }],
+        };
+      }
+      return { references: { tables: [{ name: "rules", span: referenceSpan("rules"), scope_id: 1 }], columns: [{ name: "rule_bod", span: referenceSpan("rule_bod"), scope_id: 1 }], scopes: [{ id: 1 }] }, syntax: [] };
+    });
+    const { buildSqlSemanticDiagnostics } = await vi.importActual<typeof import("@/lib/sql/semantic/diagnostics")>("@/lib/sql/semantic/diagnostics");
+    buildDiagnostics.mockImplementation(buildSqlSemanticDiagnostics);
+    const { diagnostics, currentView, metadata } = createHarness({ modelValue: sql });
+    Object.assign(metadata, { cachedTables: [{ name: "rules" }], cachedColumnsByTable: new Map([["rules", [{ name: "rule_body", dataType: "varchar" }]]]), loadedColumnsByTable: new Set(["rules"]) });
+    metadata.findExactSemanticDiagnosticTable.mockResolvedValue({ name: "rules" });
+    diagnostics.scheduleSemanticDiagnostics(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnostics.diagnostics).toHaveLength(2);
+    expect(diagnostics.diagnostics.map((diagnostic) => diagnostic.message).filter((message) => message.includes("FRO → FROM"))).toHaveLength(1);
+    expect(diagnostics.diagnostics.filter((diagnostic) => diagnostic.message.startsWith("Expected:"))).toHaveLength(0);
+    expect(
+      diagnostics.diagnostics.map((diagnostic) => {
+        const range = sqlTextSpanToOffsetRange(sql, diagnostic.span)!;
+        return sql.slice(range.from, range.to);
+      }),
+    ).toEqual(["FRO", "rule_bod"]);
+    expect((await diagnostics.loadSqlUnknownObjectSpans(currentView)).map((span) => sql.slice(span.from, span.to))).toEqual(["FRO", "rule_bod"]);
+  });
+
   it("highlights a parser error even when no keyword repair can be verified", async () => {
     const sql = "SELECT * FROM rules WHERE )";
     analyze.mockRejectedValue(new Error(`sql parser error: Expected: an expression, found: ) at Line: 1, Column: ${sql.length}`));
@@ -165,6 +198,36 @@ describe("QueryEditor diagnostic scheduling ownership", () => {
     expect(analyze.mock.calls[0][0]).toBe(sql);
   });
 
+  it("uses one unified backend request for references and syntax diagnostics", async () => {
+    const { diagnostics } = createHarness({ modelValue: "SELECT missing FROM rules" });
+    diagnostics.scheduleSemanticDiagnostics(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(analyzeEditor).toHaveBeenCalledTimes(1);
+    expect(analyzeEditor).toHaveBeenCalledWith("SELECT missing FROM rules", "mysql");
+    expect(analyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps structured EOF syntax diagnostics when reference recovery cannot repair", async () => {
+    const sql = "SELECT 1;\nSELECT * FROM demo_users WHERE id =";
+    analyzeEditor.mockImplementation(async (statement: string) => {
+      if (/WHERE id\s*=\s*$/.test(statement)) {
+        return {
+          parserError: "sql parser error: Expected: an expression, found: EOF at Line: 1, Column: 37",
+          syntax: [{ message: "Expected: an expression, found: EOF", severity: "error", span: { start_line: 1, start_column: 37, end_line: 1, end_column: 37 } }],
+        };
+      }
+      return { references: { tables: [], columns: [] }, syntax: [] };
+    });
+    const { diagnostics, currentView } = createHarness({ modelValue: sql, databaseType: "sqlite", dialect: "sqlite" });
+    diagnostics.scheduleSemanticDiagnostics(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(analyze).not.toHaveBeenCalled();
+    const eof = diagnostics.diagnostics.find((diagnostic) => diagnostic.message.includes("EOF"));
+    expect(eof).toBeDefined();
+    expect(sqlTextSpanToOffsetRange(sql, eof!.span)).not.toBeNull();
+    const spans = await diagnostics.loadSqlUnknownObjectSpans(currentView);
+    expect(spans.length).toBeGreaterThan(0);
+  });
   it("keeps real parser error positions after a masked parameter", async () => {
     const sql = "SELECT htm FROM packets WHERE htm = #{packetCode} AND ) ORDER BY djbth;";
     const from = sql.indexOf(")");
@@ -434,5 +497,21 @@ describe("QueryEditor diagnostic scheduling ownership", () => {
     expect(dispatch).toHaveBeenCalledOnce();
     expect(dispatch.mock.calls[0][0]).not.toHaveProperty("selection");
     expect(currentView.state.selection.main.head).toBe(3);
+  });
+
+  it("skips oversized single statements in semantic diagnostics and unknown-object highlighting", async () => {
+    const oversizedInsert = `INSERT INTO big_table (id, payload) VALUES ${Array.from({ length: 4_000 }, (_, index) => `(${index},'value_${index}_padding_text')`).join(",")};`;
+    expect(oversizedInsert.length).toBeGreaterThan(MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH);
+
+    const { diagnostics, currentView } = createHarness({ modelValue: oversizedInsert, databaseType: "mysql", dialect: "mysql" });
+    diagnostics.scheduleSemanticDiagnostics(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(analyze).not.toHaveBeenCalled();
+    expect(diagnostics.diagnostics).toEqual([]);
+
+    const spans = await diagnostics.loadSqlUnknownObjectSpans(currentView);
+    expect(spans).toEqual([]);
+    expect(analyze).not.toHaveBeenCalled();
   });
 });

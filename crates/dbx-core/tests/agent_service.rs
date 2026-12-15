@@ -1055,6 +1055,26 @@ fn offline_zip_inspection_reports_drivers_and_jre() {
 }
 
 #[test]
+fn offline_zip_inspection_reports_the_size_of_a_truncated_package() {
+    let zip_path = test_path("offline-truncated").join("agents.zip");
+    std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    write_offline_driver_zip_with_jre(&zip_path, "h2", "0.2.0", "21.0.12");
+
+    let complete = std::fs::read(&zip_path).unwrap();
+    // Cut well past the registry entry so no nested archive leaves a stray
+    // end-of-central-directory signature behind; that is the shape a copy
+    // interrupted early leaves on disk.
+    let truncated = &complete[..complete.len() / 2];
+    std::fs::write(&zip_path, truncated).unwrap();
+
+    let err = inspect_offline_zip(&zip_path).unwrap_err();
+
+    assert!(err.contains("Invalid ZIP file"), "unexpected error: {err}");
+    assert!(err.contains(&format!("({} bytes)", truncated.len())), "truncated size missing from: {err}");
+    assert!(err.contains("truncated or corrupted"), "actionable hint missing from: {err}");
+}
+
+#[test]
 fn offline_zip_import_rejects_unknown_driver_type() {
     let zip_path = test_path("offline-unknown-driver").join("agents.zip");
     std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();

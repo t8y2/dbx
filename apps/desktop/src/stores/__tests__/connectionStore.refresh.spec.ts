@@ -663,7 +663,10 @@ describe("connectionStore tree refresh state", () => {
     expect(getColumns).toHaveBeenCalledTimes(2);
     expect(getColumns).toHaveBeenLastCalledWith("pg-1", "app", "public", "users", undefined);
     expect(group.children).toHaveLength(1);
-    expect(group.children![0]).toMatchObject({ label: `${name} (character varying)`, meta: updated });
+    // The tree label shows the PostgreSQL udt spelling (`varchar`) since
+    // d24828144; `meta.data_type` keeps the driver's canonical string, which is
+    // what editing still drafts from (asserted on the next line).
+    expect(group.children![0]).toMatchObject({ label: `${name} (varchar)`, meta: updated });
     expect(createColumnDrafts([group.children![0]!.meta as ColumnInfo], "postgres")[0]).toMatchObject({ dataType: "character varying(512)", comment: "updated comment", isNullable: false });
     expect(group.objectCount).toBe(1);
     expect(group.isExpanded).toBe(expanded);

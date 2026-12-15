@@ -3,7 +3,7 @@
 import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import type { TableImportProgress, TableImportRequest, TableImportSummary } from "@/lib/backend/api";
+import type { TableImportPreview, TableImportProgress, TableImportRequest, TableImportSummary } from "@/lib/backend/api";
 
 const mocks = vi.hoisted(() => ({
   ensureConnected: vi.fn().mockResolvedValue(undefined),
@@ -209,6 +209,13 @@ async function mountDialog(
   await flushAsyncUpdates();
 }
 
+async function chooseExistingTable() {
+  const button = buttonContaining("Existing table");
+  expect(button?.disabled).toBe(false);
+  button!.click();
+  await flushAsyncUpdates();
+}
+
 async function selectWorkbook(fileName = "rows.xlsx") {
   const fileInput = document.body.querySelector<HTMLInputElement>('input[type="file"]');
   expect(fileInput).toBeTruthy();
@@ -291,6 +298,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook(fileName);
+    await chooseExistingTable();
 
     mocks.previewTableImportFile.mockResolvedValueOnce({
       fileName,
@@ -418,9 +426,13 @@ describe("TableImportDialog existing targets", () => {
     });
   });
 
-  it("keeps a table-level import prefilled without loading the table list", async () => {
+  it("defaults to creating a table and keeps the original table available without loading the table list", async () => {
     i18n.global.locale.value = "en";
     await mountDialog({ prefillTable: "existing_target", schema: "main" });
+    await selectWorkbook("new_target.csv");
+    expect(mocks.getColumns).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("SQLite / main / new_target");
+    await chooseExistingTable();
 
     expect(mocks.listTables).not.toHaveBeenCalled();
     expect(mocks.getColumns).toHaveBeenCalledWith("connection-1", "main", "main", "existing_target");
@@ -739,6 +751,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ connectionId: "sqlserver-1", database: "mydb", schema: "sales", prefillTable: "existing_target" });
     await selectWorkbook();
+    await chooseExistingTable();
 
     expect(document.body.querySelector("select.existing-schema-select-stub")).toBeNull();
     expect(document.body.textContent).toContain("sales");
@@ -756,6 +769,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ connectionId: "connection-1", database: "main", prefillTable: "existing_target" });
     await selectWorkbook();
+    await chooseExistingTable();
 
     expect(document.body.textContent).toContain("SQLite / main / existing_target");
     expect(document.body.textContent).not.toContain("main / main");
@@ -776,6 +790,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("unmatched.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();
@@ -822,6 +837,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("unmatched.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
     buttonContaining("Next")?.click();
     await flushAsyncUpdates();
@@ -874,6 +890,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("preview_strikethrough.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();
@@ -947,6 +964,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("users_no_id.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();
@@ -983,5 +1001,139 @@ describe("TableImportDialog existing targets", () => {
       }),
       expect.any(Function),
     );
+  });
+});
+
+describe("TableImportDialog preview requests (#15047)", () => {
+  function delimitedPreview() {
+    return {
+      fileName: "rows.csv",
+      filePath: "/tmp/rows.csv",
+      fileType: "csv" as const,
+      sizeBytes: 24,
+      columns: ["id", "name"],
+      rows: [[1, "Alice"]],
+      totalRows: 1,
+      sourceFingerprint: "rows-csv",
+    };
+  }
+
+  async function selectFile(file: File) {
+    const fileInput = document.body.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).toBeTruthy();
+    Object.defineProperty(fileInput, "files", {
+      configurable: true,
+      value: [file],
+    });
+    fileInput?.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAsyncUpdates();
+  }
+
+  it("shares one backend parse between identical in-flight previews", async () => {
+    i18n.global.locale.value = "en";
+    await mountDialog({ prefillTable: "existing_target" });
+
+    let releasePreview: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => {
+      releasePreview = resolve;
+    });
+    mocks.previewTableImportFile.mockReset().mockImplementation(async () => {
+      await gate;
+      return delimitedPreview();
+    });
+
+    const file = new File(["rows"], "rows.csv");
+    await selectFile(file);
+    // A second trigger while the first parse is still running must not start another parse:
+    // the previous 4x concurrent full-file parses in #15047 came from exactly this overlap.
+    await selectFile(file);
+    expect(mocks.previewTableImportFile).toHaveBeenCalledTimes(1);
+
+    releasePreview?.();
+    await flushAsyncUpdates();
+    expect(mocks.previewTableImportFile).toHaveBeenCalledTimes(1);
+
+    // Once the request settles, previewing the same selection again parses again.
+    await selectFile(file);
+    expect(mocks.previewTableImportFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("imports the latest upload when overlapping Files have identical metadata", async () => {
+    i18n.global.locale.value = "en";
+    await mountDialog({ prefillTable: "existing_target" });
+    const metadata = { lastModified: 1_700_000_000_000 };
+    const first = new File(["id,name\n1,Alice\n"], "rows.csv", metadata);
+    const second = new File(["id,name\n2,Blair\n"], "rows.csv", metadata);
+    expect(second.size).toBe(first.size);
+    const firstResponse = Promise.withResolvers<TableImportPreview>();
+    const secondResponse = Promise.withResolvers<TableImportPreview>();
+    mocks.previewTableImportFile.mockReset().mockReturnValueOnce(firstResponse.promise).mockReturnValueOnce(secondResponse.promise);
+    await selectFile(first);
+    await selectFile(second);
+    expect(mocks.previewTableImportFile.mock.calls.map(([source]) => source)).toEqual([first, second]);
+
+    secondResponse.resolve({ ...delimitedPreview(), rows: [[2, "Blair"]], filePath: "/tmp/second.csv", sourceRef: "second-upload", sourceFingerprint: "second-fingerprint" });
+    await flushAsyncUpdates();
+    firstResponse.resolve({ ...delimitedPreview(), rows: [[1, "Alice"]], filePath: "/tmp/first.csv", sourceRef: "first-upload" });
+    await flushAsyncUpdates();
+    for (let step = 0; step < 2; step++) {
+      const next = buttonContaining("Next");
+      expect(next?.disabled).toBe(false);
+      next!.click();
+      await flushAsyncUpdates();
+    }
+    buttonContaining("Start Import")?.click();
+    await vi.waitFor(() => expect(mocks.importTableFile).toHaveBeenCalledWith(expect.objectContaining({ filePath: "/tmp/second.csv", sourceRef: "second-upload", preparedSource: expect.objectContaining({ fingerprint: "second-fingerprint", rows: [[2, "Blair"]] }) }), expect.any(Function)));
+  });
+
+  it("uses SQL rows beyond the visible preview for the new table type and request", async () => {
+    i18n.global.locale.value = "en";
+    const rows = Array.from({ length: 50 }, (_, index) => [index + 1, index + 1]);
+    mocks.previewTableImportFile.mockReset().mockResolvedValue({
+      ...delimitedPreview(),
+      fileName: "sample.sql",
+      filePath: "/tmp/sample.sql",
+      fileType: "sql",
+      rows,
+      totalRows: 51,
+      totalRowsExact: true,
+      additionalInferenceRows: [[51, "late text"]],
+    });
+    await mountDialog();
+    await selectFile(new File(["INSERT INTO sample (id, name) VALUES (1, 1)"], "sample.sql"));
+    for (let step = 0; step < 2; step++) {
+      const next = buttonContaining("Next");
+      expect(next?.disabled).toBe(false);
+      next!.click();
+      await flushAsyncUpdates();
+    }
+    buttonContaining("Start Import")?.click();
+    await vi.waitFor(() =>
+      expect(mocks.importTableFile).toHaveBeenCalledWith(
+        expect.objectContaining({ createTable: true, mappings: expect.arrayContaining([expect.objectContaining({ sourceColumn: "name", targetDataType: "TEXT" })]), preparedSource: expect.objectContaining({ rows: [...rows, [51, "late text"]] }) }),
+        expect.any(Function),
+      ),
+    );
+  });
+
+  it("keeps parsing separately for different sources", async () => {
+    i18n.global.locale.value = "en";
+    await mountDialog({ prefillTable: "existing_target" });
+
+    let releasePreview: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => {
+      releasePreview = resolve;
+    });
+    mocks.previewTableImportFile.mockReset().mockImplementation(async () => {
+      await gate;
+      return delimitedPreview();
+    });
+
+    await selectFile(new File(["rows"], "rows.csv"));
+    await selectFile(new File(["other rows"], "other.csv"));
+    expect(mocks.previewTableImportFile).toHaveBeenCalledTimes(2);
+
+    releasePreview?.();
+    await flushAsyncUpdates();
   });
 });

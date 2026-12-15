@@ -32,7 +32,20 @@ const { store, settings, backend, actualStoreHolder } = vi.hoisted(() => ({
   },
   actualStoreHolder: { value: null as unknown },
   settings: {
-    editorSettings: { sidebarShowConnectionNotes: false, globalConnectTimeoutSecs: 10, globalQueryTimeoutSecs: 0, connectTimeoutInheritConnectionIds: [], queryTimeoutInheritConnectionIds: [], deepLinkConnectionConfirmMode: "always" as "always" | "create" | "update" | "all" },
+    editorSettings: {
+      sidebarShowConnectionNotes: false,
+      globalConnectTimeoutSecs: 10,
+      globalQueryTimeoutSecs: 0,
+      globalWriteTimeoutSecs: 0,
+      globalIdleDisconnectSecs: 0,
+      globalKeepaliveIntervalSecs: 30,
+      connectTimeoutInheritConnectionIds: [],
+      queryTimeoutInheritConnectionIds: [],
+      writeTimeoutInheritConnectionIds: [],
+      idleDisconnectInheritConnectionIds: [],
+      keepaliveIntervalInheritConnectionIds: [],
+      deepLinkConnectionConfirmMode: "always" as "always" | "create" | "update" | "all",
+    },
     rememberedDatabaseForConnection: vi.fn(() => ""),
     initEditorSettings: vi.fn().mockResolvedValue(undefined),
     persistEditorSettings: vi.fn(),
@@ -297,6 +310,77 @@ describe.each([
     );
     expect(config).toEqual(expect.objectContaining({ ...expected, name: originalName }));
     expect(store.addConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionDialog generated URL", () => {
+  it("updates the preview for openGauss while testing, saving and reopening multiple hosts", async () => {
+    await mountNewDialog(undefined, {
+      name: "openGauss cluster",
+      dbType: "opengauss",
+      driverProfile: "opengauss",
+      driverLabel: "openGauss",
+      host: "primary.example.test",
+      port: 15400,
+    });
+
+    const button = (label: string) => [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label)!;
+    const hostInputs = () => [...document.querySelectorAll<HTMLInputElement>('input[placeholder="127.0.0.1"]')];
+    const preview = () => document.querySelector<HTMLInputElement>("[data-connection-url-preview]")?.value;
+    expect(hostInputs().map((input) => input.value)).toEqual(["primary.example.test"]);
+    expect(document.querySelector('[aria-label="Parse connection URL"]')).toBeTruthy();
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400");
+
+    button("Add Host").click();
+    await settle();
+    const secondHost = hostInputs()[1];
+    const secondPort = secondHost.parentElement!.querySelector<HTMLInputElement>('input[type="number"]')!;
+    secondHost.value = "standby.example.test";
+    secondHost.dispatchEvent(new Event("input"));
+    secondPort.value = "15401";
+    secondPort.dispatchEvent(new Event("input"));
+    await settle();
+
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400,standby.example.test:15401");
+
+    backend.testConnectionWithInfo.mockResolvedValue({ message: "Connected" });
+    const endpoints = { db_type: "opengauss", host: "primary.example.test:15400,standby.example.test:15401", port: 15400 };
+    button("Test").click();
+    await vi.waitFor(() => expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining(endpoints)));
+    await settle();
+    button("Save & Connect").click();
+    await vi.waitFor(() => expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining(endpoints), null));
+
+    const saved = store.addConnection.mock.calls[0][0] as ConnectionConfig;
+    await mountDialog(saved);
+    expect(hostInputs().map((input) => [input.value, input.parentElement!.querySelector<HTMLInputElement>('input[type="number"]')!.value])).toEqual([
+      ["primary.example.test", "15400"],
+      ["standby.example.test", "15401"],
+    ]);
+    expect(preview()).toBe("jdbc:opengauss://primary.example.test:15400,standby.example.test:15401");
+
+    const parseButton = document.querySelector<HTMLButtonElement>('[aria-label="Parse connection URL"]')!;
+    const urlInput = parseButton.closest("div")!.querySelector<HTMLInputElement>("input")!;
+    urlInput.value = "jdbc:opengauss://replacement.example.test:15402/orders";
+    urlInput.dispatchEvent(new Event("input"));
+    await settle();
+    parseButton.click();
+    await settle();
+    expect(hostInputs().map((input) => input.value)).toEqual(["replacement.example.test"]);
+    expect(preview()).toContain("jdbc:opengauss://replacement.example.test:15402/orders");
+
+    urlInput.value = "jdbc:opengauss://replacement.example.test:15402,[2001:db8::8]:15403/orders";
+    urlInput.dispatchEvent(new Event("input"));
+    await settle();
+    parseButton.click();
+    await settle();
+    expect(hostInputs().map((input) => input.value)).toEqual(["replacement.example.test", "2001:db8::8"]);
+    expect(preview()).toBe(urlInput.value);
+  });
+
+  it("still shows the preview for PostgreSQL", async () => {
+    await mountNewDialog("dbx://connection/new?type=postgresql&host=pg.example.test&port=5432");
+    expect(document.querySelector<HTMLInputElement>("[data-connection-url-preview]")?.value).toContain("pg.example.test:5432");
   });
 });
 

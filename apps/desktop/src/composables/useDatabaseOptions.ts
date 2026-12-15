@@ -74,7 +74,7 @@ export async function fetchSqlFileTargetOptions(connectionId: string, connection
   return fetchNamespaceOptionsForConnection(connectionId, connection);
 }
 
-export function useDatabaseOptions() {
+export function useDatabaseOptions(connectionOptions?: { activate: boolean }) {
   const connectionStore = useConnectionStore();
 
   const databaseOptions = ref<Record<string, string[]>>({});
@@ -98,7 +98,7 @@ export function useDatabaseOptions() {
     const request = (async () => {
       loadingDatabaseOptions.value[connectionId] = true;
       try {
-        await connectionStore.ensureConnected(connectionId);
+        await connectionStore.ensureConnected(connectionId, connectionOptions);
         if (connection.db_type === "redis") {
           const dbs = await api.redisListDatabases(connectionId);
           databaseOptions.value[connectionId] = databaseOptionsForConnection(
@@ -142,7 +142,7 @@ export function useDatabaseOptions() {
     const request = (async () => {
       loadingCatalogOptions.value[connectionId] = true;
       try {
-        await connectionStore.ensureConnected(connectionId);
+        await connectionStore.ensureConnected(connectionId, connectionOptions);
         const catalogs = await api.listDorisCatalogs(connectionId);
         catalogOptions.value[connectionId] = catalogs;
         return catalogs;
@@ -165,7 +165,7 @@ export function useDatabaseOptions() {
     const request = (async () => {
       loadingCatalogDatabaseOptions.value[key] = true;
       try {
-        await connectionStore.ensureConnected(connectionId);
+        await connectionStore.ensureConnected(connectionId, connectionOptions);
         const connection = connectionStore.getConfig(connectionId);
         const databases = await api.listDorisCatalogDatabases(connectionId, catalog);
         const names = databaseOptionsForConnection(

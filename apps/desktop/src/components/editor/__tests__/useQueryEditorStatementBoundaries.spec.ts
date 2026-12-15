@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 
 import { EditorState, StateEffect, type Extension } from "@codemirror/state";
+import * as langSql from "@codemirror/lang-sql";
 import { sql } from "@codemirror/lang-sql";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { shallowRef } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryEditorCodeMirrorRuntime } from "../queryEditorCodeMirrorRuntime";
 import { useQueryEditorStatementBoundaries } from "../useQueryEditorStatementBoundaries";
+import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec } from "@/lib/editor/codemirrorSqlDialect";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { statementGutterStartIndexHasStartAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import type { DatabaseType } from "@/types/database";
 
 const cleanups: Array<() => void> = [];
 
@@ -21,13 +25,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createHarness(doc = "SELECT 1;\nSELECT 2;", extensions: Extension[] = []) {
+function createHarness(doc = "SELECT 1;\nSELECT 2;", extensions: Extension[] = [], databaseType: DatabaseType = "mysql") {
   const view = shallowRef<EditorView | null>(null);
   const cache = { value: null as ExecutableStatementRangeCache | null };
   const runtime = createQueryEditorCodeMirrorRuntime();
   runtime.statementBoundariesRefreshEffect = StateEffect.define<null>();
   const boundaries = useQueryEditorStatementBoundaries({
-    props: { modelValue: "", databaseType: "mysql" },
+    props: { modelValue: "", databaseType },
     view,
     cache,
     runtime,
@@ -162,5 +166,42 @@ describe("QueryEditor shared statement boundaries", () => {
     boundaries.clear();
     await expect(paused).resolves.toBeNull();
     expect(cache.value).toBeNull();
+  });
+
+  it("skips full-document Lezer fold parsing on the main-thread worker fallback above its byte cap", async () => {
+    const padding = "SELECT 1;\n".repeat(30_000);
+    const source = `BEGIN\n${padding}END;`;
+    expect(source.length).toBeGreaterThan(256 * 1024);
+    const { currentView, boundaries } = createHarness(source);
+    await boundaries.ensureStatementCache(currentView.state);
+    expect(boundaries.statementBoundariesForState(currentView.state).fresh).toBe(true);
+    expect(boundaries.foldRangeForState(currentView.state, 0)).toBeNull();
+  });
+
+  it("supports folding SQL regions from both start and end lines above the grammar byte cap", () => {
+    const padding = `${"SELECT 1234567890;\n".repeat(86_000)}`;
+    const source = `-- region big\n${padding}-- endregion`;
+    expect(source.length).toBeGreaterThan(1_536 * 1024);
+    const { currentView, boundaries } = createHarness(source);
+    const startLine = currentView.state.doc.line(1);
+    const endLine = currentView.state.doc.line(currentView.state.doc.lines);
+    const expected = { from: startLine.to, to: endLine.to };
+    expect(boundaries.foldRangeForState(currentView.state, startLine.from)).toEqual(expected);
+    expect(boundaries.foldRangeEndingAtLine(currentView.state, endLine.from, endLine.to)).toEqual(expected);
+  });
+
+  it("preserves sqlRegionDialect in window folds above the grammar byte cap", async () => {
+    const padding = `${"SELECT 1234567890;\n".repeat(86_000)}`;
+    const routine = ["CREATE FUNCTION f() RETURNS void AS $$", "-- region hidden", "SELECT 1;", "-- endregion", "$$ LANGUAGE sql;"].join("\n");
+    const source = `${padding}${routine}`;
+    expect(source.length).toBeGreaterThan(1_536 * 1024);
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "postgres", "postgres");
+    const { currentView, boundaries, runtime } = createHarness(source, [sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "postgres", "postgres"))], "postgres");
+    runtime.parseSqlWindowTree = (text) => dialect.language.parser.parse(text);
+    await boundaries.ensureStatementCache(currentView.state);
+    const hiddenStart = currentView.state.doc.lineAt(source.indexOf("-- region hidden"));
+    const hiddenEnd = currentView.state.doc.lineAt(source.indexOf("-- endregion"));
+    expect(boundaries.foldRangeForState(currentView.state, hiddenStart.from)).toBeNull();
+    expect(boundaries.foldRangeEndingAtLine(currentView.state, hiddenEnd.from, hiddenEnd.to)).toBeNull();
   });
 });

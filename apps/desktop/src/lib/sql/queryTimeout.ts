@@ -2,20 +2,10 @@ import { splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility }
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
-import { DEFAULT_QUERY_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
+import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 
-export { DEFAULT_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
-
-/**
- * Writes are unlimited by default.
- *
- * A read timeout only costs a retry. A write timeout costs certainty: the client
- * cannot tell whether the rows landed, so retrying duplicates data and not
- * retrying loses it. Let the user decide, and never let the deadline cancel the
- * server statement even when they do set one.
- */
-export const DEFAULT_WRITE_TIMEOUT_SECS = 0;
+export { DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 
 /**
  * Query timeout (seconds) the table structure editor applies when the change
@@ -45,13 +35,18 @@ export function queryTimeoutSecsForConnection(connection?: Pick<ConnectionConfig
   return Number.isFinite(value) && value >= 0 ? value : DEFAULT_QUERY_TIMEOUT_SECS;
 }
 
-export function writeTimeoutSecsForConnection(connection?: Pick<ConnectionConfig, "write_timeout_secs"> | null): number {
+export function writeTimeoutSecsForConnection(connection?: Pick<ConnectionConfig, "write_timeout_secs" | "write_timeout_inherit"> | null, globalWriteTimeoutSecs?: number): number {
+  if (connection?.write_timeout_inherit === true) {
+    // Prefer the live global when the caller has it. Otherwise fall back to the
+    // value already materialized onto the connection by applyGlobalTimeouts /
+    // normalizeConnection — never invent DEFAULT_WRITE_TIMEOUT_SECS (0) and
+    // silently drop a configured limit.
+    if (globalWriteTimeoutSecs !== undefined) {
+      return normalizeWriteTimeoutSecs(globalWriteTimeoutSecs);
+    }
+    return normalizeWriteTimeoutSecs(connection?.write_timeout_secs);
+  }
   return normalizeWriteTimeoutSecs(connection?.write_timeout_secs);
-}
-
-export function normalizeWriteTimeoutSecs(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return DEFAULT_WRITE_TIMEOUT_SECS;
-  return Math.min(MAX_QUERY_TIMEOUT_SECS, Math.round(value));
 }
 
 /**
@@ -147,11 +142,12 @@ export function frontendDeadlineForStatement(sql: string, databaseType: Database
 export function frontendDeadlineForConnection(
   sql: string,
   databaseType: DatabaseType | undefined,
-  connection?: Pick<ConnectionConfig, "query_timeout_secs" | "query_timeout_inherit" | "write_timeout_secs"> | null,
+  connection?: Pick<ConnectionConfig, "query_timeout_secs" | "query_timeout_inherit" | "write_timeout_secs" | "write_timeout_inherit"> | null,
   globalQueryTimeoutSecs = DEFAULT_QUERY_TIMEOUT_SECS,
+  globalWriteTimeoutSecs?: number,
   parameterOptions?: SqlParameterOptions,
 ): StatementDeadline {
-  return frontendDeadlineForStatement(sql, databaseType, queryTimeoutSecsForConnection(connection, globalQueryTimeoutSecs), writeTimeoutSecsForConnection(connection), parameterOptions);
+  return frontendDeadlineForStatement(sql, databaseType, queryTimeoutSecsForConnection(connection, globalQueryTimeoutSecs), writeTimeoutSecsForConnection(connection, globalWriteTimeoutSecs), parameterOptions);
 }
 
 export function frontendQueryTimeoutSecsForSql(sql: string, databaseType: DatabaseType | undefined, queryTimeoutSecs: number, parameterOptions?: SqlParameterOptions): number {

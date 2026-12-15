@@ -225,4 +225,28 @@ describe("DatabaseBrowser default charset and collation pickers", () => {
     // The dialog stays open so the user can review and confirm again.
     expect(document.querySelector("[data-test-danger-sql]")?.textContent).toBe(alterSql);
   });
+
+  it("keeps focus on a pressed picker trigger inside the focusable row (#16262)", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    app = createApp(DatabaseBrowser, { connection });
+    app.mount(host);
+    await vi.waitFor(() => expect(host!.textContent).toContain("db_mysql"));
+
+    // macOS WebKit focuses the focusable row instead of the pressed button, and
+    // Reka then dismisses the picker as a focus-outside. The row mousedown guard
+    // must cancel that focus move for popup triggers only.
+    const trigger = host.querySelector<HTMLElement>("[data-database-charset-trigger]")!;
+    const triggerPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    trigger.dispatchEvent(triggerPress);
+    expect(triggerPress.defaultPrevented).toBe(true);
+
+    const inertPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    trigger.closest(".grid")!.dispatchEvent(inertPress);
+    expect(inertPress.defaultPrevented).toBe(false);
+
+    // The guard must not swallow the click that opens the picker.
+    trigger.click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-database-charset-option="gbk"]')).toBeTruthy());
+  });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, reactive, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { GeneratorParams } from "@/lib/dataGrid/dataGenerate";
@@ -21,6 +21,7 @@ let app: App | null = null;
 let host: HTMLElement | null = null;
 
 function mountPanel(params: GeneratorParams) {
+  params = reactive(params);
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({
@@ -38,13 +39,17 @@ async function flush() {
   }
 }
 
-function selectOptions(): string[][] {
-  return Array.from(host?.querySelectorAll("select") ?? []).map((select) =>
-    Array.from(select.options)
-      .filter((option) => !option.disabled)
-      .map((option) => option.value)
-      .filter(Boolean),
-  );
+async function openOptions(index: number): Promise<HTMLElement[]> {
+  const trigger = host!.querySelectorAll<HTMLElement>('[role="combobox"]')[index];
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  await flush();
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+
+async function chooseOption(option: HTMLElement) {
+  option.focus();
+  option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await flush();
 }
 
 afterEach(() => {
@@ -60,21 +65,35 @@ describe("foreign key generator schema defaults (#13879)", () => {
     const params = mountPanel({});
     await flush();
     expect(params.fkSchema).toBe("ecommerce");
-    expect(selectOptions()[0]).toEqual(["ecommerce"]);
+    expect((await openOptions(0)).map((option) => option.textContent?.trim())).toEqual(["ecommerce"]);
   });
 
   it("populates the referenced columns once a parent table is chosen", async () => {
     const params = mountPanel({ fkSchema: "ecommerce" });
     await flush();
-    expect(selectOptions()[1]).toEqual(["orders"]);
+    const tableOptions = await openOptions(1);
+    expect(tableOptions.map((option) => option.textContent?.trim())).toEqual(["orders"]);
+    await chooseOption(tableOptions[0]);
 
-    params.fkTable = "orders";
-    const tableSelect = host!.querySelectorAll("select")[1] as HTMLSelectElement;
-    tableSelect.value = "orders";
-    tableSelect.dispatchEvent(new Event("change"));
-    await flush();
-
-    expect(selectOptions()[2]).toEqual(["id", "total"]);
+    expect(params.fkTable).toBe("orders");
     expect(api.getColumns).toHaveBeenCalledWith("c1", "ecommerce", "ecommerce", "orders");
+    const columnOptions = await openOptions(2);
+    expect(columnOptions.map((option) => option.textContent?.trim())).toEqual(["id", "total"]);
+    await chooseOption(columnOptions[0]);
+    expect(params.fkField).toBe("id");
+  });
+
+  it.each([0, 1])("preserves the referenced table and column when reselecting option %i", async (index) => {
+    const params = mountPanel({ fkSchema: "ecommerce", fkTable: "orders", fkField: "id" });
+    await flush();
+    vi.clearAllMocks();
+
+    const options = await openOptions(index);
+    await chooseOption(options[0]);
+
+    expect(params.fkTable).toBe("orders");
+    expect(params.fkField).toBe("id");
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(api.getColumns).not.toHaveBeenCalled();
   });
 });

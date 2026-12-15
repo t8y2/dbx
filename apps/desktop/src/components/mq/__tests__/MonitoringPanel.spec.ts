@@ -133,12 +133,14 @@ describe("MonitoringPanel Kafka message browser", () => {
   it("reuses the explicit Kafka browser instead of rendering a SQL query field", async () => {
     const panel = await mountPanel();
     const browser = panel.querySelector<HTMLElement>('[data-testid="message-browser"]');
-    const loadButton = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("mqMessages.loadMessages"));
+    const loadButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-empty"]');
     if (!browser || !loadButton) throw new Error("Kafka message browser not found");
 
     expect(panel.querySelector("textarea")).toBeNull();
     expect(browser.classList.contains("message-browser")).toBe(true);
     expect(browser.classList.contains("is-monitoring")).toBe(true);
+    expect(browser.querySelector('[data-testid="kafka-load-messages"]')?.getAttribute("title")).toBe("mqMessages.loadMessages");
+    expect(browser.querySelector("[aria-keyshortcuts], kbd")).toBeNull();
     expect(browser.querySelector('[data-testid="kafka-peek-start-position"]')).toBeNull();
     expect(browser.querySelector('[data-testid="kafka-peek-partition"]')).not.toBeNull();
 
@@ -158,7 +160,7 @@ describe("MonitoringPanel Kafka message browser", () => {
     try {
       const panel = await mountPanel();
       const browser = panel.querySelector<HTMLElement>('[data-testid="message-browser"]');
-      const loadButton = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("mqMessages.loadMessages"));
+      const loadButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-load-empty"]');
       if (!browser || !loadButton) throw new Error("Kafka message browser not found");
 
       backend.mqPeekMessages.mockResolvedValueOnce([
@@ -174,7 +176,8 @@ describe("MonitoringPanel Kafka message browser", () => {
       loadButton.click();
       await flushUi();
 
-      expect(browser.textContent).toContain("loaded message");
+      expect(browser.querySelector('[data-testid="kafka-message-results"] tbody tr')).not.toBeNull();
+      expect(browser.querySelector('[data-testid="kafka-message-value"]')?.textContent).toBe("loaded message");
       expect(backend.mqPeekMessages).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(5_000);

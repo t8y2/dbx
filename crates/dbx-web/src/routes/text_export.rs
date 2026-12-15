@@ -1,6 +1,7 @@
 use axum::{extract::Query, Json};
 use dbx_core::text_export::{
-    format_html, format_json, format_markdown, format_transposed_markdown, QueryResultTextExportData,
+    format_html, format_json, format_markdown, format_transposed_markdown_with_comments, MarkdownColumnComments,
+    QueryResultTextExportData,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,11 +42,22 @@ pub struct MarkdownExportQuery {
     data: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownExportRequest {
+    #[serde(default)]
+    title: Option<String>,
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+    column_comments: Option<MarkdownColumnComments>,
+}
+
 pub async fn export_query_result_markdown(
     Query(labels): Query<MarkdownExportQuery>,
-    Json(req): Json<QueryResultTextExportRequest>,
+    Json(req): Json<MarkdownExportRequest>,
 ) -> Result<Json<QueryResultTextExportResponse>, AppError> {
-    let data = req.data();
+    let column_comments = req.column_comments;
+    let data = QueryResultTextExportData { title: req.title, columns: req.columns, rows: req.rows };
     let content = match (labels.field, labels.data) {
         (None, None) => format_markdown(&data),
         (Some(field), Some(label)) => {
@@ -62,7 +74,7 @@ pub async fn export_query_result_markdown(
             if missing > crate::web_body_limit_bytes() / 7 {
                 return Err(AppError::bad_request("Too many missing Markdown cells"));
             }
-            format_transposed_markdown(&data, &field, &label)
+            format_transposed_markdown_with_comments(&data, &field, &label, column_comments.as_ref())
         }
         _ => return Err(AppError::bad_request("Both Markdown labels are required")),
     };

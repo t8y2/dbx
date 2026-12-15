@@ -5,6 +5,9 @@ import { useMigrationStore } from "@/stores/migrationStore";
 import Wizard from "./SecurityMigrationWizard.vue";
 const mocks = vi.hoisted(() => ({ save: vi.fn().mockRejectedValue(new Error("unavailable")) }));
 vi.mock("@/lib/backend/api", () => ({}));
+vi.mock("@/lib/backend/platform", () => ({ isMacOS: () => true }));
+const clipboard = vi.hoisted(() => ({ copy: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: clipboard.copy }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/i18n", () => ({ setLocale: vi.fn() }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key, locale: "en" }) }));
@@ -93,6 +96,7 @@ describe("migration failure actions", () => {
       backupRequired: false,
       errorCode: "KEYRING_ACCESS_FAILED",
       errorMessage: "The platform credential store refused access",
+      errorDetail: "Platform secure storage failure: User interaction is not allowed.",
     };
     const backend = {
       migrationStatus: vi.fn().mockResolvedValue(recoveryStatus),
@@ -113,6 +117,17 @@ describe("migration failure actions", () => {
       expect(labels).not.toContain("migration.start");
       expect(labels).not.toContain("migration.retryMigration");
       expect(root.querySelector("textarea")?.value).toContain('"keyRecoveryRequired": true');
+      expect(root.textContent).toContain("User interaction is not allowed.");
+      expect(root.textContent).toContain("migration.errors.macKeychainAdvice");
+      const copyButton = Array.from(root.querySelectorAll("button")).find((button) => button.textContent === "migration.copyAgentPrompt");
+      expect(copyButton).toBeTruthy();
+      copyButton!.click();
+      await nextTick();
+      await nextTick();
+      expect(clipboard.copy).toHaveBeenCalledOnce();
+      expect(clipboard.copy.mock.calls[0][0]).toContain("User interaction is not allowed.");
+      expect(root.textContent).toContain("migration.agentPromptCopied");
+      expect(root.querySelector("textarea")?.value).toContain("User interaction is not allowed.");
     } finally {
       app.unmount();
     }

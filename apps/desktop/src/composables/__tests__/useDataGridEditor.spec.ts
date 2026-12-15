@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { computed, createApp, nextTick, ref, type Ref } from "vue";
+import { computed, createApp, defineComponent, h, KeepAlive, nextTick, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridPendingSnapshot, dataGridPendingChangesState, DATA_GRID_QUICK_ENTRY_DRAFT_ROW_ID, useDataGridEditor, type CustomSaveHandler } from "@/composables/useDataGridEditor";
 import { clearDataGridClipboardCopy, parseDataGridClipboard, rememberDataGridClipboardCopy } from "@/lib/dataGrid/dataGridClipboard";
@@ -206,6 +206,168 @@ describe("pending result changes before execution", () => {
     app!.unmount();
     app = undefined;
     expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("clears pending state after committing when a snapshot was captured while editing (#16677)", async () => {
+    mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+    mocks.executeBatch.mockReset().mockResolvedValue({ affected_rows: 1 });
+    mocks.getConfig.mockReset().mockReturnValue(undefined);
+    mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+    const editor = mountEditor();
+    editor.startEdit(0, 2);
+    editor.editValue.value = "CC";
+    // Simulate a scroll or tab-switch snapshot landing while the cell editor is open.
+    editor.savePendingSnapshot(true, true);
+    editor.commitEdit();
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+
+    await editor.saveChanges();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Unmounting afterwards must not resurrect the stale cached editingCell either.
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("clears stale cached state after KeepAlive reactivation and commit, undo, or rollback (#16677)", async () => {
+    const show = ref(true);
+    let editor!: ReturnType<typeof useDataGridEditor>;
+    host = document.createElement("div");
+    document.body.append(host);
+    const GridChild = defineComponent({
+      setup() {
+        editor = createEditor(undefined, true, key, undefined, [["AA", null, "BB"]]);
+        editor.discardChanges();
+        return () => h("div");
+      },
+    });
+    app = createApp({
+      setup() {
+        return () => h(KeepAlive, null, { default: () => (show.value ? h(GridChild) : null) });
+      },
+    });
+    app.mount(host);
+
+    editor.applyCellValue(0, 2, "CC");
+    show.value = false;
+    await nextTick();
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+
+    show.value = true;
+    await nextTick();
+    editor.undoPendingChange();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Even after a subsequent unmount, the old deactivated snapshot is gone.
+    app.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+  });
+
+  it("ignores untouched blank rows and unmodified cell editors while protecting modified inline drafts (#16677)", async () => {
+    const editor = mountEditor();
+    editor.addRow();
+    await nextTick();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // Unmounting with only an untouched blank row and unmodified editor must stay clean.
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    const second = mountEditor();
+    second.startEdit(0, 2);
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    // A genuinely modified inline draft must still block query execution after unmount.
+    const third = mountEditor();
+    third.startEdit(0, 2);
+    third.editValue.value = "CC";
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
+  });
+
+  it("cancels a debounced scroll snapshot when saving so stale edits cannot be written back (#16677)", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+      mocks.executeBatch.mockReset().mockResolvedValue({ affected_rows: 1 });
+      mocks.getConfig.mockReset().mockReturnValue(undefined);
+      mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+      const editor = mountEditor();
+      editor.applyCellValue(0, 2, "CC");
+      editor.recordScrollPosition({ top: 120, left: 0 });
+      await editor.saveChanges();
+      vi.advanceTimersByTime(200);
+
+      expect(editor.hasPendingChanges.value).toBe(false);
+      expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+      app!.unmount();
+      app = undefined;
+      expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears pending state when an unmounted save succeeds and keeps it when an unmounted save fails (#16677)", async () => {
+    mocks.prepareDataGridSave.mockReset().mockResolvedValue({ statements: ["UPDATE people SET last='CC'"], rollbackStatements: [] });
+    mocks.getConfig.mockReset().mockReturnValue(undefined);
+    mocks.addHistory.mockReset().mockResolvedValue(undefined);
+
+    let resolveSave!: (value: { affected_rows: number }) => void;
+    mocks.executeBatch.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<{ affected_rows: number }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    const first = mountEditor();
+    first.startEdit(0, 2);
+    first.editValue.value = "CC";
+    first.savePendingSnapshot(true, true);
+    first.commitEdit();
+    const saving = first.saveChanges();
+    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(1));
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("saving");
+
+    resolveSave({ affected_rows: 1 });
+    await saving;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBeUndefined();
+
+    let rejectSave!: (error: Error) => void;
+    mocks.executeBatch.mockImplementationOnce(
+      () =>
+        new Promise<{ affected_rows: number }>((_resolve, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    const second = mountEditor();
+    second.applyCellValue(0, 2, "DD");
+    const failing = second.saveChanges();
+    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(2));
+    app!.unmount();
+    app = undefined;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("saving");
+
+    rejectSave(new Error("write failed"));
+    await failing;
+    expect(dataGridPendingChangesState(key, "query-pending-guard")).toBe("pending");
   });
 });
 
@@ -1077,6 +1239,35 @@ describe("useDataGridEditor appendPastedRowsToNewRow", () => {
     expect(editor.newRows.value).toEqual([[null, null, "Lovelace"]]);
   });
 
+  it.each(["generated by default as identity", "generated always as identity", "generated always as"])("clears Firebird generated columns when pasting new rows (%s)", (extra) => {
+    const editor = createEditor(undefined, true, undefined, undefined, [], undefined, [
+      { name: "first", data_type: "integer", extra },
+      { name: "hidden", data_type: "varchar" },
+      { name: "last", data_type: "varchar" },
+    ]);
+    editor.newRows.value = [];
+
+    expect(editor.appendPastedRowsAsNewRows([["42", "Ada"]], [0, 2], ["first", "last"])).toEqual({ ok: true, rowCount: 1 });
+    expect(editor.newRows.value).toEqual([[null, null, "Ada"]]);
+  });
+
+  it("keeps case-distinct columns apart when pasting by column name", () => {
+    const editor = createEditor(["ID", "id", "payload"], true, undefined, undefined, [], undefined, [
+      { name: "ID", data_type: "integer", extra: "generated always as identity" },
+      { name: "id", data_type: "integer" },
+      { name: "payload", data_type: "varchar" },
+    ]);
+    editor.newRows.value = [];
+
+    // "id" must resolve to the exact plain column, not the generated "ID" one.
+    expect(editor.appendPastedRowsAsNewRows([["42", "test"]], [0, 1, 2], ["id", "payload"])).toEqual({ ok: true, rowCount: 1 });
+    expect(editor.newRows.value).toEqual([[null, 42, "test"]]);
+
+    // A pasted value for the generated column is still cleared.
+    expect(editor.appendPastedRowsAsNewRows([["99", "43"]], [0, 1], ["ID", "id"])).toEqual({ ok: true, rowCount: 1 });
+    expect(editor.newRows.value.at(-1)).toEqual([null, 43, null]);
+  });
+
   it("rejects empty or read-only pastes without leaving blank rows", () => {
     const editor = createEditor(undefined, true, undefined, [0]);
     editor.newRows.value = [];
@@ -1170,6 +1361,24 @@ describe("useDataGridEditor appendPastedRowsToNewRow", () => {
     expect(editor.dirtyRows.value.size).toBe(0);
     editor.cloneRow(0);
     expect(editor.newRows.value.at(-1)).toEqual(["Ada", "hidden", "Lovelace"]);
+  });
+
+  it("keeps case-distinct generated and plain columns apart when cloning", () => {
+    const generatedFirst = createEditor(["ID", "id", "payload"], true, undefined, undefined, [[1, 42, "test"]], undefined, [
+      { name: "ID", data_type: "integer", extra: "generated always as identity" },
+      { name: "id", data_type: "integer" },
+      { name: "payload", data_type: "varchar" },
+    ]);
+    generatedFirst.cloneRow(0);
+    expect(generatedFirst.newRows.value.at(-1)).toEqual([null, 42, "test"]);
+
+    const generatedLast = createEditor(["id", "ID", "payload"], true, undefined, undefined, [[42, 1, "test"]], undefined, [
+      { name: "id", data_type: "integer" },
+      { name: "ID", data_type: "integer", extra: "generated by default as identity" },
+      { name: "payload", data_type: "varchar" },
+    ]);
+    generatedLast.cloneRow(0);
+    expect(generatedLast.newRows.value.at(-1)).toEqual([42, null, "test"]);
   });
 
   it("clears opaque aggregate states when cloning and prefers the result type over metadata", () => {
@@ -1513,6 +1722,7 @@ describe("useDataGridEditor saveChanges reload", () => {
       connectionId?: string;
       databaseType?: import("@/types/database").DatabaseType;
       primaryKeys?: string[];
+      partitionComment?: string;
       onExecuteSql?: (sql: string) => Promise<void>;
       prepareSaveBaseline?: import("@/composables/useDataGridEditor").UseDataGridEditorOptions["prepareSaveBaseline"];
     } = {},
@@ -1538,7 +1748,7 @@ describe("useDataGridEditor saveChanges reload", () => {
         tableName: "orders_test",
         columns: [
           { name: "id", data_type: "int" },
-          { name: "status", data_type: "varchar" },
+          { name: "status", data_type: "varchar", comment: options.partitionComment },
         ],
         primaryKeys: options.primaryKeys ?? ["id"],
       })),
@@ -1762,6 +1972,44 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(mocks.executeInManualTransaction).not.toHaveBeenCalled();
     expect(editor.dirtyRows.value.get(0)!.get(1)).toBeNull();
     expect(editor.saveError.value).toContain("LOB snapshot expired");
+  });
+
+  it("forwards Spark partition comments on update-only saves with older agents", async () => {
+    const rule = "dbx:time-partition:month:id";
+    const { editor } = createSaveTestEditor({ databaseType: "spark", partitionComment: rule });
+    editor.dirtyRows.value.set(0, new Map([[1, "changed"]]));
+    await editor.previewChanges();
+    expect(mocks.prepareDataGridSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tableMeta: expect.objectContaining({ columns: expect.arrayContaining([expect.objectContaining({ name: "status", extra: rule })]) }),
+      }),
+      undefined,
+    );
+  });
+
+  it("executes a Spark insert after the duplicate-key check passes", async () => {
+    const insert = "INSERT INTO orders_test VALUES (3, 'new')";
+    mocks.prepareDataGridSave.mockResolvedValue({ statements: [insert], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
+    mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[0]] });
+    mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+    const { editor } = createSaveTestEditor({ databaseType: "spark", partitionComment: "dbx:time-partition:month:id" });
+    editor.newRows.value.push([3, "new"]);
+    await editor.saveChanges();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).toHaveBeenCalledWith("connection-1", "app", [insert], undefined);
+    expect(editor.saveError.value).toBe("");
+    expect(editor.newRows.value).toHaveLength(0);
+  });
+
+  it("blocks a Spark insert when the server finds a key outside the loaded page", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({ statements: ["INSERT INTO orders_test VALUES (3, 'new')"], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
+    mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[1]] });
+    const { editor } = createSaveTestEditor({ databaseType: "spark" });
+    editor.newRows.value.push([3, "new"]);
+    await editor.saveChanges();
+    expect(editor.saveError.value).toContain("Duplicate Paimon key");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(editor.newRows.value).toHaveLength(1);
   });
 
   // https://github.com/t8y2/dbx/issues/8321: without a primary key the row is
@@ -2055,6 +2303,25 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(emit).toHaveBeenCalledWith("reload", undefined, "", undefined, undefined, 100, 0);
     expect(mocks.prepareDataGridSave.mock.calls[0]![0].dirtyRows).toEqual([[0, [[1, "new name"]]]]);
     expect(mocks.prepareDataGridSave.mock.calls[1]![0].dirtyRows).toEqual([[0, [[3, "new title"]]]]);
+  });
+
+  it("does not record a partial rollback for a joined save", async () => {
+    const targets = [
+      { tableMeta: { tableName: "users", primaryKeys: ["id"], columns: [] }, sourceColumns: ["id", "name", undefined, undefined] },
+      { tableMeta: { tableName: "papers", primaryKeys: ["id"], columns: [] }, sourceColumns: [undefined, undefined, "id", "title"] },
+    ];
+    mocks.prepareDataGridSave.mockImplementation(async (options) => ({ statements: ["update " + options.tableMeta.tableName], rollbackStatements: options.tableMeta.tableName === "users" ? ["undo users"] : [] }));
+    mocks.executeInTransaction.mockResolvedValue({ affected_rows: 2 });
+    const { editor } = createSaveTestEditor({ joinedWriteTargets: targets, queryResult: { columns: ["id", "name", "paper_id", "title"], rows: [[1, "old", 20, "old"]] } });
+    editor.dirtyRows.value.set(
+      0,
+      new Map([
+        [1, "new name"],
+        [3, "new title"],
+      ]),
+    );
+    await editor.saveChanges();
+    expect(mocks.addHistory).toHaveBeenCalledWith(expect.objectContaining({ success: true, rollback_sql: undefined }));
   });
 
   it("routes multi-statement edits through executeBatch for non-transactional DuckDB (#12306)", async () => {
@@ -2616,5 +2883,112 @@ describe("useDataGridEditor pending-row cancel and cell revert", () => {
     editor.undoPendingChange();
     expect(editor.newRows.value).toHaveLength(2);
     expect(editor.newRowMeta.value[0]?.untouched).toBe(true);
+  });
+
+  it("reverts a single dirty cell while keeping other edited cells pending and exits transaction when all edits are reverted", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "alice", "Lovelace"],
+        ["Grace", "bob", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "alice-edited");
+    editor.applyCellValue(1, 1, "bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(2);
+    expect(editor.transactionActive.value).toBe(true);
+    onCellValueChanged.mockClear();
+
+    expect(editor.restoreCellValue(0, 1)).toBe(true);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(editor.transactionActive.value).toBe(true);
+    expect(onCellValueChanged).toHaveBeenCalledWith(0, 1);
+
+    expect(editor.restoreCellValue(1, 1)).toBe(true);
+    expect(editor.dirtyRows.value.size).toBe(0);
+    expect(editor.pendingChangeCount.value).toBe(0);
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(editor.transactionActive.value).toBe(false);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("bob-edited");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.transactionActive.value).toBe(true);
+  });
+
+  it("reverts multiple selected cells in one atomic undoable batch and blocks revert while saving", () => {
+    const onCellValueChanged = vi.fn();
+    const editor = createEditor(
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [
+        ["Ada", "original-1", "Lovelace"],
+        ["Grace", "original-2", "Hopper"],
+      ],
+      onCellValueChanged,
+    );
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(0, 2, "edited-2");
+    editor.applyCellValue(1, 1, "edited-3");
+    onCellValueChanged.mockClear();
+
+    editor.isSaving.value = true;
+    expect(editor.restoreCellValues([{ rowId: 0, col: 1 }])).toBe(0);
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    editor.isSaving.value = false;
+
+    const reverted = editor.restoreCellValues([
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 1 },
+      { rowId: 0, col: 2 },
+      { rowId: 1, col: 0 },
+    ]);
+    expect(reverted).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-3");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(onCellValueChanged.mock.calls).toEqual([
+      [0, 1],
+      [0, 2],
+    ]);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
+    expect(editor.dirtyRows.value.get(0)?.get(2)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+  });
+
+  it("reverts all dirty cells in targeted rows without disturbing other rows", () => {
+    const editor = createEditor(undefined, true, undefined, undefined, [
+      ["Ada", "original-1", "Lovelace"],
+      ["Grace", "original-2", "Hopper"],
+    ]);
+    editor.newRows.value = [];
+    editor.applyCellValue(0, 0, "Ada-new");
+    editor.applyCellValue(0, 1, "edited-1");
+    editor.applyCellValue(1, 1, "edited-2");
+    expect(editor.pendingChangeCount.value).toBe(2);
+
+    expect(editor.restoreRowChanges([0])).toBe(2);
+    expect(editor.dirtyRows.value.has(0)).toBe(false);
+    expect(editor.dirtyRows.value.get(1)?.get(1)).toBe("edited-2");
+    expect(editor.pendingChangeCount.value).toBe(1);
+    expect(editor.restoreRowChanges([0])).toBe(0);
+
+    editor.undoPendingChange();
+    expect(editor.dirtyRows.value.get(0)?.get(0)).toBe("Ada-new");
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("edited-1");
   });
 });

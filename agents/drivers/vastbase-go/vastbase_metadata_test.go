@@ -867,6 +867,13 @@ type vastbaseListObjectsState struct {
 
 func (state *vastbaseListObjectsState) query(statement string) (driver.Rows, error) {
 	state.queries = append(state.queries, statement)
+	for _, missing := range []string{"gs_namespace", "gs_description"} {
+		if strings.Contains(statement, missing) {
+			// A real G100 kernel has no gs_namespace/gs_description next to
+			// gs_package; joining them fails the whole package scan (#15359).
+			return nil, fmt.Errorf("relation %q does not exist", missing)
+		}
+	}
 	for _, marker := range state.markerOrder() {
 		if strings.Contains(statement, marker) {
 			return &valueRows{columns: state.columns[marker], rows: state.rows[marker]}, nil
@@ -1048,18 +1055,18 @@ func TestVastbaseObjectSourceReturnsPackageText(t *testing.T) {
 	server.db = openVastbaseListObjectsDB(t, state)
 
 	want := map[string]string{
-		"PACKAGE": `CREATE OR REPLACE PACKAGE "app"."pkg_order" AUTHID CURRENT_USER AS
+		"PACKAGE": `CREATE OR REPLACE PACKAGE app.pkg_order AUTHID CURRENT_USER AS
   PROCEDURE touch(order_id INTEGER);
-END "pkg_order";`,
+END pkg_order;`,
 		// The body keeps the member declarations and the initialization block.
-		"PACKAGE_BODY": `CREATE OR REPLACE PACKAGE BODY "app"."pkg_order" AS
+		"PACKAGE_BODY": `CREATE OR REPLACE PACKAGE BODY app.pkg_order AS
   PROCEDURE touch(order_id INTEGER) IS
   BEGIN
     NULL;
   END;
 BEGIN
   NULL;
-END "pkg_order";`,
+END pkg_order;`,
 	}
 	for objectType, expected := range want {
 		source, err := server.getObjectSource("app", "pkg_order", objectType)
@@ -1153,5 +1160,72 @@ func TestVastbaseListDatabasesFallsBackWithoutCompatibilityColumn(t *testing.T) 
 	}
 	if len(databases) != 1 || databases[0].Name != "vastbase_a" || databases[0].CompatibilityMode != "" {
 		t.Fatalf("unexpected fallback databases: %#v", databases)
+	}
+}
+
+// A-compatibility kernels evaluate '' as NULL (Oracle semantics), so any
+// `COALESCE(col, '') <> ''` predicate is NULL for every row and the boolean
+// scan into hasBody fails. The body probe must use the NULL-safe length()
+// form, which reads correctly in every compatibility mode (verified on G100
+// V3.0 Build 9, openGauss 6.0.0 lineage).
+func TestVastbasePackageListQueryIsNullSafeInOracleMode(t *testing.T) {
+	for _, query := range vastbasePackageListQueries("app") {
+		if strings.Contains(query, "<> ''") {
+			t.Fatalf("package list query compares with '' (NULL in A mode): %s", query)
+		}
+		if !strings.Contains(query, "COALESCE(length(p.pkgbodydeclsrc), 0)") ||
+			!strings.Contains(query, "COALESCE(length(p.pkgbodyinitsrc), 0)") {
+			t.Fatalf("package list query lost the length-based body probe: %s", query)
+		}
+	}
+}
+
+// CREATE PACKAGE headers must keep plain identifiers unquoted: the kernel
+// parser rejects a quoted package name, so the rebuilt DDL would not run.
+// Identifiers that cannot be spelled unquoted (mixed case, embedded spaces,
+// digits up front) keep the quoted form — there is no runnable alternative.
+func TestVastbasePackageDDLIdentifierQuoting(t *testing.T) {
+	plain := map[string]bool{"fdc": true, "pkg_tool": true, "dbx_go_pkg_9x1": true, "_private": true}
+	for value := range plain {
+		if got := packageDDLIdentifier(value); got != value {
+			t.Fatalf("packageDDLIdentifier(%q) = %q, want the plain identifier", value, got)
+		}
+	}
+	for _, value := range []string{"PkgTool", "pkg tool", "1pkg", ""} {
+		if got := packageDDLIdentifier(value); got == value {
+			t.Fatalf("packageDDLIdentifier(%q) stayed unquoted", value)
+		}
+	}
+}
+
+// The pg_catalog package candidates must only join catalogs a real G100 kernel
+// exposes: gs_package sits next to pg_namespace/pg_description and there is no
+// gs_namespace/gs_description. Joining them made both candidates fail, which
+// took the package group (and the whole A-mode object listing) down on real
+// instances while the mock-based suite stayed green.
+func TestVastbasePackageQueriesJoinExistingCatalogs(t *testing.T) {
+	list := vastbasePackageListQueries("app")
+	source := vastbasePackageSourceQueries("app", "pkg_order")
+	if len(list) != 2 || len(source) != 2 {
+		t.Fatalf("expected two candidates each, got list=%d source=%d", len(list), len(source))
+	}
+	pgList, sysList := list[0], list[1]
+	for _, query := range []string{pgList, source[0]} {
+		if !strings.Contains(query, "pg_catalog.gs_package") ||
+			!strings.Contains(query, "pg_catalog.pg_namespace") {
+			t.Fatalf("pg_catalog candidate must join gs_package with pg_namespace: %s", query)
+		}
+		if strings.Contains(query, "gs_namespace") || strings.Contains(query, "gs_description") {
+			t.Fatalf("pg_catalog candidate joins a catalog that does not exist on G100: %s", query)
+		}
+	}
+	if !strings.Contains(pgList, "pg_catalog.pg_description") {
+		t.Fatalf("pg_catalog list query lost the description join: %s", pgList)
+	}
+	for _, query := range []string{sysList, source[1]} {
+		if !strings.Contains(query, "sys_catalog.sys_package") ||
+			!strings.Contains(query, "sys_catalog.sys_namespace") {
+			t.Fatalf("sys_catalog candidate must keep the sys_* catalog family: %s", query)
+		}
 	}
 }

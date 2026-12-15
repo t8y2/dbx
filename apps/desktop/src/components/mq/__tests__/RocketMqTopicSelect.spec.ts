@@ -14,7 +14,7 @@ vi.mock("@/lib/backend/api", () => backend);
 vi.mock("@lucide/vue", async () => {
   const { defineComponent: defineIcon, h: render } = await import("vue");
   const Icon = defineIcon({ name: "Icon", setup: () => () => render("i") });
-  return { Search: Icon };
+  return { RefreshCw: Icon, Search: Icon };
 });
 
 import RocketMqTopicSelect from "@/components/mq/shared/RocketMqTopicSelect.vue";

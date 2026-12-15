@@ -3,7 +3,8 @@ import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueN
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
-import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan } from "@/types/database";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/errorPosition";
+import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
   span: SqlTextSpan;
@@ -26,6 +27,13 @@ export interface SqlSemanticDiagnosticVisibleRange {
   to: number;
 }
 
+/**
+ * Maximum single-statement length sent to semantic/reference diagnostics (IPC + SQL parser +
+ * semantic model). Multi-hundred-KB generated statements (batch INSERTs, giant IN lists) would
+ * otherwise choke IPC serialization, rust sqlparser and main-thread tokenization on paste/restore.
+ */
+export const MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH = 100_000;
+
 export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }): SqlTextRange[] {
   const statements = databaseType === "sqlserver" ? sqlServerSemanticDiagnosticRanges(sql) : (cachedStatements ?? executableStatementRanges(sql, databaseType, parameterOptions));
   if (statements.length === 0 || visibleRanges.length === 0) return [];
@@ -33,6 +41,7 @@ export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRange
   const selected: SqlTextRange[] = [];
   const seen = new Set<string>();
   for (const statement of statements) {
+    if (statement.to - statement.from > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH) continue;
     if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) continue;
     if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     const key = `${statement.from}:${statement.to}`;
@@ -265,11 +274,33 @@ function sqlServerStatementNeedsBatchContext(sql: string): boolean {
   return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 
+function irisArrowPropertyOffsets(sql: string): Set<number> {
+  const offsets = new Set<number>();
+  const tokens = tokenizeSqlSemantic(sql, "iris").filter((token) => token.kind !== "comment");
+  for (let index = 3; index < tokens.length; index += 1) {
+    const source = tokens[index - 3];
+    const dash = tokens[index - 2]!;
+    const angle = tokens[index - 1]!;
+    const target = tokens[index];
+    if (dash.text !== "-" || angle.text !== ">" || dash.span.end !== angle.span.start || !tokenIsIdentifier(source) || !tokenIsIdentifier(target)) continue;
+    offsets.add(target.span.start);
+    if (target.kind === "quoted_identifier") offsets.add(target.span.start + 1);
+  }
+  return offsets;
+}
+
+function isIrisArrowPropertyOffset(sql: string, span: SqlTextSpan, arrowPropertyOffsets: Set<number>): boolean {
+  const range = sqlTextSpanToOffsetRange(sql, span);
+  return !!range && arrowPropertyOffsets.has(range.from);
+}
+
 export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, schema: SqlSemanticDiagnosticSchema): SqlSemanticDiagnostic[] {
   const diagnostics: SqlSemanticDiagnostic[] = [];
   const tables = analysis.tables.filter((table) => table.name.trim()).map((table) => ((schema.databaseType === "oceanbase-oracle" || schema.databaseType === "oracle") && schema.sql ? oracleDiagnosticTableReference(table, schema.sql) : table));
   const knownTables = new Map<string, SqlTableReference>();
   const scopesById = scopesByIdMap(analysis.scopes);
+  const sql = schema.sql;
+  const arrowPropertyOffsets = schema.databaseType === "iris" && sql?.includes("->") ? irisArrowPropertyOffsets(sql) : undefined;
   let tdengineStableTables: Set<string> | undefined;
 
   for (const table of tables) {
@@ -310,6 +341,9 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
     const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
     if (columnNames.has(normalizeName(column.name))) continue;
+    // Caché/IRIS arrow syntax refers to another table. The base-table
+    // columns cannot establish whether that property exists.
+    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
     if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
       tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
       if (tdengineStableTables.has(tableReferenceKey(table))) continue;
@@ -332,6 +366,9 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
   }
 
   for (const violation of analysis.group_by_violations ?? []) {
+    // The generic analyzer records the arrow right-hand side as a plain
+    // column there too, so the same Caché/IRIS filter must apply.
+    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, violation.span, arrowPropertyOffsets)) continue;
     diagnostics.push(buildSqlGroupByViolationDiagnostic(violation, schema.sql, schema.databaseType));
   }
 
@@ -424,7 +461,9 @@ function trimSqlTextSpanWhitespace(sql: string | undefined, span: SqlTextSpan): 
  * Both `start_column` and `end_column` are 1-based and inclusive.
  * For a single-line span, `from` is `span.start_column - 1` and `to` is `span.end_column`.
  * For example, a token from col 8 to 14 (`USER_ID`) maps to `[7, 14)` without overshooting
- * into a following delimiter such as `,` or `;`.
+ * into a following delimiter such as `,` or `;`. Columns count Unicode code points (Rust
+ * sqlparser advances the column once per `char`), so a non-BMP character before the token
+ * shifts the resulting UTF-16 range by one extra unit per character.
  */
 export function sqlTextSpanToOffsetRange(sql: string, span: SqlTextSpan): { from: number; to: number } | null {
   if (!span.start_line || !span.start_column) return null;
@@ -436,14 +475,32 @@ export function sqlTextSpanToOffsetRange(sql: string, span: SqlTextSpan): { from
   return { from, to };
 }
 
-function sqlTextPositionToOffset(sql: string, line: number, column: number): number | null {
+/**
+ * Converts a 0-based `column` on a 1-based `line` into a UTF-16 offset in `sql`.
+ *
+ * Columns are Unicode code points: the Rust sqlparser tokenizer advances the
+ * column by 1 per `char`, while JS string offsets are UTF-16 code units, so a
+ * non-BMP character (e.g. U+1F600) advances the column by 1 but occupies two
+ * units. BMP-only lines keep the previous 1:1 behavior.
+ */
+export function sqlTextPositionToOffset(sql: string, line: number, column: number): number | null {
   const lines = sql.split(/\r?\n/);
   if (line < 1 || line > lines.length) return null;
   let offset = 0;
   for (let index = 0; index < line - 1; index += 1) {
     offset = sql.indexOf("\n", offset) + 1;
   }
-  return Math.min(offset + Math.max(column, 0), offset + lines[line - 1].length);
+  const lineText = lines[line - 1];
+  let units = 0;
+  let remaining = Math.max(column, 0);
+  let index = 0;
+  while (index < lineText.length && remaining > 0) {
+    const advance = (lineText.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+    units += advance;
+    index += advance;
+    remaining -= 1;
+  }
+  return Math.min(offset + units, offset + lineText.length);
 }
 
 function offsetToSqlTextStartPosition(sql: string, offset: number): { line: number; column: number } | null {
@@ -455,19 +512,95 @@ function offsetToSqlTextEndPosition(sql: string, offset: number): { line: number
   return offsetToLineColumn(sql, offset);
 }
 
-function offsetToLineColumn(sql: string, offset: number): { line: number; column: number } | null {
+/**
+ * Inverse of `sqlTextPositionToOffset`: converts a UTF-16 offset into a
+ * 1-based line and a 0-based code-point column, so line/column stay expressed
+ * in Rust sqlparser's char-based columns on lines containing non-BMP
+ * characters. BMP-only lines are unchanged, where code points and UTF-16
+ * units are 1:1.
+ */
+export function offsetToLineColumn(sql: string, offset: number): { line: number; column: number } | null {
   if (offset < 0 || offset > sql.length) return null;
   const lines = sql.split(/\r?\n/);
   let remaining = offset;
   for (let index = 0; index < lines.length; index += 1) {
     const lineLength = lines[index].length;
     if (remaining <= lineLength) {
-      return { line: index + 1, column: remaining };
+      return { line: index + 1, column: codePointColumn(lines[index], remaining) };
     }
     remaining -= lineLength + 1;
   }
   const lastLine = lines[lines.length - 1] ?? "";
-  return { line: lines.length, column: lastLine.length };
+  return { line: lines.length, column: codePointColumn(lastLine, lastLine.length) };
+}
+
+function codePointColumn(line: string, units: number): number {
+  let column = 0;
+  let index = 0;
+  while (index < units) {
+    const advance = (line.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+    index += advance;
+    column += 1;
+  }
+  return column;
+}
+/**
+ * Semantic diagnostics carry the editor's coordinate system, where a column is
+ * a UTF-16 code unit inside the line, not the parser's Unicode scalar column.
+ * Everything that reads `SqlSemanticDiagnostic.span` (`lineColumnToOffset`,
+ * `sqlTextSpanToDocRange`) assumes UTF-16 units, so parser spans are converted
+ * once here. `sqlTextSpanToOffsetRange` is the opposite helper: it only serves
+ * spans that are still in parser coordinates (analysis results, parser errors).
+ */
+function syntaxSpanToUtf16(sql: string, span: SqlTextSpan): SqlTextSpan {
+  const start = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.start_line, span.start_column));
+  const end = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.end_line, span.end_column));
+  return { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+}
+
+function utf16PositionAtOffset(sql: string, offset: number): { line: number; column: number } {
+  let line = 1;
+  let column = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (sql[index] === "\n") {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+}
+export function sqlSyntaxDiagnosticToSemantic(diagnostic: SqlSyntaxDiagnostic, sql?: string): SqlSemanticDiagnostic {
+  const mapped: SqlSemanticDiagnostic = { message: diagnostic.message, span: sql ? syntaxSpanToUtf16(sql, diagnostic.span) : diagnostic.span, severity: diagnostic.severity };
+  if (!sql || sqlTextSpanToOffsetRange(sql, mapped.span)) return mapped;
+  const lines = sql.split(/\r?\n/);
+  const line = Math.max(1, Math.min(mapped.span.start_line, lines.length));
+  const lineStart = lines.slice(0, line - 1).reduce((sum, value) => sum + value.length + 1, 0);
+  const requested = lineStart + Math.max(0, mapped.span.start_column - 1);
+  const from = Math.max(0, Math.min(requested, sql.length - 1));
+  const start = offsetToSqlTextStartPosition(sql, from);
+  const end = offsetToSqlTextEndPosition(sql, from + 1);
+  if (start && end) mapped.span = { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+  return mapped;
+}
+
+export function appendUniqueSqlSemanticDiagnostics(target: SqlSemanticDiagnostic[], additions: readonly SqlSemanticDiagnostic[]): void {
+  for (const diagnostic of additions) {
+    if (
+      target.some(
+        (existing) =>
+          existing.message === diagnostic.message &&
+          existing.severity === diagnostic.severity &&
+          existing.span.start_line === diagnostic.span.start_line &&
+          existing.span.start_column === diagnostic.span.start_column &&
+          existing.span.end_line === diagnostic.span.end_line &&
+          existing.span.end_column === diagnostic.span.end_column,
+      )
+    )
+      continue;
+    target.push(diagnostic);
+  }
 }
 
 export function buildSqlParserErrorDiagnostic(error: unknown, sql: string): SqlSemanticDiagnostic | null {

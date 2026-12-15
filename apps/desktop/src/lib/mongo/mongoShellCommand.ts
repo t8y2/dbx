@@ -1447,21 +1447,18 @@ export interface MongoTextRange {
 export function splitMongoCommandTextRanges(input: string): MongoTextRange[] {
   const commands: MongoTextRange[] = [];
   for (const segment of splitMongoSemicolonSeparatedSegments(input)) {
-    const parsed = parseMongoCommand(segment.text);
-    if (parsed) {
-      commands.push({ ...segment, text: parsed.text });
+    // The semicolon splitter already trimmed comments and whitespace. Only a segment
+    // with multiple candidate statements needs parsing to disambiguate its boundaries.
+    if (!/[\r\n]/.test(segment.text)) {
+      commands.push(segment);
       continue;
     }
-
-    // Mongo shell users often omit semicolons and rely on one top-level
-    // command per line, so fall back to a conservative newline split.
     const softSplit = splitMongoSegmentAtSoftStarts(segment);
-    if (softSplit.length > 1) {
+    if (softSplit.length > 1 && !parseMongoCommand(segment.text)) {
       commands.push(...softSplit);
-      continue;
+    } else {
+      commands.push(segment);
     }
-
-    commands.push(segment);
   }
   return commands;
 }

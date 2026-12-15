@@ -461,8 +461,16 @@ pub async fn list_object_statistics(
     connection_id: String,
     database: String,
     schema: String,
+    exact_identity: Option<bool>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
-    dbx_core::schema::list_object_statistics_core(&state, &connection_id, &database, &schema).await
+    dbx_core::schema::list_object_statistics_core_with_identity(
+        &state,
+        &connection_id,
+        &database,
+        &schema,
+        exact_identity.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -836,6 +844,19 @@ pub async fn get_table_partitioning(
     table: String,
 ) -> Result<dbx_core::db::PgTablePartitioning, String> {
     dbx_core::schema::get_table_partitioning_core(&state, &connection_id, &database, &schema, &table).await
+}
+
+#[tauri::command]
+pub async fn list_doris_partitions(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    schema: String,
+    table: String,
+    catalog: Option<String>,
+) -> Result<dbx_core::db::DorisPartitionsResult, String> {
+    dbx_core::schema::list_doris_partitions_core(&state, &connection_id, &database, &schema, &table, catalog.as_deref())
+        .await
 }
 
 #[tauri::command]

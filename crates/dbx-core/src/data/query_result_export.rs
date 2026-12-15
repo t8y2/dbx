@@ -42,8 +42,8 @@ use crate::xlsx_export::{
 use mysql_async::prelude::Queryable;
 use serde_json::Value;
 use sqlparser::ast::{
-    Expr, GroupByExpr, ObjectName, ObjectNamePart, ObjectType, OrderByKind, SelectItem, Set, SetExpr, Statement,
-    TableFactor,
+    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, ObjectName, ObjectNamePart, ObjectType,
+    OrderByKind, SelectItem, Set, SetExpr, Statement, TableFactor,
 };
 use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
@@ -101,7 +101,7 @@ pub struct QueryResultExportRequest {
     pub csv_without_bom: bool,
     /// CSV 里 NULL 写成什么。默认 `\N`；空字符串表示关闭该字面量，
     /// 退回「NULL 写成空字段」的旧行为（此时 NULL 与空字符串在文件里无法区分）。
-    #[serde(default = "dbx_formats::csv_export::default_csv_null_literal")]
+    #[serde(default = "dbx_formats::csv_export::default_query_result_csv_null_literal")]
     pub null_literal: String,
     #[serde(default)]
     pub include_sql_sheet: bool,
@@ -154,6 +154,8 @@ pub struct QueryResultExportRequest {
     /// comments on row 2, data from row 3) instead of overriding headers.
     #[serde(default)]
     pub header_comment_rows: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bigint_as_text: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_filter: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,41 +293,69 @@ fn safe_postgres_temp_setup_sql(setup_sql: &[String]) -> Option<Vec<String>> {
     Some(setup_sql.to_vec())
 }
 
-/// MySQL setup statements an export may replay: only `SET @user_var = <literal>`.
-///
-/// Exports run on a dedicated session, so user variables set earlier in the same batch
-/// (`SET @id = '123'; SELECT ... WHERE id = @id`) are NULL there and the export comes back
-/// empty (#13111). Literal user-variable assignments have no side effects and do not depend
-/// on the statements skipped around them, so they are the only ones replayed.
+/// Restore user variables from earlier in the batch when the export uses a separate
+/// session (#13111, #16046). Accept literals and the date conversions used to build
+/// timestamp filters, without replaying expressions that read data or other variables.
 fn mysql_user_variable_setup_sql(setup_sql: &[String]) -> Vec<String> {
     let is_user_variable = |name: &ObjectName| {
         let name = name.to_string();
         name.starts_with('@') && !name.starts_with("@@")
     };
-    let is_literal = |expr: &Expr| match expr {
-        Expr::Value(_) => true,
-        Expr::UnaryOp { expr, .. } => matches!(expr.as_ref(), Expr::Value(_)),
-        _ => false,
-    };
     let dialect = MySqlDialect {};
     setup_sql
         .iter()
         .filter(|sql| {
+            if crate::query_execution_sql::has_dialect_specific_write(sql, DatabaseType::Mysql) {
+                return false;
+            }
             let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
                 return false;
             };
             match statements.as_slice() {
                 [Statement::Set(Set::SingleAssignment { scope: None, hivevar: false, variable, values })] => {
-                    is_user_variable(variable) && values.len() == 1 && is_literal(&values[0])
+                    is_user_variable(variable) && values.len() == 1 && mysql_user_variable_setup_value(&values[0])
                 }
                 [Statement::Set(Set::MultipleAssignments { assignments })] => assignments.iter().all(|assignment| {
-                    assignment.scope.is_none() && is_user_variable(&assignment.name) && is_literal(&assignment.value)
+                    assignment.scope.is_none()
+                        && is_user_variable(&assignment.name)
+                        && mysql_user_variable_setup_value(&assignment.value)
                 }),
                 _ => false,
             }
         })
         .cloned()
         .collect()
+}
+
+fn mysql_user_variable_setup_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(_) => true,
+        Expr::UnaryOp { expr, .. } => matches!(expr.as_ref(), Expr::Value(_)),
+        Expr::Nested(expr) => mysql_user_variable_setup_value(expr),
+        Expr::Function(function) => {
+            let arity = match function.name.to_string().to_ascii_lowercase().as_str() {
+                "unix_timestamp" => 1,
+                "str_to_date" => 2,
+                _ => return false,
+            };
+            let FunctionArguments::List(args) = &function.args else {
+                return false;
+            };
+            !function.uses_odbc_syntax
+                && function.parameters == FunctionArguments::None
+                && function.filter.is_none()
+                && function.null_treatment.is_none()
+                && function.over.is_none()
+                && function.within_group.is_empty()
+                && args.duplicate_treatment.is_none()
+                && args.clauses.is_empty()
+                && args.args.len() == arity
+                && args.args.iter().all(|arg| {
+                    matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) if mysql_user_variable_setup_value(expr))
+                })
+        }
+        _ => false,
+    }
 }
 
 fn split_excel_cell_text(value: &str) -> Vec<String> {
@@ -395,7 +425,7 @@ fn start_query_result_xlsx_workbook<W: Write + Seek>(
     let column_comments: &[Option<String>] = request.column_comments.as_deref().unwrap_or(&[]);
     let effective_column_types =
         resolve_export_column_types(columns, column_types, request.export_column_types.as_deref());
-    start_streaming_xlsx_workbook_with_options(
+    Ok(start_streaming_xlsx_workbook_with_options(
         writer,
         Some("Result"),
         columns,
@@ -406,7 +436,8 @@ fn start_query_result_xlsx_workbook<W: Write + Seek>(
         request.numeric_column_right_align,
         request.auto_filter.unwrap_or(true),
         request.header_comment_rows,
-    )
+    )?
+    .with_bigint_as_text(request.bigint_as_text))
 }
 
 fn progress(
@@ -2846,6 +2877,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             insert_mode: SqlInsertMode::Batch,
             csv_quote_mode: Default::default(),
@@ -2941,6 +2973,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             insert_mode: Default::default(),
             csv_quote_mode: Default::default(),
@@ -3034,20 +3067,26 @@ mod tests {
     }
 
     #[test]
-    fn mysql_setup_replays_only_literal_user_variable_assignments() {
+    fn mysql_setup_replays_only_supported_user_variable_assignments() {
+        let start = "SET @start_time = UNIX_TIMESTAMP(STR_TO_DATE('2026-11-01', '%Y-%m-%d'))";
+        let end = "SET @end_time = unix_timestamp(str_to_date('2026-12-01', '%Y-%m-%d'))";
         let setup = vec![
             "SET @ID = '123'".to_string(),
             "SET @a = 1, @b = -2".to_string(),
+            start.to_string(),
+            end.to_string(),
             "UPDATE orders SET status = 'x'".to_string(),
             "SET @@session.sql_mode = ''".to_string(),
             "SET SESSION wait_timeout = 10".to_string(),
             "SET @n = (SELECT COUNT(*) FROM orders)".to_string(),
-            "SET @f = my_function()".to_string(),
+            "SET @n = UNIX_TIMESTAMP((SELECT MAX(ts) FROM orders))".to_string(),
+            "SET @n = UNIX_TIMESTAMP(@other)".to_string(),
+            "SET @n = UNIX_TIMESTAMP()".to_string(),
+            "SET @n = UNIX_TIMESTAMP(my_function())".to_string(),
+            "SET @n = app.UNIX_TIMESTAMP('2026-11-01')".to_string(),
+            "SET @n = 1 /*! + SLEEP(1) */".to_string(),
         ];
-        assert_eq!(
-            mysql_user_variable_setup_sql(&setup),
-            vec!["SET @ID = '123'".to_string(), "SET @a = 1, @b = -2".to_string()]
-        );
+        assert_eq!(mysql_user_variable_setup_sql(&setup), ["SET @ID = '123'", "SET @a = 1, @b = -2", start, end]);
         assert!(mysql_user_variable_setup_sql(&[]).is_empty());
     }
 
@@ -3117,6 +3156,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             primary_keys: Vec::new(),

@@ -77,6 +77,8 @@ export type DataGridContextFilterMode =
   | "is-not-blank"
   | "like"
   | "not-like"
+  | "like-pattern"
+  | "not-like-pattern"
   | "ilike"
   | "not-ilike"
   | "begins-with"

@@ -92,6 +92,7 @@ afterEach(() => {
     unmount();
     host.remove();
   }
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -182,7 +183,22 @@ const testI18nMessages = {
       collectionSearchContinue: "Continue search",
       collectionSearchRetry: "Retry search",
       stopFetchAll: "Stop",
+      export: {
+        button: "Download this key",
+        buttonPartial: "Download this key (not all items loaded)",
+        formatJson: "JSON",
+        formatCsv: "CSV",
+        scopeLoaded: "Loaded items ({loaded})",
+        scopeFull: "Full value",
+        partialHint: "Only {loaded} of {total} loaded.",
+        fullHint: "Full value up to {max}.",
+        fullTooLarge: "{total} items exceed {max}.",
+        searchIgnored: "Search filter ignored.",
+        progress: "Read {count} items",
+        cancelled: "Export cancelled",
+      },
     },
+    dangerDialog: { cancel: "Cancel" },
   },
 };
 
@@ -202,6 +218,48 @@ function mountViewer(keepAlive = false, keyRaw = ref("key")) {
   app.mount(host);
   mountedApps.push({ unmount: () => app.unmount(), host });
   return visible;
+}
+
+async function chooseOption(trigger: HTMLElement, label: string) {
+  // reka-ui's Select opens and commits from keyboard events in happy-dom; clicks are ignored.
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await settle();
+  await settle();
+  const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((candidate) => candidate.textContent?.trim() === label);
+  if (!option) throw new Error(`Select option not found: ${label}`);
+  option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await settle();
+  await settle();
+}
+
+function captureDownloads() {
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:redis-export");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const fileNames: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    fileNames.push(this.download);
+  });
+  const files = async () => Promise.all(createUrl.mock.calls.map(([file]) => (file as Blob).text()));
+  return { createUrl, fileNames, files };
+}
+
+function exportApplyButton(): HTMLButtonElement {
+  return document.querySelector<HTMLButtonElement>("[data-redis-export-apply]")!;
+}
+
+async function openExportDialog() {
+  document.querySelector<HTMLButtonElement>("[data-redis-export-open]")!.click();
+  await settle();
+}
+
+function pagedHashValue(total: number) {
+  return {
+    key_display: "key",
+    key_raw: "key",
+    ttl: -1,
+    redis_type: "hash",
+    data: { kind: "hash", items: [{ field: blob("f1"), value: blob("v1") }], total, scan_cursor: 1234 },
+  };
 }
 
 function searchInput(): HTMLInputElement | null {
@@ -689,7 +747,7 @@ describe("Redis collection member search", () => {
     expect(document.body.textContent).not.toContain("/ 100 members loaded");
   });
 
-  it("loads more hash fields when clicking load more in hash viewer", async () => {
+  it("exports every loaded hash page even while collection search is active", async () => {
     mocks.redisGetValue.mockResolvedValue({
       key_display: "key",
       key_raw: "key",
@@ -716,6 +774,147 @@ describe("Redis collection member search", () => {
     expect(mocks.redisLoadMore).toHaveBeenCalledWith("connection", 0, "key", "hash", 1234, 200, undefined, undefined);
     expect(document.body.textContent).toContain("f1");
     expect(document.body.textContent).toContain("f2");
+
+    mocks.redisLoadMore.mockResolvedValueOnce({ kind: "hash", items: [{ field: blob("f1"), value: blob("v1") }] });
+    await typeSearch("f1");
+    expect(document.body.textContent).not.toContain("f2");
+
+    const { createUrl, fileNames, files } = captureDownloads();
+    for (const format of ["JSON", "CSV"]) {
+      await openExportDialog();
+      expect(document.querySelector("[data-redis-export-hint]")?.textContent).toContain("Search filter ignored.");
+      await chooseOption(document.querySelector<HTMLElement>("[data-redis-export-format]")!, format);
+      exportApplyButton().click();
+      await settle();
+    }
+
+    expect(createUrl).toHaveBeenCalledTimes(2);
+    expect(fileNames).toEqual(["connection-db0-key-loaded-2-of-4000.json", "connection-db0-key-loaded-2-of-4000.csv"]);
+    const [jsonText, csvText] = await files();
+    expect(JSON.parse(jsonText!)).toMatchObject({
+      export: { scope: "loaded", complete: false, exported: 2, total: 4000 },
+      data: {
+        items: [
+          { field: blob("f1"), value: blob("v1") },
+          { field: blob("f2"), value: blob("v2") },
+        ],
+        scan_cursor: 5678,
+      },
+    });
+    expect(csvText).toBe('field,value\r\n"f1","v1"\r\n"f2","v2"');
+  });
+
+  it("ignores a second click while the first export is still saving", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(4000));
+    mountViewer();
+    await settle();
+
+    const { createUrl, fileNames } = captureDownloads();
+    await openExportDialog();
+    exportApplyButton().click();
+    exportApplyButton().click();
+    await settle();
+
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    expect(fileNames).toEqual(["connection-db0-key-loaded-1-of-4000.json"]);
+  });
+
+  it("labels a partial hash export and keeps the loaded items by default", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(4000));
+    mountViewer();
+    await settle();
+    expect(document.querySelector("[data-redis-export-open]")?.getAttribute("title")).toBe("Download this key (not all items loaded)");
+
+    const { fileNames, files } = captureDownloads();
+    await openExportDialog();
+    expect(document.querySelector("[data-redis-export-scope]")).not.toBeNull();
+    expect(document.querySelector("[data-redis-export-hint]")?.textContent).toContain("Only 1 of 4,000 loaded.");
+    exportApplyButton().click();
+    await settle();
+
+    expect(mocks.redisLoadMore).not.toHaveBeenCalled();
+    expect(fileNames).toEqual(["connection-db0-key-loaded-1-of-4000.json"]);
+    const [jsonText] = await files();
+    expect(JSON.parse(jsonText!)).toMatchObject({ export: { scope: "loaded", complete: false, exported: 1, total: 4000 }, data: { scan_cursor: 1234 } });
+  });
+
+  it("exports the full hash value by scanning from the first cursor", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(3));
+    mocks.redisLoadMore
+      .mockResolvedValueOnce({
+        kind: "hash",
+        items: [
+          { field: blob("f1"), value: blob("v1") },
+          { field: blob("f2"), value: blob("v2") },
+        ],
+        scan_cursor: 77,
+      })
+      .mockResolvedValueOnce({
+        kind: "hash",
+        items: [
+          { field: blob("f2"), value: blob("v2") },
+          { field: blob("f3"), value: blob("v3") },
+        ],
+      });
+    mountViewer();
+    await settle();
+
+    const { fileNames, files } = captureDownloads();
+    await openExportDialog();
+    await chooseOption(document.querySelector<HTMLElement>("[data-redis-export-scope]")!, "Full value");
+    expect(document.querySelector("[data-redis-export-hint]")?.textContent).toContain("Full value up to 100,000.");
+    exportApplyButton().click();
+    await settle();
+    await settle();
+
+    expect(mocks.redisLoadMore.mock.calls).toEqual([
+      ["connection", 0, "key", "hash", 0, 1000, undefined, undefined],
+      ["connection", 0, "key", "hash", 77, 1000, undefined, undefined],
+    ]);
+    expect(fileNames).toEqual(["connection-db0-key.json"]);
+    const exported = JSON.parse((await files())[0]!);
+    expect(exported.export).toEqual({ scope: "full", complete: true, exported: 3, total: 3 });
+    expect(exported.data.items.map((item: { field: { raw_base64: string } }) => atob(item.field.raw_base64))).toEqual(["f1", "f2", "f3"]);
+    expect(exported.data).not.toHaveProperty("scan_cursor");
+  });
+
+  it("disables the full export when the key exceeds the item limit", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(100_001));
+    mountViewer();
+    await settle();
+
+    await openExportDialog();
+    expect(document.querySelector("[data-redis-export-hint]")?.textContent).toContain("100,001 items exceed 100,000.");
+    document.querySelector<HTMLElement>("[data-redis-export-scope]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    await settle();
+    const fullOption = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((candidate) => candidate.textContent?.trim() === "Full value");
+    expect(fullOption?.hasAttribute("data-disabled")).toBe(true);
+  });
+
+  it("cancels a running full export without saving a file", async () => {
+    mocks.redisGetValue.mockResolvedValue(pagedHashValue(3));
+    let resolvePage!: (page: unknown) => void;
+    mocks.redisLoadMore.mockReturnValueOnce(new Promise((resolve) => (resolvePage = resolve)));
+    mountViewer();
+    await settle();
+
+    const { createUrl } = captureDownloads();
+    await openExportDialog();
+    await chooseOption(document.querySelector<HTMLElement>("[data-redis-export-scope]")!, "Full value");
+    exportApplyButton().click();
+    await settle();
+    expect(exportApplyButton().disabled).toBe(true);
+    expect(exportApplyButton().textContent).toContain("Read 0 items");
+
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Cancel")!.click();
+    resolvePage({ kind: "hash", items: [{ field: blob("f1"), value: blob("v1") }] });
+    await settle();
+    await settle();
+
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith("Export cancelled", 2500);
+    expect(exportApplyButton().disabled).toBe(false);
   });
 
   it("shows error toast when ordinary hash load more fails", async () => {

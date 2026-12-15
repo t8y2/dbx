@@ -1,5 +1,7 @@
 import { formatJsonSource } from "@/lib/common/safeJsonFormat";
-import { formatXmlSource } from "@/lib/common/xmlFormat";
+import { XML_NAME_START_CHARS, formatXmlSource } from "@/lib/common/xmlFormat";
+
+const XML_TAG_START_RE = new RegExp(`^<\/?[${XML_NAME_START_CHARS}]`, "u");
 
 /** Structured (non-SQL) content types the auto-format can recognise. */
 export type AutoDetectedStructuredType = "json" | "xml";
@@ -57,5 +59,5 @@ export function detectAndFormatStructured(text: string, options: { indentSize: n
 
 export function looksLikeXml(text: string): boolean {
   const trimmed = text.trimStart();
-  return trimmed.startsWith("<?") || trimmed.startsWith("<!--") || /^<!DOCTYPE\b/i.test(trimmed) || /^<\/?[A-Za-z_:]/.test(trimmed);
+  return trimmed.startsWith("<?") || trimmed.startsWith("<!--") || /^<!DOCTYPE\b/i.test(trimmed) || XML_TAG_START_RE.test(trimmed);
 }

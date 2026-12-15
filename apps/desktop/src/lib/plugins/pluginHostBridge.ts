@@ -1270,9 +1270,16 @@ export interface PluginSandboxOptions {
 export function pluginSandboxDocument(html: string, permissions?: readonly string[], theme?: PluginBridgeTheme, options?: PluginSandboxOptions): string {
   const networkOrigins = pluginNetworkOrigins(permissions);
   const connectSrc = networkOrigins.length > 0 ? `connect-src ${networkOrigins.join(" ")};` : "connect-src 'none';";
+  // `form-action` does not inherit from `default-src`, so it is pinned to 'none'
+  // explicitly: `allow-forms` restores `submit` dispatch for plugin `<form>`s
+  // (handlers call `preventDefault()`), but a navigating submission must never
+  // leave the document. Declared `host.network:` origins live in `connect-src`
+  // only (CORS-governed fetch); mirroring them into `form-action` would allow
+  // non-CORS cross-origin form POSTs and real iframe navigation.
+  const formAction = "form-action 'none';";
   const assetSource = pluginAssetCspSource(options?.baseUrl);
   const scriptSrc = options?.allowUnsafeEval ? "script-src 'unsafe-inline' 'unsafe-eval'" : "script-src 'unsafe-inline'";
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} media-src data: blob:${assetSource};">`;
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} ${formAction} media-src data: blob:${assetSource};">`;
   // <base> must precede relative URLs resolved from the srcdoc itself (such as
   // inlined CSS url() references), so it leads the injection.
   const base = options?.baseUrl && assetSource ? `<base href="${escapeHtmlAttribute(options.baseUrl)}">` : "";

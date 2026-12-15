@@ -72,6 +72,15 @@ export function createTableColumnTemplateDrafts(options: { templateId: string; d
   return presetFieldColumns(options.databaseType, parseTableColumnTemplateFields([...(options.columnNames ?? DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS)]), options.createId).filter((column) => !existingNames.has(column.name.toLowerCase()));
 }
 
+export function normalizeHiddenCommonColumnNames(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return [...new Set(value.filter((name): name is string => typeof name === "string" && !!name.trim()))];
+}
+
+export function resolveHiddenCommonColumnNames(settings: { hiddenCommonColumnNames?: readonly string[] | null; tableColumnTemplateFields?: readonly string[] }): readonly string[] {
+  return settings.hiddenCommonColumnNames ?? parseTableColumnTemplateFields(settings.tableColumnTemplateFields).map((field) => field.name);
+}
+
 export function tableColumnTemplateFieldNamesForDatabase(value: unknown, databaseType: DatabaseType | undefined): string[] {
   if (!databaseType) return [];
   return parseTableColumnTemplateFields(value)

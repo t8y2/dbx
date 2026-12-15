@@ -8,6 +8,7 @@ fn is_schema_qualifying_dialect(dialect: StructureDialect) -> bool {
     matches!(
         dialect,
         StructureDialect::Postgres
+            | StructureDialect::Sundb
             | StructureDialect::Oracle
             | StructureDialect::Dameng
             | StructureDialect::Oscar
@@ -16,14 +17,28 @@ fn is_schema_qualifying_dialect(dialect: StructureDialect) -> bool {
             | StructureDialect::H2
             | StructureDialect::Informix
             | StructureDialect::Sqlite
+            | StructureDialect::Spark
     )
 }
 
 pub(super) fn qualified_table(dialect: StructureDialect, schema: Option<&str>, table_name: &str) -> String {
+    qualified_table_with(dialect, schema, table_name, None)
+}
+
+pub(super) fn qualified_table_with(
+    dialect: StructureDialect,
+    schema: Option<&str>,
+    table_name: &str,
+    identifier_quote: Option<&str>,
+) -> String {
     if is_schema_qualifying_dialect(dialect) && schema.is_some_and(|schema| !schema.trim().is_empty()) {
-        return format!("{}.{}", quote_ident(dialect, schema.unwrap()), quote_ident(dialect, table_name));
+        return format!(
+            "{}.{}",
+            quote_ident_with(dialect, schema.unwrap(), identifier_quote),
+            quote_ident_with(dialect, table_name, identifier_quote)
+        );
     }
-    quote_ident(dialect, table_name)
+    quote_ident_with(dialect, table_name, identifier_quote)
 }
 
 /// Qualify a table being created while preserving the schema as an existing object.
@@ -37,14 +52,24 @@ pub(super) fn qualified_new_table(
     schema: Option<&str>,
     table_name: &str,
 ) -> String {
+    qualified_new_table_with(database_type, dialect, schema, table_name, None)
+}
+
+pub(super) fn qualified_new_table_with(
+    database_type: Option<DatabaseType>,
+    dialect: StructureDialect,
+    schema: Option<&str>,
+    table_name: &str,
+    identifier_quote: Option<&str>,
+) -> String {
     if is_schema_qualifying_dialect(dialect) && schema.is_some_and(|schema| !schema.trim().is_empty()) {
         return format!(
             "{}.{}",
-            quote_ident(dialect, schema.unwrap()),
-            quote_new_ident(database_type, dialect, table_name)
+            quote_ident_with(dialect, schema.unwrap(), identifier_quote),
+            quote_new_ident_with(database_type, dialect, table_name, identifier_quote)
         );
     }
-    quote_new_ident(database_type, dialect, table_name)
+    quote_new_ident_with(database_type, dialect, table_name, identifier_quote)
 }
 
 pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
@@ -53,13 +78,25 @@ pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
         | StructureDialect::Doris
         | StructureDialect::GaussdbM
         | StructureDialect::ManticoreSearch
+        | StructureDialect::Spark
         | StructureDialect::Questdb => {
             format!("`{}`", name.replace('`', "``"))
         }
         StructureDialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
         StructureDialect::Informix if is_simple_informix_identifier(name) => name.to_string(),
-        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+        _ => quote_ansi_ident(name),
     }
+}
+
+pub(super) fn quote_ident_with(dialect: StructureDialect, name: &str, identifier_quote: Option<&str>) -> String {
+    if dialect == StructureDialect::Postgres && identifier_quote.map(str::trim) == Some("`") {
+        return format!("`{}`", name.replace('`', "``"));
+    }
+    quote_ident(dialect, name)
+}
+
+pub(super) fn quote_ansi_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn is_simple_informix_identifier(name: &str) -> bool {
@@ -77,10 +114,19 @@ fn is_simple_informix_identifier(name: &str) -> bool {
 /// exact spelling of an existing quoted Oracle object, while a newly entered ordinary name
 /// should use Oracle's normal case-insensitive identifier semantics.
 pub(super) fn quote_new_ident(database_type: Option<DatabaseType>, dialect: StructureDialect, name: &str) -> String {
+    quote_new_ident_with(database_type, dialect, name, None)
+}
+
+pub(super) fn quote_new_ident_with(
+    database_type: Option<DatabaseType>,
+    dialect: StructureDialect,
+    name: &str,
+    identifier_quote: Option<&str>,
+) -> String {
     if database_type == Some(DatabaseType::Oracle) && dialect == StructureDialect::Oracle {
         oracle_new_object_reference(name)
     } else {
-        quote_ident(dialect, name)
+        quote_ident_with(dialect, name, identifier_quote)
     }
 }
 
@@ -133,6 +179,10 @@ const ORACLE_RESERVED_WORDS_MISSING_FROM_SQLPARSER: &[&str] =
 fn is_oracle_reserved_identifier(name: &str) -> bool {
     sqlparser::keywords::ALL_KEYWORDS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
         || ORACLE_RESERVED_WORDS_MISSING_FROM_SQLPARSER.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
+}
+
+pub(super) fn spark_string(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 pub(super) fn quote_string(value: &str) -> String {
@@ -239,7 +289,7 @@ pub(super) fn is_temporal_type_for_default(dialect: StructureDialect, base_type:
         StructureDialect::Mysql | StructureDialect::Doris => {
             matches!(normalized.as_str(), "date" | "datetime" | "timestamp" | "time" | "year")
         }
-        StructureDialect::Postgres => {
+        StructureDialect::Postgres | StructureDialect::Sundb => {
             matches!(
                 normalized.as_str(),
                 "date"
@@ -419,7 +469,7 @@ pub(super) fn is_string_type_for_default(dialect: StructureDialect, base_type: &
             normalized.as_str(),
             "char" | "nchar" | "varchar2" | "nvarchar2" | "clob" | "nclob" | "long" | "raw" | "long raw" | "bfile"
         ),
-        StructureDialect::H2 => matches!(
+        StructureDialect::H2 | StructureDialect::Sundb => matches!(
             normalized.as_str(),
             "char"
                 | "character"

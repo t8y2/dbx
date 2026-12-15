@@ -3169,9 +3169,34 @@ fn validate_tar_zstd_package_entries(
     Ok(())
 }
 
+/// Opens an offline package archive, turning a parse failure into a message the
+/// user can act on. `zip` reports "Invalid CDFH offset in EOCD" when the
+/// end-of-central-directory record it found points at or past its own offset,
+/// which is what a truncated or partially copied file looks like: the real EOCD
+/// is gone and a stray signature inside the payload gets matched instead.
+/// Offline packages carry jars and JRE archives uncompressed, so stray
+/// signatures are common and the raw error is easy to misread as a format bug.
+fn open_offline_zip(zip_path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Failed to open ZIP file {}: {}", zip_path.display(), describe_error(&e)))?;
+    // Only the file name is reported: the directory is a private per-user or
+    // server-side temporary location that means nothing to the person reading it.
+    let file_name = zip_path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let size = file.metadata().ok().map(|metadata| metadata.len());
+    zip::ZipArchive::new(file).map_err(|error| match &error {
+        zip::result::ZipError::InvalidArchive(detail) => {
+            let size = size.map(|size| format!(" ({size} bytes)")).unwrap_or_default();
+            format!(
+                "Invalid ZIP file {file_name}{size}: {detail}. The package is most likely truncated or corrupted \
+                 while being copied; export it again and check that the copied file size matches the original."
+            )
+        }
+        _ => format!("Invalid ZIP file {file_name}: {}", describe_error(&error)),
+    })
+}
+
 pub fn inspect_offline_zip(zip_path: &Path) -> Result<OfflineImportPlan, String> {
-    let file = std::fs::File::open(zip_path).map_err(|e| format!("Failed to open ZIP file: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP file: {e}"))?;
+    let mut archive = open_offline_zip(zip_path)?;
     let registry = read_registry_from_zip(&mut archive)?;
     let (jre_entries, driver_entries) = collect_offline_entries(&mut archive, &registry)?;
     validate_offline_zip_preflight(&mut archive, &registry, &jre_entries, &driver_entries)?;
@@ -3196,8 +3221,7 @@ pub async fn import_offline_zip(
     // JRE installs, Upgrade All, and uninstall operations are serialised.
     let _installation_guard = am.installation_operation_lock.write().await;
 
-    let file = std::fs::File::open(zip_path).map_err(|e| format!("Failed to open ZIP file: {}", describe_error(&e)))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP file: {}", describe_error(&e)))?;
+    let mut archive = open_offline_zip(zip_path)?;
 
     let registry = read_registry_from_zip(&mut archive)?;
 

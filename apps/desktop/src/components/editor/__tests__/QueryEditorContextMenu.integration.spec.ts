@@ -21,6 +21,7 @@ function mountMenu(layout: "full" | "grouped" = "full") {
   const actions = {
     executeFromContextMenu: vi.fn(),
     executeAllFromContextMenu: vi.fn(),
+    executeAllWithoutClientTimeout: vi.fn(),
     executeScriptFromContextPosition: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
@@ -50,6 +51,8 @@ function mountMenu(layout: "full" | "grouped" = "full") {
     toggleFoldFromContextMenu: vi.fn(),
     foldAllFromContextMenu: vi.fn(),
     unfoldAllFromContextMenu: vi.fn(),
+    undoFromContextMenu: vi.fn(),
+    redoFromContextMenu: vi.fn(),
   } satisfies QueryEditorContextMenuActions;
   const onClose = vi.fn();
   let synchronize = () => {};
@@ -145,8 +148,18 @@ describe("QueryEditor extracted context menu", () => {
     const labels = [...submenu.querySelectorAll<HTMLButtonElement>("button")].map((entry) => entry.textContent ?? "");
     expect(labels[labels.length - 2]).toBe("editor.contextMenu.executeScriptFromHere");
     expect(labels[labels.length - 1]).toContain("toolbar.executeAllSql");
+    expect(labels.some((label) => label.includes("editor.contextMenu.executeAllWithoutTimeout"))).toBe(true);
     button("editor.contextMenu.executeScriptFromHere").click();
     expect(actions.executeScriptFromContextPosition).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("routes the no-client-timeout entry to its own menu action", async () => {
+    const { state, open, actions } = mountMenu("full");
+    state.executableSql = "DECLARE l_count NUMBER; BEGIN NULL; END;";
+    await open();
+
+    button("editor.contextMenu.executeAllWithoutTimeout").click();
+    expect(actions.executeAllWithoutClientTimeout).toHaveBeenCalledOnce();
   });
 
   it("places execute-script-from-here above execute-all in the full SQL editor menu", async () => {
@@ -336,6 +349,26 @@ describe("QueryEditor extracted context menu", () => {
     expect(actions.openClipboardCompare).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["full", "grouped"] as const)("offers Undo and Redo only while there is something to step through (%s menu)", async (layout) => {
+    const { state, actions, open } = mountMenu(layout);
+    await open();
+    expect(button("settings.shortcutUndo").disabled).toBe(true);
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+
+    await open(() => {
+      state.canUndo = true;
+    });
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+    button("settings.shortcutUndo").click();
+    expect(actions.undoFromContextMenu).toHaveBeenCalledTimes(1);
+
+    await open(() => {
+      state.canRedo = true;
+    });
+    button("settings.shortcutRedo").click();
+    expect(actions.redoFromContextMenu).toHaveBeenCalledTimes(1);
+  });
+
   it("enables explain plan only when executable SQL exists and explain is permitted", async () => {
     const { state, actions, open } = mountMenu();
     await open();
@@ -416,5 +449,88 @@ describe("QueryEditor extracted context menu", () => {
     await nextTick();
     button("editor.contextMenu.unfoldAll").click();
     expect(actions.unfoldAllFromContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Import Data for table and uncached targets when writable import capability is enabled, hiding known non-table types", async () => {
+    const { state, actions, open } = mountMenu("full");
+    const hasImportButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"));
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.contextObjectTarget = { type: "table", name: "orders", schema: "public", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(true);
+    expect(button("contextMenu.importData").disabled).toBe(false);
+    button("contextMenu.importData").click();
+    expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
+
+    // Uncached candidates keep the menu entry so clicking Import Data can verify live metadata.
+    await open(() => {
+      state.canImportTableData = true;
+      state.contextObjectTarget = { name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(true);
+    expect(button("contextMenu.importData").disabled).toBe(false);
+
+    for (const target of [
+      null,
+      { type: "view" as const, name: "v_orders", database: "demo" },
+      { type: "materialized_view" as const, name: "mv_orders", database: "demo" },
+      { type: "function" as const, name: "calc_total", database: "demo" },
+      { type: "procedure" as const, name: "sync_orders", database: "demo" },
+    ]) {
+      await open(() => {
+        state.canImportTableData = true;
+        state.readOnly = false;
+        state.hideExecutionControls = false;
+        state.contextObjectTarget = target;
+      });
+      expect(hasImportButton(), JSON.stringify(target)).toBe(false);
+    }
+
+    await open(() => {
+      state.canImportTableData = false;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.readOnly = true;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+
+    await open(() => {
+      state.canImportTableData = true;
+      state.readOnly = false;
+      state.hideExecutionControls = true;
+      state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+    });
+    expect(hasImportButton()).toBe(false);
+  });
+
+  it("integrates Import Data with grouped layout, pinning, hiding, and layout toggles", async () => {
+    const { state, actions, open, settings } = mountMenu("grouped");
+    state.canImportTableData = true;
+    state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
+
+    await open();
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
+    button("common.more").click();
+    await nextTick();
+    button("contextMenu.importData").click();
+    expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("import-data");
+
+    settings.editorSettings.sidebarMenuPinnedActions = { "sql-editor": ["editor.object.import-data"] };
+    await open();
+    expect(button("contextMenu.importData").disabled).toBe(false);
+
+    settings.editorSettings.sidebarMenuPinnedActions = {};
+    settings.editorSettings.sidebarMenuHiddenPrimaryActions = { "sql-editor": ["editor.object.import-data"] };
+    await open();
+    button("common.more").click();
+    await nextTick();
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("contextMenu.importData"))).toBe(false);
   });
 });

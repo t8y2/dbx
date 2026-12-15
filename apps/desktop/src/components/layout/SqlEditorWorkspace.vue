@@ -5,6 +5,7 @@ import { FocusScope } from "reka-ui";
 import { Splitpanes, Pane } from "splitpanes";
 import "splitpanes/dist/splitpanes.css";
 import "./sqlEditorWorkspace.css";
+import { createQuerySearchScope, QUERY_SEARCH_SCOPE } from "@/composables/useQuerySearchScope";
 import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -61,6 +62,7 @@ const contentEmits = createContentSurfaceEventForwarders(emit);
 const editorGroupBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits }));
 
 defineExpose({
+  tabIdsInDisplayOrder: () => queryStore.groups.flatMap((group) => groupRefs.get(group.id)?.tabIdsInDisplayOrder() ?? group.tabIds),
   copyActiveResult,
   focusResultGrid,
   focusSqlEditor,
@@ -200,6 +202,10 @@ const showResultPane = computed({
 });
 const isResultPaneVisible = computed(() => hasSharedOutput.value && showResultPane.value && !isObjectDependencySection(sharedResultTab.value!));
 const resultFullscreen = ref(false);
+provide(
+  QUERY_SEARCH_SCOPE,
+  createQuerySearchScope((tabId) => !props.contentSuppressed && isResultPaneVisible.value && !resultFullscreen.value && sharedResultTab.value?.id === tabId),
+);
 let resultFullscreenButton: HTMLElement | undefined;
 
 function closeResultFullscreen(restoreFocus = false) {

@@ -418,6 +418,32 @@ func TestVastbaseObjectSourceNormalization(t *testing.T) {
 	}
 }
 
+// The A-compatibility package grammar only finishes the package after the
+// `END <name>;` terminator, so trimming the trailing semicolon off a CREATE
+// PACKAGE statement makes the server reject it. Everything else keeps the
+// historical separator-stripping behavior.
+func TestVastbaseTrimStatementSQLKeepsPackageTerminator(t *testing.T) {
+	const spec = `CREATE OR REPLACE PACKAGE app.pkg AS FUNCTION f() RETURN INTEGER; END pkg;`
+	const body = `CREATE OR REPLACE PACKAGE BODY app.pkg AS BEGIN NULL; END pkg;`
+	for _, statement := range []string{spec, body} {
+		if got := trimStatementSQL(statement); got != statement {
+			t.Fatalf("trimStatementSQL(%q) = %q, want the statement with its terminator", statement, got)
+		}
+	}
+	if got := trimStatementSQL("-- header comment\n" + spec); got != "-- header comment\n"+spec {
+		t.Fatalf("trimStatementSQL must skip leading comments before the package check: %q", got)
+	}
+	// Non-package statements still lose the separator.
+	for input, expected := range map[string]string{
+		"SELECT 1;":                    "SELECT 1",
+		"CREATE TABLE t (id integer);": "CREATE TABLE t (id integer)",
+	} {
+		if got := trimStatementSQL(input); got != expected {
+			t.Fatalf("trimStatementSQL(%q) = %q, want %q", input, got, expected)
+		}
+	}
+}
+
 func TestVastbaseDataTypesIncludeVectorFamilies(t *testing.T) {
 	types := agentDataTypes()
 	for _, expected := range []string{"floatvector", "halfvector", "int8vector", "sparsevector"} {
@@ -751,4 +777,37 @@ func containsString(values []string, expected string) bool {
 		}
 	}
 	return false
+}
+
+func TestNormalizeValueFormatsVastbaseWallClockTemporalColumns(t *testing.T) {
+	instant := time.Date(2026, 12, 2, 9, 28, 58, 90_000_000, time.UTC)
+	tests := []struct {
+		columnType string
+		want       string
+	}{
+		{"timestamp", "2026-12-02 09:28:58.09"},
+		{"timestamp without time zone", "2026-12-02 09:28:58.09"},
+		{"TIMESTAMP(3)", "2026-12-02 09:28:58.09"},
+		{"pg_catalog.timestamp", "2026-12-02 09:28:58.09"},
+		{"date", "2026-12-02"},
+		{"time without time zone", "09:28:58.09"},
+		{"timestamptz", instant.Format(time.RFC3339Nano)},
+	}
+	for _, tc := range tests {
+		if got := normalizeValue(instant, tc.columnType); got != tc.want {
+			t.Errorf("normalizeValue(%q) = %v, want %v", tc.columnType, got, tc.want)
+		}
+	}
+}
+
+func TestSpatialDecoderUsesColumnTypeWhenNormalizingNonSpatialColumns(t *testing.T) {
+	instant := time.Date(2026, 12, 2, 9, 28, 58, 90_000_000, time.UTC)
+	decoder := newSpatialDecoder([]string{"TIMESTAMP", "geometry"})
+	row, _, err := decoder.normalizeRow([]any{instant, "POINT(1 2)"})
+	if err != nil {
+		t.Fatalf("normalizeRow failed: %v", err)
+	}
+	if row[0] != "2026-12-02 09:28:58.09" {
+		t.Fatalf("timestamp = %v, want wall-clock text without synthetic T/Z", row[0])
+	}
 }

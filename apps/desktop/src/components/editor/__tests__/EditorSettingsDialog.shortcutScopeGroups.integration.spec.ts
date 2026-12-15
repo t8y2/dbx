@@ -484,4 +484,25 @@ describe("EditorSettingsDialog shortcut scope grouping (behaviour)", () => {
     expect(conflictBadge()).toBeNull();
     expect(hasFooterBlockerReason(host)).toBe(true);
   });
+
+  it("displays the reverse Ctrl+Shift+Tab hint on tabSwitcher and matches it in shortcut search", async () => {
+    hoisted.shortcuts = defaults();
+    const host = await mountShortcutsTab();
+
+    const reverseHint = rowFor(host, "tabSwitcher").querySelector<HTMLElement>("[data-shortcut-reverse-hint]");
+    expect(reverseHint).not.toBeNull();
+    const reverseText = reverseHint!.textContent!.trim();
+    expect(reverseText).toContain("settings.shortcutTabSwitcherReverseHint");
+    const shortcutMatch = reverseText.match(/shortcut=(.+)$/);
+    expect(shortcutMatch?.[1]).toBeTruthy();
+
+    // Searching by the reverse shortcut (with or without spaces) finds tabSwitcher.
+    const search = shortcutsPane(host).querySelector<HTMLInputElement>('input[placeholder="settings.shortcutSearchPlaceholder"]')!;
+    const reverseDisplay = shortcutMatch![1]!;
+    search.value = reverseDisplay.replace(/\s+/g, "");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAsyncUpdates();
+    const matchedIds = rows(host).map((row) => row.querySelector<HTMLInputElement>("input[data-shortcut-input]")!.dataset.shortcutInput!);
+    expect(matchedIds).toContain("tabSwitcher");
+  });
 });

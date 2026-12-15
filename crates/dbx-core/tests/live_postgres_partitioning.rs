@@ -224,12 +224,14 @@ async fn live_postgres_partition_operations_execute() {
             name: name.to_string(),
             bound,
             concurrently: false,
+            count: None,
         }
     };
 
     let create = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(dbx_core::models::connection::DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![operation(
@@ -252,6 +254,7 @@ async fn live_postgres_partition_operations_execute() {
     let detach = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(dbx_core::models::connection::DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![
@@ -320,6 +323,7 @@ async fn live_postgres_create_partitioned_table_executes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -332,6 +336,9 @@ async fn live_postgres_create_partitioned_table_executes() {
             kind: PgPartitionKind::Range,
             columns: vec!["sold_on".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(create.warnings.is_empty(), "{:?}", create.warnings);
@@ -340,6 +347,7 @@ async fn live_postgres_create_partitioned_table_executes() {
     let add = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![TablePartitionOperation {
@@ -354,6 +362,7 @@ async fn live_postgres_create_partitioned_table_executes() {
                 to: vec!["'2026-01-01'".to_string()],
             }),
             concurrently: false,
+            count: None,
         }],
     });
     postgres::execute_batch(&pool, &add.statements).await.expect("execute add partition");

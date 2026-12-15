@@ -1186,6 +1186,20 @@ describe("PluginHostBridge", () => {
     expect(document).toContain("var(--color-background");
   });
 
+  it("keeps form-action 'none' while declared network origins stay in connect-src", () => {
+    // `allow-forms` restores `submit` dispatch for `<form>` handlers (which call
+    // `preventDefault()`); `host.network:` origins are connect-src only and must
+    // never be mirrored into `form-action`, or a form could navigate the frame
+    // to a remote origin for real.
+    const closed = pluginSandboxDocument("<html><head></head><body></body></html>");
+    expect(closed).toContain("form-action 'none';");
+
+    const allowed = pluginSandboxDocument("<html><head></head><body></body></html>", ["host.network:https://api.vendor.com", "host.network:https://metrics.vendor.com:8443"]);
+    expect(allowed).toContain("form-action 'none';");
+    expect(allowed).toContain("connect-src https://api.vendor.com https://metrics.vendor.com:8443;");
+    expect(allowed).not.toContain("form-action https://");
+  });
+
   it("bootstraps the initial theme before the plugin document paints", () => {
     const document = pluginSandboxDocument("<html><head></head><body></body></html>", [], {
       appearance: "dark",

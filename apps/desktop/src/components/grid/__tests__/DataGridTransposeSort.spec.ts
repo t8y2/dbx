@@ -510,7 +510,7 @@ describe("DataGrid transpose sorting", () => {
     expect(onSort).toHaveBeenLastCalledWith("score", 1, null, undefined, "database", undefined);
   });
 
-  it.each([false, true])("preserves database sorting by default and supports Alt multi-sort in transpose=%s", async (transpose) => {
+  it.each([false, true])("opens the sort menu on plain click and supports Shift quick-sort, menu multi-sort, and Alt multi-sort in transpose=%s", async (transpose) => {
     const { host, onSort, result, sortColumns } = mountGrid(
       [
         ["b", "10"],
@@ -522,53 +522,75 @@ describe("DataGrid transpose sorting", () => {
     );
     await settle();
     if (transpose) await openTranspose(host);
-    const clickSort = async (columnIndex: number, altKey = false) => {
-      const button = host.querySelector<HTMLButtonElement>(`[data-grid-column-sort][data-grid-sort-column-index="${columnIndex}"]`)!;
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, altKey }));
+    const sortButton = (columnIndex: number) => host.querySelector<HTMLButtonElement>(`[data-grid-column-sort][data-grid-sort-column-index="${columnIndex}"]`)!;
+    const clickSort = async (columnIndex: number, modifiers: { altKey?: boolean; shiftKey?: boolean } = {}) => {
+      sortButton(columnIndex).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }));
       await settle();
     };
+    const openMenuAndSelect = async (columnIndex: number, labelKey: string) => {
+      sortButton(columnIndex).click();
+      await settle();
+      menuAction(i18n.global.t(labelKey)).click();
+      await settle();
+    };
+
+    // Plain click opens the sort menu without triggering a database sort.
     await clickSort(0);
+    expect(onSort).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    // Selecting Database Ascending triggers database sort.
+    menuAction(i18n.global.t("grid.sortDatabaseAscending")).click();
+    await settle();
     expect(onSort).toHaveBeenLastCalledWith("name", 0, "asc", undefined, "database", "`name` ASC");
-    await clickSort(1, true);
-    expect(sortColumns.value).toEqual([
-      { column: "name", columnIndex: 0, direction: "asc" },
-      { column: "score", columnIndex: 1, direction: "asc" },
-    ]);
-    expect(result.value.rows).toEqual([
-      ["a", "2"],
-      ["a", "2"],
-      ["a", "10"],
-      ["b", "10"],
-    ]);
-    expect([...host.querySelectorAll("[data-grid-sort-priority]")].map((el) => el.textContent)).toEqual(["1", "2"]);
-    await clickSort(1, true);
-    expect(result.value.rows).toEqual([
-      ["a", "10"],
-      ["a", "2"],
-      ["a", "2"],
-      ["b", "10"],
-    ]);
-    await clickSort(1, true);
-    expect(sortColumns.value).toEqual([{ column: "name", columnIndex: 0, direction: "asc" }]);
-    await clickSort(1);
+
+    // Shift-click toggles single-column quick sort in the active mode (database).
+    await clickSort(1, { shiftKey: true });
     expect(onSort).toHaveBeenLastCalledWith("score", 1, "asc", undefined, "database", "`score` ASC");
     expect(sortColumns.value).toBeUndefined();
-    await clickSort(1);
-    await clickSort(1);
+    await clickSort(1, { shiftKey: true });
+    expect(onSort).toHaveBeenLastCalledWith("score", 1, "desc", undefined, "database", "`score` DESC");
+    expect(host.querySelectorAll("[data-grid-sort-priority]")).toHaveLength(0);
+
+    // Explicit menu entry appends a second column for current-page multi-sort.
+    await openMenuAndSelect(0, "grid.appendCurrentPageAscending");
+    expect(sortColumns.value).toEqual([
+      { column: "score", columnIndex: 1, direction: "desc" },
+      { column: "name", columnIndex: 0, direction: "asc" },
+    ]);
     expect(result.value.rows).toEqual([
+      ["a", "10"],
       ["b", "10"],
       ["a", "2"],
-      ["a", "10"],
       ["a", "2"],
     ]);
+    expect([...host.querySelectorAll("[data-grid-sort-priority]")].map((el) => el.textContent)).toEqual(["2", "1"]);
+
+    // Alt-click cycles the column within multi-sort (asc -> desc -> remove single column).
+    await clickSort(0, { altKey: true });
+    expect(sortColumns.value).toEqual([
+      { column: "score", columnIndex: 1, direction: "desc" },
+      { column: "name", columnIndex: 0, direction: "desc" },
+    ]);
+    expect(result.value.rows).toEqual([
+      ["b", "10"],
+      ["a", "10"],
+      ["a", "2"],
+      ["a", "2"],
+    ]);
+    await clickSort(0, { altKey: true });
+    expect(sortColumns.value).toEqual([{ column: "score", columnIndex: 1, direction: "desc" }]);
     expect(host.querySelectorAll("[data-grid-sort-priority]")).toHaveLength(0);
-    await clickSort(0, true);
-    await clickSort(1, true);
-    const menu = host.querySelectorAll<HTMLButtonElement>(transpose ? "[data-grid-transpose-sort]" : "[data-grid-sort-menu]")[1]!;
-    menu.click();
-    await settle();
-    menuAction(i18n.global.t("grid.clearSort")).click();
-    await settle();
+
+    // Alt-click appends again; menu "Remove This Column Sort" removes only one column, and "Clear Sort" clears all.
+    await clickSort(0, { altKey: true });
+    expect(sortColumns.value).toEqual([
+      { column: "score", columnIndex: 1, direction: "desc" },
+      { column: "name", columnIndex: 0, direction: "asc" },
+    ]);
+    await openMenuAndSelect(0, "grid.removeColumnSort");
+    expect(sortColumns.value).toEqual([{ column: "score", columnIndex: 1, direction: "desc" }]);
+    await clickSort(0, { altKey: true });
+    await openMenuAndSelect(1, "grid.clearSort");
     expect(sortColumns.value).toEqual([]);
     expect(result.value.rows).toEqual([
       ["b", "10"],

@@ -731,6 +731,26 @@ describe("DataGrid context menu target lifecycle", () => {
     expect(mocks.executeMulti).not.toHaveBeenCalled();
   });
 
+  it("copies the selected values as an SQL IN list from the Copy menu", async () => {
+    const { host } = mountGrid({
+      ...hydratedResult(1, "alpha"),
+      rows: [
+        [1, "alpha"],
+        [2, "beta"],
+      ],
+    });
+    mocks.extractDataGridSelection.mockResolvedValueOnce({ text: "('alpha', 'beta')", mimeType: "text/plain", fileExtension: "sql", rowCount: 2, columnCount: 1 });
+    await settle();
+    columnHeader(host, 1).click();
+    openContextMenu(gridCell(host));
+    await settle();
+    contextMenuButton("Copy").dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await settle();
+    contextMenuButton("Copy selected values as SQL IN list").click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledWith("('alpha', 'beta')"));
+    expect(mocks.extractDataGridSelection.mock.calls[0]![0]).toMatchObject({ extractor: "sql-in-list", rows: [["alpha"], ["beta"]] });
+  });
+
   it("keeps SQL Select available in Copy as by default and restores it after hiding it", async () => {
     const { host, settingsStore } = mountGrid(hydratedResult(1, "value"));
     await settle();

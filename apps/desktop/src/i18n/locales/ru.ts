@@ -1252,6 +1252,8 @@ export default withEnglishFallback({
     locateActiveTab: "Найти в боковой панели",
     importSqlark: "Импорт конфигурации SQLark",
     searchAllDatabases: "Поиск во всех базах данных",
+    searchSelectedDatabaseOnly: "Искать только в выбранной базе данных",
+    searchInSelectedDatabase: "Поиск {name}",
   },
   savedSql: {
     openDefaultQuery: "Открыть запрос по умолчанию",

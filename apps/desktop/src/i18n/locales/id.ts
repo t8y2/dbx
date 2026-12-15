@@ -774,6 +774,8 @@ export default withEnglishFallback({
     locateTargetNotFound: "Item tidak tersedia di bilah sisi. Item mungkin telah dihapus atau disembunyikan.",
     locateSqlFile: "Temukan dalam daftar file SQL",
     locateActiveTab: "Cari di bilah sisi",
+    searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
+    searchInSelectedDatabase: "Cari {name}",
   },
   savedSql: {
     openDefaultQuery: "Buka kueri default",

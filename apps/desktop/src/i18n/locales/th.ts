@@ -1356,6 +1356,8 @@ export default withEnglishFallback({
     locateActiveTab: "ค้นหาในแถบด้านข้าง",
     importSqlark: "นำเข้าการตั้งค่า SQLark",
     searchAllDatabases: "ค้นหาฐานข้อมูลทั้งหมด",
+    searchSelectedDatabaseOnly: "ค้นหาเฉพาะฐานข้อมูลที่เลือก",
+    searchInSelectedDatabase: "ค้นหา {name}",
   },
   savedSql: {
     openDefaultQuery: "เปิดคำสั่งค้นหาเริ่มต้น",

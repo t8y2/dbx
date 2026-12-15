@@ -3,12 +3,14 @@ import { createApp, nextTick, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { findSqlTodoComments } from "@/lib/savedSql/sqlTodoSearch";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import type { SavedSqlFile } from "@/types/database";
 import { changeSearchMode } from "./sqlSearchTestUtils";
 
 vi.mock("@/components/ui/select", () => import("./sqlSearchTestUtils"));
+vi.mock("@/lib/savedSql/sqlTodoSearch", { spy: true });
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 import SqlLibraryPanel from "../SqlLibraryPanel.vue";
 
@@ -54,6 +56,35 @@ afterEach(() => {
 });
 
 describe("SQL library search scopes", () => {
+  it("shows TODO comments without requiring a query and opens on the matching line", async () => {
+    const { host, store, load } = await mountPanel();
+    store.files[0]!.sql = "SELECT 'TODO: not a task'";
+    load.mockImplementation(async () => {
+      store.files[1] = { ...store.files[1]!, sql: "SELECT 1;\n-- TODO: check the plan", sqlLoaded: true };
+    });
+    const opened = vi.spyOn(useQueryStore(), "openSavedSql");
+    await changeSearchMode(host, "todo");
+    await vi.waitFor(() => expect(visibleFiles(host)).toEqual(["body"]));
+    expect(host.querySelector("mark")?.textContent).toBe("TODO");
+    host.querySelector("mark")!.click();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ id: "body" }), expect.objectContaining({ reveal: { line: 2, column: 4 } })));
+  });
+
+  it("rescans only the saved SQL whose content changed", async () => {
+    const { host, store } = await mountPanel();
+    store.files = [file("name", "first.sql", "-- TODO: first"), file("body", "second.sql", "-- TODO: second")];
+    const matcher = vi.mocked(findSqlTodoComments);
+    matcher.mockClear();
+    await changeSearchMode(host, "todo");
+    await vi.waitFor(() => expect(visibleFiles(host)).toEqual(["name", "body"]));
+    expect(matcher).toHaveBeenCalledTimes(2);
+
+    store.files[1] = { ...store.files[1]!, sql: "SELECT 'TODO'" };
+    await vi.waitFor(() => expect(visibleFiles(host)).toEqual(["name"]));
+    expect(matcher).toHaveBeenCalledTimes(3);
+    expect(matcher).toHaveBeenLastCalledWith("SELECT 'TODO'", 100, "mysql");
+  });
+
   it("defaults to filenames without loading content, even on focus", async () => {
     const { host, load } = await mountPanel();
     host.querySelector<HTMLInputElement>("[data-sql-library-search]")!.focus();

@@ -207,7 +207,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: "service_name" | "sid" | "tns";
+  oracle_connection_type?: "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name" | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -286,6 +286,11 @@ export interface DatabaseConnectionInfo {
   driverName?: string;
   driverVersion?: string;
   jdbcVersion?: string;
+}
+
+export interface ConnectionConnectResult {
+  id: string;
+  oracleConnectVariant?: Exclude<ConnectionConfig["oracle_connection_type"], "tns">;
 }
 
 export interface ConnectionTestResult {

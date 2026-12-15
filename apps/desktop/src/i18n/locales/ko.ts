@@ -7796,6 +7796,9 @@ export default withEnglishFallback({
       formatCsv: "CSV(평면 테이블)",
       success: "저장됨",
     },
+    keyDetailPreview: "미리보기",
+    openKeyDetailTab: "새 탭에서 보기",
+    closeKeyDetailTab: "{key} 탭 닫기",
   },
   mongo: {
     documents: "문서 {count}개",

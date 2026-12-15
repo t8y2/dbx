@@ -8329,6 +8329,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk: "대상 데이터베이스는 외래 키 검사를 다시 켤 때 기존 행을 재검사하지 않습니다. 부모 테이블을 덮어쓰거나 참조된 키를 누락하면 전송이 성공해도 고아 행이 남을 수 있습니다. DBX는 전송 후 외래 키를 검증하거나 누락된 참조에 대해 경고하지 않습니다.",
     modeOverwrite: "덮어쓰기 (TRUNCATE + INSERT)",
     modeReplaceExisting: "기존 객체 교체",
+    modeSkipDuplicates: "중복 키 건너뛰기",
+    skipDuplicatesHint: "MySQL 직접 연결 전용입니다. 한 행씩 삽입하여 기본 키와 고유 키 충돌을 건너뜁니다. 속도가 느리며 오류가 나도 이전 삽입은 유지됩니다.",
     modeUpsert: "Upsert (PK 기준 INSERT 또는 UPDATE)",
     targetTableNameCase: "대상 테이블 이름 대소문자",
     targetColumnNameCase: "대상 컬럼 이름 대소문자",

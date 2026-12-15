@@ -8596,6 +8596,8 @@ export default withEnglishFallback({
       "O banco de dados de destino não verifica novamente as linhas existentes ao reativar as verificações de chaves estrangeiras. Sobrescrever uma tabela pai ou omitir chaves referenciadas pode deixar linhas órfãs mesmo quando a transferência é bem-sucedida. O DBX não valida as chaves estrangeiras após a transferência nem avisa sobre referências ausentes.",
     modeOverwrite: "Sobrescrever (TRUNCATE + INSERT)",
     modeReplaceExisting: "Substituir objetos existentes",
+    modeSkipDuplicates: "Ignorar chaves duplicadas",
+    skipDuplicatesHint: "Somente MySQL direto. Insere linha por linha e ignora duplicatas de chave primária ou única. Mais lento, sem desfazer inserções anteriores em caso de erro.",
     modeUpsert: "Upsert (INSERT ou UPDATE por PK)",
     targetTableNameCase: "Maiúsculas/minúsculas da tabela de destino",
     targetColumnNameCase: "Maiúsculas/minúsculas da coluna de destino",

@@ -6911,6 +6911,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk:
       "Xarici açar yoxlamaları yenidən aktivləşdirildikdə hədəf verilənlər bazası mövcud sətirləri yenidən yoxlamır. Valideyn cədvəlin üzərinə yazmaq və ya istinad olunan açarları buraxmaq, köçürmə uğurlu olsa belə, istinadsız sətirlər qoya bilər. DBX köçürmədən sonra xarici açarları yoxlamır və çatışmayan istinadlar barədə xəbərdarlıq etmir.",
     modeOverwrite: "Üzərinə yaz (TRUNCATE + INSERT)",
+    modeSkipDuplicates: "Təkrar açarları ötür",
+    skipDuplicatesHint: "Yalnız birbaşa MySQL. Sətir-sətir əlavə edir, əsas və unikal açar təkrarlarını ötürür. Daha yavaşdır və xəta zamanı əlavə edilmiş sətirlər qalır.",
     modeUpsert: "Əlavə et və ya yenilə (PK üzrə INSERT və ya UPDATE)",
     targetTableNameCase: "Hədəf cədvəl adının hərf registri",
     targetColumnNameCase: "Hədəf sütun adının hərf registri",

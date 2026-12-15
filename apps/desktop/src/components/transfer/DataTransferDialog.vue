@@ -271,7 +271,7 @@ const targetTableStrategy = computed<TransferStrategy>({
   // Structure-only transfers have no table-data operation, but overwrite is
   // still meaningful for selected schema objects (for example MySQL routines).
   // Keep upsert unavailable in this mode while preserving an explicit overwrite.
-  get: () => (transferContent.value === "structureOnly" && (selectedStrategy.value === "upsert" || (selectedStrategy.value === "overwrite" && !structureOverwriteSupported())) ? "append" : selectedStrategy.value),
+  get: () => (transferContent.value === "structureOnly" && (selectedStrategy.value === "upsert" || selectedStrategy.value === "skipDuplicates" || (selectedStrategy.value === "overwrite" && !structureOverwriteSupported())) ? "append" : selectedStrategy.value),
   set: (value) => {
     selectedStrategy.value = value;
   },
@@ -458,7 +458,7 @@ const supportsTableTransaction = computed(() => {
 });
 const invalidTransaction = computed(() => transactionPerTable.value && !supportsTableTransaction.value);
 const showTargetForeignKeyChecks = computed(() => {
-  return !transactionPerTable.value && supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
+  return !transactionPerTable.value && supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild" && targetTableStrategy.value !== "skipDuplicates";
 });
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
@@ -496,6 +496,7 @@ const stripNotNullPairSupported = computed(() =>
 const showStripNotNullOption = computed(() => transferContent.value !== "dataOnly" && stripNotNullPairSupported.value);
 
 const rebuildDisabledReason = computed(() => rebuildUnavailableReason(transferContent.value, targetStrategyType.value));
+const skipDuplicatesSupported = computed(() => targetStrategyType.value === "mysql" && supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)));
 const upsertSupported = computed(() => supportsTransferUpsert(targetStrategyType.value));
 const rebuildDisabledHint = computed(() => {
   if (rebuildDisabledReason.value === "dataOnly") return t("transfer.rebuildDataOnlyDisabled");
@@ -571,6 +572,7 @@ const canStart = computed(() => {
     (selectedTables.value.size > 0 || Object.values(selectedObjects.value).some((names) => names.size > 0)) &&
     !invalidTransaction.value &&
     (targetTableStrategy.value !== "rebuild" || !rebuildDisabledReason.value) &&
+    (targetTableStrategy.value !== "skipDuplicates" || skipDuplicatesSupported.value) &&
     (transferContent.value === "structureOnly" || targetTableStrategy.value !== "upsert" || upsertSupported.value) &&
     operationTimeoutValid.value &&
     !sameSourceAndTarget
@@ -1589,7 +1591,7 @@ function transferStrategyLabel(request: api.TransferRequest): string {
     return t(request.mode === "overwrite" ? "transfer.modeReplaceExisting" : "transfer.modeKeepExisting");
   }
   const strategy = resolveTransferStrategy(request);
-  const keys = { append: "modeAppend", overwrite: "modeOverwrite", upsert: "modeUpsert", rebuild: "modeRebuild" };
+  const keys = { append: "modeAppend", overwrite: "modeOverwrite", skipDuplicates: "modeSkipDuplicates", upsert: "modeUpsert", rebuild: "modeRebuild" };
   return t(`transfer.${keys[strategy]}`);
 }
 
@@ -2207,11 +2209,13 @@ watch(
                   <SelectContent>
                     <SelectItem value="append">{{ t(transferContent === "structureOnly" ? "transfer.modeKeepExisting" : "transfer.modeAppend") }}</SelectItem>
                     <SelectItem v-if="transferContent !== 'structureOnly' || structureOverwriteSupported()" value="overwrite">{{ t(transferContent === "structureOnly" ? "transfer.modeReplaceExisting" : "transfer.modeOverwrite") }}</SelectItem>
+                    <SelectItem v-if="transferContent !== 'structureOnly' && (skipDuplicatesSupported || targetTableStrategy === 'skipDuplicates')" value="skipDuplicates" :disabled="!skipDuplicatesSupported">{{ t("transfer.modeSkipDuplicates") }}</SelectItem>
                     <SelectItem v-if="transferContent !== 'structureOnly'" value="upsert" :disabled="!upsertSupported">{{ t("transfer.modeUpsert") }}</SelectItem>
                     <SelectItem value="rebuild" :disabled="!!rebuildDisabledReason">{{ t(transferContent === "structureOnly" ? "transfer.modeRebuildStructure" : "transfer.modeRebuild") }}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              <p v-if="targetTableStrategy === 'skipDuplicates'" class="text-xs text-muted-foreground">{{ t("transfer.skipDuplicatesHint") }}</p>
               <p v-if="rebuildDisabledHint" class="text-xs text-muted-foreground">{{ rebuildDisabledHint }}</p>
               <p v-if="xuguTransferHint" class="text-xs text-amber-600">{{ xuguTransferHint }}</p>
               <div v-if="supportsTableTransaction || transactionPerTable" class="space-y-1">

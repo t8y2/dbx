@@ -101,6 +101,7 @@ import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetails
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
 import DataGridStatusSqlControl from "@/components/grid/DataGridStatusSqlControl.vue";
 import DataGridExportOptionsControl from "@/components/grid/DataGridExportOptionsControl.vue";
+import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import DataGridExportMenu from "@/components/grid/DataGridExportMenu.vue";
 import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
 import type { DataGridSqlPreview } from "@/components/grid/dataGridSqlPreview";
@@ -3079,7 +3080,7 @@ defineExpose({
                     <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
                     <DataGridFreezeFirstColumnControl />
                     <DataGridStatusSqlControl />
-                    <DataGridExportOptionsControl query-result />
+                    <DataGridExportOptionsControl query-result :streaming-supported="supportsStreamingTableExport(activeEffectiveDatabaseType)" />
                     <DataGridCopyFormatControl
                       :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
                       :current-value="dataGridRef?.defaultCopyPreference ?? ''"
@@ -3890,7 +3891,7 @@ defineExpose({
               <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
               <DataGridFreezeFirstColumnControl />
               <DataGridStatusSqlControl />
-              <DataGridExportOptionsControl />
+              <DataGridExportOptionsControl :streaming-supported="supportsStreamingTableExport(activeEffectiveDatabaseType)" />
               <DataGridCopyFormatControl
                 :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
                 :current-value="dataGridRef?.defaultCopyPreference ?? ''"

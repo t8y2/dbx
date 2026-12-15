@@ -619,6 +619,29 @@ fn is_agent_table_read_unsupported(error: &str) -> bool {
     lower.contains("unknown method") || lower.contains("method not found")
 }
 
+/// How a streaming cursor failure is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableExportCursorFailure {
+    FallbackToPagination,
+    Abort,
+}
+
+/// Only a cursor that never produced a page, and whose driver does not
+/// implement the cursor RPC at all, may fall back to the paginated export.
+/// Once a page has been written, splicing paginated reads into the same file
+/// can duplicate or drop rows when the table changes or the ordering is not
+/// stable, so the export has to stop and report the failure instead.
+fn table_export_cursor_failure_action(error: &str, wrote_rows: bool) -> TableExportCursorFailure {
+    if wrote_rows {
+        return TableExportCursorFailure::Abort;
+    }
+    if is_agent_table_read_unsupported(error) {
+        TableExportCursorFailure::FallbackToPagination
+    } else {
+        TableExportCursorFailure::Abort
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TableExportCursorKind {
     Agent,
@@ -848,10 +871,14 @@ async fn fetch_table_export_batch(
                         }
                         return Ok(result);
                     }
-                    Err(error) if is_agent_table_read_unsupported(&error) => {
-                        log::debug!("Agent table-read cursor unsupported, falling back to paginated export: {error}");
-                    }
-                    Err(error) => return Err(error),
+                    Err(error) => match table_export_cursor_failure_action(&error, false) {
+                        TableExportCursorFailure::FallbackToPagination => {
+                            log::debug!(
+                                "Agent table-read cursor unsupported, falling back to paginated export: {error}"
+                            );
+                        }
+                        TableExportCursorFailure::Abort => return Err(error),
+                    },
                 }
             }
             Some(TableExportCursorKind::ExternalDriver) => {
@@ -915,6 +942,12 @@ async fn fetch_table_export_batch(
                     Err(error) => {
                         let _ = client.close_table_read_session::<bool>(&session_id).await;
                         *cursor_session = None;
+                        // The first page already reached the writer, so a cursor
+                        // failure must abort rather than continue with pagination.
+                        debug_assert_eq!(
+                            table_export_cursor_failure_action(&error, true),
+                            TableExportCursorFailure::Abort
+                        );
                         Err(error)
                     }
                 }
@@ -3221,6 +3254,38 @@ mod tests {
         assert!(!table_export_cursor_allowed(DatabaseType::Highgo, TableExportCursorKind::Agent));
         assert!(table_export_cursor_allowed(DatabaseType::Highgo, TableExportCursorKind::ExternalDriver));
         assert!(table_export_cursor_allowed(DatabaseType::Oracle, TableExportCursorKind::Agent));
+    }
+
+    #[test]
+    fn cursor_failure_before_any_page_falls_back_only_when_unsupported() {
+        assert_eq!(
+            table_export_cursor_failure_action("Unknown method: startTableRead", false),
+            TableExportCursorFailure::FallbackToPagination
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("Method not found", false),
+            TableExportCursorFailure::FallbackToPagination
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("connection reset by peer", false),
+            TableExportCursorFailure::Abort
+        );
+    }
+
+    #[test]
+    fn cursor_failure_after_a_written_page_aborts_instead_of_splicing_pagination() {
+        // Even an unsupported-cursor error must not fall back once rows have been
+        // written: paginated reads spliced into the same file can duplicate or
+        // drop rows.
+        assert_eq!(
+            table_export_cursor_failure_action("Unknown method: startTableRead", true),
+            TableExportCursorFailure::Abort
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("fetch timeout after 30s", true),
+            TableExportCursorFailure::Abort
+        );
+        assert_eq!(table_export_cursor_failure_action("cursor session expired", true), TableExportCursorFailure::Abort);
     }
 
     #[test]

@@ -10160,7 +10160,12 @@ watch(
             <div v-else-if="secondaryMetadataErrors.indexes || indexMetadataReadError" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.indexes || indexMetadataReadError }}
             </div>
-            <table v-else ref="indexesTableRef" class="dbx-data-text structure-edit-grid border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ ...structureGridStyle, minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
+            <table
+              v-else
+              ref="indexesTableRef"
+              class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]"
+              :style="{ ...structureGridStyle, minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }"
+            >
               <thead class="sticky top-0 z-10 bg-background-solid">
                 <tr>
                   <th
@@ -10228,7 +10233,7 @@ watch(
                       :selected="index.columns"
                       :options="indexColumnPickerOptions(index)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIndexColumn(index, $event)"
                       @move="(name, direction) => moveIndexColumn(index, name, direction)"
                     >
@@ -10236,7 +10241,7 @@ watch(
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
                     </StructureIndexColumnPicker>
-                    <span v-else class="font-mono text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
+                    <span v-else class="text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
                   </td>
                   <td :class="[structureCellClass, 'text-center']">
                     <input
@@ -10251,17 +10256,14 @@ watch(
                   </td>
                   <td :class="structureCellClass">
                     <Select v-if="indexTypeOptions.length > 0" :model-value="index.indexType || 'BTREE'" :disabled="!canEditIndexDraft(index)" data-index-type @update:model-value="(value: unknown) => onIndexTypeChange(index, value)">
-                      <SelectTrigger
-                        size="sm"
-                        class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 font-mono text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25"
-                      >
+                      <SelectTrigger size="sm" class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent class="dbx-data-grid-font-family">
                         <SelectItem v-for="opt in indexTypeOptions" :key="opt" :value="opt" :disabled="!!indexColumnsIssue(index, index.columns, opt, false)">{{ opt }}</SelectItem>
                       </SelectContent>
                     </Select>
-                    <Input v-else :model-value="index.indexType" :class="structureMonoControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
+                    <Input v-else :model-value="index.indexType" :class="structureControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
                     <StructureIndexColumnPicker
@@ -10269,7 +10271,7 @@ watch(
                       :selected="index.includedColumns"
                       :options="indexColumnPickerOptions(index, true)"
                       :placeholder="t('structureEditor.includedColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIncludedColumn(index, $event)"
                     >
                       <template #type="{ column }">
@@ -10443,7 +10445,7 @@ watch(
                       <SelectItem v-for="action in foreignKeyActionOptions" :key="`update-${action || 'default'}`" :value="action || '__default'">{{ action || t("structureEditor.defaultAction") }}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <div class="truncate font-mono text-muted-foreground">{{ fk.column }} -> {{ fk.refSchema ? `${fk.refSchema}.` : "" }}{{ fk.refTable }}.{{ fk.refColumn }}</div>
+                  <div class="col-span-full min-w-0 whitespace-normal break-words font-mono text-muted-foreground [overflow-wrap:anywhere]">{{ fk.column }} -> {{ fk.refSchema ? `${fk.refSchema}.` : "" }}{{ fk.refTable }}.{{ fk.refColumn }}</div>
                 </div>
               </div>
             </div>
@@ -10968,7 +10970,7 @@ watch(
               {{ t("common.loading") }}
             </div>
             <template v-else>
-              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
                 <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
@@ -10980,7 +10982,9 @@ watch(
                 </Button>
               </div>
               <p v-if="ddlLoadError" role="alert" class="pt-10 text-sm text-destructive">{{ ddlLoadError }}</p>
-              <div v-else ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-full min-w-0 w-full"></div>
+              <div v-else :class="['h-full min-h-full min-w-0', ddlSearchOpen ? '' : 'pt-11']">
+                <div ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-0 min-w-0 w-full"></div>
+              </div>
               <EditorSearchPanel v-if="ddlEditorView && !ddlLoadError" ref="ddlSearchPanelRef" :view="ddlEditorView" @open="ddlSearchOpen = true" @close="ddlSearchOpen = false" />
             </template>
           </TabsContent>

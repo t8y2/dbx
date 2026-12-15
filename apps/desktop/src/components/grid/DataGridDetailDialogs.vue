@@ -93,7 +93,7 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
         <DataGridRowJsonPreview :key="rowDetail.rowId" :fields="rowJsonFields" :preview-hint="(count) => t('grid.largeValuePreviewHint', { count })" />
       </div>
       <div v-else class="min-h-0 flex-1 overflow-auto rounded border">
-        <table class="w-full min-w-[640px] text-xs">
+        <table class="w-full min-w-[640px] table-fixed text-xs">
           <thead class="sticky top-0 z-10 bg-muted text-muted-foreground">
             <tr class="border-b">
               <th class="w-16 px-3 py-2 text-left font-medium">{{ t("grid.fieldIndex") }}</th>
@@ -107,7 +107,7 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
               <td class="px-3 py-2 text-muted-foreground tabular-nums">{{ index + 1 }}</td>
               <td class="px-3 py-2">
                 <div class="font-medium break-words">{{ field.column }}</div>
-                <div :class="field.type ? typeColorClass(field.type) : 'text-muted-foreground'" class="mt-1 text-px-11">{{ field.type || "-" }}</div>
+                <div :class="field.type ? typeColorClass(field.type) : 'text-muted-foreground'" class="mt-1 text-px-11 break-all">{{ field.type || "-" }}</div>
                 <div v-if="field.comment" class="mt-1 text-px-11 text-muted-foreground whitespace-pre-wrap">{{ field.comment }}</div>
               </td>
               <td class="w-full max-w-0 px-3 py-2">

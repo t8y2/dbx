@@ -2763,7 +2763,7 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
     timeout: Duration,
     probe_reset: bool,
 ) -> Result<Option<u64>, MySqlVerifyError> {
-    match tokio::time::timeout(timeout, async {
+    let (mut conn, value) = match tokio::time::timeout(timeout, async {
         let mut conn =
             pool.get_conn().await.map_err(|error| MySqlVerifyError::Connect(mysql_connection_error_message(error)))?;
         if let Err(error) = conn.ping().await {
@@ -2771,21 +2771,25 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
             return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {error}")));
         }
         let value = query_first_column::<u64>(&mut conn, "SELECT @@session.group_concat_max_len").await.ok().flatten();
-        if probe_reset {
-            if let Err(error) = probe_pool_connection_reset(&mut conn).await {
-                disconnect_conn_best_effort(conn).await;
-                return Err(MySqlVerifyError::ResetUnsupported(error.to_string()));
-            }
-        }
-        Ok(value)
+        Ok((conn, value))
     })
     .await
     {
-        Ok(result) => result,
+        Ok(result) => result?,
         Err(_) => {
-            Err(MySqlVerifyError::Connect(format!("MySQL connection timed out after {} seconds", timeout.as_secs())))
+            return Err(MySqlVerifyError::Connect(format!(
+                "MySQL connection timed out after {} seconds",
+                timeout.as_secs()
+            )));
+        }
+    };
+    if probe_reset {
+        if let Err(reason) = probe_pool_connection_reset_bounded(&mut conn, timeout).await {
+            disconnect_conn_best_effort(conn).await;
+            return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
     }
+    Ok(value)
 }
 
 /// Modes to retry with, in order, after the built-in `group_concat_max_len` setup was
@@ -3692,6 +3696,17 @@ async fn probe_pool_connection_reset(conn: &mut mysql_async::Conn) -> Result<(),
     Ok(())
 }
 
+const MYSQL_RESET_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn probe_pool_connection_reset_bounded(conn: &mut mysql_async::Conn, timeout: Duration) -> Result<(), String> {
+    let probe_timeout = timeout.min(MYSQL_RESET_PROBE_TIMEOUT);
+    match tokio::time::timeout(probe_timeout, probe_pool_connection_reset(conn)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!("COM_RESET_CONNECTION probe timed out after {} ms", probe_timeout.as_millis())),
+    }
+}
+
 async fn verify_pool_connection_for_mode_with_display(
     pool: &MySqlPool,
     timeout: Duration,
@@ -3705,7 +3720,7 @@ async fn verify_pool_connection_for_mode_with_display(
         )));
     }
     let mut connected = false;
-    match tokio::time::timeout(timeout, async {
+    let mut conn = match tokio::time::timeout(timeout, async {
         let mut conn = pool.get_conn().await.map_err(|e| {
             let is_transport = mysql_error_is_transport_connect(&e);
             let message = mysql_connection_error_message(e);
@@ -3724,26 +3739,31 @@ async fn verify_pool_connection_for_mode_with_display(
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::Connect(format!("MySQL connection verification query failed: {e}")));
         }
-        if probe_reset {
-            if let Err(e) = probe_pool_connection_reset(&mut conn).await {
-                disconnect_conn_best_effort(conn).await;
-                return Err(MySqlVerifyError::ResetUnsupported(e.to_string()));
-            }
-        }
-        Ok(())
+        Ok(conn)
     })
     .await
     {
-        Ok(result) => result,
+        Ok(result) => result?,
         Err(_) => {
             let message = format!("MySQL connection timed out after {} seconds", display_timeout.as_secs());
-            if connected {
-                Err(MySqlVerifyError::Connect(message))
+            return Err(if connected {
+                MySqlVerifyError::Connect(message)
             } else {
-                Err(MySqlVerifyError::TransportConnect(message))
-            }
+                MySqlVerifyError::TransportConnect(message)
+            });
+        }
+    };
+    // Proxies such as OceanBase ODP can ignore COM_RESET_CONNECTION / COM_CHANGE_USER
+    // instead of rejecting it. Give this optional capability probe its own short
+    // budget so a hung reset does not consume the whole connection timeout and can
+    // still fall back to a pool with reset-on-return disabled.
+    if probe_reset {
+        if let Err(reason) = probe_pool_connection_reset_bounded(&mut conn, timeout).await {
+            disconnect_conn_best_effort(conn).await;
+            return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4594,16 +4614,7 @@ async fn browser_metadata_rows(pool: &MySqlPool, sql: &str) -> Result<Vec<mysql_
     browser_metadata_rows_with_budget(pool, sql, false, BROWSER_METADATA_TIMEOUT).await
 }
 
-async fn browser_metadata_rows_with_fresh_statistics(
-    pool: &MySqlPool,
-    sql: &str,
-    fresh_statistics: bool,
-) -> Result<Vec<mysql_async::Row>, String> {
-    browser_metadata_rows_with_budget(pool, sql, fresh_statistics, BROWSER_METADATA_TIMEOUT).await
-}
-
-/// `budget` bounds interactive browsing (enumeration keeps the snappy default) and
-/// user-initiated reads (details/storage), which pass the session-derived budget.
+/// The browser supplies a session-derived budget for object lists, statistics and storage.
 async fn browser_metadata_rows_with_budget(
     pool: &MySqlPool,
     sql: &str,
@@ -6236,14 +6247,14 @@ pub async fn list_object_statistics(
     database: &str,
     include_mysql_details: bool,
 ) -> Result<Vec<ObjectStatistics>, String> {
-    list_object_statistics_with_budget(pool, database, include_mysql_details, false).await
+    list_object_statistics_with_budget(pool, database, include_mysql_details, None).await
 }
 
 pub async fn list_object_statistics_with_budget(
     pool: &MySqlPool,
     database: &str,
     include_mysql_details: bool,
-    bounded: bool,
+    budget: Option<Duration>,
 ) -> Result<Vec<ObjectStatistics>, String> {
     let columns = if include_mysql_details {
         "TABLE_NAME, TABLE_ROWS, DATA_LENGTH, ENGINE, CREATE_TIME, UPDATE_TIME, TABLE_COLLATION, ROW_FORMAT, AVG_ROW_LENGTH, MAX_DATA_LENGTH, CHECK_TIME, INDEX_LENGTH, AUTO_INCREMENT, DATA_FREE, COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) AS TOTAL_BYTES"
@@ -6256,8 +6267,8 @@ pub async fn list_object_statistics_with_budget(
          ORDER BY TABLE_NAME",
         quote_value(database),
     );
-    let rows = if bounded {
-        browser_metadata_rows_with_fresh_statistics(pool, &sql, true).await?
+    let rows = if let Some(budget) = budget {
+        browser_metadata_rows_with_budget(pool, &sql, true, budget).await?
     } else {
         let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
         enable_fresh_table_statistics(&mut conn, "reading object statistics").await;
@@ -13047,6 +13058,92 @@ mod tests {
         assert_eq!(accepted.load(AtomicOrdering::SeqCst), 2);
         assert_eq!(com_quit.load(AtomicOrdering::SeqCst), 2);
         assert_eq!(abrupt_eof.load(AtomicOrdering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn mysql_proxy_ignoring_reset_probe_falls_back_instead_of_consuming_connect_timeout() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let ignored_reset_cmds = Arc::new(AtomicUsize::new(0));
+
+        let accepted_c = Arc::clone(&accepted);
+        let ignored_c = Arc::clone(&ignored_reset_cmds);
+        let server = tokio::spawn(async move {
+            let mut handlers = tokio::task::JoinSet::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                accepted_c.fetch_add(1, AtomicOrdering::SeqCst);
+                let ignored_h = Arc::clone(&ignored_c);
+                handlers.spawn(async move {
+                    let greeting = mysql_common::packets::HandshakePacket::new(
+                        10,
+                        &b"5.6.25-OceanBase-ODP"[..],
+                        1,
+                        *b"12345678",
+                        Some(&b"abcdefghijkl\0"[..]),
+                        Caps::CLIENT_PROTOCOL_41
+                            | Caps::CLIENT_SECURE_CONNECTION
+                            | Caps::CLIENT_PLUGIN_AUTH
+                            | Caps::CLIENT_DEPRECATE_EOF,
+                        45,
+                        StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                        Some(&b"mysql_native_password"[..]),
+                    );
+                    let mut payload = Vec::new();
+                    greeting.serialize(&mut payload);
+                    mysql_tls_test_write(&mut socket, 0, &payload).await;
+                    let _handshake = mysql_tls_test_packet(&mut socket).await;
+                    mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+                    loop {
+                        let mut header = [0u8; 4];
+                        if socket.read_exact(&mut header).await.is_err() {
+                            break;
+                        }
+                        let len = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+                        let mut body = vec![0u8; len];
+                        if socket.read_exact(&mut body).await.is_err() {
+                            break;
+                        }
+                        match body[0] {
+                            // COM_QUIT
+                            0x01 => break,
+                            // ODP accepts authentication but never answers reset/change-user probes.
+                            0x1f | 0x11 => {
+                                ignored_h.fetch_add(1, AtomicOrdering::SeqCst);
+                            }
+                            _ => {
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                            }
+                        }
+                    }
+                });
+            }
+            while handlers.join_next().await.is_some() {}
+        });
+
+        let url = format!(
+            "mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled&max_allowed_packet=65536&wait_timeout=60&sessionVariables=group_concat_max_len%3D1024"
+        );
+        let started = Instant::now();
+        let pool = connect_with_ca_cert_and_pool_limit(&url, None, Duration::from_secs(5), 3)
+            .await
+            .expect("ODP proxy ignoring reset probes should fall back to reset-on-return disabled");
+        let mut conn = pool.get_conn().await.expect("checkout connection after fallback");
+        conn.query_drop("SELECT 1").await.expect("query succeeds after fallback");
+        drop(conn);
+        pool.disconnect().await.expect("pool disconnect succeeds");
+        server.abort();
+
+        assert!(ignored_reset_cmds.load(AtomicOrdering::SeqCst) >= 1);
+        assert!(accepted.load(AtomicOrdering::SeqCst) >= 2);
+        assert!(started.elapsed() < Duration::from_secs(5), "fallback must finish before the overall connect timeout");
     }
 
     #[tokio::test]

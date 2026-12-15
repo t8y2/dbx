@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Check, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
+import { AlertTriangle, Check, Gauge, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,7 +20,24 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import type { ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
-import { grantsFromQueryResult, mysqlListUsersWithStatusSql, normalizeStarrocksCatalog, resolveDatabaseUserAdminProviderForConnection, type DatabaseTablePrivilegeGrant, type DatabaseUserIdentity, type PrivilegeScope } from "@/lib/database/databaseUserAdmin";
+import MysqlResourceLimitsEditor from "./MysqlResourceLimits.vue";
+import {
+  mysqlUserAccount,
+  mysqlLimitKeys,
+  validMysqlLimit,
+  mysqlLimitsClause,
+  mysqlLimitsFromResult,
+  mysqlReadLimitsSql,
+  nativeMysqlUserAdminProvider,
+  type MysqlResourceLimits,
+  grantsFromQueryResult,
+  mysqlListUsersWithStatusSql,
+  normalizeStarrocksCatalog,
+  resolveDatabaseUserAdminProviderForConnection,
+  type DatabaseTablePrivilegeGrant,
+  type DatabaseUserIdentity,
+  type PrivilegeScope,
+} from "@/lib/database/databaseUserAdmin";
 import { formatError } from "@/lib/backend/errorUtils";
 import {
   authorizationPlanSql,
@@ -436,6 +453,56 @@ function selectUser(user: DatabaseUserIdentity) {
   selectedUserKey.value = userKey(user);
 }
 
+const supportsLimits = computed(() => provider.value === nativeMysqlUserAdminProvider);
+const defaultLimits = { max_user_connections: "0", max_connections: "0", max_questions: "0", max_updates: "0" };
+const createLimits = ref({ ...defaultLimits });
+const createLimitsValid = computed(() => !supportsLimits.value || mysqlLimitKeys.every((key) => validMysqlLimit(createLimits.value[key])));
+const limitsOpen = ref(false);
+const loadingLimits = ref(false);
+const originalLimits = ref<MysqlResourceLimits>();
+const editLimits = ref({ ...defaultLimits });
+const limitsClause = computed(() => {
+  if (!originalLimits.value || !mysqlLimitKeys.every((key) => validMysqlLimit(editLimits.value[key]))) return "";
+  return mysqlLimitsClause(editLimits.value, originalLimits.value);
+});
+
+let limitsRequest = 0;
+watch([connectionIdentity, selectedUserKey], () => {
+  limitsRequest++;
+  loadingLimits.value = false;
+  limitsOpen.value = false;
+  originalLimits.value = undefined;
+});
+
+async function openLimits() {
+  const user = selectedUser.value;
+  if (!user || !supportsLimits.value || loadingLimits.value) return;
+  const request = ++limitsRequest;
+  loadingLimits.value = true;
+  try {
+    const result = await api.executeQuery(props.connection.id, "", mysqlReadLimitsSql(user));
+    if (request !== limitsRequest) return;
+    const limits = mysqlLimitsFromResult(result);
+    if (!limits) throw new Error(t("userAdmin.limitsUnavailable"));
+    originalLimits.value = limits;
+    editLimits.value = { ...limits };
+    limitsOpen.value = true;
+  } catch (error) {
+    if (request === limitsRequest) toast(formatError(error), 5000);
+  } finally {
+    if (request === limitsRequest) loadingLimits.value = false;
+  }
+}
+
+function previewLimits() {
+  if (!selectedUser.value || !limitsClause.value) return;
+  previewSql(`ALTER USER ${mysqlUserAccount(selectedUser.value)}${limitsClause.value};`, {
+    afterApply: async () => {
+      limitsOpen.value = false;
+    },
+  });
+}
+
 function openHostDialog() {
   const user = selectedUser.value;
   if (!user || !provider.value?.renameUserSql) return;
@@ -497,6 +564,7 @@ function loadDatabases(): Promise<void> {
 }
 
 async function openCreateUserDialog() {
+  createLimits.value = { ...defaultLimits };
   createDialogOpen.value = true;
   createAccountType.value = "standard";
   createCanLogin.value = true;
@@ -812,7 +880,7 @@ async function reconnectAfterPasswordChange() {
 async function previewCreateUser() {
   const userProvider = provider.value;
   if (!userProvider?.createUserSql || preparingCreatePlan.value) return;
-  if (!createUser.value.trim() || !createPassword.value || !createDatabaseAuthorizationsValid.value) return;
+  if (!createUser.value.trim() || !createPassword.value || !createDatabaseAuthorizationsValid.value || !createLimitsValid.value) return;
   const requestId = ++createPlanRequestId;
   const identity = connectionIdentity.value;
   preparingCreatePlan.value = true;
@@ -822,6 +890,7 @@ async function previewCreateUser() {
       host: createHost.value.trim() || "%",
       password: createPassword.value,
       canLogin: createCanLogin.value,
+      resourceLimits: supportsLimits.value ? { ...createLimits.value } : undefined,
     };
     const databases =
       createAccountType.value === "standard" && userProvider.dialect === "postgres"
@@ -1290,6 +1359,10 @@ onBeforeUnmount(() => {
             </Badge>
           </div>
           <div class="ml-auto flex items-center gap-1.5">
+            <Button v-if="supportsLimits" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingLimits" @click="openLimits">
+              <Gauge class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t("userAdmin.resourceLimits") }}
+            </Button>
             <Button v-if="canRenameUser" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" @click="openHostDialog">
               <Globe2 class="h-3.5 w-3.5" />
               {{ t("userAdmin.changeHost") }}
@@ -1467,6 +1540,11 @@ onBeforeUnmount(() => {
             <Button type="button" variant="outline" @click="createPassword = generateDatabaseUserPassword()">{{ t("userAdmin.generatePassword") }}</Button>
           </div>
 
+          <details v-if="supportsLimits" class="rounded-md border p-3">
+            <summary class="cursor-pointer text-sm font-medium">{{ t("userAdmin.resourceLimits") }}</summary>
+            <MysqlResourceLimitsEditor v-model="createLimits" class="mt-3" />
+          </details>
+
           <div v-if="createAccountType === 'admin'" class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
             {{ t("userAdmin.adminUserWarning") }}
           </div>
@@ -1475,7 +1553,7 @@ onBeforeUnmount(() => {
         </div>
         <DialogFooter>
           <Button variant="outline" @click="createDialogOpen = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button :disabled="!createUser.trim() || !createPassword || !createDatabaseAuthorizationsValid || preparingCreatePlan" @click="previewCreateUser">
+          <Button :disabled="!createUser.trim() || !createPassword || !createDatabaseAuthorizationsValid || !createLimitsValid || preparingCreatePlan" @click="previewCreateUser">
             <Loader2 v-if="preparingCreatePlan" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
             {{ t("userAdmin.previewSql") }}
           </Button>
@@ -1496,6 +1574,19 @@ onBeforeUnmount(() => {
         <DialogFooter>
           <Button variant="outline" @click="passwordDialogOpen = false">{{ t("dangerDialog.cancel") }}</Button>
           <Button :disabled="!newPassword" @click="previewPasswordChange">{{ t("userAdmin.previewSql") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="limitsOpen">
+      <DialogContent class="max-w-md">
+        <DialogHeader>
+          <DialogTitle class="break-all">{{ t("userAdmin.resourceLimits") }} · {{ selectedUser && userLabel(selectedUser) }}</DialogTitle>
+        </DialogHeader>
+        <MysqlResourceLimitsEditor v-model="editLimits" />
+        <DialogFooter>
+          <Button variant="outline" @click="limitsOpen = false">{{ t("dangerDialog.cancel") }}</Button>
+          <Button :disabled="!limitsClause" @click="previewLimits">{{ t("userAdmin.previewSql") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

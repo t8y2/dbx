@@ -75,32 +75,32 @@ describe("AiAssistant code block font styling (#16493)", () => {
     document.body.innerHTML = "";
   });
 
-  it("wires AI code blocks and nested code elements to --dbx-ai-content-font-family with monospace fallback", () => {
+  it("uses the code role for blocks and inline code with monospace fallback", () => {
     expect(scopedStyle).not.toBe("");
 
     const codeBlockRule = extractRuleBlock(scopedStyle, ".ai-code-block");
-    expect(codeBlockRule).toContain("font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);");
-    expect(codeBlockRule).toContain("font-size: var(--dbx-ai-code-font-size, 0.75rem);");
+    expect(codeBlockRule).toContain("font-family: var(--dbx-code-font-family, ui-monospace, monospace);");
+    expect(codeBlockRule).toContain("font-size: var(--dbx-code-font-size, 13px);");
 
     const codeBlockCodeRule = extractRuleBlock(scopedStyle, ".ai-code-block :deep(code)");
     expect(codeBlockCodeRule).toContain("font-family: inherit;");
     expect(codeBlockCodeRule).toContain("font-size: inherit;");
 
     const markdownPreRule = extractRuleBlock(scopedStyle, ".ai-markdown :deep(pre)");
-    expect(markdownPreRule).toContain("font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);");
-    expect(markdownPreRule).toContain("font-size: var(--dbx-ai-code-font-size, 0.75rem);");
+    expect(markdownPreRule).toContain("font-family: var(--dbx-code-font-family, ui-monospace, monospace);");
+    expect(markdownPreRule).toContain("font-size: var(--dbx-code-font-size, 13px);");
 
     const markdownPreCodeRule = extractRuleBlock(scopedStyle, ".ai-markdown :deep(pre code)");
     expect(markdownPreCodeRule).toContain("font-family: inherit;");
     expect(markdownPreCodeRule).toContain("font-size: inherit;");
 
     const markdownCodeRule = extractRuleBlock(scopedStyle, ".ai-markdown :deep(code)");
-    expect(markdownCodeRule).toContain("font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);");
+    expect(markdownCodeRule).toContain("font-family: var(--dbx-code-font-family, ui-monospace, monospace);");
 
     expect(scopedStyle).not.toMatch(/font-family:\s*ui-monospace,\s*monospace;/);
   });
 
-  it("resolves custom AI font family on SQL code blocks even when base pre/code rules set a different mono font, and falls back to monospace when unset", () => {
+  it("keeps code typography independent of prose and falls back to monospace when unset", () => {
     // Mirror Tailwind v4 preflight's base `code, pre` font-family declaration so
     // the test fails if `.ai-code-block` omits an explicit rule for its inner `<code>`.
     const baseStyle = document.createElement("style");
@@ -132,7 +132,7 @@ describe("AiAssistant code block font styling (#16493)", () => {
     };
 
     const customFont = "'Iosevka', 'LXGW WenKai Mono', monospace";
-    applyVars(aiConversationTypographyCssVariables({ fontFamily: customFont, fontSize: 15 }));
+    applyVars({ ...aiConversationTypographyCssVariables({ fontFamily: "Georgia, serif", fontSize: 15 }), "--dbx-code-font-family": customFont, "--dbx-code-font-size": "18px" });
 
     const prose = root.querySelector<HTMLElement>(".ai-conversation-text")!;
     const sqlPre = root.querySelector<HTMLElement>(".ai-code-block")!;
@@ -143,7 +143,7 @@ describe("AiAssistant code block font styling (#16493)", () => {
     const inlineCode = root.querySelector<HTMLElement>(".inline-code")!;
 
     const expectedCustomStack = ["Iosevka", "LXGW WenKai Mono", "monospace"];
-    expect(normalizeFontStack(resolvedFontFamily(prose))).toEqual(expectedCustomStack);
+    expect(normalizeFontStack(resolvedFontFamily(prose))).toEqual(["Georgia", "serif"]);
     expect(normalizeFontStack(resolvedFontFamily(sqlPre))).toEqual(expectedCustomStack);
     expect(normalizeFontStack(resolvedFontFamily(sqlCode))).toEqual(expectedCustomStack);
     expect(normalizeFontStack(resolvedFontFamily(sqlToken))).toEqual(expectedCustomStack);
@@ -152,11 +152,7 @@ describe("AiAssistant code block font styling (#16493)", () => {
     expect(normalizeFontStack(resolvedFontFamily(inlineCode))).toEqual(expectedCustomStack);
 
     expect(resolvedFontSize(prose)).toBe("15px");
-    expect(resolvedFontSize(sqlPre)).toBe("15px");
-    expect(resolvedFontSize(sqlCode)).toBe("15px");
-    expect(resolvedFontSize(mdPre)).toBe("15px");
-    expect(resolvedFontSize(mdPreCode)).toBe("15px");
-    expect(resolvedFontSize(inlineCode)).toBe("14px");
+    for (const element of [sqlPre, sqlCode, mdPre, mdPreCode, inlineCode]) expect(resolvedFontSize(element)).toBe("18px");
 
     // Default (unset AI font): prose inherits UI font while code blocks fall back cleanly to monospace.
     applyVars(aiConversationTypographyCssVariables({ fontFamily: "", fontSize: 12 }));
@@ -171,10 +167,6 @@ describe("AiAssistant code block font styling (#16493)", () => {
     expect(normalizeFontStack(resolvedFontFamily(inlineCode))).toEqual(expectedFallbackStack);
 
     expect(resolvedFontSize(prose)).toBe("12px");
-    expect(resolvedFontSize(sqlPre)).toBe("12px");
-    expect(resolvedFontSize(sqlCode)).toBe("12px");
-    expect(resolvedFontSize(mdPre)).toBe("12px");
-    expect(resolvedFontSize(mdPreCode)).toBe("12px");
-    expect(resolvedFontSize(inlineCode)).toBe("11px");
+    for (const element of [sqlPre, sqlCode, mdPre, mdPreCode, inlineCode]) expect(resolvedFontSize(element)).toBe("13px");
   });
 });

@@ -546,7 +546,6 @@ describe("AiAssistant mount", () => {
     const root = container.querySelector<HTMLElement>("[data-ai-assistant-root]");
     expect(root?.style.getPropertyValue("--dbx-ai-content-font-family")).toBe("Georgia, serif");
     expect(root?.style.getPropertyValue("--dbx-ai-content-font-size")).toBe("18px");
-    expect(root?.style.getPropertyValue("--dbx-ai-code-font-size")).toBe("18px");
     expect(container.querySelector("[data-ai-user-message-content]")?.closest(".ai-conversation-text")).not.toBeNull();
     expect(container.querySelector("[data-ai-assistant-message-content]")?.classList.contains("ai-conversation-text")).toBe(true);
     expect(container.querySelector(".ai-markdown code")).not.toBeNull();
@@ -588,8 +587,6 @@ describe("AiAssistant mount", () => {
     const root = container.querySelector<HTMLElement>("[data-ai-assistant-root]");
     expect(root?.style.getPropertyValue("--dbx-ai-content-font-family")).toBe(customFont);
     expect(root?.style.getPropertyValue("--dbx-ai-content-font-size")).toBe("15px");
-    expect(root?.style.getPropertyValue("--dbx-ai-code-font-size")).toBe("15px");
-    expect(root?.style.getPropertyValue("--dbx-ai-inline-code-font-size")).toBe("14px");
     expect(container.querySelector(".ai-code-block")).not.toBeNull();
     expect(container.querySelector(".ai-code-block code")?.textContent).toContain("查询活跃用户");
     expect(container.querySelector(".ai-markdown pre code")?.textContent).toContain("缩进代码块");
@@ -597,7 +594,6 @@ describe("AiAssistant mount", () => {
     capturedSettings.editorSettings.aiFontFamily = "";
     await nextTick();
     expect(root?.style.getPropertyValue("--dbx-ai-content-font-family")).toBe("");
-    expect(root?.style.getPropertyValue("--dbx-ai-code-font-size")).toBe("15px");
     expect(errors.map(String)).toEqual([]);
   });
 

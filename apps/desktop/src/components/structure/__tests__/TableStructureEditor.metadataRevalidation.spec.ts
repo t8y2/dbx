@@ -1298,6 +1298,7 @@ describe("TableStructureEditor column index actions", () => {
     const { root } = await mountIndexSafetyEditor();
     const option = indexRow(root).querySelector('[data-index-column="region"]');
     expect(option?.closest("label")?.classList.contains("dbx-data-text")).toBe(true);
+    expect(document.querySelector<HTMLElement>("table.structure-edit-grid.dbx-data-grid-font-family")?.style.getPropertyValue("--dbx-data-font-size")).toBe("var(--structure-font-size)");
   });
 
   it("moves a newly selected column to the front of a composite index while other keys are filtered out", async () => {

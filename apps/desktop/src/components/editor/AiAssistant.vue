@@ -8952,8 +8952,8 @@ async function openExternalUrl(url: string) {
   border-radius: 0.25rem;
   background: var(--muted);
   padding: 0.125rem 0.375rem;
-  font-size: var(--dbx-ai-inline-code-font-size, 11px);
-  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-code-font-size, 13px);
+  font-family: var(--dbx-code-font-family, ui-monospace, monospace);
 }
 .ai-markdown :deep(pre) {
   background: var(--muted);
@@ -8961,8 +8961,8 @@ async function openExternalUrl(url: string) {
   padding: 0.5em 0.75em;
   margin: 0.3em 0;
   overflow-x: auto;
-  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
-  font-size: var(--dbx-ai-code-font-size, 0.75rem);
+  font-family: var(--dbx-code-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-code-font-size, 13px);
 }
 .ai-markdown :deep(pre code) {
   background: none;
@@ -9039,8 +9039,8 @@ html.dbx-legacy-webview.dark .ai-markdown :deep(.ai-markdown-table-wrap:hover::-
 }
 
 .ai-code-block {
-  font-family: var(--dbx-ai-content-font-family, ui-monospace, monospace);
-  font-size: var(--dbx-ai-code-font-size, 0.75rem);
+  font-family: var(--dbx-code-font-family, ui-monospace, monospace);
+  font-size: var(--dbx-code-font-size, 13px);
 }
 
 .ai-code-block :deep(code) {

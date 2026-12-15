@@ -10192,7 +10192,7 @@ watch(
               v-else
               ref="indexesTableRef"
               class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]"
-              :style="{ ...structureGridStyle, minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }"
+              :style="{ ...structureGridStyle, '--dbx-data-font-size': 'var(--structure-font-size)', minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }"
             >
               <thead class="sticky top-0 z-10 bg-background-solid">
                 <tr>

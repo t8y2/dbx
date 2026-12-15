@@ -1506,6 +1506,7 @@ function openDriverStoreForInstallError(errMsg: string, node: TreeNode = activeN
 // 错误区的同名入口一致）。非超时错误保持原有纯提示行为，不带动作。
 function toastConnectFailed(connectionId: string | undefined, error: unknown) {
   const rawMessage = (error as { message?: string } | undefined)?.message || String(error);
+  if (rawMessage.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
   const action = connectionId && isConnectionTimeoutErrorMessage(rawMessage, normalizeBackendError(error) ?? undefined) ? { label: t("editor.changeConnectionTimeout"), onClick: () => emit("open-connection-settings", connectionId) } : undefined;
   const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
   toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, error), t) }), 5000, action);

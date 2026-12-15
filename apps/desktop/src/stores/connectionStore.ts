@@ -519,7 +519,7 @@ type MetadataListPageResult = TableInfo[] | ObjectInfo[];
 type BeforeConnectHandler = (config: ConnectionConfig) => Promise<void>;
 
 export const CONNECTION_ATTEMPT_CANCELLED_MESSAGE = "Connection attempt was cancelled";
-/** Thrown when a no-save-password connection is connected without a typed password. */
+/** Thrown when a password is needed but the caller disabled prompting. */
 export const CONNECTION_PASSWORD_REQUIRED_MESSAGE = "Password is required for this connection";
 /**
  * Thrown by passive wake-ups (callers passing `skipIfClosedByUser`) when the user
@@ -1330,6 +1330,14 @@ export const useConnectionStore = defineStore("connection", () => {
   /** 用户显式关闭过、且此后没有重新连上的连接（见 `userClosedConnectionIds`）。 */
   function isConnectionClosedByUser(connectionId: string): boolean {
     return !!connectionId && userClosedConnectionIds.value.has(connectionId);
+  }
+
+  // A query tab may mount while a password prompt is open or after it was
+  // dismissed. Background lookups must not start another login in either case.
+  function shouldDeferMetadataPrefetch(connectionId: string): boolean {
+    if (isConnectionClosedByUser(connectionId)) return true;
+    const config = getConfig(connectionId);
+    return !!config && connectionNeedsPasswordPrompt(config) && !connectedIds.value.has(connectionId);
   }
 
   function markConnectionClosedByUser(connectionId: string): void {
@@ -6059,7 +6067,7 @@ export const useConnectionStore = defineStore("connection", () => {
       connectionId: config.id,
       connectionName: config.name,
     });
-    if (!result) throw new Error(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    if (!result) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
     return { config: { ...config, password: result.password }, rememberPassword: result.rememberPassword };
   }
 
@@ -11106,6 +11114,9 @@ export const useConnectionStore = defineStore("connection", () => {
     if (schemaListCache.value[cacheKey]) {
       return schemaListCache.value[cacheKey];
     }
+    // listSchemas can open a metadata pool on its own. Never let completion
+    // bypass login, or cache an empty result while the prompt is pending.
+    if (!connectedIds.value.has(connectionId)) return [];
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
       const schemas = await api.listSchemas(connectionId, database);
       schemaListCache.value[cacheKey] = schemas;
@@ -13267,6 +13278,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
     connectingIds,
     isConnectionClosedByUser,
+    shouldDeferMetadataPrefetch,
     userClosedConnectionIds,
     connectionErrors,
     setConnectionError,
@@ -13340,6 +13352,7 @@ export const useConnectionStore = defineStore("connection", () => {
     repushPluginConnection,
     reopenPluginConnection,
     cancelConnecting,
+    isCancelledConnectionAttempt,
     disconnect,
     hasDisconnectInFlight,
     markConnectionOffline,

@@ -3096,7 +3096,8 @@ watch(
 );
 
 function prefetchCompletionTablesIfEnabled() {
-  if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
+  if (!props.prefetchCompletion || !props.connectionId || connectionStore.shouldDeferMetadataPrefetch(props.connectionId)) return;
+  void completionMetadata.prefetchCompletionTables();
 }
 
 watch(

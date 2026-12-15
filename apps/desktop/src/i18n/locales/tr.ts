@@ -6879,6 +6879,10 @@ export default withEnglishFallback({
     status_done: "İçe aktarma tamamlandı",
     status_error: "İçe aktarma başarısız",
     status_cancelled: "İçe aktarma iptal edildi",
+    previewImportWriteSql: "İçe Aktarma SQL'ini Önizle",
+    copyImportWriteSql: "SQL'i Kopyala",
+    openImportWriteSql: "Yeni Sorguda Aç",
+    importWriteSqlSample: "Yalnızca ilk {rows} satır örnek olarak gösterilir. Oluşturulan alanların değerleri gerçek içe aktarmadan farklı olabilir. Temizleme ifadeleri yorum olarak gösterilir.",
   },
   dataGenerate: {
     title: "Veri Üretimi",

@@ -7719,6 +7719,10 @@ export default withEnglishFallback({
     status_done: "Import zakończony",
     status_error: "Import nie powiódł się",
     status_cancelled: "Import anulowany",
+    previewImportWriteSql: "Podgląd importu SQL",
+    copyImportWriteSql: "Kopiuj SQL",
+    openImportWriteSql: "Otwórz w nowym zapytaniu",
+    importWriteSqlSample: "Tylko przykładowe pierwsze {rows} wierszy. Wygenerowane wartości pól mogą różnić się od rzeczywistego importu. Puste instrukcje są wyświetlane jako komentarze.",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

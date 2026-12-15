@@ -8823,6 +8823,10 @@ export default withEnglishFallback({
     templateApplied: "テンプレート「{name}」を適用しました: {total} 列中 {matched} 列をマッピングしました",
     templateInUse: "テンプレート: {name}",
     templateDelete: "テンプレートを削除",
+    previewImportWriteSql: "インポート SQL をプレビュー",
+    copyImportWriteSql: "SQL をコピー",
+    openImportWriteSql: "新しいクエリで開く",
+    importWriteSqlSample: "最初の {rows} 行のみを例示しています。生成されたフィールドの値は実際のインポートと異なる場合があります。クリアされたステートメントはコメントとして表示されます。",
   },
   dataGenerate: {
     title: "データ生成",

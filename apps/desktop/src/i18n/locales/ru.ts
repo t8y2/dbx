@@ -9920,6 +9920,10 @@ export default withEnglishFallback({
     templateApplied: "Применён шаблон «{name}»: сопоставлено {matched} из {total} столбцов",
     templateInUse: "Шаблон: {name}",
     templateDelete: "Удалить шаблон",
+    previewImportWriteSql: "Предпросмотр SQL импорта",
+    copyImportWriteSql: "Копировать SQL",
+    openImportWriteSql: "Открыть в новом запросе",
+    importWriteSqlSample: "Показаны только первые {rows} строк для примера. Сгенерированные значения полей могут отличаться от фактического импорта. Операторы очистки отображаются как комментарии.",
   },
   dataGenerate: {
     title: "Генерация данных",

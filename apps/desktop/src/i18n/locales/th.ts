@@ -10260,6 +10260,10 @@ export default withEnglishFallback({
     templateApplied: "ใช้เทมเพลต「{name}」แล้ว: แมปแล้ว {matched} จาก {total} คอลัมน์",
     templateInUse: "เทมเพลต: {name}",
     templateDelete: "ลบเทมเพลต",
+    previewImportWriteSql: "ดูตัวอย่าง SQL ที่นำเข้า",
+    copyImportWriteSql: "คัดลอก SQL",
+    openImportWriteSql: "เปิดในคิวรีใหม่",
+    importWriteSqlSample: "ใช้ตัวอย่างเพียง {rows} แถวแรก ค่าของฟิลด์ที่สร้างขึ้นอาจแตกต่างจากการนำเข้าจริง คำสั่งล้างข้อมูลจะแสดงเป็นคอมเมนต์",
   },
   dataGenerate: {
     title: "การสร้างข้อมูล",

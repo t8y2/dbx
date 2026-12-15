@@ -8676,6 +8676,10 @@ export default withEnglishFallback({
     templateApplied: "Se aplicó la plantilla «{name}»: {matched} de {total} columnas mapeadas",
     templateInUse: "Plantilla: {name}",
     templateDelete: "Eliminar plantilla",
+    previewImportWriteSql: "Vista previa del SQL de importación",
+    copyImportWriteSql: "Copiar SQL",
+    openImportWriteSql: "Abrir en una nueva consulta",
+    importWriteSqlSample: "Solo se muestran como ejemplo las primeras {rows} filas. Los valores de los campos generados pueden ser distintos de los de la importación real. Las sentencias de vaciado se muestran como comentarios.",
   },
   dataGenerate: {
     title: "Generación de datos",

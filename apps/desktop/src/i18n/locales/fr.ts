@@ -8955,6 +8955,10 @@ export default withEnglishFallback({
     templateSaved: "Modèle d'association « {name} » enregistré",
     titleDatabase: "Importer des données",
     valueSource: "Source de la valeur",
+    previewImportWriteSql: "Prévisualiser l'import SQL",
+    copyImportWriteSql: "Copier le SQL",
+    openImportWriteSql: "Ouvrir dans une nouvelle requête",
+    importWriteSqlSample: "Seules les {rows} premières lignes sont présentées à titre d'exemple. Les valeurs des champs générés peuvent différer de l'import réel. Les instructions de vidage sont affichées en commentaires.",
   },
   dataGenerate: {
     title: "Génération de données",

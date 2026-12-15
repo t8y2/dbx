@@ -8766,6 +8766,10 @@ export default withEnglishFallback({
     templateApplied: "Modelo “{name}” aplicado: {matched} de {total} colunas mapeadas",
     templateInUse: "Modelo: {name}",
     templateDelete: "Excluir modelo",
+    previewImportWriteSql: "Pré-visualizar SQL de importação",
+    copyImportWriteSql: "Copiar SQL",
+    openImportWriteSql: "Abrir em nova consulta",
+    importWriteSqlSample: "Apenas as primeiras {rows} linhas são usadas como exemplo. Os valores das colunas geradas podem diferir da importação real. As instruções de limpeza são exibidas como comentários.",
   },
   dataGenerate: {
     title: "Geração de dados",

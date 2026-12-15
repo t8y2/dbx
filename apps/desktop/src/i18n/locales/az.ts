@@ -6994,6 +6994,10 @@ export default withEnglishFallback({
     status_done: "İdxal tamamlandı",
     status_error: "İdxal uğursuz oldu",
     status_cancelled: "İdxal ləğv edildi",
+    previewImportWriteSql: "İdxal SQL-ini önizlə",
+    copyImportWriteSql: "SQL-i kopyala",
+    openImportWriteSql: "Yeni sorğuda aç",
+    importWriteSqlSample: "Yalnız ilk {rows} sətir nümunə kimi göstərilir. Yaradılan sahələrin dəyərləri faktiki idxaldan fərqli ola bilər. TRUNCATE ifadəsi şərh kimi göstərilir.",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

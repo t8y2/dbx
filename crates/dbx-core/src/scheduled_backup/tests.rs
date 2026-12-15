@@ -400,6 +400,70 @@ async fn desktop_can_pick_up_a_queued_job_when_the_child_never_started() {
 }
 
 #[tokio::test]
+async fn desktop_schedules_due_backups_once_even_when_the_queue_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let mut due = schedule(dir.path());
+    due.frequency = "hourly".into();
+    due.next_run_at = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let disabled = plan_with_id(dir.path(), "disabled");
+    let mut future = schedule(dir.path());
+    future.id = "future".into();
+    future.next_run_at = (Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    service.store.migrate(Migration { schedules: vec![due, disabled, future], runs: vec![] }).await.unwrap();
+
+    let stop = CancellationToken::new();
+    let lock = std::fs::File::create(service.store.directory.join("worker.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    service.try_desktop_standby(&stop).await.unwrap();
+    assert!(service.store.snapshot().await.unwrap().runs.is_empty());
+    drop(lock);
+
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    service.try_desktop_standby(&stopped).await.unwrap();
+    assert!(service.store.snapshot().await.unwrap().runs.is_empty());
+
+    service.try_desktop_standby(&stop).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert_eq!(snapshot.runs.len(), 1);
+    let run = &snapshot.runs[0];
+    assert_eq!(run.schedule_id.as_deref(), Some("daily"));
+    assert_eq!(run.trigger, "scheduled");
+    assert_eq!(run.error.as_deref(), Some("Saved backup connection is unavailable"));
+    let advanced = snapshot.schedules.iter().find(|s| s.id == "daily").unwrap();
+    assert!(utc(&advanced.next_run_at) > Utc::now());
+
+    // A subsequent desktop check and a restarted scheduler must see the same advancement.
+    service.try_desktop_standby(&stop).await.unwrap();
+    let reopened = BackupStore::new(dir.path());
+    reopened.enqueue_due().await.unwrap();
+    assert_eq!(reopened.snapshot().await.unwrap().runs.len(), 1);
+}
+
+#[tokio::test]
+async fn desktop_does_not_double_book_a_due_schedule_with_a_manual_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let mut due = schedule(dir.path());
+    due.next_run_at = (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    service.store.migrate(Migration { schedules: vec![due], runs: vec![] }).await.unwrap();
+    let manual = service
+        .store
+        .enqueue(RunRequest { schedule_id: Some("daily".into()), config: None, display_name: None, time_zone: None })
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    service.try_desktop_standby(&stop).await.unwrap();
+    service.try_desktop_standby(&stop).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert_eq!(snapshot.runs.len(), 1);
+    assert_eq!(snapshot.runs[0].id, manual.id);
+    assert_eq!(snapshot.runs[0].trigger, "manual");
+    assert!(utc(&snapshot.schedules[0].next_run_at) > Utc::now());
+}
+
+#[tokio::test]
 async fn desktop_standby_respects_the_worker_lock_and_queued_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), None).await;
@@ -813,6 +877,20 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         assert_eq!(exported.progress_percent, 100.0);
         let audit = exported.files.iter().find(|file| file.schema == "audit").unwrap();
         assert!(read_backup(&audit.file_path, false).contains("sentinel-event"));
+
+        // #14039: a schedule can become due without any manual jobs to wake up the desktop.
+        let mut daily = schedule(dir.path());
+        daily.config.connection_id = "postgres".into();
+        daily.config.databases = vec![database.clone()];
+        daily.next_run_at = (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+        service.store.migrate(Migration { schedules: vec![daily], runs: vec![] }).await.unwrap();
+        service.try_desktop_standby(&stop).await.unwrap();
+        let snapshot = service.store.snapshot().await.unwrap();
+        let scheduled = snapshot.runs.iter().find(|r| r.trigger == "scheduled").unwrap();
+        assert_eq!(scheduled.status, "success", "{:?}", scheduled.error);
+        let audit = scheduled.files.iter().find(|file| file.schema == "audit").unwrap();
+        assert!(read_backup(&audit.file_path, false).contains("sentinel-event"));
+        assert!(utc(&snapshot.schedules[0].next_run_at) > Utc::now());
 
         let worker = service.start(stop.clone());
         // Table scope: only `app.orders` (schema-qualified pattern) and the

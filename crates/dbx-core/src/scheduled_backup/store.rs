@@ -287,7 +287,7 @@ impl BackupStore {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
             let now = Utc::now();
             for mut schedule in schedules(&tx)? {
-                if !schedule.enabled {
+                if !schedule.is_due(now)? {
                     continue;
                 }
                 let pending: usize = tx
@@ -296,11 +296,7 @@ impl BackupStore {
                 if pending >= 100 {
                     break;
                 }
-                let due = chrono::DateTime::parse_from_rfc3339(&schedule.next_run_at)
-                    .map_err(|_| "Invalid persisted backup time")?
-                    .with_timezone(&Utc)
-                    <= now;
-                if !schedule.enabled || !due || active(&tx, &schedule.id)? {
+                if active(&tx, &schedule.id)? {
                     continue;
                 }
                 insert_job(&tx, schedule.config.clone(), Some(&schedule), schedule.name.clone(), "scheduled", None)?;
@@ -314,12 +310,25 @@ impl BackupStore {
         .await
     }
 
-    pub(crate) async fn has_pending_runs(&self) -> Result<bool, String> {
+    /// Skip migration checks and writes while the standby is idle. The scheduler
+    /// rechecks deadlines in the same transaction that inserts the jobs.
+    pub(super) async fn has_pending_work(&self) -> Result<bool, String> {
         self.access(|conn| {
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| {
-                row.get(0)
-            })
-            .map_err(sql_error)
+            let pending: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| {
+                    row.get(0)
+                })
+                .map_err(sql_error)?;
+            if pending {
+                return Ok(true);
+            }
+            let now = Utc::now();
+            for schedule in schedules(conn)? {
+                if schedule.is_due(now)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
         .await
     }

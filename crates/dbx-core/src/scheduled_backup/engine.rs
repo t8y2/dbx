@@ -29,9 +29,8 @@ impl BackupService {
         }
     }
 
-    /// The UI process already has access to its own storage. If the headless worker
-    /// cannot start, let the desktop drain existing jobs, never create new scheduled
-    /// ones. A slow export still holds the lock even if its heartbeat is stale.
+    /// Use the same scheduler as the headless worker when it cannot start.
+    /// A slow export still holds the lock even if its heartbeat is stale.
     pub async fn serve_desktop_standby(&self, stop: CancellationToken) {
         loop {
             tokio::select! {
@@ -48,7 +47,7 @@ impl BackupService {
         let Some(_leader) = self.try_worker_lock().map_err(|error| error.to_string())? else {
             return Ok(());
         };
-        if !self.store.has_pending_runs().await? || !self.state.storage.inspect_data_migration().await?.is_ready() {
+        if !self.store.has_pending_work().await? || !self.state.storage.inspect_data_migration().await?.is_ready() {
             return Ok(());
         }
         if stop.is_cancelled() {
@@ -58,7 +57,7 @@ impl BackupService {
         self.store.recover_interrupted(false).await?;
         // Release leadership between jobs so a recovered worker can take over.
         let mut next_heartbeat = Instant::now();
-        self.run_next(stop, &mut next_heartbeat).await
+        self.tick(stop, &mut next_heartbeat).await
     }
 
     pub(crate) async fn serve(&self, stop: CancellationToken, drain: CancellationToken) {
@@ -106,11 +105,10 @@ impl BackupService {
 
     async fn tick(&self, stop: &CancellationToken, next_heartbeat: &mut Instant) -> Result<(), String> {
         self.update_heartbeat_if_due(next_heartbeat).await?;
+        if stop.is_cancelled() {
+            return Ok(());
+        }
         self.store.enqueue_due().await?;
-        self.run_next(stop, next_heartbeat).await
-    }
-
-    async fn run_next(&self, stop: &CancellationToken, next_heartbeat: &mut Instant) -> Result<(), String> {
         if stop.is_cancelled() {
             return Ok(());
         }

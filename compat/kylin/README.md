@@ -4,7 +4,7 @@
 
 ```
 DBX/
-├── bin/dbx-desktop      GTK3 + WebKitGTK 4.0 外壳（glibc ≤ 2.31，系统库只有 gtk3/soup2/webkit4.0）
+├── bin/dbx-desktop      GTK3 + WebKitGTK 4.0 外壳（最低 glibc 2.28、GTK 3.24、WebKitGTK 4.0 ≥ 2.36）
 ├── libexec/dbx-web-bin  静态 musl 的 dbx-web 后端（零 glibc 依赖）
 ├── share/dbx/dist/      WebKit 2.38 降级后的前端产物
 └── share/icons/dbx.png
@@ -15,7 +15,7 @@ DBX/
 
 ## 为什么不是「直接编译 Tauri 包」
 
-Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，麒麟/UOS 只有 `webkit2gtk-4.0` + `libsoup2.4`；官方 Linux 产物还在 Ubuntu 22.04（glibc 2.35）上构建。要原样跑起来必须 vendor 并降级 `webkit2gtk-sys`/`webkit2gtk`/`wry`/`tauri`，长期 rebase 成本高。A 方案改成「静态后端 + 系统 WebKit 外壳」，构建是分钟级，且后端零 glibc 依赖。
+Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，部分麒麟 V10 / UOS 桌面系统只有 `webkit2gtk-4.0` + `libsoup2.4`；官方 Linux 产物还在 Ubuntu 22.04（glibc 2.35）上构建。要原样跑起来必须 vendor 并降级 `webkit2gtk-sys`/`webkit2gtk`/`wry`/`tauri`，长期 rebase 成本高。A 方案改成「静态后端 + 系统 WebKit 外壳」，构建是分钟级，且后端零 glibc 依赖。
 
 ## 目录
 
@@ -30,7 +30,6 @@ Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，麒麟/UOS 只有 `w
 
 ## 构建环境要点（踩过的坑）
 
-- **bullseye 已 EOL**：`deb.debian.org/debian-security` 里 bullseye 的包索引还在但文件已归档，直接 `apt-get install` 会刷一屏 404。构建与冒烟容器都改成 `archive.debian.org` + `Acquire::Check-Valid-Until "false"`，同时也让 glibc 2.31 基线与包版本完全可复现。
 - **gtk-rs 0.15 / webkit2gtk 0.18 的 API 与新版差异**：`webkit2gtk` 没有 `prelude`（trait 直接在 crate 根）；`WebContext::default()` 是「取默认上下文」的 getter，返回 `Option`，要用 `WebContext::new()`；`soup2` 的库名是 `soup`；`PolicyDecision` 只能 downcast 到 `NavigationPolicyDecision`（`NavigationAction` 不是 GObject）；`glib 0.15` 没有 `Propagation`，信号用 `glib::signal::Inhibit(bool)`。
 - **GApplication 会解析 argv**：外壳参数（`--ui-smoke` 等）必须先自己消化，再 `app.run_with_args(&["dbx-desktop"])`，否则 GApplication 会以 `Unknown option` 退出；退出也必须用 `app.quit()`，`gtk::main_quit()` 对 GtkApplication 不生效（CI 上表现为超时挂死）。
 - **无头冒烟**：`xvfb-run + dbus-run-session`，探针结果通过 `document.title` 回传（不依赖 javascriptcore 绑定），并带 45s watchdog。
@@ -80,6 +79,14 @@ dbx-kylin
 程序在 `/usr/lib/dbx-kylin`，启动入口为 `/usr/bin/dbx-kylin` 和应用菜单中的「DBX 信创版」。升级时用同一包名直接安装新版，无需先卸载。DEB 不包含写用户目录的维护脚本。默认数据目录为 `$XDG_DATA_HOME/com.dbx.desktop/data`，未设置 XDG 时为 `~/.local/share/com.dbx.desktop/data`。沿用相同用户、数据目录和 WebKit 配置，保留 `shell-port`。使用过自定义 `DBX_DATA_DIR`、独立测试 HOME 或 `trydata` 的工作区需要沿用原有启动环境，安装器不会自动合并多个工作区。
 
 离线安装前需备齐 GTK 3、WebKitGTK 4.0 等依赖。若系统要求本地软件包签名，请先按单位或发行版要求完成签名和授权。当前构建不注册 APT 软件源。
+
+## 官网下载入口
+
+Linux 用户可从首页下载按钮下方或下载菜单进入 DEB 选择页。标准版使用主线稳定版目录，信创版按架构读取 `kylin-stable` 清单。官网 Worker 只从固定仓库读取包名、架构和版本，拼出对应版本的下载地址。清单尚未发布或暂时无法获取时，该架构显示暂不可用，标准版和浏览器版仍可下载。
+
+下图使用 0.6.81 示例清单展示两个架构均可用时的界面。
+
+![标准版和信创版 DEB 的依赖与下载入口](./linux-deb.png)
 
 ## 应用内更新
 

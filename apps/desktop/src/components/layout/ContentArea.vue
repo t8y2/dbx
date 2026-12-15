@@ -223,7 +223,7 @@ import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/
 import * as api from "@/lib/backend/api";
 import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { promptExportSavePath } from "@/lib/export/exportPath";
+import { joinExportPath, multiQueryExportFileNames, promptExportDirectory, promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
 import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
@@ -2348,9 +2348,21 @@ function unfoldAll(): boolean {
   return queryEditorRef.value?.unfoldAll?.() ?? false;
 }
 
-async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }) {
+async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }) {
   const tab = props.activeTab;
   if (!tab || tab.mode !== "query") return;
+  if (payload.statements && payload.statements.length > 1) {
+    // One file per selected statement; every export goes through the same tracker as a single-query export.
+    let directory = "";
+    if (isTauriRuntime()) {
+      const picked = await promptExportDirectory({ title: t("contextMenu.exportDataSelectDirectory"), preferredPath: settingsStore.editorSettings.preferredExportPath });
+      if (!picked) return;
+      directory = picked;
+    }
+    const fileNames = multiQueryExportFileNames(payload.statements.length, payload.format);
+    for (const [index, statement] of payload.statements.entries()) await queryStore.exportQuerySqlDirect(tab.id, statement, payload.format, joinExportPath(directory, fileNames[index]!));
+    return;
+  }
   let filePath = `query-result.${payload.format}`;
   if (isTauriRuntime()) {
     const filterName = payload.format === "csv" ? "CSV" : payload.format === "xlsx" ? "Excel" : "Text";

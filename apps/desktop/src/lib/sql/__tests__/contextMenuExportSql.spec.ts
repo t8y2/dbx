@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveContextMenuExportSql } from "../contextMenuExportSql";
+import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "../contextMenuExportSql";
 
 const DOCUMENT = ["CREATE TABLE t (id Int64);", "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;", "SELECT 2;"].join("\n");
 const WITH_STATEMENT = "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;";
@@ -61,5 +61,25 @@ describe("resolveContextMenuExportSql", () => {
     const options = sources({ findStatementAtPosition: vi.fn(async () => ""), statementAtPosition: vi.fn(() => null) });
 
     await expect(resolveContextMenuExportSql(options)).resolves.toBe(DOCUMENT);
+  });
+});
+
+describe("splitContextMenuExportStatements", () => {
+  it.each([
+    ["two statements", "SELECT 1;\nSELECT 2;", ["SELECT 1", "SELECT 2"]],
+    ["a last statement without a terminator", "SELECT 1; SELECT 2", ["SELECT 1", "SELECT 2"]],
+    ["a semicolon inside a string literal", "SELECT ';' AS a; SELECT 2;", ["SELECT ';' AS a", "SELECT 2"]],
+    ["empty statements between terminators", "SELECT 1;;\n;SELECT 2;", ["SELECT 1", "SELECT 2"]],
+  ])("splits %s into one export per statement", (_name, selection, expected) => {
+    expect(splitContextMenuExportStatements(selection, "postgres")).toEqual(expected);
+  });
+
+  it.each([
+    ["no selection", ""],
+    ["a whitespace-only selection", " \n "],
+    ["a single statement", "SELECT 1;"],
+    ["a single statement containing a quoted semicolon", "SELECT ';' AS a"],
+  ])("keeps the single-query export path for %s", (_name, selection) => {
+    expect(splitContextMenuExportStatements(selection, "postgres")).toEqual([]);
   });
 });

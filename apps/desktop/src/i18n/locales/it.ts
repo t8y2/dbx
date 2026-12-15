@@ -1204,6 +1204,10 @@ export default withEnglishFallback({
     source: "Sorgente di aggiornamento",
     sourceOfficial: "Sorgente ufficiale",
     sourceCnb: "CNB",
+    sourceActive: "Download da {source}",
+    sourceRetry: "Limite di richieste raggiunto su {source}. Nuovo tentativo tra {seconds} s ({attempt}/{limit})",
+    sourceRateLimited: "Limite raggiunto su {from}. Passaggio a {source}.",
+    sourceSwitched: "Download da {from} non riuscito. Passaggio a {source}.",
   },
   pluginDock: {
     close: "Chiudi terminale",

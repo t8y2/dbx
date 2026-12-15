@@ -41,7 +41,7 @@ class AcquisitionTests(unittest.TestCase):
         self.calls = []
         self.sleeps = []
 
-    def execute(self, responses):
+    def execute(self, responses, scope="agents"):
         responses = iter(responses)
 
         def run(command, cwd, env, budget, capture=True):
@@ -55,7 +55,7 @@ class AcquisitionTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"GRADLE_USER_HOME": str(self.home)}):
             try:
-                return gradle.acquire_and_run(self.project, "agents", ["original", "test", "shadowJar", "--continue"],
+                return gradle.acquire_and_run(self.project, scope, ["original", "test", "shadowJar", "--continue"],
                                               runner=run, sleep=self.sleeps.append)
             finally:
                 self.assertFalse(list((self.home / "init.d").glob("dbx-ci-acquire-*.gradle")))
@@ -75,6 +75,14 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls],
                          ["primary", "primary", "backup", "backup"])
         self.assertEqual(self.sleeps, [])
+
+    def test_cnb_jdbc_remembers_only_the_current_build_mirror_choice(self):
+        marker = self.project / "build" / "dbx-ci-mirror-build"
+        with patch.dict(os.environ, {"CNB_BUILD_ID": "fixture-build"}):
+            self.assertEqual(self.execute([OK, failure(), OK, OK], scope="jdbc"), 0)
+            self.assertEqual(marker.read_text(), "fixture-build")
+            self.assertEqual(self.execute([OK, OK, OK], scope="jdbc"), 0)
+            self.assertEqual(marker.read_text(), "")
 
     def test_jdbc_tests_use_the_plugin_directory_and_preserve_the_test_exit_code(self):
         command = ["./gradlew", "--no-daemon", "test", "--tests", "app.dbx.jdbc.StatementCancelTest"]

@@ -158,6 +158,12 @@ def acquire_and_run(project, scope, command, runner=run_process, sleep=time.slee
                 print(f"Gradle phase=acquire source={source} attempt={attempt + 1} budget=600s", flush=True)
                 code, output, timed_out = runner([*wrapper, "dbxCiAcquireDependencies"], project, env, 600)
                 if code == 0 and not timed_out:
+                    # CNB invokes Gradle tests separately after packaging. Gradle
+                    # caches artifacts by repository, so remember the mirror for this build.
+                    if scope == "jdbc" and env.get("CNB_BUILD_ID"):
+                        marker = project / "build" / "dbx-ci-mirror-build"
+                        marker.parent.mkdir(parents=True, exist_ok=True)
+                        marker.write_text(env["CNB_BUILD_ID"] if source == "backup" else "", encoding="utf-8")
                     env["DBX_CI_GRADLE_PHASE"] = "execute"
                     print(f"Gradle phase=execute source={source} offline=true attempts=1", flush=True)
                     code, _output, _timed_out = runner(command, project, env, None, capture=False)

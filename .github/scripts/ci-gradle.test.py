@@ -111,6 +111,8 @@ A problem occurred configuring root project 'dbx-agents'.
                > Could not GET 'https://repo.maven.apache.org/maven2/org/apache/ant/ant/1.10.17/ant-1.10.17.pom'.
                   > Received status code 429 from server: Too Many Requests
 """
+        self.assertEqual(gradle.acquisition_failure(output.replace("Gradle Central Plugin Repository", "MavenRepo")), "transient")
+        self.assertIsNone(gradle.acquisition_failure(output.replace("Gradle Central Plugin Repository", "privateRepo")))
         limited = (1, output, False)
         self.assertEqual(self.execute([OK, limited, limited, OK, OK]), 0)
         self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],

@@ -3014,7 +3014,7 @@ where
     if javascript {
         let database = serde_json::to_string(&request.database).map_err(|error| error.to_string())?;
         let collection = serde_json::to_string(&request.collection).map_err(|error| error.to_string())?;
-        let header = format!("{{\n  const collection = db.getSiblingDB({database}).getCollection({collection});\n");
+        let header = format!("{{\n  const targetDb = db.getSiblingDB({database});\n  const collection = targetDb.getCollection({collection});\n");
         bytes_written += write_export_line(&mut writer, &header)?;
     }
     for_each_export_json_document(
@@ -3048,6 +3048,15 @@ where
     )
     .await?;
     if javascript {
+        // Nonempty exports create the namespace on the first insert. An empty
+        // whole-collection export must create it explicitly; a filter with no
+        // matches should still replay without modifying the destination.
+        if documents_read == 0 && request.filter.as_deref().is_none_or(|filter| filter.trim().is_empty()) {
+            bytes_written += write_export_line(
+                &mut writer,
+                "  try {\n    targetDb.createCollection(collection.getName());\n  } catch (error) {\n    if (error.code !== 48) throw error; // NamespaceExists\n  }\n",
+            )?;
+        }
         bytes_written += write_export_line(&mut writer, "}\n")?;
     }
     writer.flush().map_err(|error| error.to_string())?;

@@ -82,6 +82,16 @@ describe("savedSqlStore directory sync", () => {
     vi.mocked(api.syncSavedSqlDirectory).mockResolvedValue(undefined);
   });
 
+  it("normalizes a missing schema from saved SQL without changing named schemas", async () => {
+    const data = library(true);
+    Object.assign(data.files[0], { schema: null });
+    Object.assign(data.files[1], { schema: "Sales" });
+    vi.mocked(api.loadSavedSqlLibrary).mockResolvedValue(data);
+    const store = useSavedSqlStore();
+    await store.initFromStorage();
+    expect(store.files.map((file) => file.schema)).toEqual([undefined, "Sales"]);
+  });
+
   it("hydrates an unloaded library with one batch request and reuses it", async () => {
     const store = useSavedSqlStore();
     await store.initFromStorage();

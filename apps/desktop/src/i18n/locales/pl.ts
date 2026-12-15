@@ -7618,6 +7618,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Wielkość liter nazwy tabeli docelowej",
     targetColumnNameCase: "Wielkość liter nazwy kolumny docelowej",
     quoteTargetColumnNames: "Ujmuj nazwy kolumn docelowych w cudzysłowy",
+    transactionPerTable: "Osobna transakcja dla każdej tabeli",
+    transactionPerTableHint: "Tylko dopisywanie MySQL InnoDB z kontrolą kluczy obcych. Błąd lub anulowanie wycofuje zapis w bieżącej tabeli. Zatwierdzone tabele i nowe struktury pozostają.",
     stripNotNull: "Usuń ograniczenia NOT NULL",
     stripNotNullHint: "Dotyczy wyłącznie tworzenia tabel między różnymi dialektami: pomija ograniczenia NOT NULL w kolumnach niebędących kluczem głównym (np. dla Oracle traktującego puste ciągi jako NULL). Transfery w tym samym dialekcie zachowują natywny DDL bez zmian.",
     tableNameCasePreserve: "Zachowaj",

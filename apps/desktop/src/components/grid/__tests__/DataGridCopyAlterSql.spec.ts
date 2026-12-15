@@ -363,4 +363,28 @@ describe("DataGrid Copy as SQL ALTER multi-column selection", () => {
     expect(writeText).toHaveBeenCalledWith(["ALTER TABLE `users` MODIFY COLUMN `id` bigint NOT NULL;", "ALTER TABLE `users` MODIFY COLUMN `name` varchar(128) NULL;"].join("\n"));
     expect(mocks.toast).toHaveBeenCalledWith(i18n.global.t("grid.alterSqlCopied"), 2000);
   });
+
+  it("ensures and forwards Kingbase MySQL-mode identifierQuote when copying multi-column ALTER SQL", async () => {
+    installClipboardMock();
+    const { dataHeaders } = await mountGrid({ databaseType: "kingbase" });
+    const connectionStore = useConnectionStore();
+    const ensureQuoteSpy = vi.spyOn(connectionStore, "ensureConnectionIdentifierQuote").mockResolvedValue("`");
+    const headers = dataHeaders();
+
+    headers[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    headers[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    await settle();
+    headers[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    await settle();
+
+    findCopyAlterButton()!.click();
+    await settle();
+
+    expect(ensureQuoteSpy).toHaveBeenCalledWith("conn-1", "app");
+    expect(mocks.buildSingleColumnAlterSql).toHaveBeenCalledTimes(2);
+    expect(mocks.buildSingleColumnAlterSql.mock.calls.map(([options]) => ({ column: options.column.name, identifierQuote: options.identifierQuote }))).toEqual([
+      { column: "id", identifierQuote: "`" },
+      { column: "name", identifierQuote: "`" },
+    ]);
+  });
 });

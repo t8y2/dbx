@@ -13,7 +13,7 @@ const calls = vi.hoisted(() => ({
   loadTheme: vi.fn(async () => []),
   queryStore: { tabs: [] as any[], createTab: vi.fn(), loadDdlViewerTab: vi.fn() },
   realQueryStore: undefined as ReturnType<(typeof import("@/stores/queryStore"))["useQueryStore"]> | undefined,
-  settings: { ddlOpenMode: "dialog", refreshDdlOnOpen: false, includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+  settings: { ddlOpenMode: "dialog", ddlDisplayMode: "formatted" as "formatted" | "original", refreshDdlOnOpen: false, includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
   updateSettings: vi.fn(),
 }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
@@ -287,4 +287,72 @@ it.each(["VIEW", "MATERIALIZED_VIEW"] as const)("opens a pending %s definition n
   expect(definition!.sql).toContain("CREATE VIEW First");
   const { executeQuery } = await import("@/lib/backend/api");
   expect(executeQuery).not.toHaveBeenCalled();
+});
+
+it("honors default original DDL display mode, lazily formats once, and keeps toggles local (#16751)", async () => {
+  reactive(calls.settings).ddlDisplayMode = "original";
+  calls.load.mockResolvedValue({ ddl: "CREATE TABLE RawFirst (id INT);" });
+  calls.format.mockResolvedValue("CREATE TABLE RawFirst (\n  id INT\n);");
+  mountDialog();
+
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);"));
+  expect(calls.format).not.toHaveBeenCalled();
+
+  const formattedButton = document.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]');
+  const originalButton = document.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="original"]');
+  expect(formattedButton?.getAttribute("aria-pressed")).toBe("false");
+  expect(originalButton?.getAttribute("aria-pressed")).toBe("true");
+
+  formattedButton!.click();
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (\n  id INT\n);"));
+  expect(calls.format).toHaveBeenCalledTimes(1);
+  expect(calls.load).toHaveBeenCalledTimes(1);
+  expect(calls.updateSettings).not.toHaveBeenCalled();
+  expect(calls.settings.ddlDisplayMode).toBe("original");
+
+  originalButton!.click();
+  await nextTick();
+  expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);");
+  formattedButton!.click();
+  await nextTick();
+  expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (\n  id INT\n);");
+  expect(calls.format).toHaveBeenCalledTimes(1);
+  expect(calls.load).toHaveBeenCalledTimes(1);
+  expect(calls.updateSettings).not.toHaveBeenCalled();
+});
+
+it("carries the dialog display mode and cached sources into a newly opened DDL tab (#16751)", async () => {
+  reactive(calls.settings).ddlDisplayMode = "original";
+  calls.load.mockResolvedValue({ ddl: "CREATE TABLE RawFirst (id INT);" });
+  calls.queryStore.createTab.mockImplementation(() => {
+    calls.queryStore.tabs.push({ id: "ddl-from-dialog" });
+    return "ddl-from-dialog";
+  });
+  mountDialog();
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);"));
+
+  const openInTabButton = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("contextMenu.openDdlInNewTab"));
+  expect(openInTabButton).toBeDefined();
+  openInTabButton!.click();
+  await nextTick();
+
+  expect(calls.queryStore.tabs[0].ddlViewer).toMatchObject({
+    displayMode: "original",
+    originalSource: "CREATE TABLE RawFirst (id INT);",
+    displaySource: "CREATE TABLE RawFirst (id INT);",
+  });
+  expect(calls.queryStore.tabs[0].ddlViewer.formattedSource).toBeUndefined();
+});
+
+it("seeds pending DDL tabs with the default original display mode without upfront formatting (#16751)", async () => {
+  reactive(calls.settings).ddlOpenMode = "tab";
+  reactive(calls.settings).ddlDisplayMode = "original";
+  calls.queryStore.createTab.mockImplementation(() => {
+    calls.queryStore.tabs.push({ id: "ddl-pending" });
+    return "ddl-pending";
+  });
+  mountDialog();
+  await vi.waitFor(() => expect(calls.queryStore.loadDdlViewerTab).toHaveBeenCalledWith("ddl-pending"));
+  expect(calls.queryStore.tabs[0].ddlViewer).toMatchObject({ displayMode: "original" });
+  expect(calls.format).not.toHaveBeenCalled();
 });

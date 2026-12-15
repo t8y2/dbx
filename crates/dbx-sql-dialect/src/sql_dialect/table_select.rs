@@ -401,12 +401,12 @@ pub fn build_table_data_select_sql_with_database(
         && uses_postgres_ctid(database_type)
         && is_postgres_base_table_type(options.table_type.as_deref())
         && options.primary_keys.is_empty()
-        // Greenplum connects as plain PostgreSQL and reports itself through
-        // version(); its segments reject system-column references like
-        // `tableoid`/`ctid`/`xmin` with "cannot retrieve a system column in
-        // this context" (#13227). Cloudberry's version also carries the
-        // Greenplum lineage, so one substring covers both.
-        && !is_greenplum_server(options.server_version.as_deref());
+        // Greenplum/Cloudberry segments and Hologres' query translator reject
+        // system-column references like `tableoid`/`ctid`/`xmin` (#13227, #15066).
+        && !postgres_server_rejects_system_column_locator(
+            options.server_version.as_deref(),
+            options.driver_profile.as_deref(),
+        );
     let offset = options.offset.unwrap_or(0);
     // Oracle previews ride the ROWNUM inline view: the truncated projections
     // and marker columns live in the inner SELECT, and the outer page SELECT
@@ -1098,15 +1098,16 @@ pub(super) fn build_db2_table_select_page_sql(
     )
 }
 
-/// Whether a plain-PostgreSQL connection's reported server version identifies
-/// a Greenplum-lineage engine whose segments cannot retrieve system columns.
-/// Covers both Greenplum and its Cloudberry fork, whose `version()` reports
-/// `PostgreSQL 14.4 (Cloudberry Database ...)` without the "greenplum" word.
-fn is_greenplum_server(server_version: Option<&str>) -> bool {
-    server_version.is_some_and(|version| {
-        let version = version.to_ascii_lowercase();
-        version.contains("greenplum") || version.contains("cloudberry")
-    })
+/// Whether a PostgreSQL-family connection's reported server version or driver
+/// profile identifies an engine whose execution layer rejects system-column
+/// tuple locators (`tableoid`/`ctid`/`xmin`): Greenplum, Apache Cloudberry,
+/// and Alibaba Cloud Hologres (#13227, #15066).
+fn postgres_server_rejects_system_column_locator(server_version: Option<&str>, driver_profile: Option<&str>) -> bool {
+    let matches_engine = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("greenplum") || lower.contains("cloudberry") || lower.contains("hologres")
+    };
+    server_version.is_some_and(matches_engine) || driver_profile.is_some_and(matches_engine)
 }
 
 /// Neo4j 5.0 replaced `id()` with `elementId()`, and servers before that only know `id()`, so the

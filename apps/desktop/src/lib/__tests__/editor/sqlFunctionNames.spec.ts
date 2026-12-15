@@ -13,6 +13,12 @@ function functionNames(doc: string, databaseType: TestDatabaseType = "oracle"): 
 }
 
 describe("sqlFunctionNameRanges", () => {
+  it("handles deep indentation before punctuation and comments between names", () => {
+    const indent = " ".repeat(64);
+    expect(functionNames(`SELECT type\n${indent}, upper(col) FROM t`, "mysql")).toEqual(["upper"]);
+    expect(functionNames(`INSERT INTO /* target */ -- table\n${indent}t (a) VALUES (1)`, "mysql")).toEqual([]);
+  });
+
   it("recovers function calls that lang-sql tags as keywords or identifiers", () => {
     // #16791: `count`/`cast` are Keyword tokens (so they took the keyword colour) and
     // `nvl`/`upper` are Identifier tokens (so they took the field colour). The grammar

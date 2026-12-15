@@ -84,6 +84,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import StarRocksAlterStatus from "@/components/structure/StarRocksAlterStatus.vue";
 import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEditor.vue";
@@ -2366,6 +2367,14 @@ function columnIndexes(column: EditableStructureColumn): EditableStructureIndex[
 
 const indexKindOrder: StructureIndexKind[] = ["primary", "unique", "index", "fulltext", "spatial"];
 
+const structureIndexKindHintKeys: Record<StructureIndexKind, string> = {
+  primary: "grid.columnPrimaryIndexHint",
+  unique: "grid.columnUniqueIndexHint",
+  index: "grid.columnRegularIndexHint",
+  fulltext: "grid.columnFulltextIndexHint",
+  spatial: "grid.columnSpatialIndexHint",
+};
+
 function indexIconClass(kind: StructureIndexKind): string {
   return {
     primary: "text-amber-600 dark:text-amber-400",
@@ -2374,6 +2383,15 @@ function indexIconClass(kind: StructureIndexKind): string {
     fulltext: "text-purple-600 dark:text-purple-300",
     spatial: "text-cyan-700 dark:text-cyan-300",
   }[kind];
+}
+
+function indexKindHint(kind: StructureIndexKind): string {
+  return t(structureIndexKindHintKeys[kind]);
+}
+
+function indexKindTooltip(kind: StructureIndexKind, details?: string): string {
+  const hint = indexKindHint(kind);
+  return details ? `${hint}\n${details}` : hint;
 }
 
 function columnIndexKind(column: EditableStructureColumn): StructureIndexKind | "none" {
@@ -9639,7 +9657,17 @@ watch(
                             <div class="flex min-w-0 items-center">
                               <div class="flex shrink-0 items-center justify-center gap-1 border-r pr-0.5 text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">
                                 <span class="tabular-nums">{{ index + 1 }}</span>
-                                <KeyRound v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :title="indicator.title" :aria-label="indicator.title" :data-index-kind="indicator.kind" />
+                                <LightTooltip v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :text="indexKindTooltip(indicator.kind, indicator.title)" side="top" :side-offset="6" :delay="150" content-class="max-w-[320px]">
+                                  <span class="inline-flex shrink-0 cursor-help items-center justify-center">
+                                    <KeyRound :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :aria-label="indexKindTooltip(indicator.kind, indicator.title)" :data-index-kind="indicator.kind" />
+                                  </span>
+                                  <template #content>
+                                    <div class="space-y-1 px-3 py-1.5 text-xs leading-relaxed">
+                                      <div class="font-medium">{{ indexKindHint(indicator.kind) }}</div>
+                                      <div v-if="indicator.title" class="whitespace-pre-line break-all font-mono text-[11px] opacity-75">{{ indicator.title }}</div>
+                                    </div>
+                                  </template>
+                                </LightTooltip>
                               </div>
                               <div class="flex min-w-0 items-center gap-0.5 pl-0.5">
                                 <Button
@@ -10176,7 +10204,11 @@ watch(
                 <tr v-for="(index, rowIndex) in displayedIndexes" :key="index.id" :class="indexRowClass(index)" :data-index-row-id="index.id" :data-new-index-row="!index.original ? 'true' : undefined" :data-index-row-index="rowIndex">
                   <td :class="[structureCellClass, 'structure-index-name']">
                     <div class="flex min-w-0 items-center gap-1">
-                      <KeyRound :class="[structureIconClass, 'structure-column-key-icon shrink-0']" :title="index.isPrimary ? 'PRIMARY' : index.isUnique ? 'UNIQUE' : index.indexType || 'INDEX'" />
+                      <LightTooltip :text="indexKindHint(structureIndexKind(index))" side="top" :side-offset="6" :delay="150">
+                        <span class="inline-flex shrink-0 cursor-help items-center justify-center">
+                          <KeyRound :class="[structureIconClass, 'structure-column-key-icon shrink-0']" :aria-label="indexKindHint(structureIndexKind(index))" :data-index-row-kind="structureIndexKind(index)" />
+                        </span>
+                      </LightTooltip>
                       <Input
                         :model-value="index.name"
                         :class="[structureControlClass, 'flex-1', { 'disabled:opacity-100': index.isPrimary }, indexSearchFieldClass(index, index.name)]"

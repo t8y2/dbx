@@ -138,7 +138,7 @@ afterEach(() => {
 });
 
 describe("SidebarTreeRuntimeHost expansion", () => {
-  it.each(["dameng-job-admin", "database-job-admin"] as const)("opens %s through the direct-navigation production path", async (type) => {
+  it.each(["dameng-job-admin", "database-job-admin"] as const)("opens %s once in single-click mode and waits for double-click in double-click mode", async (type) => {
     const node: TreeNode = { id: `c:${type}`, label: "Jobs", type, connectionId: "c", database: "" };
     const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
     const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node, depth: 0 }) }));
@@ -147,13 +147,26 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     document.body.append(container);
     app.use(i18n);
     app.mount(container);
+    const open = type === "dameng-job-admin" ? queryStore.openDamengJobAdmin : queryStore.openDatabaseJobAdmin;
+
+    settingsStore.editorSettings.sidebarActivation = "single";
     host.value?.handleRowClick(node, 1);
     host.value?.handleRowClick(node, 2);
     host.value?.handleRowDoubleClick(node, new MouseEvent("dblclick"));
-    const open = type === "dameng-job-admin" ? queryStore.openDamengJobAdmin : queryStore.openDatabaseJobAdmin;
     await vi.waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith("c"));
     expect(connectionStore.loadObjectGroupChildren).not.toHaveBeenCalled();
     expect(node.children).toBeUndefined();
+    expect(node.isExpanded).toBeFalsy();
+
+    open.mockClear();
+    settingsStore.editorSettings.sidebarActivation = "double";
+    host.value?.handleRowClick(node, 1);
+    await Promise.resolve();
+    expect(open).not.toHaveBeenCalled();
+    host.value?.handleRowDoubleClick(node, new MouseEvent("dblclick"));
+    await vi.waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith("c"));
+    expect(node.children).toBeUndefined();
+    expect(node.isExpanded).toBeFalsy();
   });
 
   it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("lazy-loads unknown TYPE members for %s on row activation", async (dbType) => {

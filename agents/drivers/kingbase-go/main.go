@@ -1148,9 +1148,65 @@ func columnTypeNames(rows *sql.Rows) []string {
 	}
 	result := make([]string, len(types))
 	for i, columnType := range types {
-		result[i] = columnType.DatabaseTypeName()
+		result[i] = kingbaseResultTypeName(columnType.DatabaseTypeName())
 	}
 	return result
+}
+
+// kingbaseResultTypeNames maps the type names the driver reports, which are
+// PostgreSQL internal names such as int8, to the SQL names the DDL view prints
+// (e.g. bigint), so a query result and its table DDL agree on the same column
+// (issue #16626). Only names the two sides spell differently appear here, and
+// every target is one of kingbaseDataTypes, the type vocabulary the DDL and the
+// table editor share, so the three cannot drift apart again.
+//
+// date, time and timestamp are deliberately absent: normalizeValue decides how
+// a time.Time is formatted by comparing the type name against exactly those
+// words (isKingbaseTimezoneLessDateTime / isKingbaseTimeOnlyType), so the driver
+// spelling has to stay intact.
+//
+// Arrays are handled in kingbaseResultTypeName, which maps the element type and
+// keeps the array marker. User-defined, enum and composite types are left as
+// the driver reports them: the DDL prints them schema-qualified (public.myenum),
+// which needs the catalog rather than a name table, so that stays out of scope
+// here.
+var kingbaseResultTypeNames = map[string]string{
+	"bool":        "boolean",
+	"bpchar":      "character",
+	"float4":      "real",
+	"float8":      "double precision",
+	"int2":        "smallint",
+	"int4":        "integer",
+	"int8":        "bigint",
+	"timetz":      "time with time zone",
+	"timestamptz": "timestamp with time zone",
+	"varbit":      "bit varying",
+	"varchar":     "character varying",
+}
+
+func kingbaseResultTypeName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
+	// The driver reports an array as its element type with a leading underscore
+	// (_int4); catalog queries and the DDL print the element type followed by
+	// []. Map the element type and keep the array marker so both views agree.
+	bracketArray := strings.HasSuffix(lower, "[]")
+	array := bracketArray
+	base := strings.TrimSuffix(lower, "[]")
+	if strings.HasPrefix(base, "_") && !bracketArray {
+		base = base[1:]
+		array = true
+	}
+	if mapped, ok := kingbaseResultTypeNames[base]; ok {
+		if array {
+			return mapped + "[]"
+		}
+		return mapped
+	}
+	if array && !bracketArray {
+		return base + "[]"
+	}
+	return trimmed
 }
 
 func (s *server) executeTransaction(params map[string]json.RawMessage) (result queryResult, resultErr error) {

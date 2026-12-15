@@ -5478,6 +5478,19 @@ done
     }
 
     #[test]
+    fn mysql_object_statistics_budget_follows_the_native_browser_timeout() {
+        let mut config = test_connection_config(DatabaseType::Mysql);
+        for (timeout, expected) in [(300, 305), (1, 15), (0, 60)] {
+            config.query_timeout_secs = timeout;
+            assert_eq!(super::mysql_object_statistics_budget(Some(&config)), Some(Duration::from_secs(expected)));
+        }
+
+        config.driver_profile = Some("tidb".to_string());
+        assert_eq!(super::mysql_object_statistics_budget(Some(&config)), None);
+        assert_eq!(super::mysql_object_statistics_budget(None), None);
+    }
+
+    #[test]
     fn metadata_retry_excludes_pool_saturation_from_reconnects() {
         assert!(!is_retryable_metadata_error("Pool not found"));
         assert!(!is_retryable_metadata_error(crate::query::METADATA_POOL_BUSY_ERROR));
@@ -8572,6 +8585,10 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
+fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<Duration> {
+    config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
+}
+
 fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Mysql
         && config
@@ -9341,7 +9358,7 @@ async fn list_object_statistics_once(
                     p,
                     database,
                     include_mysql_details,
-                    db_config.as_ref().is_some_and(is_native_mysql_browser_config),
+                    mysql_object_statistics_budget(db_config.as_ref()),
                 )
                 .await
             }
@@ -13698,18 +13715,18 @@ fn postgres_object_source_sql_inner(
                 return opengauss_sequence_object_source_sql(schema, name, true);
             }
             // `pg_sequence` (and `CREATE SEQUENCE ... AS`) are PostgreSQL 10
-            // additions; legacy servers get the plain pre-10 DDL instead
-            // (found while verifying #11161 on a real 9.6 server).
+            // additions, and `concat_ws()` arrived in PostgreSQL 9.1 (#16819);
+            // legacy servers get the plain pre-10 DDL joined without
+            // `concat_ws()` (found while verifying #11161 on a real 9.6 server).
             if !caps.has_pg_sequence {
                 return format!(
-                    "SELECT concat_ws(E'\\n\\n', \
-                   '-- auto-generated definition' || E'\\n' || \
-                   'create sequence ' || quote_ident(c.relname) || ';', \
-                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';', \
+                    "SELECT '-- auto-generated definition' || E'\\n' || \
+                   'create sequence ' || quote_ident(c.relname) || ';' || E'\\n\\n' || \
+                   'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';' || \
                    CASE WHEN owned.relname IS NOT NULL AND a.attname IS NOT NULL \
-                     THEN 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     THEN E'\\n\\n' || 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
+                     ELSE '' \
                    END \
-                 ) \
                  FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  LEFT JOIN pg_catalog.pg_depend d \
@@ -16241,8 +16258,8 @@ mod object_source_tests {
         assert!(modern.contains("JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid"));
         assert!(modern.contains("'    as ' || pg_catalog.format_type(s.seqtypid, NULL)"));
 
-        // PostgreSQL 9.6 has neither the pg_sequence catalog view nor the
-        // CREATE SEQUENCE ... AS syntax (#11161).
+        // PostgreSQL 9.0–9.6 have neither pg_sequence nor CREATE SEQUENCE ... AS
+        // (#11161), and PostgreSQL 9.0 also predates concat_ws() (#16819).
         let legacy = postgres_object_source_sql_inner(
             "public",
             "order_id_seq",
@@ -16255,9 +16272,12 @@ mod object_source_tests {
         );
         assert!(!legacy.contains("pg_sequence"));
         assert!(!legacy.contains("seqtypid"));
+        assert!(!legacy.contains("concat_ws("), "PostgreSQL 9.0 has no concat_ws(): {legacy}");
+        assert!(!legacy.contains("concat("), "PostgreSQL 9.0 has no concat(): {legacy}");
         assert!(legacy.contains("'create sequence ' || quote_ident(c.relname) || ';'"));
         assert!(legacy.contains("pg_get_userbyid(c.relowner)"));
         assert!(legacy.contains("owned by ' || quote_ident(owned.relname)"));
+        assert!(legacy.contains("ELSE '' END"), "{legacy}");
     }
 
     #[test]

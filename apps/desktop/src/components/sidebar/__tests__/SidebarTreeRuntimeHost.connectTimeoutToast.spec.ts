@@ -6,7 +6,7 @@
 import { createApp, defineComponent, h, ref, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import type { TreeNode } from "@/types/database";
+import type { ConnectionConfig, TreeNode } from "@/types/database";
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
 
 const connectionStore = {
@@ -17,7 +17,7 @@ const connectionStore = {
   connectedIds: new Set<string>(),
   canUseLoadedTreeNodeToggle: vi.fn(() => true),
   releaseCollapsedTreeNodeChildren: vi.fn(),
-  getConfig: vi.fn(() => ({ db_type: "mysql", name: "connection" })),
+  getConfig: vi.fn<() => Partial<ConnectionConfig>>(() => ({ db_type: "mysql", name: "connection" })),
   ensureConnected: vi.fn(async () => undefined),
   // 数据库节点展开即触发连接/建表清单加载；由用例注入超时或普通错误。
   loadTables: vi.fn(async () => undefined),
@@ -128,6 +128,16 @@ describe("SidebarTreeRuntimeHost connect-failed toast timeout action", () => {
 
     action!.onClick();
     expect(openConnectionSettings).toHaveBeenCalledExactlyOnceWith("mysql");
+  });
+
+  it("shows both the account reported by OceanBase and the full login in the failure toast", async () => {
+    const username = "dbx_user9@tenant_2#demo_cluster_v44440005";
+    connectionStore.getConfig.mockReturnValue({ db_type: "mysql", driver_profile: "oceanbase", username });
+    const error = "MySQL connection failed: Server error: ERROR 1045 (42000): Access denied for user 'dbx_user9'@'127.0.0.1' (using password: YES)";
+    const [message] = await mountAndFailExpand(new Error(error), vi.fn());
+
+    expect(message).toContain(error);
+    expect(message).toContain(i18n.global.t("connection.oceanbaseLoginUsernameHint", { username }));
   });
 
   it("keeps the plain toast without action for non-timeout failures", async () => {

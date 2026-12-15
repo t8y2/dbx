@@ -387,4 +387,41 @@ describe("useNavigationTargets openTableTarget", () => {
     expect(rowIdLocatorUnsupported("connection-1", rowIdLocatorTableKey("connection-1", "app", undefined, undefined, "users"))).toBe(true);
     resetRowIdLocatorStateForTests();
   });
+
+  it("recovers when the post-metadata row-id requery is rejected by Hologres (#15066)", async () => {
+    const { resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    resetRowIdLocatorStateForTests();
+    mocks.databaseType = "postgres";
+    // Eager metadata fails transiently while the first plain query succeeds;
+    // the post-metadata refresh then learns the table is keyless and issues a
+    // locator-bearing second SELECT that Hologres rejects.
+    mocks.getColumns.mockRejectedValueOnce(new Error("transient metadata failure")).mockResolvedValue([{ ...column("payload"), is_primary_key: false }]);
+    mocks.listIndexes.mockResolvedValue([]);
+    mocks.buildTableSelectSql.mockImplementation(async ({ tableName, includeRowId }: { tableName: string; includeRowId?: boolean }) => (includeRowId ? `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM ${tableName}` : `SELECT * FROM ${tableName}`));
+    mocks.executeTabSql.mockImplementation(async (id: string, sql?: string) => {
+      const tab = mocks.tabs.find((item) => item.id === id);
+      if (!tab || typeof sql !== "string") return;
+      if (sql.includes("__DBX_ROWID")) {
+        tab.result = {
+          columns: ["Error"],
+          rows: [["ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation"]],
+          affected_rows: 0,
+          execution_time_ms: 1,
+          execution_error: true,
+        } as QueryTab["result"];
+      } else {
+        tab.result = { columns: ["payload"], rows: [["ok"]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"];
+      }
+    });
+
+    await useNavigationTargets(dialogs).openTableTarget({ connectionId: "connection-1", database: "app", tableName: "holo_events", tableType: "TABLE" });
+
+    const executedSql = mocks.executeTabSql.mock.calls.map((call) => String(call[1]));
+    expect(executedSql).toEqual(["SELECT * FROM holo_events", "SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS \"__DBX_ROWID\", * FROM holo_events", "SELECT * FROM holo_events"]);
+    const tab = mocks.tabs[0];
+    expect(tab?.result?.execution_error).toBeUndefined();
+    expect(tab?.result?.rows).toEqual([["ok"]]);
+    expect(rowIdLocatorUnsupported("connection-1")).toBe(true);
+    resetRowIdLocatorStateForTests();
+  });
 });

@@ -154,6 +154,7 @@ fn credential_target(config: &ConnectionConfig) -> Value {
         "visible_databases",
         "visible_database_patterns",
         "visible_schemas",
+        "excluded_schemas",
         "show_system_schemas",
         "color",
         "docs_notes_path",

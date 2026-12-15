@@ -55,8 +55,10 @@ export interface QueryEditorContextMenuState {
   databaseType: QueryEditorProps["databaseType"];
   selectedSql: string;
   executableSql: string;
+  hasExecutionSelection?: boolean;
   previewContextSql: string;
   contextObjectTarget: SqlObjectNavigationTarget | null;
+  canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
   expandSelectStar: (() => void) | undefined;
   canExplain?: boolean;
@@ -72,6 +74,7 @@ export interface QueryEditorContextMenuActions {
   debugPlSqlFromContextMenu?: () => void;
   executeFromContextMenu: () => void;
   executeAllFromContextMenu?: () => void;
+  executeAllWithoutClientTimeout?: () => void;
   executeScriptFromContextPosition?: () => void;
   executeInNewResultTabFromContextMenu: () => void;
   explainFromContextMenu?: () => void;
@@ -141,6 +144,14 @@ function contextObjectMenuItem(action: QueryContextObjectAction, target: SqlObje
         disabled,
         icon: PencilRuler,
       };
+    case "import-data":
+      return {
+        sidebarActionId: `editor.object.${action}`,
+        label: t("contextMenu.importData"),
+        action: () => props.actions.emitContextObjectAction(action),
+        disabled: disabled || (target?.type != null && target.type !== "table"),
+        icon: Download,
+      };
     case "edit-view":
       return {
         sidebarActionId: `editor.object.${action}`,
@@ -174,7 +185,8 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   const shortcuts = normalizeShortcutSettings(state.shortcuts);
   const canCopySelectedSql = state.selectedSql.length > 0;
   const canExecuteContextSql = state.executableSql.trim().length > 0;
-  const executeContextMenuLabel = t(state.selectedSql.trim().length > 0 ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
+  const executeContextMenuLabel = t((state.hasExecutionSelection ?? state.selectedSql.trim().length > 0) ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
+  const canImportTableData = Boolean(state.canImportTableData && !state.readOnly && !state.hideExecutionControls && state.contextObjectTarget?.name && (state.contextObjectTarget.type == null || state.contextObjectTarget.type === "table"));
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;
@@ -202,6 +214,17 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
                   disabled: !canExecuteContextSql,
                   icon: FastForward,
                   shortcut: shortcuts.executeAllSql,
+                },
+              ]
+            : []),
+          ...(actions.executeAllWithoutClientTimeout
+            ? [
+                {
+                  sidebarActionId: "toolbar.executeAllSqlNoTimeout",
+                  label: t("editor.contextMenu.executeAllWithoutTimeout"),
+                  action: actions.executeAllWithoutClientTimeout,
+                  disabled: !canExecuteContextSql,
+                  icon: FastForward,
                 },
               ]
             : []),
@@ -241,7 +264,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             ],
           },
         ]),
-    ...queryContextObjectActions(state.contextObjectTarget?.type).map((action) => contextObjectMenuItem(action, state.contextObjectTarget)),
+    ...queryContextObjectActions(state.contextObjectTarget?.type, { canImportData: canImportTableData }).map((action) => contextObjectMenuItem(action, state.contextObjectTarget)),
     {
       sidebarActionId: "editor.contextMenu.expandSelectStar",
       label: t("editor.contextMenu.expandSelectStar"),

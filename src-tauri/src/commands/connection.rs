@@ -17,8 +17,9 @@ use dbx_core::database_capabilities;
 use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
-    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionLivenessMessage,
-    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionConnectResult,
+    ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    OracleConnectVariant,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -113,10 +114,10 @@ async fn test_agent_connection(
     agent_env: &[(String, String)],
     routes: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<ConnectionTestResult, String> {
-    let connect_params = with_zookeeper_endpoint_routes(
-        agent_connect_params(config, host, port, config.database.as_deref().unwrap_or(""))?,
-        routes,
-    );
+    let database =
+        if config.db_type == DatabaseType::Oracle { config.effective_database() } else { config.database.as_deref() };
+    let database = database.unwrap_or("");
+    let connect_params = with_zookeeper_endpoint_routes(agent_connect_params(config, host, port, database)?, routes);
     let result = state
         .agent_manager
         .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
@@ -139,12 +140,7 @@ async fn test_agent_connection(
                         &alternate_config.db_type,
                         alternate_config.driver_profile.as_deref(),
                         AgentMethod::TestConnection,
-                        agent_connect_params(
-                            &alternate_config,
-                            host,
-                            port,
-                            alternate_config.database.as_deref().unwrap_or(""),
-                        )?,
+                        agent_connect_params(&alternate_config, host, port, database)?,
                         Some(agent_connect_timeout(&alternate_config)),
                         agent_env,
                     )
@@ -182,7 +178,7 @@ async fn connect_agent_pool(
     port: u16,
     agent_env: &[(String, String)],
     routes: Option<&std::collections::BTreeMap<String, String>>,
-) -> Result<PoolKind, String> {
+) -> Result<(PoolKind, Option<OracleConnectVariant>), String> {
     let connect_params = with_zookeeper_endpoint_routes(
         agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?,
         routes,
@@ -197,6 +193,7 @@ async fn connect_agent_pool(
         )
         .await;
 
+    let mut connected_variant = None;
     if let Err(err) = connect_result {
         if let Some(alternate_config) = oracle_alternate_connect_config(config, &err) {
             client
@@ -214,21 +211,25 @@ async fn connect_agent_pool(
                 .map_err(|alternate_err| {
                     format!("{err}\n\nFallback with alternate Oracle descriptor failed: {alternate_err}")
                 })?;
+            connected_variant = OracleConnectVariant::from_config(
+                &alternate_config,
+                alternate_config.effective_database().unwrap_or(""),
+            );
         } else {
             return Err(oracle_error_with_driver_hint(config, &err));
         }
     }
 
-    Ok(PoolKind::agent(client))
+    Ok((PoolKind::agent(client), connected_variant))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        connect_db, connect_sqlite_from_config, gaussdb_m_jdbc_command_config, jdbc_command_config_for_endpoint,
-        load_connection_configs, load_connection_responses, mark_mongo_legacy_driver, mongo_legacy_connect_params,
-        mongo_legacy_fallback_error, persist_mongo_legacy_driver_profile, save_connection_configs,
-        sync_connection_configs, test_connection_with_info_inner, MONGO_LEGACY_DRIVER_LABEL,
+        connect_db, connect_sqlite_from_config, disconnect_db, gaussdb_m_jdbc_command_config,
+        jdbc_command_config_for_endpoint, load_connection_configs, load_connection_responses, mark_mongo_legacy_driver,
+        mongo_legacy_connect_params, mongo_legacy_fallback_error, persist_mongo_legacy_driver_profile,
+        save_connection_configs, sync_connection_configs, test_connection_with_info_inner, MONGO_LEGACY_DRIVER_LABEL,
         MONGO_LEGACY_DRIVER_PROFILE,
     };
     use dbx_core::connection::{AppState, PoolKind};
@@ -1341,6 +1342,219 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[cfg(feature = "mq-admin")]
+    async fn read_raw_mqtt_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+
+        let mut first = [0u8; 1];
+        stream.read_exact(&mut first).await?;
+        let mut len_bytes = Vec::new();
+        let mut remaining_len = 0usize;
+        let mut multiplier = 1usize;
+        loop {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).await?;
+            len_bytes.push(byte[0]);
+            remaining_len += ((byte[0] & 0x7f) as usize) * multiplier;
+            if (byte[0] & 0x80) == 0 {
+                break;
+            }
+            multiplier *= 128;
+        }
+        let mut rest = vec![0u8; remaining_len];
+        stream.read_exact(&mut rest).await?;
+        let mut frame = Vec::with_capacity(1 + len_bytes.len() + rest.len());
+        frame.push(first[0]);
+        frame.extend(len_bytes);
+        frame.extend(rest);
+        Ok(frame)
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn mqtt_frame_payload(frame: &[u8]) -> &[u8] {
+        let mut idx = 1;
+        while idx < frame.len() {
+            let byte = frame[idx];
+            idx += 1;
+            if (byte & 0x80) == 0 {
+                break;
+            }
+        }
+        &frame[idx..]
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn mqtt_close_and_reopen_preserves_and_resubscribes_saved_topics_with_stale_config() {
+        use dbx_core::mqtt::types::{MqttQoS, MqttSavedTopic};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let observed_subscribes = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let observed_subscribes_broker = Arc::clone(&observed_subscribes);
+
+        let broker = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let connect = read_raw_mqtt_frame(&mut stream).await.unwrap();
+                assert_eq!(connect[0] >> 4, 1, "expected MQTT CONNECT");
+                // CONNACK: session_present=0, return_code=0
+                stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+                loop {
+                    let frame = read_raw_mqtt_frame(&mut stream).await.unwrap();
+                    match frame[0] >> 4 {
+                        8 => {
+                            // SUBSCRIBE (MQTT 3.1.1)
+                            let payload = mqtt_frame_payload(&frame);
+                            let pkid_hi = payload[0];
+                            let pkid_lo = payload[1];
+                            let topic_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+                            let topic = String::from_utf8(payload[4..4 + topic_len].to_vec()).unwrap();
+                            let qos = payload[4 + topic_len];
+                            observed_subscribes_broker.lock().await.push(topic);
+                            stream.write_all(&[0x90, 0x03, pkid_hi, pkid_lo, qos]).await.unwrap();
+                        }
+                        10 => {
+                            // UNSUBSCRIBE (MQTT 3.1.1)
+                            let payload = mqtt_frame_payload(&frame);
+                            stream.write_all(&[0xb0, 0x02, payload[0], payload[1]]).await.unwrap();
+                        }
+                        14 => {
+                            // DISCONNECT
+                            break;
+                        }
+                        other => panic!("unexpected MQTT packet type: {other}"),
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let conn_id = "mqtt-reconnect-16107".to_string();
+        let stale_empty_config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": conn_id,
+            "name": "EMQX Local",
+            "db_type": "mqtt",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "",
+            "password": "",
+            "external_config": {
+                "host": "127.0.0.1",
+                "port": port,
+                "clientId": "dbx-mqtt-16107",
+                "protocolVersion": "v4",
+                "transport": "tcp",
+                "tls": false,
+                "tlsSkipVerify": false,
+                "auth": { "kind": "none" },
+                "keepAliveSecs": 60,
+                "connectTimeoutSecs": 5,
+                "maxPacketSizeBytes": 16777216,
+                "savedTopics": []
+            }
+        }))
+        .unwrap();
+
+        save_connection_configs(&state, std::slice::from_ref(&stale_empty_config), Vec::new()).await.unwrap();
+
+        // 1. Open connection, manually add & subscribe a topic.
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+        let saved_topic = MqttSavedTopic {
+            topic: "sensors/temp".to_string(),
+            alias: "温度".to_string(),
+            qos: MqttQoS::AtLeastOnce,
+            no_local: false,
+            enabled: true,
+        };
+        crate::commands::mqtt_cmd::mqtt_save_topic_config(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            saved_topic.clone(),
+        )
+        .await
+        .unwrap();
+        crate::commands::mqtt_cmd::mqtt_subscribe(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            saved_topic.topic.clone(),
+            Some(saved_topic.qos),
+            Some(false),
+        )
+        .await
+        .unwrap();
+
+        // 2. Close connection, then reopen using the STALE initial config (savedTopics: []).
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+
+        let restored_configs =
+            crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
+                .await
+                .unwrap();
+        assert_eq!(restored_configs.len(), 1);
+        assert_eq!(restored_configs[0].topic, "sensors/temp");
+        assert_eq!(restored_configs[0].alias, "温度");
+        assert_eq!(restored_configs[0].qos, MqttQoS::AtLeastOnce);
+        assert!(restored_configs[0].enabled);
+
+        // Wait for background restore_desired_subscriptions() to complete SUBACK on the mock broker.
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let active = crate::commands::mqtt_cmd::mqtt_list_topics(app.state::<Arc<AppState>>(), conn_id.clone())
+                    .await
+                    .unwrap();
+                if active == vec![("sensors/temp".to_string(), MqttQoS::AtLeastOnce)] {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("saved MQTT topic should automatically re-subscribe after close and reopen");
+
+        // 3. Delete the topic, disconnect, and reopen with a STALE config still carrying the old topic.
+        let mut stale_with_deleted_topic = stale_empty_config.clone();
+        stale_with_deleted_topic.external_config.as_mut().unwrap()["savedTopics"] =
+            serde_json::to_value(vec![saved_topic]).unwrap();
+        crate::commands::mqtt_cmd::mqtt_unsubscribe(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            "sensors/temp".to_string(),
+        )
+        .await
+        .unwrap();
+        crate::commands::mqtt_cmd::mqtt_delete_topic_config(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            "sensors/temp".to_string(),
+        )
+        .await
+        .unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+
+        connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None).await.unwrap();
+        let after_delete =
+            crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
+                .await
+                .unwrap();
+        assert!(after_delete.is_empty(), "deleted MQTT topic must not be resurrected by stale config");
+
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), broker).await.expect("mock broker timed out").unwrap();
+        assert_eq!(observed_subscribes.lock().await.as_slice(), &["sensors/temp", "sensors/temp"]);
+    }
 }
 
 #[tauri::command]
@@ -1630,6 +1844,15 @@ pub async fn test_connection_with_info(
     config: ConnectionConfig,
 ) -> Result<ConnectionTestResult, String> {
     test_connection_with_info_inner(state.inner(), config).await
+}
+
+#[tauri::command]
+pub async fn change_expired_password(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    new_password: String,
+) -> Result<(), String> {
+    state.change_expired_mysql_password(&config, &new_password, None).await
 }
 
 #[tauri::command]
@@ -2330,6 +2553,15 @@ pub async fn connect_db(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
+    connect_db_with_info(state, config, client_attempt).await.map(|result| result.id)
+}
+
+#[tauri::command]
+pub async fn connect_db_with_info(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    client_attempt: Option<u64>,
+) -> Result<ConnectionConnectResult, String> {
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
     // Observation context must be captured before `config` moves into the
@@ -2402,8 +2634,9 @@ async fn connect_db_inner(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
     client_attempt: Option<u64>,
-) -> Result<String, String> {
+) -> Result<ConnectionConnectResult, String> {
     let mut config = config.canonicalized();
+    state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
     if config.db_type == DatabaseType::SqlServer {
         state.validate_connection_runtime_options(&config)?;
     }
@@ -2535,7 +2768,10 @@ async fn connect_db_inner(
                                         stored.password.clear();
                                     }
                                     state.configs.write().await.insert(id.clone(), stored);
-                                    return Ok(id.clone());
+                                    return Ok(ConnectionConnectResult {
+                                        id: id.clone(),
+                                        oracle_connect_variant: None,
+                                    });
                                 }
                                 Err(e) => e,
                             }
@@ -2825,7 +3061,7 @@ async fn connect_db_inner(
                 );
             }
             db_type if database_capabilities::is_agent_type(&db_type) => {
-                connect_agent_pool(
+                let (pool, variant) = connect_agent_pool(
                     state.inner(),
                     &db_config,
                     &host,
@@ -2833,7 +3069,11 @@ async fn connect_db_inner(
                     prepared.stamp.agent_launch_env(),
                     endpoint.zookeeper_endpoint_routes.as_ref(),
                 )
-                .await?
+                .await?;
+                if let Some(variant) = variant {
+                    connected_db_config.oracle_connection_type = Some(variant.as_config_value().to_string());
+                }
+                pool
             }
             DatabaseType::PrestoSql => {
                 let jdbc_config = prestosql_jdbc_config_for_endpoint(&db_config, &host, port)?;
@@ -2861,7 +3101,7 @@ async fn connect_db_inner(
             db_type => return Err(format!("Unsupported database type: {db_type:?}")),
         };
 
-        state
+        let receipt = state
             .insert_connection_pool_for_attempt_with_transport(
                 &id,
                 attempt,
@@ -2878,8 +3118,14 @@ async fn connect_db_inner(
             stored.password.clear();
         }
         state.configs.write().await.insert(id.clone(), stored);
-
-        Ok(id.clone())
+        let oracle_connect_variant = match state.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+            Ok(variant) => variant,
+            Err(_) => {
+                log::warn!("Could not remember the successful Oracle connection mode");
+                None
+            }
+        };
+        Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
     if result.is_err() {

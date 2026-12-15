@@ -2681,7 +2681,7 @@ describe("useDataGridExport prepared row statements", () => {
     );
   });
 
-  it("passes the CSV NULL setting to the export call", async () => {
+  it("keeps the CSV NULL marker out of query result exports", async () => {
     setActivePinia(createPinia());
     const state = createMongoExportState({
       columns: ["name"],
@@ -2689,8 +2689,9 @@ describe("useDataGridExport prepared row statements", () => {
       mongoDocuments: [{ name: "Visible" }],
     });
 
+    // #16284：查询结果导出不参与「导出再导入」的往返，NULL 一律写空字段。
     await state.exportCsv();
-    expect(exportQueryResultCsv).toHaveBeenLastCalledWith(expect.any(String), ["name"], [["Visible"]], expect.anything(), "\\N", false);
+    expect(exportQueryResultCsv).toHaveBeenLastCalledWith(expect.any(String), ["name"], [["Visible"]], expect.anything(), "", false);
 
     useSettingsStore().editorSettings.csvNullMode = "empty";
     useSettingsStore().editorSettings.csvWithoutBom = true;

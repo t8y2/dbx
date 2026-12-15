@@ -129,8 +129,8 @@ function visibleHydrationCalls() {
   return mocks.executeMulti.mock.calls.filter((call) => (call[5] as { tableDataPreview?: boolean } | undefined)?.tableDataPreview);
 }
 
-function gridCell(host: HTMLElement): HTMLElement {
-  const cell = host.querySelector<HTMLElement>('[data-row-index="0"] [data-visible-col-index="1"]');
+function gridCell(host: HTMLElement, rowIndex = 0): HTMLElement {
+  const cell = host.querySelector<HTMLElement>(`[data-row-index="${rowIndex}"] [data-visible-col-index="1"]`);
   if (!cell) throw new Error("Large-value grid cell not found");
   return cell;
 }
@@ -173,6 +173,7 @@ function mountGrid(initialResult = largeValueResult(), onReload?: () => void, da
                 context: fullExportResult ? "results" : "table-data",
                 ...(fullExportResult ? { fullExportResult, pageLimit: 100 } : {}),
                 editable: true,
+                ...(databaseType === "mongodb" ? { mongoUpdateTarget: { collection: "events", idColumn: "_id" } } : {}),
                 tableMeta: tableMeta ?? {
                   tableName: "events",
                   columns: [
@@ -275,6 +276,54 @@ afterEach(() => {
 });
 
 describe("DataGrid context menu target lifecycle", () => {
+  it.each([false, true])("copies MongoDB updates for only the selected field across multiple rows=%s", async (multipleRows) => {
+    const anna = "507f1f77bcf86cd799439011";
+    const bob = "507f1f77bcf86cd799439012";
+    const { host } = mountGrid(
+      {
+        columns: ["_id", "payload", "Payload"],
+        rows: [
+          [anna, "first", "keep A"],
+          [bob, "second", "keep B"],
+        ],
+        mongo_copy_documents: [
+          { _id: { $oid: anna }, payload: "first", Payload: "keep A" },
+          { _id: { $oid: bob }, payload: "second", Payload: "keep B" },
+        ],
+        affected_rows: 0,
+        execution_time_ms: 0,
+      },
+      undefined,
+      "mongodb",
+    );
+    mocks.copyToClipboard.mockResolvedValueOnce(true);
+    await settle();
+
+    if (multipleRows) {
+      gridCell(host).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+      gridCell(host, 1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, shiftKey: true }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+    }
+    openContextMenu(gridCell(host));
+    await settle();
+    contextMenuButton("Copy").dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await settle();
+    contextMenuButton("SQL Updates").click();
+
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledOnce());
+    const script = mocks.copyToClipboard.mock.calls[0]![0] as string;
+    expect(script.match(/\.updateOne\(/g)).toHaveLength(multipleRows ? 2 : 1);
+    expect(script).toContain(`ObjectId("${anna}")`);
+    expect(script).toContain('"payload": "first"');
+    if (multipleRows) {
+      expect(script).toContain(`ObjectId("${bob}")`);
+      expect(script).toContain('"payload": "second"');
+    }
+    expect(script).not.toContain('"Payload"');
+    expect(mocks.extractDataGridSelection).not.toHaveBeenCalled();
+  });
+
   it("offers original text for a single column spanning multiple rows", async () => {
     const lines = ["CREATE view v_Test as", "\tselect 'quoted' as value", '-- "keep quotes"'];
     mocks.extractDataGridSelection.mockResolvedValueOnce({ text: lines.join("\n"), mimeType: "text/plain", fileExtension: "txt", rowCount: 3, columnCount: 1 });

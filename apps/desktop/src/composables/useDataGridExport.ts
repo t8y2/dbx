@@ -1041,8 +1041,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return targetedRows().filter((item) => !item.isDraft);
   }
 
-  function updateEligibleRows(): RowItem[] {
-    return targetedRows().filter((item) => !item.isNew && !item.isDraft && !item.isDeleted);
+  function mongoUpdateRows(rowIds: readonly number[]): RowItem[] {
+    const itemsById = new Map(displayItems.value.map((item) => [item.id, item]));
+    return rowIds.map((id) => itemsById.get(id)).filter((item): item is RowItem => !!item && !item.isNew && !item.isDraft && !item.isDeleted);
   }
 
   function insertableCopyColumnCount(primaryKeyMode: DataGridPrimaryKeyMode, copyColumns = effectiveColumns(sourceColumns.value, columns.value), extractorOptions?: DataGridExtractorOptions): number {
@@ -1069,28 +1070,20 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return buildCopyInsertStatement(rowLimit === undefined ? data : { ...data, rows: data.rows.slice(0, rowLimit) }, extractorOptions.sql.primaryKeyMode, extractorOptions.sql.insertMode);
   }
 
-  function mongoUpdateColumnIndexes(request: DataGridExtractRequest): number[] {
-    const selectedColumns = new Set(
-      request.selectedColumnIndexes
-        .map((index) => request.columns[index]?.sourceName ?? request.columns[index]?.displayName)
-        .filter((column): column is string => !!column)
-        .map(normalizeColumnName),
-    );
-    return effectiveColumns(sourceColumns.value, columns.value)
-      .map((column, index) => (column && selectedColumns.has(normalizeColumnName(column)) ? index : -1))
-      .filter((index) => index >= 0);
+  function mongoUpdateColumns(request: DataGridExtractRequest) {
+    const selected = new Set(request.selectedColumnIndexes.map((index) => request.columns[index]?.sourceName ?? request.columns[index]?.displayName));
+    return columns.value.map((displayName, index) => ({ name: sourceColumns.value?.[index] ?? displayName, index })).filter(({ name }) => name && selected.has(name));
   }
 
-  async function buildMongoExtractorUpdate(request: DataGridExtractRequest, rowLimit?: number, allRows?: RowItem[]): Promise<string | undefined> {
+  async function buildMongoExtractorUpdate(request: DataGridExtractRequest, rowIds: readonly number[], rowLimit?: number): Promise<string | undefined> {
     const target = options.mongoUpdateTarget?.value;
     const documents = options.mongoDocuments?.value;
     if (!target || !documents) return undefined;
-    const rows = allRows ?? updateEligibleRows();
+    const rows = mongoUpdateRows(rowIds);
     if (rows.length === 0) return undefined;
     const limitedRows = rowLimit === undefined ? rows : rows.slice(0, rowLimit);
-    const allCopyColumns = effectiveColumns(sourceColumns.value, columns.value).map((column) => column ?? "");
-    const selectedColumnIndexes = mongoUpdateColumnIndexes(request);
-    const copyColumns = selectedColumnIndexes.map((index) => allCopyColumns[index]);
+    const selectedColumns = mongoUpdateColumns(request);
+    const copyColumns = selectedColumns.map(({ name }) => name);
     await yieldToMainThread();
     const statements: string[] = [];
     for (const item of limitedRows) {
@@ -1100,9 +1093,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const source = originalDocument as Record<string, unknown>;
       if (!Object.prototype.hasOwnProperty.call(source, target.idColumn)) continue;
       const update = buildMongoCopyUpdateDocument(
-        selectedColumnIndexes.map((index) => item.data[index]) as MongoInputValue[],
+        selectedColumns.map(({ index }) => item.data[index]) as MongoInputValue[],
         copyColumns,
-        selectedColumnIndexes.map((index) => item.isDirtyCol[index] ?? false),
+        selectedColumns.map(({ index }) => item.isDirtyCol[index] ?? false),
         originalDocument,
         target.idColumn,
       );
@@ -1113,15 +1106,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return statements.length > 0 ? statements.join("\n") : undefined;
   }
 
-  function canBuildMongoExtractorUpdate(request: DataGridExtractRequest, allRows?: RowItem[]): boolean {
+  function canBuildMongoExtractorUpdate(request: DataGridExtractRequest, rowIds: readonly number[]): boolean {
     const target = options.mongoUpdateTarget?.value;
     const documents = options.mongoDocuments?.value;
-    const rows = allRows ?? updateEligibleRows();
+    const rows = mongoUpdateRows(rowIds);
     if (!target || !documents || rows.length === 0) return false;
 
-    const normalizedIdColumn = normalizeColumnName(target.idColumn);
-    const copyColumns = mongoUpdateColumnIndexes(request).map((index) => effectiveColumns(sourceColumns.value, columns.value)[index] ?? "");
-    if (!copyColumns.some((column) => column && normalizeColumnName(column) !== normalizedIdColumn)) return false;
+    if (!mongoUpdateColumns(request).some(({ name }) => name !== target.idColumn)) return false;
 
     return rows.every((item) => {
       if (item.sourceIndex === undefined) return false;
@@ -1194,7 +1185,6 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     });
     return { rowIndexes, columnIndexes: columns.value.map((_, index) => index), columns: columns.value, rows };
   });
-  const allVisibleUpdateRows = () => displayItems.value.filter((item) => !item.isDraft && !item.isNew && !item.isDeleted);
   const wholeResultExtractor = useDataGridExtractor({
     ...extractorConfig,
     hasCellSelection: computed(() => allVisibleCellMatrix.value.rows.length > 0 && columns.value.length > 0),
@@ -1211,8 +1201,6 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         rowLimit,
         displayItems.value.filter((item) => !item.isDraft),
       ),
-    buildMongoUpdate: (request, rowLimit) => buildMongoExtractorUpdate(request, rowLimit, allVisibleUpdateRows()),
-    canBuildMongoUpdate: (request) => canBuildMongoExtractorUpdate(request, allVisibleUpdateRows()),
     copyText: (text, gridCopy, richHtml) => copyText(text, gridCopy, richHtml, false),
     onCopied: (result) => toast(t("grid.copiedRows", { count: result.rowCount })),
   });

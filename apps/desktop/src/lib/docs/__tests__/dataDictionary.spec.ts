@@ -369,7 +369,7 @@ describe("mixed-script cell runs", () => {
 
     // Helvetica AFM advances for "DEFAULT_GENERATED " (uppercase words are far
     // wider than the old 0.52em guess); the CJK run may not start before that.
-    const width = 10616 * 0.001 * size;
+    const width = 11558 * 0.001 * size;
     expect(Number(cjk![1])).toBeGreaterThanOrEqual(Number(ascii![1]) + width - 0.5);
   });
 });

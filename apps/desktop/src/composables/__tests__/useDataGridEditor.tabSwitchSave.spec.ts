@@ -3,6 +3,8 @@ import { createApp, computed, defineComponent, h, nextTick, ref, type Ref } from
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridPendingSnapshotsForTab, pendingDataGridSaveCount, useDataGridEditor } from "@/composables/useDataGridEditor";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
+import type { DataGridSaveStatementOptions } from "@/lib/dataGrid/dataGridSql";
+import type { DatabaseType, QueryResult } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
@@ -76,7 +78,7 @@ interface GridFixture {
  * grid editor for one query tab. The query tab unmounts the grid when the user
  * leaves it or switches to the summary view, and mounts a fresh one on return.
  */
-function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: boolean } = {}) {
+function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: boolean; databaseType?: DatabaseType; result?: Pick<QueryResult, "columns" | "rows" | "raw_key_cells"> } = {}) {
   const tabId = options.tabId ?? "query-tab-1";
   const cacheKey = options.cacheKey ?? "query-tab-1-current-0";
   const host = document.createElement("div");
@@ -84,16 +86,16 @@ function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: 
   const emit = vi.fn();
   const refreshSavedRows = vi.fn(async () => false);
   const onAdoptedSaveCompleted = vi.fn();
-  const rows: CellValue[][] = Array.from({ length: 4 }, (_, index) => [index + 1, "pending"]);
+  const rows: CellValue[][] = options.result?.rows ?? Array.from({ length: 4 }, (_, index) => [index + 1, "pending"]);
   let editor!: Editor;
 
   const GridHost = defineComponent({
     setup() {
-      const result = ref({ columns: ["id", "status"], rows });
+      const result = ref(options.result ?? { columns: ["id", "status"], rows });
       editor = useDataGridEditor({
-        result: result as Ref<{ columns: string[]; rows: CellValue[][] }>,
+        result: result as Ref<Pick<QueryResult, "columns" | "rows" | "raw_key_cells">>,
         editable: ref(true),
-        databaseType: ref("postgres"),
+        databaseType: ref(options.databaseType ?? "postgres"),
         connectionId: ref("connection-1"),
         database: ref("app"),
         // Not reactive in the template render: the save compares the table meta
@@ -162,6 +164,48 @@ describe("useDataGridEditor save across a grid unmount (#13226)", () => {
     mocks.executeInTransaction.mockReset();
     mocks.executeInTransaction.mockResolvedValue([]);
     mocks.addHistory.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("sends SQLite blob locators only for the original blob rows, without changing displayed keys", async () => {
+    const preparedRows: DataGridSaveStatementOptions["rows"][] = [];
+    mocks.prepareDataGridSave.mockImplementation(async (options: DataGridSaveStatementOptions) => {
+      preparedRows.push(options.rows.map((row) => [...row]));
+      return { statements: ["UPDATE orders SET status = 'saved'", "DELETE FROM orders WHERE id = '0x00abff'"], rollbackStatements: [] };
+    });
+    mocks.executeInTransaction.mockResolvedValue({ affected_rows: 2 });
+    mocks.executeBatch.mockResolvedValue({ affected_rows: 2 });
+    const rows: CellValue[][] = [
+      ["0x00abff", "pending"],
+      ["0x00abff", "pending"],
+      ["0x01", "pending"],
+    ];
+    const fixture = mountGrid({
+      databaseType: "sqlite",
+      result: {
+        columns: ["id", "status"],
+        rows,
+        raw_key_cells: [
+          { row_index: 0, column_index: 0, value: { $dbxSqliteBlob: "00abff" } },
+          { row_index: 2, column_index: 0, value: { $dbxSqliteBlob: "01" } },
+        ],
+      },
+    });
+    try {
+      fixture.editor.dirtyRows.value = new Map([[0, new Map([[1, "saved"]])]]);
+      fixture.editor.deletedRows.value = new Set([1]);
+      await fixture.editor.saveChanges();
+      expect(preparedRows).toEqual([
+        [
+          [{ $dbxSqliteBlob: "00abff" }, "pending"],
+          ["0x00abff", "pending"],
+          ["0x01", "pending"],
+        ],
+      ]);
+      expect(rows.map(([id]) => id)).toEqual(["0x00abff", "0x00abff", "0x01"]);
+      expect(fixture.refreshSavedRows).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+    }
   });
 
   it("adopts the running save after a remount: no stale badge, busy commit, then refresh and report", async () => {

@@ -20,7 +20,8 @@ use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
-    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableInfo, TriggerInfo,
+    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, OriginalKeyCell, QueryResult, TableInfo,
+    TriggerInfo,
 };
 
 const SQLITE_DATABASE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -791,6 +792,24 @@ mod tests {
         let result = execute_query(&pool, "SELECT data FROM goods").await.expect("select data");
 
         assert_eq!(result.rows[0][0], serde_json::json!("0x7b227469746c65223a22e4b8ade69687227d"));
+    }
+
+    #[tokio::test]
+    async fn blob_locators_distinguish_identical_grid_values() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(
+            &pool,
+            "CREATE TABLE threads (id BLOB PRIMARY KEY) WITHOUT ROWID;
+             INSERT INTO threads VALUES ('0x00abff'), (X'00ABFF');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, "SELECT id FROM threads ORDER BY id").await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!("0x00abff")]; 2]);
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["raw_key_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 0, "value": {"$dbxSqliteBlob": "00abff"}}]),
+        );
     }
 
     #[tokio::test]
@@ -3068,6 +3087,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
+            let mut raw_key_cells = Vec::new();
 
             while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 if let Some(progress_clock) = progress_clock {
@@ -3075,10 +3095,16 @@ fn execute_query_blocking_with_foreign_key_policy(
                 }
                 let mut values = Vec::with_capacity(columns.len());
                 for i in 0..columns.len() {
-                    values.push(value_ref_to_json(
-                        row.get_ref(i).map_err(|e| e.to_string())?,
-                        column_decl_types.get(i).and_then(Option::as_deref),
-                    ));
+                    let value = row.get_ref(i).map_err(|e| e.to_string())?;
+                    let display = value_ref_to_json(value, column_decl_types.get(i).and_then(Option::as_deref));
+                    if let ValueRef::Blob(bytes) = value {
+                        raw_key_cells.push(OriginalKeyCell::sqlite_blob(
+                            result_rows.len(),
+                            i,
+                            Some(&super::hex_encode(bytes)),
+                        ));
+                    }
+                    values.push(display);
                 }
                 result_rows.push(values);
                 if result_rows.len() > row_limit {
@@ -3089,6 +3115,7 @@ fn execute_query_blocking_with_foreign_key_policy(
             let truncated = result_rows.len() > row_limit;
             if truncated {
                 result_rows.truncate(row_limit);
+                raw_key_cells.retain(|cell| cell.row_index < row_limit);
             }
 
             QueryResult {
@@ -3097,7 +3124,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
-                raw_key_cells: Vec::new(),
+                raw_key_cells,
                 spatial_values: vec![],
                 rows: result_rows,
                 affected_rows: 0,

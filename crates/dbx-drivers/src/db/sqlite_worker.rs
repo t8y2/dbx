@@ -20,7 +20,7 @@ use crate::db::ssh_prompt::{self, SshPromptAnswer, SshPromptKind, SshPromptReque
 use crate::db::ssh_tunnel::{self, SshClient, TunnelManager};
 use crate::db::transport_layer_tunnel;
 use crate::models::connection::{ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig};
-use crate::types::QueryResult;
+use crate::types::{OriginalKeyCell, QueryResult};
 
 const WORKER_PATH_ENV: &str = "DBX_SQLITE_WORKER_PATH";
 const DEFAULT_PERSIST_DIR: &str = "~/.cache/dbx/sqlite-worker";
@@ -172,25 +172,32 @@ pub struct SqliteWorkerSession<'a> {
 impl SqliteWorkerSession<'_> {
     pub async fn query(&mut self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
         match self.roundtrip(WorkerOp::Query { sql: sql.to_string(), max_rows }).await? {
-            WorkerBody::Ok { columns, column_types, rows, affected_rows, truncated, .. } => Ok(QueryResult {
-                columns: columns.unwrap_or_default(),
-                column_types: column_types.unwrap_or_default(),
-                deferred_large_value_cells: Vec::new(),
-                column_sortables: vec![],
-                spatial_columns: vec![],
-                raw_key_cells: Vec::new(),
-                spatial_values: vec![],
-                rows: rows.unwrap_or_default(),
-                affected_rows: affected_rows.unwrap_or(0),
-                execution_time_ms: 0,
-                server_execute_time_us: None,
-                query_timings_ms: None,
-                truncated: truncated.unwrap_or(false),
-                session_id: None,
-                has_more: false,
-                elasticsearch_raw_body: None,
-                messages: Vec::new(),
-            }),
+            WorkerBody::Ok { columns, column_types, rows, blob_cells, affected_rows, truncated, .. } => {
+                Ok(QueryResult {
+                    columns: columns.unwrap_or_default(),
+                    column_types: column_types.unwrap_or_default(),
+                    deferred_large_value_cells: Vec::new(),
+                    column_sortables: vec![],
+                    spatial_columns: vec![],
+                    raw_key_cells: blob_cells
+                        .into_iter()
+                        .map(|cell| {
+                            OriginalKeyCell::sqlite_blob(cell.row_index, cell.column_index, cell.hex.as_deref())
+                        })
+                        .collect(),
+                    spatial_values: vec![],
+                    rows: rows.unwrap_or_default(),
+                    affected_rows: affected_rows.unwrap_or(0),
+                    execution_time_ms: 0,
+                    server_execute_time_us: None,
+                    query_timings_ms: None,
+                    truncated: truncated.unwrap_or(false),
+                    session_id: None,
+                    has_more: false,
+                    elasticsearch_raw_body: None,
+                    messages: Vec::new(),
+                })
+            }
             WorkerBody::Err { error } => Err(error),
         }
     }

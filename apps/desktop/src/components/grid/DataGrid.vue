@@ -5415,6 +5415,7 @@ async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, Readon
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
   if (!refreshed) return false;
+  if (resolvedDatabaseType.value === "sqlite" && refreshed.raw_key_cells?.length) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 

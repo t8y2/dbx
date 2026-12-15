@@ -221,7 +221,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
 
   function requiresOriginalKeys(result = options.result.value): boolean {
     const id = options.connectionId.value;
-    return !!result.raw_key_cells?.length || !!result.large_value_cells?.some((cell) => cell.pending_decode) || (!!id && mysqlDataCharsetEnabled(options.getConnectionConfig(id)));
+    return (options.databaseType.value !== "sqlite" && !!result.raw_key_cells?.length) || !!result.large_value_cells?.some((cell) => cell.pending_decode) || (!!id && mysqlDataCharsetEnabled(options.getConnectionConfig(id)));
   }
 
   function largeValueSourceColumnIndex(columnName: string): number {

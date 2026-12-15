@@ -609,13 +609,21 @@ pub struct LargeValueCell {
     pub pending_decode: Option<bool>,
 }
 
-/// Original, complete key cells retained before presentation-only decoding.
-/// These are internal read locators, never inverse-encoded displayed values.
+pub const SQLITE_BLOB_CELL_KEY: &str = "$dbxSqliteBlob";
+
+/// Original key cells retained before presentation formatting or decoding.
+/// These are internal row locators, never inverse-encoded displayed values.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct OriginalKeyCell {
     pub row_index: usize,
     pub column_index: usize,
     pub value: serde_json::Value,
+}
+
+impl OriginalKeyCell {
+    pub fn sqlite_blob(row_index: usize, column_index: usize, hex: Option<&str>) -> Self {
+        Self { row_index, column_index, value: serde_json::json!({ SQLITE_BLOB_CELL_KEY: hex }) }
+    }
 }
 
 impl Serialize for OriginalKeyCell {
@@ -661,8 +669,7 @@ pub struct QueryResult {
     pub spatial_values: Vec<Vec<Option<u32>>>,
     #[serde(default, deserialize_with = "deserialize_vec_or_default")]
     pub rows: Vec<Vec<serde_json::Value>>,
-    /// Sparse original key values for internal full-value reads. Empty means
-    /// no authoritative locator metadata, not permission to guess decoded keys.
+    /// Sparse original values for row locators and internal full-value reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raw_key_cells: Vec<OriginalKeyCell>,
     pub affected_rows: u64,

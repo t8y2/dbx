@@ -46,7 +46,7 @@ cat >"$work_dir/pom.xml" <<EOF
 </project>
 EOF
 
-bash "$module_dir/scripts/copy-dependencies.sh" "$work_dir"
+mvn -q -f "$work_dir/pom.xml" dependency:copy-dependencies -DoutputDirectory="$work_dir/lib"
 
 mkdir -p "$work_dir/conf"
 for component in namesrv broker; do

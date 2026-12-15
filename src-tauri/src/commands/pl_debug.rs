@@ -12,74 +12,6 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::commands::connection::AppState;
-use dbx_core::query::pl_routine::{self, PlRoutineCancelScope, PlRoutineRequest, PlRoutineResultPage};
-
-#[tauri::command]
-pub async fn pl_routine_supports(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    database: String,
-) -> Result<bool, String> {
-    pl_routine::supports(&state, &connection_id, &database).await
-}
-
-#[tauri::command]
-pub async fn pl_routine_inspect(state: State<'_, Arc<AppState>>, request: PlRoutineRequest) -> Result<Value, String> {
-    pl_routine::inspect(&state, request).await
-}
-
-#[tauri::command]
-pub async fn pl_routine_execute(
-    state: State<'_, Arc<AppState>>,
-    request: PlRoutineRequest,
-) -> Result<Value, dbx_core::backend_error::BackendError> {
-    pl_routine::execute(state.inner().clone(), &PlDebugAccess::desktop(), request).await
-}
-
-#[tauri::command]
-pub fn pl_routine_status(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    execution_id: String,
-) -> Result<Value, String> {
-    pl_routine::status(&state, &PlDebugAccess::desktop(), &connection_id, &execution_id)
-}
-
-#[tauri::command]
-pub fn pl_routine_cancel(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    execution_id: String,
-    scope: PlRoutineCancelScope,
-) -> bool {
-    pl_routine::cancel(&state, &PlDebugAccess::desktop(), &connection_id, &execution_id, &scope)
-}
-
-#[tauri::command]
-pub fn pl_routine_result_page(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    execution_id: String,
-    generation: String,
-    result_id: String,
-    offset: usize,
-    limit: usize,
-) -> Result<Value, String> {
-    pl_routine::result_page(
-        &state,
-        &PlDebugAccess::desktop(),
-        &PlRoutineResultPage { connection_id, execution_id, generation, result_id, offset, limit },
-    )
-}
-
-#[tauri::command]
-pub fn pl_routine_release_results(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    execution_id: String,
-) -> Result<(), String> {
-    pl_routine::release(&state, &PlDebugAccess::desktop(), &connection_id, &execution_id)
-}
 
 #[tauri::command]
 pub async fn pl_debug_bootstrap(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
@@ -128,15 +60,6 @@ pub async fn pl_debug_status(
     refresh: bool,
 ) -> Result<Value, String> {
     pl_debug::pl_debug_status_core(&state, &PlDebugAccess::desktop(), &reference, refresh).await
-}
-
-#[tauri::command]
-pub fn pl_debug_discard_results(
-    state: State<'_, Arc<AppState>>,
-    reference: PlDebugSessionRef,
-    generation: u64,
-) -> Result<(), String> {
-    pl_debug::pl_debug_discard_results_core(&state, &PlDebugAccess::desktop(), &reference, generation)
 }
 
 #[tauri::command]

@@ -159,30 +159,3 @@ func TestPLDebugNativeRoutineIdentityMatchesSysRefCursor(t *testing.T) {
 		t.Fatalf("cursor procedure source identity: %+v", got)
 	}
 }
-
-func TestPLDebugNativeCursorFunctionSourceMatchesOnlyBuiltinReturn(t *testing.T) {
-	source := plDebugNativeRoutineFixture("FUNCTION F RETURN SYS_REFCURSOR AS\nBEGIN\n RETURN NULL;\nEND F;", "FUNCTION", "F")
-	sys, custom, standard, cursor := "SYS", "CUSTOM", "STANDARD", "SYS_REFCURSOR"
-	for _, fixture := range []struct {
-		name        string
-		owner       *string
-		typeName    *string
-		typeSubname *string
-		want        bool
-	}{
-		{name: "unqualified", want: true},
-		{name: "builtin", owner: &sys, typeName: &cursor, want: true},
-		{name: "builtin_standard", owner: &sys, typeName: &standard, typeSubname: &cursor, want: true},
-		{name: "custom_owner", owner: &custom, typeName: &cursor},
-		{name: "custom_type", owner: &sys, typeName: &custom},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			argument := plDebugNativeArgument{Position: 0, Mode: "OUT", Type: "REF CURSOR", TypeOwner: fixture.owner, TypeName: fixture.typeName, TypeSubname: fixture.typeSubname}
-			target := plDebugNativeCandidate{Schema: "OWNER", ObjectName: "F", ObjectType: "FUNCTION", SubprogramID: 2, Arguments: []plDebugNativeArgument{argument}}
-			got := plDebugNativeIdentifyRoutine(source, target, 3)
-			if (got.State == "verified") != fixture.want || argument.adapted() != fixture.want {
-				t.Fatalf("cursor return source identity = %+v, cursor adapter = %v", got, argument.adapted())
-			}
-		})
-	}
-}

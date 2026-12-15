@@ -10,7 +10,6 @@ pub mod mysql_event_sql;
 pub mod object_source_sql;
 pub mod oracle_type_migration_sql;
 pub mod oracle_view_rename;
-pub mod parameter_defaults;
 pub mod query_execution_sql;
 pub mod sql;
 pub mod sql_analysis;

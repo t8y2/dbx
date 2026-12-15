@@ -46,7 +46,7 @@ export interface ProductionContextExecutionGuardOptions<T> {
   source?: string;
   /** Use every production marker for connection-wide mutations; omitted keeps the existing database scope. */
   scope?: "database" | "connection";
-  execute: (productionConfirmed: boolean) => Promise<T>;
+  execute: () => Promise<T>;
 }
 
 /**
@@ -75,5 +75,5 @@ export async function executeWithProductionContextGuard<T>(options: ProductionCo
     });
     if (!confirmed) return undefined;
   }
-  return options.execute(productionContext.active);
+  return options.execute();
 }

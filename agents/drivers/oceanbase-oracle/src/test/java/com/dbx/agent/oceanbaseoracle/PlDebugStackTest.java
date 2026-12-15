@@ -9,7 +9,6 @@ import java.io.Reader;
 import java.sql.CallableStatement;
 import java.sql.Clob;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.util.ArrayList;
@@ -159,8 +158,6 @@ class PlDebugStackTest {
 
         PlDebugSession session() {
             Connection connection = proxy(Connection.class, (method, args) -> {
-                if (method.getName().equals("prepareStatement")) return proxy(PreparedStatement.class, (query, values) ->
-                    query.getName().equals("executeQuery") ? PlDebugFrameSourcesTest.rows(List.of()) : empty(query.getReturnType()));
                 if (!method.getName().equals("prepareCall")) return empty(method.getReturnType());
                 return call((String) args[0]);
             });

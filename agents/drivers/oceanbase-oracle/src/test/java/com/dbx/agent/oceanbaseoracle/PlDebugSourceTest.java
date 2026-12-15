@@ -12,23 +12,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PlDebugSourceTest {
     @Test
-    void expirationDuringPrepareRemainsALocalDeadlineWithoutExecutingTheStatement() {
-        long deadline = System.nanoTime() + 1_000_000_000L;
-        boolean[] prepared = {false};
-        Connection delayed = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class}, (p, method, args) -> {
-            if (!method.getName().equals("prepareStatement")) throw new AssertionError(method.getName());
-            prepared[0] = true;
-            while (System.nanoTime() < deadline) java.util.concurrent.locks.LockSupport.parkNanos(deadline - System.nanoTime() + 1_000_000L);
-            return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{PreparedStatement.class}, (s, call, values) -> {
-                if (call.getName().equals("close")) return null;
-                throw new AssertionError("No query may execute after the local deadline: " + call.getName());
-            });
-        });
-        assertThrows(PlDebugSource.ReadDeadline.class, () -> PlDebugSource.load(delayed, "OTHER", "CALLEE", "PROCEDURE", "900", deadline, 1000, 10));
-        assertTrue(prepared[0]);
-    }
-
-    @Test
     void compileSourceBudgetsDoNotRestrictTheExistingReaderOrRejectInvalidObjects() throws Exception {
         Object[] invalid = {"42", "INVALID", "same", 1, "中😀\n"};
         var ordinary = PlDebugSource.load(connection(new ArrayList<>(), invalid), "S", "P", "PROCEDURE", "42");

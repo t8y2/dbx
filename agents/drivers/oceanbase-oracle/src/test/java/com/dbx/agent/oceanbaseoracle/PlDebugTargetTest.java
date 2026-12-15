@@ -934,30 +934,6 @@ class PlDebugTargetTest {
         return request;
     }
 
-    @Test
-    void legacyInspectionKeepsOriginalCandidatesWhenDefaultSourceCannotFitOrBeRead() throws SQLException {
-        Metadata jdbc = overloaded();
-        jdbc.arguments.put(1, List.of(arg("P_IN", 1, "IN", "NUMBER", "Y"), arg("P_IO", 2, "INOUT", "NUMBER", "N")));
-        jdbc.specText = "PACKAGE P_TEST IS PROCEDURE RUN(P_IN NUMBER DEFAULT 5, P_IO IN OUT NUMBER); END;";
-        PlDebugStartRequest target = request("NUMBER");
-        Map<String, Object> baseline = PlDebugTarget.preview(jdbc.connection(), target);
-        assertEquals(baseline, PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 1_900));
-        assertEquals(0, jdbc.sourceReads);
-
-        Map<String, Object> withSource = PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 10_000);
-        var payload = (Map<?, ?>) withSource.get("_parameterDefaultSource");
-        assertNotNull(payload);
-        assertEquals("SCOTT", payload.get("owner"));
-        assertEquals("P_TEST", payload.get("name"));
-        assertNotNull(payload.get("targetVersion"));
-        assertEquals(baseline.get("candidates"), withSource.get("candidates"));
-        assertEquals(2, jdbc.sourceReads);
-
-        jdbc.sourceFailure = new SQLException("source read not permitted");
-        assertEquals(baseline, PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 10_000));
-        assertEquals(3, jdbc.sourceReads);
-    }
-
     static Metadata overloaded() {
         Metadata jdbc = new Metadata();
         jdbc.arguments.put(1, List.of(arg("P_IN", 1, "IN", "NUMBER", "N"), arg("P_IO", 2, "INOUT", "NUMBER", "N"), arg("P_OUT", 3, "OUT", "VARCHAR2", "N")));
@@ -975,8 +951,6 @@ class PlDebugTargetTest {
         final AtomicInteger nativeCalls = new AtomicInteger();
         final AtomicInteger closes = new AtomicInteger();
         SQLException failure;
-        SQLException sourceFailure;
-        int sourceReads;
         String bodyText = "PACKAGE BODY P_TEST IS\nEND;\n";
         String specText = "PACKAGE P_TEST IS\nEND;\n";
 
@@ -996,20 +970,6 @@ class PlDebugTargetTest {
                 if (!method.getName().equals("executeQuery")) return empty(method.getReturnType());
                 if (failure != null) throw failure;
                 queries.add(new LinkedHashMap<>(bindings));
-                if (sql.startsWith("SELECT OBJECT_TYPE,OBJECT_ID,STATUS")) {
-                    return rows(List.of(List.of("PACKAGE", "123", "VALID"), List.of("PACKAGE BODY", "456", "VALID")),
-                        List.of("OBJECT_TYPE", "OBJECT_ID", "STATUS"));
-                }
-                if (sql.startsWith("SELECT TYPE,LINE,TEXT")) {
-                    sourceReads++;
-                    if (sourceFailure != null) throw sourceFailure;
-                    return rows(List.of(List.of("PACKAGE", 1, specText), List.of("PACKAGE BODY", 1, bodyText)),
-                        List.of("TYPE", "LINE", "TEXT"));
-                }
-                if (sql.startsWith("SELECT * FROM SYS.ALL_ARGUMENTS")) {
-                    return rows(arguments.get((int) bindings.get(3)), List.of("ARGUMENT_NAME", "POSITION", "SEQUENCE", "DATA_LEVEL", "IN_OUT",
-                        "DATA_TYPE", "TYPE_OWNER", "TYPE_NAME", "TYPE_SUBNAME", "DEFAULTED"));
-                }
                 List<List<Object>> result;
                 if (sql.contains("JOIN SYS.ALL_SOURCE")) result = arguments.isEmpty() ? List.of()
                     : List.of(List.of("123", "VALID", "2026-10-24 01:00:00", 1,
@@ -1023,20 +983,9 @@ class PlDebugTargetTest {
         }
 
         private static ResultSet rows(List<List<Object>> result) {
-            return rows(result, List.of());
-        }
-
-        private static ResultSet rows(List<List<Object>> result, List<String> columns) {
             int[] cursor = {-1};
             boolean[] wasNull = {false};
             return proxy(ResultSet.class, (method, args) -> {
-                if (method.getName().equals("getMetaData")) {
-                    return proxy(java.sql.ResultSetMetaData.class, (metadataMethod, metadataArgs) -> switch (metadataMethod.getName()) {
-                        case "getColumnCount" -> columns.size();
-                        case "getColumnLabel" -> columns.get((int) metadataArgs[0] - 1);
-                        default -> empty(metadataMethod.getReturnType());
-                    });
-                }
                 if (method.getName().equals("next")) return ++cursor[0] < result.size();
                 if (method.getName().equals("wasNull")) return wasNull[0];
                 if (method.getName().equals("getInt") || method.getName().equals("getString")) {

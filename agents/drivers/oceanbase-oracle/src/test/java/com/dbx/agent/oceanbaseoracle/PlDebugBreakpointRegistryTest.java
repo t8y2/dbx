@@ -1,9 +1,13 @@
 package com.dbx.agent.oceanbaseoracle;
 
 import org.junit.jupiter.api.Test;
-import com.dbx.agent.oceanbaseoracle.PlDebugBreakpointTestJdbc.Server;
-import com.dbx.agent.oceanbaseoracle.PlDebugBreakpointTestJdbc.Item;
+import java.sql.CallableStatement;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import static com.dbx.agent.oceanbaseoracle.PlDebugTestJdbc.empty;
+import static com.dbx.agent.oceanbaseoracle.PlDebugTestJdbc.proxy;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlDebugBreakpointRegistryTest {
@@ -128,110 +132,6 @@ class PlDebugBreakpointRegistryTest {
     }
 
     @Test
-    void anUnusedRecordAfterNonzeroSetCannotBeReportedAsAHarmlessRefusal() throws Exception {
-        for (int result : new int[] {12, 16}) {
-            Server server = new Server();
-            var registry = new PlDebugBreakpointRegistry(server.connection());
-            var original = registry.setInternal(PROGRAM, () -> {}).registration();
-            server.setResult = result;
-            server.appendUnusedOnRefusal = true;
-            var rejected = new PlDebugBreakpointInventory.Program("O", "CALLEE", 1, 4);
-            var failure = assertThrows(PlDebugBreakpointRegistry.Failure.class, () -> registry.set(rejected, SOURCE, () -> {}));
-            assertTrue(failure.dispatched);
-            assertEquals(result, failure.nativeResult);
-            assertEquals("unknown", registry.state());
-            assertEquals(java.util.List.of(original), registry.registrations());
-            int writes = server.writes;
-            assertThrows(PlDebugBreakpointRegistry.Failure.class, () -> registry.set(rejected, SOURCE, () -> fail("Unknown must not retry")));
-            assertEquals(writes, server.writes);
-        }
-    }
-
-    @Test
-    void aDeferredIntentHasNoNativeNumberUntilItsOriginalQueuedRecordResolves() throws Exception {
-        Server server = new Server();
-        var registry = new PlDebugBreakpointRegistry(server.connection());
-        registry.resolveDeferredAfterControl((item, number) -> fail("No deferred source before startup"));
-        assertEquals(0, server.reads);
-        registry.setInternal(PROGRAM, () -> {});
-        var callee = new PlDebugBreakpointInventory.Program("O", "CALLEE", 1, 4);
-        var source = new PlDebugBreakpointRegistry.SourceBinding("callee-source", 1, 4);
-        var intent = registry.defer("restore-callee", callee, source, true);
-        assertNull(intent.number());
-        assertEquals("restore-callee", intent.registrationId());
-        assertFalse(intent.nativeMutation());
-        assertEquals(1, server.sets);
-        assertTrue(registry.deferredMutable(intent.deferred()));
-        server.setResult = 12; server.appendUnusedOnRefusal = true;
-        registry.prepareDeferred(item -> assertEquals(source, item.source()), () -> {});
-        assertFalse(registry.deferredMutable(intent.deferred()));
-        registry.prepareDeferred(item -> assertEquals(source, item.source()), () -> fail("Do not replay an already queued SET"));
-        assertFalse(assertThrows(PlDebugBreakpointRegistry.Failure.class,
-            () -> registry.set(callee, source, () -> fail("Generic SET must not replay the queued intent"))).dispatched);
-        assertEquals(2, server.sets);
-        assertEquals("confirmed", registry.state());
-        assertFalse(assertThrows(PlDebugBreakpointRegistry.Failure.class,
-            () -> registry.changeDeferred(intent.registrationId(), false)).dispatched);
-        server.unused = ""; server.records.put(7, new Item(callee, true));
-        registry.resolveDeferredAfterControl((item, number) -> { assertEquals(source, item.source()); assertEquals(7, number); });
-        assertTrue(registry.deferred().isEmpty());
-        var bound = registry.registrations().stream().filter(item -> item.id().equals(intent.registrationId())).findFirst().orElseThrow();
-        assertEquals(7, bound.number(), "Use the observed number, not the pending record's position");
-        assertEquals(source, bound.source());
-        registry.enabled(bound.id(), false, () -> {});
-        registry.delete(bound.id(), () -> {});
-        assertEquals(1, registry.registrations().size());
-    }
-
-    @Test
-    void unarmedDeferredEnableAndDeleteAreLocalAndDisabledIntentsAreNotQueued() throws Exception {
-        Server server = new Server();
-        var registry = new PlDebugBreakpointRegistry(server.connection());
-        var intent = registry.defer("restore-callee", PROGRAM, SOURCE, false);
-        registry.prepareDeferred(item -> fail("No source reads needed for disabled, unarmed intent"), () -> fail("Disabled intent must not enter the database"));
-        assertEquals(0, server.sets);
-        assertTrue(registry.changeDeferred(intent.registrationId(), true).changed());
-        assertTrue(registry.changeDeferred(intent.registrationId(), false).changed());
-        registry.changeDeferred(intent.registrationId(), null);
-        assertTrue(registry.deferred().isEmpty());
-        assertEquals(0, server.writes);
-    }
-
-    @Test
-    void deferredActivationKeepsTheOriginalFactsOnForeignInventoryOrSourceFailure() throws Exception {
-        for (boolean sourceChanged : new boolean[] {false, true}) {
-            Server server = new Server();
-            var registry = new PlDebugBreakpointRegistry(server.connection());
-            var intent = registry.defer("restore-callee", PROGRAM, SOURCE, true);
-            server.setResult = 12; server.appendUnusedOnRefusal = true;
-            registry.prepareDeferred(item -> {}, () -> {});
-            if (sourceChanged) { server.unused = ""; server.records.put(7, new Item(PROGRAM, true)); }
-            else server.records.put(8, new Item(new PlDebugBreakpointInventory.Program("OTHER", "FOREIGN", 1, 1), true));
-            int writes = server.writes;
-            assertThrows(PlDebugBreakpointRegistry.Failure.class, () -> registry.resolveDeferredAfterControl((item, number) -> {
-                if (sourceChanged) throw new SQLException("Source version changed");
-            }));
-            assertEquals("unknown", registry.state());
-            assertTrue(registry.registrations().isEmpty());
-            assertEquals(intent.deferred(), registry.deferred().getFirst());
-            assertEquals(writes, server.writes);
-        }
-    }
-
-    @Test
-    void deferredSourceChecksPrecedeEvenANativeSetThatWouldSucceedImmediately() throws Exception {
-        Server server = new Server();
-        var registry = new PlDebugBreakpointRegistry(server.connection());
-        var intent = registry.defer("restore-callee", PROGRAM, SOURCE, true);
-        var failure = assertThrows(PlDebugBreakpointRegistry.Failure.class, () -> registry.prepareDeferred(
-            item -> { throw new SQLException("Original source changed"); }, () -> fail("No dispatch after source mismatch")));
-        assertFalse(failure.dispatched);
-        assertEquals(0, server.sets);
-        assertTrue(registry.registrations().isEmpty());
-        assertEquals(intent.deferred(), registry.deferred().getFirst());
-    }
-
-    @Test
     void keepsNonzeroNativeResultsSeparateFromTheConfirmedAbsenceAndUnknownCases() throws Exception {
         Server server = new Server();
         var registry = new PlDebugBreakpointRegistry(server.connection());
@@ -270,6 +170,7 @@ class PlDebugBreakpointRegistryTest {
         }
     }
 
+    private record Item(PlDebugBreakpointInventory.Program program, boolean enabled) {}
 
     @Test
     void internalAndUserHoldsShareOneNativeRegistrationWithoutLosingSourceIdentity() throws Exception {
@@ -332,4 +233,81 @@ class PlDebugBreakpointRegistryTest {
         }
     }
 
+    static final class Server {
+        final Map<Integer, Item> records = new LinkedHashMap<>();
+        final java.util.Deque<Integer> numbers = new java.util.ArrayDeque<>();
+        int nextNumber = 1;
+        int reads;
+        int sets;
+        int writes;
+        int setResult;
+        PlDebugBreakpointInventory.Program lastSet;
+        int failReadAt;
+        String readFailureState = "08006";
+        SQLException readFailure;
+        int mutationResult;
+        boolean removeOnRefusal;
+        boolean missingSetNumber;
+        boolean ignoreToggle;
+
+        String listing() {
+            if (records.isEmpty()) return PlDebugBreakpointInventory.EMPTY;
+            StringBuilder result = new StringBuilder();
+            records.forEach((number, item) -> result.append(String.format(java.util.Locale.ROOT, "%3d. ", number))
+                .append(item.program.owner()).append('.').append(item.program.name()).append(", Line ").append(item.program.line())
+                .append(" [offset (\t0,  0),  0] ").append(item.enabled ? "" : "Disabled.").append('\n'));
+            return result.toString();
+        }
+
+        Connection connection() {
+            return proxy(Connection.class, (method, args) -> {
+                if (!method.getName().equals("prepareCall")) return empty(method.getReturnType());
+                String sql = (String) args[0];
+                boolean read = sql.contains("SHOW_BREAKPOINTS");
+                boolean set = sql.contains("set_breakpoint(");
+                boolean delete = sql.contains("delete_breakpoint(");
+                boolean enable = sql.contains("enable_breakpoint(");
+                Map<Integer, Object> inputs = new LinkedHashMap<>();
+                Map<Integer, Integer> outputs = new LinkedHashMap<>();
+                boolean[] wasNull = {false};
+                return proxy(CallableStatement.class, (member, values) -> {
+                    switch (member.getName()) {
+                        case "setString", "setInt": inputs.put((int) values[0], values[1]); return null;
+                        case "execute":
+                            if (read) {
+                                if (++reads == failReadAt) throw readFailure != null ? readFailure : new SQLException("Inventory response was lost", readFailureState);
+                            } else if (set) {
+                                sets++; writes++; outputs.put(6, setResult);
+                                if (setResult == 0) {
+                                    int number = numbers.isEmpty() ? nextNumber++ : numbers.removeFirst();
+                                    nextNumber = Math.max(nextNumber, number + 1);
+                                    lastSet = new PlDebugBreakpointInventory.Program((String) inputs.get(1), (String) inputs.get(2), (int) inputs.get(3), (int) inputs.get(4));
+                                    records.put(number, new Item(lastSet, true));
+                                    if (!missingSetNumber) outputs.put(5, number);
+                                }
+                            } else {
+                                writes++;
+                                int number = (int) inputs.get(2);
+                                Item existing = records.get(number);
+                                outputs.put(1, existing == null ? 13 : mutationResult);
+                                if (mutationResult != 0) {
+                                    if (removeOnRefusal) records.remove(number);
+                                } else if (existing != null) {
+                                    if (delete) records.remove(number);
+                                    else if (!ignoreToggle) records.put(number, new Item(existing.program, enable));
+                                }
+                            }
+                            return false;
+                        case "getString": return listing();
+                        case "getInt":
+                            Integer value = outputs.get((int) values[0]);
+                            wasNull[0] = value == null;
+                            return value == null ? 0 : value;
+                        case "wasNull": return wasNull[0];
+                        default: return empty(member.getReturnType());
+                    }
+                });
+            });
+        }
+    }
 }

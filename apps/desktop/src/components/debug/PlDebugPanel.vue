@@ -12,61 +12,19 @@ import DebugToolbar from "@/components/debug/DebugToolbar.vue";
 import DebugOutputPanel from "@/components/debug/DebugOutputPanel.vue";
 import PlDebugSourceEditor from "@/components/debug/PlDebugSourceEditor.vue";
 import PlDebugOutcomePanel from "@/components/debug/PlDebugOutcomePanel.vue";
-import PlDebugPreparation from "@/components/debug/PlDebugPreparation.vue";
 import StackTracePanel from "@/components/debug/StackTracePanel.vue";
 import VariablesPanel from "@/components/debug/VariablesPanel.vue";
 import { usePlDebugStore } from "@/stores/plDebugStore";
-import { useConnectionStore } from "@/stores/connectionStore";
-import { bindPlDebugSourceDraft } from "@/components/debug/plDebugLaunch";
-import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
 import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 
 const { t } = useI18n();
 const store = usePlDebugStore();
-const activeTab = ref<"preparation" | "variables" | "stack" | "breakpoints" | "sql" | "trace" | "log" | "output" | "outcome">(store.workspaceTarget ? "preparation" : "variables");
+const activeTab = ref<"variables" | "stack" | "breakpoints" | "sql" | "trace" | "log" | "output" | "outcome">("variables");
 const sourcePaneSize = ref(58);
-let disposed = false;
-watch(
-  () => store.workspaceTarget,
-  (workspace) => {
-    if (workspace) activeTab.value = "preparation";
-  },
-);
 
 async function restartDebugSession() {
-  const workspace = store.workspaceTarget;
-  const original = store.publicSnapshot;
-  if (!workspace || !original) return;
-  const target = JSON.stringify(original.target);
-  const owner = store.clientSessionId;
-  const workspaceRevision = store.workspaceIntentRevision;
-  const connection = useConnectionStore();
-  const connectionRevision = connection.connectionStateRevision(workspace.connectionId);
-  const source = bindPlDebugSourceDraft({ ...workspace, schema: workspace.schema ?? store.target?.schema ?? undefined }, () => t("objects.sourceIdentityChanged"));
-  const isCurrent = () => {
-    if (
-      disposed ||
-      store.workspaceTarget !== workspace ||
-      store.workspaceIntentRevision !== workspaceRevision ||
-      store.clientSessionId !== owner ||
-      connection.connectionStateRevision(workspace.connectionId) !== connectionRevision ||
-      store.publicSnapshot?.serverEpoch !== original.serverEpoch ||
-      store.publicSnapshot?.sessionId !== original.sessionId ||
-      store.publicSnapshot?.generation !== original.generation ||
-      JSON.stringify(store.publicSnapshot?.target) !== target ||
-      !source.isCurrent()
-    )
-      return false;
-    if (workspace.objectType !== "ANONYMOUS") return true;
-    const current = resolvePlDebugAnonymousBlockText("", workspace.source ?? "");
-    return current.ok && current.source === original.target.source;
-  };
-  if (!isCurrent()) {
-    store.error = t("objects.sourceIdentityChanged");
-    return;
-  }
   try {
-    await store.restart(isCurrent, source.verifySource);
+    await store.restart();
   } catch {
     // The original operation and failure remain available in the store.
   }
@@ -103,7 +61,6 @@ function onSourcePaneResized(payload: { panes: { size: number }[] }) {
 // happened to step (reported from use, 2026-10-13).
 let refreshRequest = 0;
 onBeforeUnmount(() => {
-  disposed = true;
   refreshRequest += 1;
 });
 watch(
@@ -122,12 +79,7 @@ watch(
     if (request !== refreshRequest) return;
     await store.refreshStack().catch(() => undefined);
     if (request !== refreshRequest) return;
-    const confirmedBreakpoints = await store.refreshBreakpoints().then(
-      () => true,
-      () => false,
-    );
-    if (request !== refreshRequest) return;
-    if (confirmedBreakpoints) await store.restoreSameSourceBreakpoints().catch(() => undefined);
+    await store.refreshBreakpoints().catch(() => undefined);
     if (request !== refreshRequest) return;
     if (activeTab.value === "variables") {
       await store.refreshLog().catch(() => undefined);
@@ -149,13 +101,12 @@ onMounted(async () => {
   <div class="flex h-full flex-col overflow-hidden">
     <DebugToolbar @restart="restartDebugSession" />
     <Splitpanes horizontal class="pl-debug-splitpanes min-h-0 flex-1" @resize="onSourceSplitResize" @resized="onSourcePaneResized">
-      <Pane v-if="store.target || store.workspaceTarget" class="min-h-0" :size="sourcePaneSize" :min-size="15">
+      <Pane v-if="store.target" class="min-h-0" :size="sourcePaneSize" :min-size="15">
         <PlDebugSourceEditor class="h-full" />
       </Pane>
-      <Pane class="min-h-0" :size="store.target || store.workspaceTarget ? 100 - sourcePaneSize : 100" :min-size="store.target || store.workspaceTarget ? 20 : 100">
+      <Pane class="min-h-0" :size="store.target ? 100 - sourcePaneSize : 100" :min-size="store.target ? 20 : 100">
         <Tabs v-model:model-value="activeTab" class="flex h-full min-h-0 flex-col">
           <TabsList class="mx-2 mt-1 h-7">
-            <TabsTrigger v-if="store.workspaceTarget" value="preparation" class="text-xs">{{ t("plDebug.start.title") }}</TabsTrigger>
             <TabsTrigger value="variables" class="text-xs">{{ t("plDebug.panel.variables") }}</TabsTrigger>
             <TabsTrigger value="stack" class="text-xs">{{ t("plDebug.panel.stack") }}</TabsTrigger>
             <TabsTrigger value="breakpoints" class="text-xs">{{ t("plDebug.panel.breakpoints") }}</TabsTrigger>
@@ -165,9 +116,6 @@ onMounted(async () => {
             <TabsTrigger value="output" class="text-xs">{{ t("plDebug.panel.output") }}</TabsTrigger>
             <TabsTrigger value="outcome" class="text-xs">{{ t("plDebug.outcome.title") }}</TabsTrigger>
           </TabsList>
-          <TabsContent v-if="store.workspaceTarget" value="preparation" force-mount class="min-h-0 flex-1 overflow-auto data-[state=inactive]:hidden">
-            <PlDebugPreparation @started="activeTab = 'variables'" />
-          </TabsContent>
           <TabsContent value="variables" class="min-h-0 flex-1 overflow-hidden">
             <VariablesPanel />
           </TabsContent>

@@ -142,10 +142,6 @@ func plDebugBuildNativeTypedSignatureOnLoader(l *plDebugNativeTypeLoader, candid
 }
 
 func plDebugBuildNativeTypedSignaturePrepared(l *plDebugNativeTypeLoader, candidate plDebugNativeCandidate, prepare bool) (plDebugNativeTypedSignature, error) {
-	return plDebugBuildNativeTypedSignatureMode(l, candidate, prepare, false)
-}
-
-func plDebugBuildNativeTypedSignatureMode(l *plDebugNativeTypeLoader, candidate plDebugNativeCandidate, prepare, ordinary bool) (plDebugNativeTypedSignature, error) {
 	signature := plDebugNativeTypedSignature{plDebugNativeCandidate: candidate, SignatureVersion: 2, MetadataPreparation: "type_only"}
 	l.legacyTrees, l.legacySources = nil, nil
 	if candidate.Status == nil || *candidate.Status != "VALID" {
@@ -234,9 +230,6 @@ func plDebugBuildNativeTypedSignatureMode(l *plDebugNativeTypeLoader, candidate 
 				return signature, errors.New("Oracle national character set metadata is unavailable")
 			}
 			signature.NationalCharacterSet = rows[0].text("VALUE")
-		}
-		if ordinary && plOrdinaryCursorOutput(argument) {
-			continue
 		}
 		ref, e := plDebugNativeArgumentTypeRef(argument)
 		if e != nil {

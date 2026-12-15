@@ -391,16 +391,7 @@ fn submit_metadata_before(
         let guard = task_guard;
         let owner = &guard.0;
         let Some(app) = weak.upgrade() else { return };
-        let result = with_credential_owner(owner.credential_owner.clone(), run_inspection(&app, owner)).await.map(
-            |mut result| {
-                if owner.compilation.is_none() {
-                    if let Some(preview) = result.get_mut("targetPreview") {
-                        super::super::parameter_defaults::enrich_debug(preview);
-                    }
-                }
-                result
-            },
-        );
+        let result = with_credential_owner(owner.credential_owner.clone(), run_inspection(&app, owner)).await;
         {
             let mut registry = app.pl_debug.lock();
             let mut data = owner.lock();
@@ -565,12 +556,11 @@ async fn inspect_on_channel(
             }
         }
     }
-    let remaining = owner.remaining()?;
     channel
         .call(
             "pl_debug_inspect",
-            inspect_agent_params(&owner.request.target, remaining),
-            remaining,
+            json!({"target":owner.request.target}),
+            owner.remaining()?,
             Some(owner.cancel.clone()),
         )
         .await

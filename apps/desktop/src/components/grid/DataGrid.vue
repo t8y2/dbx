@@ -569,6 +569,9 @@ const columnHeaderLabels = computed(() => ({
   primaryIndex: t("grid.columnPrimaryIndex"),
   uniqueIndex: t("grid.columnUniqueIndex"),
   regularIndex: t("grid.columnRegularIndex"),
+  primaryIndexHint: t("grid.columnPrimaryIndexHint"),
+  uniqueIndexHint: t("grid.columnUniqueIndexHint"),
+  regularIndexHint: t("grid.columnRegularIndexHint"),
   formatterActive: t("grid.columnFormatterActive"),
   highlightActive: t("grid.highlightActive"),
   filterActive: t("grid.filterActive"),
@@ -18118,6 +18121,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :column-primary-index-label="columnHeaderLabels.primaryIndex"
                     :column-unique-index-label="columnHeaderLabels.uniqueIndex"
                     :column-regular-index-label="columnHeaderLabels.regularIndex"
+                    :column-primary-index-hint="columnHeaderLabels.primaryIndexHint"
+                    :column-unique-index-hint="columnHeaderLabels.uniqueIndexHint"
+                    :column-regular-index-hint="columnHeaderLabels.regularIndexHint"
                     :column-index-kind="showIndexIndicatorsInHeader ? columnIndexMap.get(columnIndexNameKey(col.name)) : undefined"
                     :formatter-active="columnHasFormatter(col.actualColIdx)"
                     :formatter-label="columnHeaderLabels.formatterActive"

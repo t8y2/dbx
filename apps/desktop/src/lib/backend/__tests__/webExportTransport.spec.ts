@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cancelTableExport, startQueryResultExport, startTableExport } from "../http";
+import { cancelDatabaseExport, cancelTableExport, exportDatabaseSql, startQueryResultExport, startTableExport } from "../http";
 
 const fetchMock = vi.fn();
 const anchor = { href: "", click: vi.fn() };
@@ -30,6 +30,24 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("binds database progress, cancellation and the single download to the accepted generation", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ exportId: "db", generation: "current" })).mockResolvedValueOnce(Response.json({ cancelled: false }));
+  const progress = vi.fn();
+  const completion = exportDatabaseSql({ exportId: "db" } as never, progress);
+  await cancelDatabaseExport("db");
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ exportId: "db", generation: "current" });
+  expect(streamUrl).toContain("/api/export/database/progress/db?generation=current");
+  done("db", "previous");
+  expect(progress).not.toHaveBeenCalled();
+  done("db", "current");
+  await completion;
+  done("db", "current");
+  expect(anchor.href).toContain("/api/export/database/download/db?generation=current");
+  expect(anchor.click).toHaveBeenCalledOnce();
+  await cancelDatabaseExport("db");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ["table", startTableExport],

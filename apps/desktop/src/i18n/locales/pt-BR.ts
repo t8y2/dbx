@@ -8611,6 +8611,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Maiúsculas/minúsculas da tabela de destino",
     targetColumnNameCase: "Maiúsculas/minúsculas da coluna de destino",
     quoteTargetColumnNames: "Citar colunas de destino",
+    transactionPerTable: "Uma transação por tabela",
+    transactionPerTableHint: "Apenas acréscimo MySQL InnoDB com verificação de chaves estrangeiras. Falha ou cancelamento desfaz as gravações na tabela atual. Tabelas confirmadas e novas estruturas permanecem.",
     stripNotNull: "Remover restrições NOT NULL",
     stripNotNullHint: "Apenas para criação de tabelas entre dialetos diferentes: omite restrições NOT NULL em colunas que não são chave primária (ex.: para dialetos como Oracle que tratam strings vazias como NULL). Transferências no mesmo dialeto mantêm o DDL nativo inalterado.",
     tableNameCasePreserve: "Preservar",

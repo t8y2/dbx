@@ -8,6 +8,7 @@ use std::fmt::Write;
 pub enum ExportFileRole {
     Definition,
     Data,
+    PostData,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +157,34 @@ pub fn plan_export_files(
         return Err("No selected objects can be exported with the selected content".into());
     }
     Ok(files)
+}
+
+/// Reserve the final script during preview, before reading potentially large table DDL.
+/// Its two-component path cannot collide with any three-component object path.
+pub(super) fn plan_postgres_restore(files: &mut Vec<PlannedExportFile>) -> Result<(), String> {
+    let tables = files
+        .iter()
+        .filter(|file| file.role == ExportFileRole::Definition)
+        .flat_map(|file| file.objects.iter())
+        .filter(|object| object.object_type == "TABLE")
+        .cloned()
+        .collect::<Vec<_>>();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    files.sort_by_key(|file| match file.objects[0].object_type.as_str() {
+        "EXTENSION" => 0,
+        "TYPE" => 1,
+        "SEQUENCE" => 2,
+        _ => 3,
+    });
+    let (directory, _) = files[0].path.split_once('/').ok_or("Missing export schema directory")?;
+    files.push(PlannedExportFile {
+        path: format!("{directory}/POST_DATA.sql"),
+        role: ExportFileRole::PostData,
+        objects: tables,
+    });
+    Ok(())
 }
 
 #[cfg(test)]

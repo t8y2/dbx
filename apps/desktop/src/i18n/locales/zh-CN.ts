@@ -9549,6 +9549,8 @@ export default withEnglishFallback({
     targetTableNameCase: "目标表名大小写",
     targetColumnNameCase: "目标字段名大小写",
     quoteTargetColumnNames: "引用目标字段名",
+    transactionPerTable: "每张表使用独立事务",
+    transactionPerTableHint: "仅限 MySQL InnoDB 追加模式，需开启外键检查。失败或取消时回滚当前表的写入，已提交的表和新建的结构会保留。",
     stripNotNull: "去除 NOT NULL 约束",
     stripNotNullHint: "仅用于跨方言建表：移除非主键列的 NOT NULL 约束，兼容 Oracle 将空字符串视为 NULL 的场景；同方言复制保持原生 DDL 不变。",
     tableNameCasePreserve: "保持原样",

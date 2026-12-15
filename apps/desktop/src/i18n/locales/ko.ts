@@ -8344,6 +8344,8 @@ export default withEnglishFallback({
     targetTableNameCase: "대상 테이블 이름 대소문자",
     targetColumnNameCase: "대상 컬럼 이름 대소문자",
     quoteTargetColumnNames: "대상 열 이름 인용",
+    transactionPerTable: "테이블별 트랜잭션",
+    transactionPerTableHint: "외래 키 검사가 켜진 MySQL InnoDB 추가 전용입니다. 실패 또는 취소 시 현재 테이블 쓰기만 롤백하며 커밋된 테이블과 새 구조는 유지합니다.",
     stripNotNull: "NOT NULL 제약 조건 제거",
     stripNotNullHint: "이기종 방언 간 테이블 생성에만 적용됩니다. 기본 키가 아닌 열에서 NOT NULL 제약 조건을 제외합니다(빈 문자열을 NULL로 처리하는 Oracle 등 호환). 동일 방언 복사는 원본 DDL을 그대로 유지합니다.",
     tableNameCasePreserve: "유지",

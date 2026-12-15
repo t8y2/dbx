@@ -8317,6 +8317,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Maiuscole/minuscole tabella destinazione",
     targetColumnNameCase: "Maiuscole/minuscole colonna destinazione",
     quoteTargetColumnNames: "Quota colonne di destinazione",
+    transactionPerTable: "Una transazione per tabella",
+    transactionPerTableHint: "Solo aggiunta MySQL InnoDB con controllo chiavi esterne. Errori o annullamento revocano le scritture sulla tabella corrente. Restano le tabelle confermate e le nuove strutture.",
     stripNotNull: "Rimuovi vincoli NOT NULL",
     stripNotNullHint: "Solo per la creazione di tabelle tra dialetti diversi: omette i vincoli NOT NULL sulle colonne non chiave primaria (ad es. per dialetti come Oracle che trattano le stringhe vuote come NULL). I trasferimenti nello stesso dialetto mantengono invariato il DDL nativo.",
     tableNameCasePreserve: "Mantieni",

@@ -440,6 +440,16 @@ enum DatabaseExportWriter {
 }
 
 impl DatabaseExportWriter {
+    fn select_table_file(&mut self, db_type: DatabaseType, table: &str, role: ExportFileRole) -> Result<(), String> {
+        if let Self::ObjectFiles { writer, .. } = self {
+            writer.select_object("TABLE", table, None, role)?;
+            if db_type == DatabaseType::Mysql {
+                writer.begin_mysql_table_file()?;
+            }
+        }
+        Ok(())
+    }
+
     fn select_object(
         &mut self,
         kind: &str,
@@ -6358,6 +6368,9 @@ async fn export_database_sql_core_inner_with_phases(
             objects.extend(items.iter().map(|object| export_object(kind, &object.name, object.signature.as_deref())));
         }
         let mut plan = plan_selected_export_objects(request, output, &objects)?;
+        if db_type == DatabaseType::Postgres {
+            super::database_export_files::plan_postgres_restore(&mut plan)?;
+        }
         if db_type == DatabaseType::Tdengine && request.include_data {
             let schema_only_tables = tables
                 .iter()
@@ -6735,7 +6748,7 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export structure
         if request.include_structure {
-            file.select_object("TABLE", table_name, None, ExportFileRole::Definition)?;
+            file.select_table_file(db_type, table_name, ExportFileRole::Definition)?;
             if request.drop_table_if_exists && !postgres_restore_cleanup_requested(db_type, request) {
                 writeln!(file, "{}\n", drop_table_if_exists_sql(table_name, request.output_schema(), &db_type))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
@@ -6812,21 +6825,17 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         ddl
                     };
-                    let ddl = if object_files {
-                        ddl
-                    } else {
+                    let ddl = if db_type == DatabaseType::Postgres {
                         let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
                         deferred_postgres_indexes.extend(indexes);
                         deferred_postgres_triggers.extend(triggers);
                         // Use the same target as CREATE when constraints are written later.
-                        if db_type == DatabaseType::Postgres {
-                            let (stripped, deferred) =
-                                extract_postgres_deferred_foreign_keys(&ddl, request.output_schema(), table_name);
-                            deferred_postgres_foreign_keys.extend(deferred);
-                            stripped
-                        } else {
-                            ddl
-                        }
+                        let (stripped, deferred) =
+                            extract_postgres_deferred_foreign_keys(&ddl, request.output_schema(), table_name);
+                        deferred_postgres_foreign_keys.extend(deferred);
+                        stripped
+                    } else {
+                        ddl
                     };
                     writeln!(file, "{ddl}\n").map_err(|e| format!("Failed to write file: {e}"))?;
                     write_requested_object_grants(
@@ -6860,7 +6869,7 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export data
         if request.include_data && table_has_export_data(db_type, table_info.table_type.as_str()) {
-            file.select_object("TABLE", table_name, None, ExportFileRole::Data)?;
+            file.select_table_file(db_type, table_name, ExportFileRole::Data)?;
             // Get columns
             let columns_result = match prefetched_table_metadata
                 .get_mut(table_index)
@@ -7584,6 +7593,9 @@ async fn export_database_sql_core_inner_with_phases(
     // the table, while schema-wide routines are exported below the tables. Keep
     // them part of table structure, but write them only after routines so the
     // resulting script is executable in file order.
+    if let DatabaseExportWriter::ObjectFiles { writer, .. } = &mut file {
+        writer.select_post_data()?;
+    }
     for index in deferred_postgres_indexes {
         writeln!(file, "{index}\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
@@ -8819,6 +8831,98 @@ mod tests {
         assert_eq!(database_export_list_object_types(DatabaseType::Mysql, true, true, false, false), None);
         assert_eq!(database_export_list_object_types(DatabaseType::Oracle, true, true, true, true), None);
         assert_eq!(database_export_list_object_types(DatabaseType::Kingbase, true, true, true, false), None);
+    }
+
+    #[test]
+    fn mysql_table_files_restore_session_checks_on_switch_and_finish() {
+        use super::{DatabaseExportWriter, ExportFileRole, ObjectExportDestination, ObjectExportWriter};
+        use crate::data::database_export_files::{plan_export_files, ExportFileOptions};
+
+        let options = ExportFileOptions {
+            include_structure: true,
+            include_data: true,
+            include_objects: false,
+            omit_source_schema: false,
+            merge_package_body: false,
+        };
+        let plan = plan_export_files("app", &[selected_object("TABLE", "child", None)], options).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let writer = ObjectExportWriter::new(ObjectExportDestination::Directory(root.path()), &plan).unwrap();
+        let mut file = DatabaseExportWriter::ObjectFiles { writer: Box::new(writer), destination_identity: None };
+        file.select_table_file(DatabaseType::Mysql, "child", ExportFileRole::Definition).unwrap();
+        writeln!(file, "DROP TABLE IF EXISTS child;").unwrap();
+        file.select_table_file(DatabaseType::Mysql, "child", ExportFileRole::Data).unwrap();
+        writeln!(file, "INSERT INTO child VALUES (1);").unwrap();
+        let DatabaseExportWriter::ObjectFiles { writer, .. } = file else { unreachable!() };
+        writer.finish(|| false, |_| Ok(())).unwrap();
+        for (entry, sql) in plan.iter().zip(["DROP TABLE IF EXISTS child;", "INSERT INTO child VALUES (1);"]) {
+            let text = std::fs::read_to_string(root.path().join(&entry.path)).unwrap();
+            assert!(text.starts_with("SET @DBX_OLD_FOREIGN_KEY_CHECKS = @@SESSION.FOREIGN_KEY_CHECKS;\n"));
+            assert!(text.contains(&format!("SET FOREIGN_KEY_CHECKS = 0;\n{sql}")));
+            assert!(text.ends_with("SET FOREIGN_KEY_CHECKS = @DBX_OLD_FOREIGN_KEY_CHECKS;\n"));
+        }
+    }
+
+    #[test]
+    fn postgres_object_files_place_deferred_ddl_after_routines_and_both_sides_of_a_cycle() {
+        use super::{ExportFileRole, ObjectExportDestination, ObjectExportWriter};
+        use crate::data::database_export_files::{plan_export_files, plan_postgres_restore, ExportFileOptions};
+
+        let options = ExportFileOptions {
+            include_structure: true,
+            include_data: false,
+            include_objects: true,
+            omit_source_schema: false,
+            merge_package_body: false,
+        };
+        let objects = [
+            selected_object("TABLE", "a", None),
+            selected_object("TABLE", "b", None),
+            selected_object("FUNCTION", "audit", None),
+        ];
+        let mut plan = plan_export_files("app", &objects, options).unwrap();
+        plan_postgres_restore(&mut plan).unwrap();
+        assert_eq!(plan.len(), 4);
+        assert_eq!(plan[3].path, "app/POST_DATA.sql");
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = ObjectExportWriter::new(ObjectExportDestination::Directory(root.path()), &plan).unwrap();
+        let mut deferred = Vec::new();
+        for (table, parent) in [("a", "b"), ("b", "a")] {
+            let ddl = format!(
+                "CREATE TABLE app.{table} (\n id integer PRIMARY KEY,\n CONSTRAINT fk_{table} FOREIGN KEY (id) REFERENCES app.{parent}(id)\n);\n\
+                 CREATE INDEX idx_{table} ON app.{table} (id);\n\
+                 CREATE TRIGGER audit_{table} AFTER INSERT ON app.{table} FOR EACH ROW EXECUTE FUNCTION app.audit();"
+            );
+            let (ddl, indexes, triggers) = super::split_postgres_export_table_ddl(&ddl, DatabaseType::Postgres);
+            let (ddl, keys) = extract_postgres_deferred_foreign_keys(&ddl, "app", table);
+            deferred.extend(indexes);
+            deferred.extend(triggers);
+            deferred.extend(keys);
+            writer.select_object("TABLE", table, None, ExportFileRole::Definition).unwrap();
+            writeln!(writer, "{ddl}").unwrap();
+        }
+        writer.select_object("FUNCTION", "audit", None, ExportFileRole::Definition).unwrap();
+        writeln!(writer, "-- audit function").unwrap();
+        writer.select_post_data().unwrap();
+        for statement in deferred {
+            writeln!(writer, "{statement}").unwrap();
+        }
+        writer.finish(|| false, |_| Ok(())).unwrap();
+        let read = |i: usize| std::fs::read_to_string(root.path().join(&plan[i].path)).unwrap();
+        assert_eq!(read(2), "-- audit function\n");
+        for marker in ["CREATE INDEX", "CREATE TRIGGER", "FOREIGN KEY"] {
+            assert!(!read(0).contains(marker));
+            assert!(!read(1).contains(marker));
+            assert_eq!(read(3).matches(marker).count(), 2);
+        }
+        let mut data_only = plan_export_files(
+            "app",
+            &objects[..2],
+            ExportFileOptions { include_structure: false, include_data: true, ..options },
+        )
+        .unwrap();
+        plan_postgres_restore(&mut data_only).unwrap();
+        assert!(data_only.iter().all(|file| file.role == ExportFileRole::Data));
     }
 
     #[test]

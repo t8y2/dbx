@@ -1,4 +1,5 @@
 import { shallowRef } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MongoExportProgress, MongoExportRequest, MongoExportSummary, TableExportProgress, TableExportRequest } from "@/lib/backend/api";
 import type { TreeNode, QueryResult } from "@/types/database";
@@ -52,6 +53,7 @@ describe("sidebar Mongo manual export queue", () => {
     tables.length = 0;
     mocks.mode.mockReturnValue("queued");
     mocks.exportOptions.mockReset().mockResolvedValue({ insertMode: "batch" });
+    vi.mocked(open).mockResolvedValue("C:/exports");
     mocks.save.mockResolvedValue("C:/exports/original.bson.gz");
     mocks.ensure.mockResolvedValue(undefined);
     mocks.cancel.mockResolvedValue(true);
@@ -66,12 +68,20 @@ describe("sidebar Mongo manual export queue", () => {
     mocks.export.mockImplementation((request, progress) => new Promise((resolve, reject) => operations.push({ request, progress, resolve, reject })));
   });
 
-  async function fixture() {
+  async function fixture(multiple = false) {
     const { useSidebarTreeExportRuntime } = await import("../useSidebarTreeExportRuntime");
     const { useExportTracker } = await import("../useExportTracker");
     const activeNode = shallowRef({ id: "collection", type: "mongo-collection", connectionId: "mongo-1", database: "original", label: "docs" } as TreeNode);
     const config = { id: "mongo-1", db_type: "mongodb", host: "original" };
-    const runtime = useSidebarTreeExportRuntime({ activeNode, connectionStore: { getConfig: () => config, ensureConnected: mocks.ensure } as never, settingsStore: { editorSettings: { preferredExportPath: "C:/exports" } } as never, acceptedSelectionIds: () => null });
+    const second = { ...activeNode.value, id: "second", label: "DOCS" };
+    const unrelated = { ...second, id: "unrelated", database: "other" };
+    const accepted = [activeNode.value.id, second.id, unrelated.id];
+    const runtime = useSidebarTreeExportRuntime({
+      activeNode,
+      connectionStore: { getConfig: () => config, ensureConnected: mocks.ensure, treeNodes: [activeNode.value, second, unrelated], selectedTreeNodeIds: [] } as never,
+      settingsStore: { editorSettings: { preferredExportPath: "C:/exports" } } as never,
+      acceptedSelectionIds: () => (multiple ? accepted : null),
+    });
     return { runtime, tracker: useExportTracker(), activeNode };
   }
 
@@ -358,6 +368,24 @@ describe("sidebar Mongo manual export queue", () => {
     release("settled");
   });
 
+  it.each(["PreparingSnapshot", "Writing"] as const)("cancels the last active child during %s", async (status) => {
+    const { runtime, tracker } = await tableFixture(2);
+    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", concurrency: 2 });
+    await runtime.exportData("csv");
+    await vi.waitFor(() => expect(tables).toHaveLength(2));
+    const { request, progress } = tables[1]!;
+    progress({ exportId: request.exportId, tableName: "B", rowsExported: 0, totalRows: 1, status });
+    finishTable(0);
+    await vi.waitFor(() => expect(tracker.tasks.value.find((task) => task.tableName === "A")?.canRemove).toBe(true));
+    const parent = tracker.tasks.value.find((task) => task.tableName === "A, B")!;
+    expect(parent.canCancel).toBe(true);
+    await tracker.cancelTask(parent.exportId);
+    expect(mocks.tableCancel).toHaveBeenCalledExactlyOnceWith(request.exportId);
+    expect(parent.status).toBe("Cancelling");
+    finishTable(1, "Cancelled");
+    await vi.waitFor(() => expect(parent.status).toBe("Cancelled"));
+  });
+
   it("fans a child cancellation out to active siblings and waits for both receipts", async () => {
     const { runtime, tracker } = await tableFixture(3);
     mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", concurrency: 2 });
@@ -481,6 +509,33 @@ describe("sidebar Mongo manual export queue", () => {
     operation.resolve({ exportId: operation.request.exportId, documentsExported: 2, filePath: operation.request.filePath, elapsedMs: 1 });
     await vi.waitFor(() => expect(next).toHaveBeenCalledOnce());
     expect(tracker.tasks.value[1]!.status).toBe("Done");
+  });
+
+  it("exports the captured collection selection to one directory without overwriting filenames", async () => {
+    const { runtime, activeNode } = await fixture(true);
+    const exporting = runtime.exportMongoCollection("ndjson");
+    activeNode.value = { ...activeNode.value, database: "other", label: "switched" };
+    await exporting;
+    expect(open).toHaveBeenCalledOnce();
+    expect(mocks.save).not.toHaveBeenCalled();
+    for (const [index, collection, path] of [
+      [0, "docs", "docs"],
+      [1, "DOCS", "DOCS-2"],
+    ] as const) {
+      await vi.waitFor(() => expect(operations).toHaveLength(index + 1));
+      const operation = operations[index]!;
+      expect(operation.request).toMatchObject({ database: "original", collection, format: "ndjson", filePath: `C:/exports/${path}.ndjson` });
+      operation.resolve({ exportId: operation.request.exportId, documentsExported: 1, filePath: operation.request.filePath, elapsedMs: 1 });
+    }
+  });
+
+  it("does not start any collection export when the directory picker is cancelled", async () => {
+    const { runtime, tracker } = await fixture(true);
+    vi.mocked(open).mockResolvedValueOnce(null);
+    await runtime.exportMongoCollection("ndjson");
+    expect(tracker.tasks.value).toEqual([]);
+    expect(mocks.ensure).not.toHaveBeenCalled();
+    expect(mocks.export).not.toHaveBeenCalled();
   });
 
   it("cancels a waiting collection without connecting or sending an export", async () => {

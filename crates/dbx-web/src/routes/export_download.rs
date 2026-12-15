@@ -24,6 +24,7 @@ const DOWNLOAD_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ExportKind {
+    Database,
     Table,
     QueryResult,
 }
@@ -110,6 +111,15 @@ impl DownloadJobs {
         jobs.insert(key.clone(), job.clone());
         self.expire(key, &job, PENDING_TTL, |phase| matches!(phase, JobPhase::Pending));
         Ok(receiver)
+    }
+
+    pub(crate) fn database_progress(&self, id: &str, generation: Uuid) -> Result<watch::Receiver<String>, AppError> {
+        let key = JobKey::new(ExportKind::Database, id)?;
+        self.jobs()
+            .get(&key)
+            .filter(|job| job.generation == generation)
+            .map(|job| job.progress.subscribe())
+            .ok_or_else(|| AppError::not_found("Export task is not available"))
     }
 
     pub(crate) fn start(&self, kind: ExportKind, id: &str) -> Result<RunningExport, AppError> {
@@ -207,16 +217,47 @@ impl RunningExport {
         }
     }
 
-    fn send(&self, progress: TableExportProgress) {
+    fn send<T: Serialize>(&self, progress: T) {
         #[derive(Serialize)]
-        struct ProgressEvent {
+        struct ProgressEvent<T> {
             #[serde(flatten)]
-            progress: TableExportProgress,
+            progress: T,
             generation: Uuid,
         }
         if let Ok(json) = serde_json::to_string(&ProgressEvent { progress, generation: self.generation() }) {
             self.job.progress.send_replace(json);
         }
+    }
+
+    pub(crate) fn database_progress(&self, mut event: dbx_core::database_export::ExportProgress) {
+        event.export_id.clone_from(&self.key.id);
+        self.send(event);
+    }
+
+    pub(crate) fn finish_database(self, file: DownloadFile, mut event: dbx_core::database_export::ExportProgress) {
+        use dbx_core::database_export::ExportStatus as DatabaseStatus;
+
+        if matches!(event.status, DatabaseStatus::Done) {
+            if let Err(error) = file.sync() {
+                event.status = DatabaseStatus::Error;
+                event.error = Some(error);
+            }
+        }
+        let mut phase = self.job.phase();
+        if self.job.cancellation.is_cancelled() && matches!(event.status, DatabaseStatus::Done) {
+            event.status = DatabaseStatus::Cancelled;
+        }
+        let ttl = if matches!(event.status, DatabaseStatus::Done) {
+            *phase = JobPhase::Ready(file);
+            DOWNLOAD_TTL
+        } else {
+            drop(file);
+            *phase = JobPhase::Finished;
+            FINISHED_TTL
+        };
+        drop(phase);
+        self.database_progress(event);
+        self.jobs.expire(self.key, &self.job, ttl, |_| true);
     }
 
     pub(crate) fn finish(self, file: DownloadFile, completion: ExportCompletion, cancelled: bool, table_name: &str) {
@@ -276,6 +317,16 @@ pub(crate) struct DownloadFile {
 }
 
 impl DownloadFile {
+    // The database writer requires a fresh path and opens it with create_new.
+    pub(crate) fn for_database(
+        path: std::path::PathBuf,
+        filename: String,
+        mime: &'static str,
+    ) -> Result<Self, AppError> {
+        let path = tempfile::TempPath::try_from_path(path).map_err(|error| AppError::internal(error.to_string()))?;
+        Ok(Self { path, filename, mime })
+    }
+
     pub(crate) fn new(directory: &Path, filename: String, mime: &'static str) -> Result<Self, AppError> {
         std::fs::create_dir_all(directory).map_err(|error| AppError::internal(error.to_string()))?;
         let path = tempfile::Builder::new()

@@ -4006,45 +4006,48 @@ export function planDatabaseObjectExport(request: DatabaseExportRequest): Promis
 }
 
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void): Promise<void> {
-  // 1. POST to start the export
-  const res = await fetch(apiUrl("/api/export/database"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request }),
-  });
-  if (!res.ok) throw await backendResponseError(res);
-
-  // 2. SSE to listen for progress
-  return new Promise((resolve, reject) => {
-    const es = new EventSource(apiUrl(`/api/export/database/progress/${request.exportId}`));
-    es.onmessage = (e) => {
-      const progress: ExportProgress = JSON.parse(e.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        es.close();
-        if (progress.status === "Done") {
-          // Trigger browser download; filename is decided by the server's
-          // Content-Disposition header.
-          downloadDatabaseExportFile(request.exportId);
+  const base = "/api/export/database";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) throw new Error("An export with this ID is already running");
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+  try {
+    const { generation } = await accepted;
+    const suffix = `${id}?generation=${encodeURIComponent(generation)}`;
+    await new Promise<void>((resolve, reject) => {
+      const es = new EventSource(apiUrl(`${base}/progress/${suffix}`));
+      let settled = false;
+      es.onmessage = (e) => {
+        const progress: ExportProgress & { generation: string } = JSON.parse(e.data);
+        if (settled || progress.exportId !== request.exportId || progress.generation !== generation) return;
+        onProgress(progress);
+        if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled" || progress.status === "Unknown") {
+          settled = true;
+          es.close();
+          if (progress.status === "Done") {
+            // Trigger browser download; filename is decided by the server's
+            // Content-Disposition header.
+            const download = document.createElement("a");
+            download.href = apiUrl(`${base}/download/${suffix}`);
+            download.click();
+          }
+          resolve();
         }
-        resolve();
-      }
-    };
-    es.onerror = () => {
-      es.close();
-      reject(new Error("Export SSE connection failed"));
-    };
-  });
-}
-
-function downloadDatabaseExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/database/download/${exportId}`);
-  a.click();
+      };
+      es.onerror = () => {
+        settled = true;
+        es.close();
+        reject(new Error("Export SSE connection failed"));
+      };
+    });
+  } finally {
+    activeWebDataExports.delete(key);
+  }
 }
 
 export async function cancelDatabaseExport(exportId: string): Promise<void> {
-  await post("/api/export/database/cancel", { exportId });
+  await cancelWebDataExport("database", exportId);
 }
 
 export async function clearDatabaseExportCancellation(_exportId: string): Promise<void> {
@@ -4066,6 +4069,12 @@ type WebDataExportProgress = TableExportProgress & { generation?: string };
 type WebDataExportAccepted = { generation: string };
 const activeWebDataExports = new Map<string, Promise<WebDataExportAccepted>>();
 
+async function acceptWebExport(base: string, request: DatabaseExportRequest | TableExportRequest | QueryResultExportRequest): Promise<WebDataExportAccepted> {
+  const response = await post<WebDataExportAccepted>(base, { request });
+  if (typeof response?.generation !== "string" || !response.generation) throw new Error("Export start did not return a task generation");
+  return response;
+}
+
 async function startWebDataExport(kind: WebDataExportKind, request: TableExportRequest | QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
   const base = `/api/export/${kind}`;
   const id = encodeURIComponent(request.exportId);
@@ -4074,10 +4083,7 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
 
   // Proxies can buffer the SSE headers until the first event. Start the job
   // first and rely on the server replaying the latest progress, even for tiny exports.
-  const accepted = post<WebDataExportAccepted>(base, { request }).then((response) => {
-    if (typeof response?.generation !== "string" || !response.generation) throw new Error("Export start did not return a task generation");
-    return response;
-  });
+  const accepted = acceptWebExport(base, request);
   activeWebDataExports.set(key, accepted);
 
   try {
@@ -4120,7 +4126,7 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
   }
 }
 
-async function cancelWebDataExport(kind: WebDataExportKind, exportId: string): Promise<void> {
+async function cancelWebDataExport(kind: WebDataExportKind | "database", exportId: string): Promise<void> {
   const base = `/api/export/${kind}`;
   const operation = activeWebDataExports.get(`${base}/${encodeURIComponent(exportId)}`);
   if (!operation) return;

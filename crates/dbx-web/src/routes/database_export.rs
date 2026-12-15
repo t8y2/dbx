@@ -1,10 +1,7 @@
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{Path, Query, State};
 use axum::response::sse::{Event, Sse};
 use axum::response::Response;
 use axum::Json;
@@ -17,21 +14,15 @@ use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::error::AppError;
-use crate::routes::export_download::attachment_content_disposition;
-use crate::state::{WebExportFile, WebState};
-
-const TERMINAL_PROGRESS_RETENTION: Duration = Duration::from_secs(60);
+use crate::routes::export_download::{
+    reject_download_head, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind,
+};
+use crate::state::WebState;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartExportRequest {
     pub request: DatabaseExportRequest,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CancelExportRequest {
-    pub export_id: String,
 }
 
 pub async fn plan_database_object_export(
@@ -78,75 +69,77 @@ pub async fn start_database_export(
         "sql"
     };
     let tmp_file = database_export_temp_path(&tmp_dir, extension);
-    let tmp_file_path = tmp_file.to_string_lossy().to_string();
-    req.file_path = tmp_file_path.clone();
+    req.file_path = tmp_file.to_str().ok_or_else(|| AppError::internal("Invalid export path"))?.to_string();
     req.prevent_overwrite = true;
 
     let download_filename = format!("{}.{}", sanitize_export_filename(&req.database), extension);
-    let content_format = extension.to_string();
-
-    let export_file = WebExportFile { file_path: tmp_file_path, download_filename, format: content_format };
-    let (tx, _) = watch::channel(None);
-    {
-        let mut channels = state.database_export_progress.write().await;
-        if channels.contains_key(&export_id) || state.export_files.read().await.contains_key(&export_id) {
-            return Err(AppError::from("Export is already running or waiting for download".to_string()));
-        }
-        channels.insert(export_id.clone(), tx.clone());
-    }
-
+    let mime = match extension {
+        "zip" => "application/zip",
+        "sql.gz" => "application/gzip",
+        "nb3" => "application/x-tar",
+        _ => "application/sql; charset=utf-8",
+    };
+    let download = DownloadFile::for_database(tmp_file, download_filename, mime)?;
+    let job = state.download_jobs.start(ExportKind::Database, &export_id)?;
+    let generation = job.generation();
+    // Core cancellation flags are process-wide, so never use the browser ID here.
+    req.export_id = uuid::Uuid::new_v4().to_string();
     let app = state.app.clone();
-    let state_clone = state.clone();
 
     // Exports interleave async fetches with synchronous row formatting and
     // buffered disk writes; run them off the async workers (see spawn_export_task).
     dbx_core::export_runtime::spawn_export_task(async move {
-        let completed = Mutex::new(None);
-        let result = database_export::export_database_sql_core(&app, &req, |progress| {
-            if is_terminal(&progress.status) {
-                *completed.lock().expect("export terminal progress") = Some(progress);
-            } else {
-                tx.send_replace(Some(progress));
-            }
+        dbx_core::session_credentials::with_credential_owner(job.owner(), async move {
+            let completed = Mutex::new(None);
+            let result = {
+                let export = database_export::export_database_sql_core(&app, &req, |progress| {
+                    if is_terminal(&progress.status) {
+                        *completed.lock().expect("export terminal progress") = Some(progress);
+                    } else {
+                        job.database_progress(progress);
+                    }
+                });
+                tokio::pin!(export);
+                let token = job.cancellation().token();
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => {
+                        database_export::set_export_cancelled(&req.export_id).await;
+                        export.await
+                    }
+                    result = &mut export => result,
+                }
+            };
+
+            // `export_database_sql_core` signals cancellation either by emitting a
+            // Cancelled progress and returning Ok(()), or by returning
+            // Err("Export cancelled"). Treat both as cancellation.
+            let captured = completed.into_inner().expect("export terminal progress");
+            let terminal =
+                if captured.as_ref().is_some_and(|progress| matches!(progress.status, ExportStatus::Cancelled)) {
+                    captured.expect("cancelled export progress")
+                } else {
+                    match result {
+                        Ok(()) => captured.unwrap_or_else(|| {
+                            terminal_progress(
+                                &req.export_id,
+                                ExportStatus::Error,
+                                Some("Export ended without terminal progress".into()),
+                            )
+                        }),
+                        Err(error) if error.contains("cancelled") => {
+                            terminal_progress(&req.export_id, ExportStatus::Cancelled, None)
+                        }
+                        Err(error) => terminal_progress(&req.export_id, ExportStatus::Error, Some(error)),
+                    }
+                };
+            database_export::clear_export_cancelled(&req.export_id).await;
+            job.finish_database(download, terminal);
         })
         .await;
-
-        // `export_database_sql_core` signals cancellation either by emitting a
-        // Cancelled progress and returning Ok(()), or by returning
-        // Err("Export cancelled"). Treat both as cancellation.
-        let captured = completed.into_inner().expect("export terminal progress");
-        let terminal = if captured.as_ref().is_some_and(|progress| matches!(progress.status, ExportStatus::Cancelled)) {
-            captured.expect("cancelled export progress")
-        } else {
-            match result {
-                Ok(()) => captured.unwrap_or_else(|| {
-                    terminal_progress(
-                        &req.export_id,
-                        ExportStatus::Error,
-                        Some("Export ended without terminal progress".into()),
-                    )
-                }),
-                Err(error) if error.contains("cancelled") => {
-                    terminal_progress(&req.export_id, ExportStatus::Cancelled, None)
-                }
-                Err(error) => terminal_progress(&req.export_id, ExportStatus::Error, Some(error)),
-            }
-        };
-        if matches!(terminal.status, ExportStatus::Done) {
-            state_clone.export_files.write().await.insert(req.export_id.clone(), export_file);
-        } else {
-            let _ = tokio::fs::remove_file(&req.file_path).await;
-        }
-        database_export::clear_export_cancelled(&req.export_id).await;
-        // Retain the last event even if the browser subscribes after completion.
-        tx.send_replace(Some(terminal));
-        tokio::spawn(async move {
-            tokio::time::sleep(TERMINAL_PROGRESS_RETENTION).await;
-            state_clone.database_export_progress.write().await.remove(&req.export_id);
-        });
     });
 
-    Ok(Json(serde_json::json!({ "exportId": export_id })))
+    Ok(Json(serde_json::json!({ "exportId": export_id, "generation": generation })))
 }
 
 fn is_terminal(status: &ExportStatus) -> bool {
@@ -206,23 +199,24 @@ fn sanitize_export_filename(name: &str) -> String {
 pub async fn database_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
+    Query(download): Query<DownloadGeneration>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, AppError> {
-    let channels = state.database_export_progress.read().await;
-    let tx = channels.get(&export_id).ok_or_else(|| AppError::from("Export not found".to_string()))?;
-    let rx = tx.subscribe();
-    drop(channels);
+    let rx = state.download_jobs.database_progress(&export_id, download.generation)?;
     Ok(Sse::new(export_progress_stream(rx)))
 }
 
 fn export_progress_stream(
-    mut rx: watch::Receiver<Option<ExportProgress>>,
+    mut rx: watch::Receiver<String>,
 ) -> impl Stream<Item = Result<Event, std::convert::Infallible>> {
     async_stream::stream! {
         loop {
             let progress = rx.borrow_and_update().clone();
-            if let Some(progress) = progress {
-                if let Ok(event) = Event::default().json_data(&progress) { yield Ok(event); }
-                if is_terminal(&progress.status) { break; }
+            if !progress.is_empty() {
+                #[derive(Deserialize)]
+                struct Status { status: ExportStatus }
+                let terminal = serde_json::from_str::<Status>(&progress).is_ok_and(|event| is_terminal(&event.status));
+                yield Ok(Event::default().data(progress));
+                if terminal { break; }
             }
             if rx.changed().await.is_err() { break; }
         }
@@ -230,59 +224,41 @@ fn export_progress_stream(
 }
 
 pub async fn cancel_database_export(
-    State(_state): State<Arc<WebState>>,
+    State(state): State<Arc<WebState>>,
     Json(req): Json<CancelExportRequest>,
-) -> Json<serde_json::Value> {
-    database_export::set_export_cancelled(&req.export_id).await;
-    Json(serde_json::json!({ "cancelled": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    let cancelled = state.download_jobs.cancel(ExportKind::Database, &req.export_id, req.generation)?;
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
+}
+
+pub(crate) fn download_route() -> axum::routing::MethodRouter<Arc<WebState>> {
+    axum::routing::get(database_export_download).head(reject_download_head)
 }
 
 pub async fn database_export_download(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
+    Query(download): Query<DownloadGeneration>,
 ) -> Result<Response, AppError> {
-    let export_file = state
-        .export_files
-        .write()
-        .await
-        .remove(&export_id)
-        .ok_or_else(|| AppError::from("Export file not found".to_string()))?;
-
-    let data = tokio::fs::read(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
-    // Clean up temp file
-    let _ = tokio::fs::remove_file(&export_file.file_path).await;
-
-    let content_type = if export_file.format == "zip" {
-        "application/zip"
-    } else if export_file.format == "sql.gz" {
-        "application/gzip"
-    } else if export_file.format == "nb3" {
-        "application/x-tar"
-    } else {
-        "application/sql; charset=utf-8"
-    };
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_DISPOSITION, attachment_content_disposition(&export_file.download_filename))
-        .body(Body::from(data))
-        .map_err(|e| AppError::from(e.to_string()))
+    state.download_jobs.claim(ExportKind::Database, &export_id, download.generation)?.serve().await
 }
 
 #[cfg(test)]
 mod progress_tests {
     use super::*;
+    use axum::http::header;
     use axum::response::IntoResponse;
     use dbx_core::connection::AppState;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn late_subscriber_receives_each_terminal_status_and_the_stream_closes() {
         for (status, text) in
             [(ExportStatus::Done, "Done"), (ExportStatus::Cancelled, "Cancelled"), (ExportStatus::Error, "Error")]
         {
-            let (sender, receiver) = watch::channel(None);
+            let (sender, receiver) = watch::channel(String::new());
             drop(receiver);
-            sender.send_replace(Some(terminal_progress("test-export", status, None)));
+            sender.send_replace(serde_json::to_string(&terminal_progress("test-export", status, None)).unwrap());
             let body = Sse::new(export_progress_stream(sender.subscribe())).into_response().into_body();
             let bytes = tokio::time::timeout(Duration::from_secs(1), axum::body::to_bytes(body, 4096))
                 .await
@@ -290,6 +266,86 @@ mod progress_tests {
                 .expect("serialize progress");
             assert!(std::str::from_utf8(&bytes).unwrap().contains(&format!("\"status\":\"{text}\"")));
         }
+    }
+
+    #[tokio::test]
+    async fn database_routes_require_both_session_and_generation_and_head_preserves_file() {
+        use axum::{
+            middleware,
+            routing::{get, post},
+            Router,
+        };
+        use dbx_core::session_credentials::with_credential_owner;
+        use reqwest::StatusCode;
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let app = Arc::new(AppState::new_with_plugin_dir(storage, directory.path().join("plugins")));
+        let state = Arc::new(WebState::for_tests(app, directory.path().to_owned()));
+        *state.password_hash.write().await = Some("configured".to_string());
+        state.sessions.write().await.extend(["owner".to_string(), "other".to_string()]);
+        let routes = Router::new()
+            .route("/api/progress/{id}", get(database_export_progress))
+            .route("/api/download/{id}", download_route())
+            .route("/api/cancel", post(cancel_database_export))
+            .layer(middleware::from_fn_with_state(state.clone(), crate::auth::auth_middleware))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/api", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().unwrap();
+        let start = |owner: &str| {
+            with_credential_owner(Some(owner.to_string()), async {
+                state.download_jobs.start(ExportKind::Database, "shared").unwrap()
+            })
+        };
+        let job = start("owner").await;
+        let other = start("other").await;
+        let generation = job.generation();
+        let stale = uuid::Uuid::new_v4();
+        let cancel = |owner: &str, generation| {
+            client
+                .post(format!("{origin}/cancel"))
+                .header("cookie", format!("dbx_session={owner}"))
+                .json(&json!({"exportId": "shared", "generation": generation}))
+        };
+        let get = |owner: &str, endpoint: &str, generation| {
+            client
+                .get(format!("{origin}/{endpoint}/shared?generation={generation}"))
+                .header("cookie", format!("dbx_session={owner}"))
+        };
+        for (owner, id) in [("other", generation), ("owner", stale)] {
+            assert_eq!(cancel(owner, id).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+            assert_eq!(get(owner, "progress", id).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+        assert_eq!(get("owner", "download", generation).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(cancel("other", other.generation()).send().await.unwrap().status(), StatusCode::OK);
+        assert!(other.cancellation().is_cancelled());
+        assert!(!job.cancellation().is_cancelled());
+        let file = DownloadFile::new(directory.path(), "test.sql".into(), "application/sql").unwrap();
+        std::fs::write(file.path(), b"select 1").unwrap();
+        job.finish_database(file, terminal_progress("private-id", ExportStatus::Done, None));
+        let progress = get("owner", "progress", generation).send().await.unwrap().text().await.unwrap();
+        assert!(progress.contains("\"exportId\":\"shared\""));
+        assert!(progress.contains(&generation.to_string()));
+        assert!(!progress.contains("private-id"));
+        for (owner, id) in [("other", generation), ("owner", stale)] {
+            assert_eq!(get(owner, "download", id).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+        let head = client
+            .head(format!("{origin}/download/shared?generation={generation}"))
+            .header("cookie", "dbx_session=owner")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(head.headers()["allow"], "GET");
+        let response = get("owner", "download", generation).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), "select 1");
+        assert_eq!(get("owner", "download", generation).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        server.abort();
     }
 
     #[tokio::test]
@@ -346,7 +402,14 @@ mod progress_tests {
         let Json(started) =
             start_database_export(State(state.clone()), Json(StartExportRequest { request })).await.unwrap();
         assert_eq!(started["exportId"], export_id);
-        let events = database_export_progress(State(state.clone()), Path(export_id.clone())).await.unwrap();
+        let generation = serde_json::from_value(started["generation"].clone()).unwrap();
+        let events = database_export_progress(
+            State(state.clone()),
+            Path(export_id.clone()),
+            Query(DownloadGeneration { generation }),
+        )
+        .await
+        .unwrap();
         let progress = tokio::time::timeout(
             Duration::from_secs(15),
             axum::body::to_bytes(events.into_response().into_body(), 64 * 1024),
@@ -357,7 +420,10 @@ mod progress_tests {
         let progress = std::str::from_utf8(&progress).unwrap();
         assert!(progress.contains("\"status\":\"Done\""), "{progress}");
 
-        let response = database_export_download(State(state), Path(export_id)).await.unwrap();
+        let response =
+            database_export_download(State(state), Path(export_id), Query(DownloadGeneration { generation }))
+                .await
+                .unwrap();
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/zip");
         let archive = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         assert!(archive.starts_with(b"PK\x03\x04"));

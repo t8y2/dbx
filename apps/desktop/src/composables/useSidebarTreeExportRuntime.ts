@@ -20,7 +20,7 @@ import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { sidebarMongoCollectionExportTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { fetchTableDataForExport, supportsExportReadBatches, TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
@@ -51,6 +51,9 @@ import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { buildTableStructureCopyText, type TableStructureCopyFormat, type TableStructureCopyTarget } from "@/lib/table/tableStructureCopy";
 
 type TableExportSource = Pick<TreeNode, "id" | "label" | "schema" | "catalog" | "tableType"> & { connectionId: string; database: string };
+
+type MongoExportSource = { connectionId: string; database: string; collection: string };
+type MongoCollectionExportFormat = api.MongoExportFormat | "bsonGzip";
 
 type SidebarTreeExportRuntimeOptions = {
   connectionStore: ReturnType<typeof useConnectionStore>;
@@ -722,9 +725,13 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         let nextIndex = 0;
         let exported = 0;
 
+        function canCancelChild(child: ExportTask) {
+          return child.canCancel !== false && (child.status === "Running" || child.status === "PreparingSnapshot" || child.status === "Writing");
+        }
+
         function updateCancelAvailability() {
           const canStopWaiting = unknownMessage === undefined && nextIndex < targets.length;
-          task.canCancel = !controller.signal.aborted && (canStopWaiting || [...active.keys()].some((child) => child.canCancel !== false && child.status === "Running"));
+          task.canCancel = !controller.signal.aborted && (canStopWaiting || [...active.keys()].some(canCancelChild));
         }
 
         function markUnknown(child: ExportTask, message: string) {
@@ -750,7 +757,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
           let cancelRequest: (() => Promise<void>) | undefined;
 
           const cancelChild = async () => {
-            if (child.canCancel === false || (child.status !== "Running" && child !== task)) return;
+            if (child === task ? child.canCancel === false : !canCancelChild(child)) return;
             child.status = "Cancelling";
             updateCancelAvailability();
             await cancelRequest?.();
@@ -856,21 +863,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportQueuedMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
-    if (!("activeNode" in options)) return;
-    const node = options.activeNode.value;
-    if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;
-    const connectionId = node.connectionId;
-    const database = node.database;
-    const collection = node.label;
-    const config = connectionStore.getConfig(connectionId);
-    const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
-    const preferredPath = settingsStore.editorSettings.preferredExportPath;
+  async function exportQueuedMongoCollection({ connectionId, database, collection }: MongoExportSource, outputFormat: MongoCollectionExportFormat, outputPath: string, mode: ManualExportMode, fingerprint: string | undefined) {
     const format = outputFormat === "bsonGzip" ? "bson" : outputFormat;
-    const extension = outputFormat === "bsonGzip" ? "bson.gz" : outputFormat;
-    const mode = getDefaultExportExecutionMode();
-    const outputPath = await promptExportSavePath({ defaultFileName: `${collection}.${extension}`, filters: [{ name: exportFilterName(extension), extensions: [outputFormat === "bsonGzip" ? "gz" : extension] }], preferredPath });
-    if (!outputPath) return;
     const task = addExportTask(collection, format, outputPath);
     task.canCancel = true;
     let complete!: () => void;
@@ -936,26 +930,19 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
-    if (!("activeNode" in options)) return;
-    if (isTauriRuntime()) return exportQueuedMongoCollection(outputFormat);
-    const node = options.activeNode.value;
-    if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;
+  async function exportWebMongoCollection({ connectionId, database, collection }: MongoExportSource, outputFormat: MongoCollectionExportFormat, outputPath: string) {
     const format: api.MongoExportFormat = outputFormat === "bsonGzip" ? "bson" : outputFormat;
-    const fileExtension = outputFormat === "bsonGzip" ? "bson.gz" : outputFormat;
-    const outputPath = await resolveExportOutputPath(node.label, fileExtension);
-    if (!outputPath) return;
     let task: ExportTask | null = null;
     try {
-      await connectionStore.ensureConnected(node.connectionId);
-      task = addExportTask(node.label, format, outputPath);
+      await connectionStore.ensureConnected(connectionId);
+      task = addExportTask(collection, format, outputPath);
       const currentTask = task;
       await api.exportMongodbQuery(
         {
           exportId: currentTask.exportId,
-          connectionId: node.connectionId,
-          database: node.database,
-          collection: node.label,
+          connectionId,
+          database,
+          collection,
           format,
           includeHeader: true,
           gzip: outputFormat === "bsonGzip",
@@ -986,6 +973,36 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         task.errorMessage = error instanceof Error ? error.message : String(error);
       }
       toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+    }
+  }
+
+  async function exportMongoCollection(outputFormat: MongoCollectionExportFormat) {
+    if (!("activeNode" in options)) return;
+    const selection = options.acceptedSelectionIds() ?? connectionStore.selectedTreeNodeIds;
+    const targets = sidebarMongoCollectionExportTargets(options.activeNode.value, connectionStore.treeNodes, selection).map(({ connectionId, database, label }) => ({ connectionId, database, collection: label }));
+    if (targets.length === 0) return;
+
+    const mode = isTauriRuntime() ? getDefaultExportExecutionMode() : undefined;
+    const config = mode ? connectionStore.getConfig(targets[0]!.connectionId) : undefined;
+    const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
+    const directory = await resolveMultiTableExportDirectory(targets.length);
+    if (directory === null) return;
+
+    const extension = outputFormat === "bsonGzip" ? "bson.gz" : outputFormat;
+    const usedNames = new Set<string>();
+    for (const target of targets) {
+      let name = target.collection;
+      if (targets.length > 1) {
+        const base = sanitizeExportBaseName(name) || "collection";
+        name = base;
+        let suffix = 2;
+        while (usedNames.has(name.normalize().toLowerCase())) name = `${base}-${suffix++}`;
+        usedNames.add(name.normalize().toLowerCase());
+      }
+      const path = await resolveExportOutputPath(name, extension, directory);
+      if (!path) return;
+      if (mode) await exportQueuedMongoCollection(target, outputFormat, path, mode, fingerprint);
+      else await exportWebMongoCollection(target, outputFormat, path);
     }
   }
 

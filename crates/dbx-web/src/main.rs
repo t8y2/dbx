@@ -665,7 +665,6 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
-        database_export_progress: RwLock::new(HashMap::new()),
         download_jobs: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
@@ -1497,7 +1496,7 @@ async fn serve() -> Result<(), String> {
         .route("/export/database/plan", post(routes::database_export::plan_database_object_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
-        .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))
+        .route("/export/database/download/{exportId}", routes::database_export::download_route())
         // Table export
         .route("/export/table", post(routes::table_export::start_table_export))
         .route("/export/table/progress/{exportId}", get(routes::table_export::table_export_progress))

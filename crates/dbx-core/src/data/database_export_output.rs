@@ -29,6 +29,8 @@ type ObjectFileKey = (String, String, Option<String>, ExportFileRole);
 pub(super) struct ObjectExportWriter {
     // Temp paths and the current handle must drop before the directory on Windows.
     current: Option<BufWriter<File>>,
+    restore_mysql_checks: bool,
+    post_data: Option<usize>,
     entries: Vec<StagedEntry>,
     #[cfg(test)]
     index: HashMap<String, usize>,
@@ -60,6 +62,7 @@ impl ObjectExportWriter {
         let mut entries = Vec::with_capacity(plan.len());
         let mut index = HashMap::with_capacity(plan.len());
         let mut object_paths = HashMap::new();
+        let mut post_data = None;
         for file in plan {
             validate_relative_path(&file.path)?;
             if zip.is_none() {
@@ -67,6 +70,9 @@ impl ObjectExportWriter {
             }
             if index.insert(file.path.clone(), entries.len()).is_some() {
                 return Err(format!("Duplicate export path: {}", file.path));
+            }
+            if file.role == ExportFileRole::PostData {
+                post_data = Some(entries.len());
             }
             for object in &file.objects {
                 object_paths.insert(
@@ -87,6 +93,8 @@ impl ObjectExportWriter {
             .map_err(|error| format!("Failed to stage export in {}: {error}", root.display()))?;
         Ok(Self {
             current: None,
+            restore_mysql_checks: false,
+            post_data,
             entries,
             #[cfg(test)]
             index,
@@ -117,9 +125,36 @@ impl ObjectExportWriter {
         self.select_entry(index)
     }
 
-    fn select_entry(&mut self, index: usize) -> Result<(), String> {
+    pub(super) fn select_post_data(&mut self) -> Result<(), String> {
+        if let Some(index) = self.post_data {
+            self.select_entry(index)?;
+            writeln!(self, "-- Restore after all tables, data and routines.")
+                .map_err(|error| format!("Failed to write post-data script: {error}"))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_mysql_table_file(&mut self) -> Result<(), String> {
+        writeln!(self, "SET @DBX_OLD_FOREIGN_KEY_CHECKS = @@SESSION.FOREIGN_KEY_CHECKS;\nSET FOREIGN_KEY_CHECKS = 0;")
+            .map_err(|error| format!("Failed to write MySQL table header: {error}"))?;
+        self.restore_mysql_checks = true;
+        Ok(())
+    }
+
+    // Close at file boundaries, including skipped tables in lenient mode.
+    fn close_entry(&mut self) -> Result<(), String> {
+        if self.restore_mysql_checks {
+            writeln!(self, "\nSET FOREIGN_KEY_CHECKS = @DBX_OLD_FOREIGN_KEY_CHECKS;")
+                .map_err(|error| format!("Failed to write MySQL table footer: {error}"))?;
+            self.restore_mysql_checks = false;
+        }
         self.flush().map_err(|error| format!("Failed to flush export file: {error}"))?;
         self.current = None;
+        Ok(())
+    }
+
+    fn select_entry(&mut self, index: usize) -> Result<(), String> {
+        self.close_entry()?;
         let entry = &mut self.entries[index];
         let file = if let Some(staged) = &entry.staged {
             OpenOptions::new().append(true).open(staged)
@@ -141,8 +176,7 @@ impl ObjectExportWriter {
         verify_destination: impl Fn(&Path) -> Result<(), String>,
     ) -> Result<(), ObjectExportFinishError> {
         let failed = |message| ObjectExportFinishError::Failed { published: 0, message };
-        self.flush().map_err(|error| failed(format!("Failed to flush export file: {error}")))?;
-        self.current = None;
+        self.close_entry().map_err(failed)?;
         if cancelled() {
             return Err(ObjectExportFinishError::Cancelled { published: 0 });
         }

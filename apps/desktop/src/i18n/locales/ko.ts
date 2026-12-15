@@ -2319,6 +2319,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
+    sqlServerAuthWindowsCredentials: "Windows(지정된 계정)",
+    sqlServerWindowsCredentialsHint: "DOMAIN\\user 형식의 Windows 계정을 입력하세요. user{'@'}domain UPN 형식은 지원되지 않습니다. NTLM만 지원되며 Kerberos는 지원되지 않습니다. 기본적으로 TLS 암호화가 필요하며 서버 인증서를 검증합니다.",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

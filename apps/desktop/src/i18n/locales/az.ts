@@ -1585,6 +1585,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    sqlServerAuthWindowsCredentials: "Windows (göstərilən hesab)",
+    sqlServerWindowsCredentialsHint: "DOMAIN\\user formatında Windows hesabı daxil edin; user{'@'}domain UPN formatı dəstəklənmir. Yalnız NTLM dəstəklənir, Kerberos dəstəklənmir. Susmaya görə TLS şifrələməsi tələb olunur və server sertifikatı yoxlanılır.",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

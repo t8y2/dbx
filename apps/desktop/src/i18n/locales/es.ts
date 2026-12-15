@@ -2481,6 +2481,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Las contraseñas introducidas no coinciden.",
     expiredPasswordSubmit: "Actualizar contraseña y conectar",
     expiredPasswordSubmitting: "Actualizando la contraseña...",
+    sqlServerAuthWindowsCredentials: "Windows (cuenta especificada)",
+    sqlServerWindowsCredentialsHint: "Introduzca una cuenta de Windows con el formato DOMAIN\\user; no se admite el formato UPN user{'@'}domain. Solo se admite NTLM, no Kerberos. De forma predeterminada, se requiere cifrado TLS y se valida el certificado del servidor.",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

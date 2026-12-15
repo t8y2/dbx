@@ -73,11 +73,7 @@ export function applyTabMenuPreferences(items: TabMenuItem[], preferences: TabMe
         return placement === "group";
       }),
     );
-    if (!children.length) return null;
-    if (item.executeFirstChild && children[0] !== item.children[0]) {
-      return { ...item, children, executeFirstChild: false };
-    }
-    return { ...item, children };
+    return children.length ? { ...item, children } : null;
   });
 
   // Retain submenu anchors and separators while reordering the first-level commands.

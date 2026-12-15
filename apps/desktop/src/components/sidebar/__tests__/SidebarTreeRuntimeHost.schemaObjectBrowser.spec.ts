@@ -10,9 +10,6 @@ const api = vi.hoisted(() => ({ listSchemas: vi.fn(), listObjects: vi.fn(), chec
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
   ...api,
-  listSchemaInfos: async (...args: unknown[]) => (await api.listSchemas(...args)).map((name: string) => ({ name, comment: null })),
-  saveConnections: vi.fn().mockResolvedValue(undefined),
-  executeQuery: vi.fn().mockResolvedValue({ columns: ["USERNAME"], rows: [] }),
   listPlugins: vi.fn().mockResolvedValue([]),
   listObjectStatistics: vi.fn().mockResolvedValue([]),
   loadSchemaCache: vi.fn().mockResolvedValue(null),
@@ -94,12 +91,9 @@ it.each([
   mounted.push({ app, container });
   await nextTick();
   const host = runtime.value as unknown as { buildContextMenu(node: TreeNode): ContextMenuItem[] };
-  const entry = host.buildContextMenu(node).find((item) => item.sidebarActionId === "contextMenu.openObjectBrowser" || item.sidebarActionId === "menu.navigation.view");
-  const action = entry?.executeFirstChild ? entry.children?.[0] : entry;
-  expect(action?.sidebarActionId).toBe("contextMenu.openObjectBrowser");
-  expect(action?.label).toBe(i18n.global.t("contextMenu.viewObjects"));
-  expect(action?.action).toBeDefined();
-  await action?.action?.();
+  const action = host.buildContextMenu(node).find((item) => item.label === i18n.global.t("contextMenu.openObjectBrowser"))?.action;
+  expect(action).toBeDefined();
+  await action?.();
   expect(queries.tabs.find((item) => item.mode === "objects")).toMatchObject({ database: expectedDatabase, schema: "APP_OWNER" });
   await vi.waitFor(() => expect(container.textContent).toContain("TARGET_TABLE"));
   expect(api.listObjects.mock.calls.at(-1)?.slice(0, 3)).toEqual([connection.id, expectedDatabase, dbType === "mysql" ? "node_database" : "APP_OWNER"]);

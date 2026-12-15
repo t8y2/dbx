@@ -83,7 +83,7 @@ function prepare(dbType: ConnectionConfig["db_type"]) {
   const store = useConnectionStore();
   store.connections = [connection];
   store.connectedIds.add(connection.id);
-  useSettingsStore().updateEditorSettings({ objectBrowserViewMode: "list" });
+  useSettingsStore().updateEditorSettings({ sidebarMenuLayout: "full", objectBrowserViewMode: "list" });
   return { pinia, connection, store };
 }
 function mount(component: ComponentForTest, pinia: ReturnType<typeof createPinia>) {
@@ -156,10 +156,9 @@ it.each(["postgres", "jdbc", "opengauss", "gaussdb"] as const)("keeps source vie
   const row = [...host.querySelectorAll<HTMLElement>("[title]")].find((element) => element.title === 'seq"name')!.closest<HTMLElement>(".cursor-default")!;
   row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   await nextTick();
-  expect(document.querySelector('[data-menu-action="contextMenu.viewSource"]')).not.toBeNull();
-  document.querySelector('[data-menu-action="menu.navigation.edit"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  await nextTick();
-  const properties = document.querySelector<HTMLButtonElement>('[data-menu-action="postgresSequence.title"]');
+  const menuButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")];
+  expect(menuButtons.some((button) => button.textContent?.trim() === i18n.global.t("contextMenu.viewSource"))).toBe(true);
+  const properties = menuButtons.find((button) => button.textContent?.trim() === i18n.global.t("postgresSequence.title"));
   expect(!!properties).toBe(dbType === "postgres");
   if (!properties) return;
   properties.click();

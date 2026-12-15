@@ -11,7 +11,6 @@ import { ref } from "vue";
  */
 export const schemaOptionsByKey = ref<Record<string, string[]>>({});
 export const loadingSchemaOptionsByKey = ref<Record<string, boolean>>({});
-export const schemaOptionMetadata = new Map<string, { selection: string | undefined; oracleMaintainedSchemas?: ReadonlySet<string>; revision: number }>();
 
 /**
  * The last failure of a background refresh, per cache key. A forced re-read now
@@ -41,7 +40,6 @@ export function invalidateSchemaOptionsCache(connectionId: string, database?: st
     delete schemaOptionsByKey.value[key];
     delete loadingSchemaOptionsByKey.value[key];
     delete schemaOptionsErrorByKey.value[key];
-    schemaOptionMetadata.delete(key);
     schemaOptionRequests.delete(key);
     schemaOptionRequestGenerations.set(key, (schemaOptionRequestGenerations.get(key) ?? 0) + 1);
   }

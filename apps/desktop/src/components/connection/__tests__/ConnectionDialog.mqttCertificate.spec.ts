@@ -182,7 +182,7 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
-  store.updateConnection.mockImplementation(async (config) => config);
+  store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);
 });
 
@@ -239,7 +239,6 @@ describe("ConnectionDialog MQTT certificate credentials", () => {
             }),
           }),
         }),
-        expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }),
       ),
     );
   });

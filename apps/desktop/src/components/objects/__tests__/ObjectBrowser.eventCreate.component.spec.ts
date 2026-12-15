@@ -22,11 +22,6 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     ensureConnected: mocks.ensureConnected,
     getConfig: () => connection,
-    schemaChoiceRevision: () => 0,
-    readVisibleSchemaSelection: async (...args: unknown[]) => {
-      const names = await mocks.listSchemas(...args);
-      return { names, infos: [], systemNames: new Set<string>(), visibleNames: names, oracleMaintainedSchemas: undefined };
-    },
     tableNameFilterForScope: () => undefined,
     orderByPinnedTreeNodes: (rows: unknown[]) => rows,
   }),

@@ -424,8 +424,8 @@ test("utility-only connection cache is ignored and replaced with live metadata c
 
     assert.equal(listDatabasesCalls, 1);
     assert.deepEqual(
-      store.treeNodes[0].children?.filter((child) => child.type !== "user-admin").map((child) => child.type),
-      ["database"],
+      store.treeNodes[0].children?.map((child) => child.type),
+      ["database", "user-admin"],
     );
     assert.deepEqual(
       savedPayload?.children?.map((child: any) => child.type),
@@ -437,7 +437,7 @@ test("utility-only connection cache is ignored and replaced with live metadata c
   }
 });
 
-test("empty root metadata preserves existing databases", async () => {
+test("empty root metadata does not replace existing databases with only user admin", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
   let savedPayload: any = null;
@@ -481,12 +481,12 @@ test("empty root metadata preserves existing databases", async () => {
     await store.loadDatabases("conn-1");
 
     assert.deepEqual(
-      store.treeNodes[0].children?.filter((child) => child.type !== "user-admin").map((child) => child.type),
-      ["database"],
+      store.treeNodes[0].children?.map((child) => child.type),
+      ["database", "user-admin"],
     );
     assert.deepEqual(
-      store.treeNodes[0].children?.filter((child) => child.type === "database").map((child) => child.id),
-      ["conn-1:app"],
+      store.treeNodes[0].children?.map((child) => child.id),
+      ["conn-1:app", "conn-1:__user_admin"],
     );
     assert.deepEqual(
       savedPayload?.children?.map((child: any) => child.id),
@@ -542,8 +542,8 @@ test("dropping the last visible database removes the stale node instead of prese
     await store.loadDatabases("conn-1");
 
     assert.deepEqual(
-      store.treeNodes[0].children?.filter((child) => child.type !== "user-admin").map((child) => child.type),
-      [],
+      store.treeNodes[0].children?.map((child) => child.type),
+      ["user-admin"],
     );
     assert.equal(
       store.treeNodes[0].children?.some((child) => child.id === "conn-1:app"),

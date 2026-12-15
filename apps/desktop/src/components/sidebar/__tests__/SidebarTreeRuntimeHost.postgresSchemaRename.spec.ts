@@ -9,10 +9,8 @@ import type { TreeNode } from "@/types/database";
 
 const guard = vi.hoisted(() => vi.fn(async ({ execute }: { execute: () => Promise<unknown> }) => execute()));
 vi.mock("@/lib/database/productionExecutionGuard", async (original) => ({ ...(await original<object>()), executeWithProductionSqlGuard: guard }));
-vi.mock("@/lib/tabs/tabWindowTransfer", async (original) => ({ ...(await original<object>()), otherTabWindowsMayUseSchema: vi.fn().mockResolvedValue(false) }));
 vi.mock("@/lib/backend/api", async (original) => ({
   ...(await original<object>()),
-  capturePostgresSchemaRenameTarget: vi.fn().mockResolvedValue("stable-target"),
   listPlugins: vi.fn().mockResolvedValue([]),
   executeQuery: vi.fn().mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 }),
   buildDropSchemaSql: vi.fn(async ({ databaseType, name }: { databaseType?: string; name: string }) => (databaseType === "postgres" || databaseType === "dameng" ? `DROP SCHEMA "${name}" CASCADE;` : `DROP SCHEMA "${name}";`)),
@@ -56,7 +54,6 @@ describe("sidebar schema rename and drop execution context", () => {
     const host = ref<any>();
     let controller: any;
     const node: TreeNode = { id: "pg-1:app:old_schema", type: "schema", label: "old_schema", connectionId: "pg-1", database: "app", schema: "old_schema" };
-    store.treeNodes = [{ id: "pg-1:app", type: "database", label: "app", connectionId: "pg-1", database: "app", children: [node] }];
     const root = defineComponent({
       setup: () => () =>
         h(SidebarTreeRuntimeHost, {
@@ -86,7 +83,7 @@ describe("sidebar schema rename and drop execution context", () => {
       expect(api.executeQuery).toHaveBeenCalledWith("pg-1", "app", 'ALTER SCHEMA "old_schema" RENAME TO "new_schema";', undefined, undefined, expect.objectContaining({ timeoutSecs: expect.any(Number) }));
       expect(showRenameObjectDialog.value).toBe(false);
       expect(invalidateMetadataCache).toHaveBeenCalledWith("pg-1", "app", "old_schema");
-      expect(updateSidebarPrefs).toHaveBeenCalledWith("pg-1", "app", "old_schema", "new_schema", undefined, { fingerprint: expect.any(String), revision: expect.any(Number), stamp: "stable-target" });
+      expect(updateSidebarPrefs).toHaveBeenCalledWith("pg-1", "app", "old_schema", "new_schema");
       expect(loadSchemas).toHaveBeenCalledWith("pg-1", "app", { force: true });
       expect(replacePinned).toHaveBeenCalledWith(node, expect.objectContaining({ label: "new_schema", schema: "new_schema" }));
     } finally {

@@ -174,7 +174,7 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
-  store.updateConnection.mockImplementation(async (config) => config);
+  store.updateConnection.mockResolvedValue(undefined);
   store.addConnection.mockResolvedValue(undefined);
 });
 
@@ -207,7 +207,7 @@ describe("ConnectionDialog whitespace trimming", () => {
 
     await saveDialog();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: "docker.for.mac.host.internal" }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: "docker.for.mac.host.internal" }));
   });
 
   it("keeps the password untouched so surrounding spaces stay significant", async () => {
@@ -215,7 +215,7 @@ describe("ConnectionDialog whitespace trimming", () => {
 
     await saveDialog();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ password: " padded secret " }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ password: " padded secret " }));
   });
 
   it("does not trim the host for file-path based connections", async () => {
@@ -236,7 +236,7 @@ describe("ConnectionDialog whitespace trimming", () => {
 
     await saveDialog();
 
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: "/tmp/ spaced name.db " }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: "/tmp/ spaced name.db " }));
   });
 });
 
@@ -268,7 +268,7 @@ describe("ConnectionDialog TDengine port", () => {
 
     await saveDialog();
 
-    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port }));
     expect(props.open).toBe(false);
     props.editConfig = store.updateConnection.mock.calls[0]![0];
     props.open = true;
@@ -276,7 +276,7 @@ describe("ConnectionDialog TDengine port", () => {
 
     expect(inputByValue(String(port))).not.toBeNull();
     await saveDialog();
-    expect(store.updateConnection).toHaveBeenLastCalledWith(expect.objectContaining({ db_type: "tdengine", port }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenLastCalledWith(expect.objectContaining({ db_type: "tdengine", port }));
   });
 
   it.each([
@@ -287,6 +287,6 @@ describe("ConnectionDialog TDengine port", () => {
 
     expect(inputByValue("6041")).not.toBeNull();
     await saveDialog();
-    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port: 6041 }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ db_type: "tdengine", port: 6041 }));
   });
 });

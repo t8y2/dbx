@@ -58,23 +58,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 	objectTimestamps := timestampProjection("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS')", "TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS')")
 	nullTimestamps := timestampProjection("CAST(NULL AS VARCHAR2(19))", "CAST(NULL AS VARCHAR2(19))")
 	projection := func(name, kind string) string {
-		comments := "CAST(NULL AS VARCHAR2(4000))"
-		if kind == "TABLE" || kind == "VIEW" || kind == "MATERIALIZED_VIEW" {
-			comments = "c.COMMENTS"
-		}
-		return fmt.Sprintf("SELECT %s AS OBJECT_NAME, '%s' AS %s, %s AS COMMENTS%s", name, kind, typeColumn, comments, parentColumns)
-	}
-	commentJoin := func(alias, name, kind string) string {
-		dictionary, column := "TAB_COMMENTS", "TABLE_NAME"
-		condition := " AND c.TABLE_TYPE = '" + kind + "'"
-		if kind == "MATERIALIZED_VIEW" {
-			dictionary, column, condition = "MVIEW_COMMENTS", "MVIEW_NAME", ""
-		}
-		owner := "c.OWNER = " + alias + ".OWNER AND "
-		if sessionUser {
-			owner = ""
-		}
-		return " LEFT JOIN " + prefix + dictionary + " c ON " + owner + "c." + column + " = " + name + condition
+		return fmt.Sprintf("SELECT %s AS OBJECT_NAME, '%s' AS %s, CAST(NULL AS VARCHAR2(4000)) AS COMMENTS%s", name, kind, typeColumn, parentColumns)
 	}
 	var branches []string
 	if requested["TABLE"] {
@@ -83,27 +67,29 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 			mvOwner = ""
 		}
 		branches = append(branches, projection("t.TABLE_NAME", "TABLE")+statusProjection("CAST(NULL AS VARCHAR2(8))")+nullTimestamps+
-			" FROM "+prefix+"TABLES t"+commentJoin("t", "t.TABLE_NAME", "TABLE")+" WHERE "+ownerPredicate("t", schema)+" AND t.NESTED = 'NO'"+
+			" FROM "+prefix+"TABLES t WHERE "+ownerPredicate("t", schema)+" AND t.NESTED = 'NO'"+
 			" AND NOT EXISTS (SELECT 1 FROM "+prefix+"MVIEWS mv WHERE "+mvOwner+"mv.MVIEW_NAME = t.TABLE_NAME)")
 	}
 	if requested["VIEW"] {
 		if tablesOnly {
 			branches = append(branches, projection("v.VIEW_NAME", "VIEW")+
-				" FROM "+prefix+"VIEWS v"+commentJoin("v", "v.VIEW_NAME", "VIEW")+" WHERE "+ownerPredicate("v", schema))
+				" FROM "+prefix+"VIEWS v WHERE "+ownerPredicate("v", schema))
 		} else {
 			// ALL_OBJECTS is the canonical dictionary for view status (same source
 			// the broad object list and DBeaver use); ALL_VIEWS has no STATUS.
-			branches = append(branches, projection("o.OBJECT_NAME", "VIEW")+statusProjection("o.STATUS")+objectTimestamps+
-				" FROM "+prefix+"OBJECTS o"+commentJoin("o", "o.OBJECT_NAME", "VIEW")+" WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'VIEW'")
+			branches = append(branches, "SELECT o.OBJECT_NAME AS OBJECT_NAME, 'VIEW' AS OBJECT_TYPE, "+
+				"CAST(NULL AS VARCHAR2(4000)) AS COMMENTS"+parentColumns+statusProjection("o.STATUS")+objectTimestamps+
+				" FROM "+prefix+"OBJECTS o WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'VIEW'")
 		}
 	}
 	if requested["MATERIALIZED_VIEW"] {
 		if tablesOnly {
 			branches = append(branches, projection("mv.MVIEW_NAME", "MATERIALIZED_VIEW")+
-				" FROM "+prefix+"MVIEWS mv"+commentJoin("mv", "mv.MVIEW_NAME", "MATERIALIZED_VIEW")+" WHERE "+ownerPredicate("mv", schema))
+				" FROM "+prefix+"MVIEWS mv WHERE "+ownerPredicate("mv", schema))
 		} else {
-			branches = append(branches, projection("o.OBJECT_NAME", "MATERIALIZED_VIEW")+statusProjection("o.STATUS")+objectTimestamps+
-				" FROM "+prefix+"OBJECTS o"+commentJoin("o", "o.OBJECT_NAME", "MATERIALIZED_VIEW")+" WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'MATERIALIZED VIEW'")
+			branches = append(branches, "SELECT o.OBJECT_NAME AS OBJECT_NAME, 'MATERIALIZED_VIEW' AS OBJECT_TYPE, "+
+				"CAST(NULL AS VARCHAR2(4000)) AS COMMENTS"+parentColumns+statusProjection("o.STATUS")+objectTimestamps+
+				" FROM "+prefix+"OBJECTS o WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'MATERIALIZED VIEW'")
 		}
 	}
 	if !tablesOnly {

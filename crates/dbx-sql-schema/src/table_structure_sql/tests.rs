@@ -46,6 +46,18 @@ fn postgres_foreign_table_create_quotes_server_options_and_comments() {
 }
 
 #[test]
+fn polardb_postgres_creates_the_same_foreign_table_as_postgres() {
+    let mut options =
+        structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
+    let postgres = build_create_table_sql_with_dialect_options(options.clone(), None, foreign_create_options("server"));
+    options.driver_profile = Some("polardb-postgres".into());
+    let polar = build_create_table_sql_with_dialect_options(options, None, foreign_create_options("server"));
+    assert!(polar.warnings.is_empty(), "{:?}", polar.warnings);
+    assert!(polar.statements[0].starts_with("CREATE FOREIGN TABLE "));
+    assert_eq!(polar.statements, postgres.statements);
+}
+
+#[test]
 fn postgres_foreign_table_create_validates_required_server_and_options() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
     for server in ["", " ", "invalid\0server"] {

@@ -187,8 +187,8 @@ pub(super) async fn prepare_table_ddl(
             }
         } else {
             let partition_ddl = if !rebuild
-                && matches!((source_db_type, target_db_type), (DatabaseType::Postgres, DatabaseType::Postgres))
-                && matches!(target_driver_profile.as_deref(), None | Some("postgres"))
+                && *source_db_type == DatabaseType::Postgres
+                && target_db_type.is_native_postgres_profile(target_driver_profile.as_deref())
             {
                 crate::schema::get_postgres_selected_partition_ddl(
                     state,

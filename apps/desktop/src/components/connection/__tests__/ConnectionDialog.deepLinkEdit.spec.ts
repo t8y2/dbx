@@ -1119,8 +1119,11 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     expect(store.addConnection).not.toHaveBeenCalled();
   });
 
-  it("hydrates a later-opened update without clearing omitted database or schema filters", async () => {
-    const saved = savedConnection({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", url_params: "sslmode=require", visible_schemas: ["approved_schema"], default_schema: "archive" });
+  it.each([
+    ["postgres", "PostgreSQL"],
+    ["polardb-postgres", "PolarDB (PostgreSQL)"],
+  ])("hydrates a later-opened %s update without clearing omitted database or schema filters", async (driver_profile, driver_label) => {
+    const saved = savedConnection({ db_type: "postgres", driver_profile, driver_label, url_params: "sslmode=require", visible_schemas: ["approved_schema"], default_schema: "archive" });
     const props = await mountDialog(saved, "dbx://connection/new?id=saved-production&user=new-user&password=new-password", false);
     props.open = true;
     await settle();
@@ -1139,6 +1142,8 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     expect(store.updateConnection).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "saved-production",
+        driver_profile,
+        driver_label,
         username: "new-user",
         password: "new-password",
         visible_databases: ["orders"],

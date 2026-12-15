@@ -40,11 +40,11 @@ describe("sidebar schema rename and drop execution context", () => {
     renameObjectName.value = "";
   });
 
-  it("renames a PostgreSQL schema without sending an empty or target schema context", async () => {
+  it.each([undefined, "polardb-postgres"])("renames a PostgreSQL schema without sending an empty or target schema context (profile %s)", async (profile) => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useConnectionStore();
-    store.connections = [{ id: "pg-1", name: "PG", db_type: "postgres", host: "localhost", port: 5432, username: "postgres", database: "app" } as any];
+    store.connections = [{ id: "pg-1", name: "PG", db_type: "postgres", driver_profile: profile, host: "localhost", port: 5432, username: "postgres", database: "app" } as any];
     vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
     const invalidateMetadataCache = vi.spyOn(store, "invalidateMetadataCache").mockImplementation(() => {});
     const updateSidebarPrefs = vi.spyOn(store, "updateSidebarPreferencesAfterSchemaRename").mockResolvedValue(undefined);
@@ -71,6 +71,10 @@ describe("sidebar schema rename and drop execution context", () => {
     try {
       app.mount(container);
       await nextTick();
+      expect(findMenuItem(host.value.buildContextMenu({ ...node, schema: "pg_catalog" }), "contextMenu.renameSchema")).toBeUndefined();
+      store.connections[0]!.read_only = true;
+      expect(findMenuItem(host.value.buildContextMenu(node), "contextMenu.renameSchema")).toBeUndefined();
+      store.connections[0]!.read_only = false;
       const items: ContextMenuItem[] = host.value.buildContextMenu(node);
       const rename = items.find((item) => item.sidebarActionId === "contextMenu.renameSchema");
       expect(rename).toBeDefined();

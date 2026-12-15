@@ -22,6 +22,7 @@ import { canDropDatabaseTables, canEmptyDatabaseTables, useDatabaseTableEmpty } 
 import { useI18n } from "vue-i18n";
 import { launchPlDebug, openPlDebugRecovery } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
@@ -4452,7 +4453,7 @@ const canRenameObject = computed(() => {
 function canRenamePostgresSchema(node: TreeNode): boolean {
   if (node.type !== "schema" || !node.connectionId || !node.database || !node.schema) return false;
   const config = connectionStore.getConfig(node.connectionId);
-  return config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres") && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
+  return isNativePostgresProfile(config?.db_type, config?.driver_profile) && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
 }
 
 function isValidPostgresSchemaRenameName(name: string): boolean {

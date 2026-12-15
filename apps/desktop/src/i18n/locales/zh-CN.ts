@@ -2342,6 +2342,7 @@ export default withEnglishFallback({
     customJavaPathEmpty: "自定义 Java 运行环境路径为空，请选择 Java 可执行文件。",
     agentJavaTooOld: "该驱动需要 Java 21。请在驱动管理器中使用 DBX 托管 JRE 21，或选择 Java 21 可执行文件。",
     agentDriverUpdateConnectionHint: "当前连接使用的内置驱动有可用更新，连接失败可能与本地驱动版本过旧有关。请在「驱动管理」中更新对应驱动后重试。",
+    agentStartupTrustDirHint: "Agent 启动失败可能是安全软件正在扫描或拦截 DBX 的 Agent 文件。请将以下目录加入安全软件的信任区（白名单），然后重试：{dir}",
     jdbcPluginNotInstalled: "JDBC 插件未安装，请先安装 JDBC 插件再使用此连接。",
     connectFailedTitle: "连接失败",
     fullErrorMessage: "完整错误信息",

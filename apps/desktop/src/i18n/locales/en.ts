@@ -2408,6 +2408,7 @@ export default {
     customJavaPathEmpty: "Custom Java runtime path is empty. Please choose a Java executable.",
     agentJavaTooOld: "This driver requires Java 21. Use DBX managed JRE 21 or select a Java 21 executable in Driver Manager.",
     agentDriverUpdateConnectionHint: "A built-in driver update is available for this connection. The connection failure may be related to an outdated local driver. Update the corresponding driver in Driver Manager, then retry.",
+    agentStartupTrustDirHint: "Agent startup may be failing because security software is scanning or blocking DBX agent files. Add the following directory to your security software's trusted list (allowlist), then retry: {dir}",
     jdbcPluginNotInstalled: "JDBC plugin is not installed. Install the optional JDBC plugin to use this connection.",
     connectFailedTitle: "Connection failed",
     fullErrorMessage: "Full error message",

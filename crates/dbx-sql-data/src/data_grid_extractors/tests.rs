@@ -63,6 +63,23 @@ fn temporal_insert_request() -> DataGridExtractRequest {
 }
 
 #[test]
+fn postgres_copy_insert_decodes_bytea_from_both_result_protocols() {
+    let mut request = request(DataGridExtractorId::SqlInserts);
+    request.columns[0].data_type = Some("pg_catalog.bytea".into());
+    request.columns[1].data_type = Some("text".into());
+    request.rows = vec![
+        vec![json!(r"\x00275cFf"), json!(r"\x00275cFf")],
+        vec![json!("0x00275cFf"), json!("plain")],
+        vec![json!(r"\x"), json!(null)],
+    ];
+
+    let sql = extract_data_grid_selection(request).unwrap().text;
+    assert_eq!(sql.matches("decode('00275cFf', 'hex')").count(), 2, "{sql}");
+    assert!(sql.contains("decode('', 'hex')"), "{sql}");
+    assert!(sql.contains(r"E'\\x00275cFf'"), "{sql}");
+}
+
+#[test]
 fn oracle_query_insert_uses_real_result_types_without_table_metadata() {
     for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
         let mut value = serde_json::to_value(request(DataGridExtractorId::SqlInserts)).unwrap();
@@ -220,6 +237,49 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
             assert!(text.contains(&format!("{expected} ({expected}) VALUES (1);")), "{database_type:?}: {text}");
             if !include_database_name {
                 assert_eq!(text, format!("INSERT INTO {expected} ({expected}) VALUES (1);"));
+            }
+        }
+    }
+}
+
+#[test]
+fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
+    use crate::data_grid_sql::DataGridCopyInsertMode;
+
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::SqlDeletesInserts] {
+        for insert_mode in [DataGridCopyInsertMode::Merged, DataGridCopyInsertMode::RowByRow] {
+            for row_count in [1, 2] {
+                let mut request = request(extractor);
+                request.database_type = Some(DatabaseType::SapHana);
+                request.table_meta = Some(DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("APP".to_string()),
+                    table_name: "users".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: None,
+                });
+                request.rows = vec![vec![json!(1), json!("O'Reilly, 中文")], vec![json!(2), Value::Null]];
+                request.rows.truncate(row_count);
+                request.options.sql.insert_mode = insert_mode;
+
+                let expected = match (extractor, row_count) {
+                    (DataGridExtractorId::SqlInserts, 1) => {
+                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    (DataGridExtractorId::SqlInserts, _) => {
+                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                    (_, 1) => {
+                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    _ => {
+                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \"APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                };
+                let result = extract_data_grid_selection(request).expect("HANA SQL extraction");
+                assert_eq!(result.text, expected, "{extractor:?}, {insert_mode:?}, {row_count} rows");
+                assert_eq!(result.row_count, row_count);
             }
         }
     }

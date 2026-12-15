@@ -1,4 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
+import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -87,6 +88,7 @@ export function prepareDatabaseBackupRestore(runId: string, index: number): Prom
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -131,6 +133,8 @@ import type {
   OwnerInfo,
   QueryResult,
   SqlReferenceAnalysis,
+  SqlSyntaxDiagnostic,
+  SqlEditorAnalysis,
   DatabaseType,
   InstalledPlugin,
   JdbcDriverInfo,
@@ -317,7 +321,7 @@ import type {
 import type { BuildTableSelectSqlOptions } from "@/lib/table/tableSelectSql";
 import type { DatabaseSearchSql, DatabaseSearchSqlOptions, SearchResultWhereOptions } from "@/lib/database/databaseSearch";
 import type { DatabaseStructureSearchSql, DatabaseStructureSearchSqlOptions } from "@/lib/database/databaseStructureSearch";
-import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceInput, FingerprintOracleRoutineObjectSourceInput, RewriteOracleRoutineReferencesInput, ValidateOracleExecutableObjectSourceInput } from "@/lib/table/objectSourceEditor";
+import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceInput, FingerprintOracleRoutineObjectSourceInput, NewObjectSourceStatements, RewriteOracleRoutineReferencesInput, ValidateOracleExecutableObjectSourceInput } from "@/lib/table/objectSourceEditor";
 import type { OracleTriggerSqlInput, PreparedOracleTriggerSql } from "@/lib/database/oracleTriggerSql";
 import type { OracleTableReferenceRewriteInput, OracleViewRenameSource, OracleViewRenameSourceInput, OracleViewRenameSourceReview } from "@/types/database";
 import type { BuildViewDdlInput } from "@/lib/table/viewDdl";
@@ -570,6 +574,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   return normalizeConnectionTestResult(await response.json(), config);
 }
 
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  await post("/api/connection/change-expired-password", { config, new_password: newPassword });
+}
+
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------
@@ -605,6 +613,10 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
 
 export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
   return post("/api/connection/connect", { config, clientAttempt });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number): Promise<ConnectionConnectResult> {
+  return post("/api/connection/connect-info", { config, clientAttempt });
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -978,15 +990,10 @@ export async function clearPluginObservationInterest(_ownerId: string): Promise<
 /**
  * Subscribe to backend connection-liveness messages (#4339).
  *
- * The SSE payload is one `ConnectionLivenessMessage`: the plugin stream's `{ kind }` wrapper
- * multiplexes two streams, whereas here `kind` is the message's own discriminator.
+ * The SSE payload matches the `ConnectionLivenessMessage` emitted by the desktop shell.
  */
 export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLivenessMessage) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/liveness-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionLivenessMessage);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-liveness", (data) => onEvent(JSON.parse(data) as ConnectionLivenessMessage));
 }
 
 /**
@@ -995,11 +1002,7 @@ export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLiv
  * `{ connectionId }`，因此前端在 desktop（Tauri 事件）与 web 两种传输上解析同一种结构。
  */
 export async function subscribeConnectionIdleClosed(onEvent: (event: ConnectionIdleClosedEvent) => void): Promise<() => void> {
-  const source = new EventSource(apiUrl("/api/connection/idle-closed-events"));
-  source.onmessage = (message) => {
-    onEvent(JSON.parse(message.data) as ConnectionIdleClosedEvent);
-  };
-  return () => source.close();
+  return subscribeWebAppEvent("connection-idle-closed", (data) => onEvent(JSON.parse(data) as ConnectionIdleClosedEvent));
 }
 
 async function pluginAssetPayload(path: string): Promise<PluginUiAssetPayload> {
@@ -1581,6 +1584,10 @@ export async function getTablePartitioning(connectionId: string, database: strin
   return get(`/api/schema/table-partitioning?${qs({ connection_id: connectionId, database, schema, table })}`);
 }
 
+export async function listDorisPartitions(connectionId: string, database: string, schema: string, table: string, catalog?: string): Promise<import("@/types/database").DorisPartitionsResult> {
+  return get(`/api/schema/doris-partitions?${qs({ connection_id: connectionId, database, schema, table, catalog })}`);
+}
+
 export async function listInvalidIndexes(connectionId: string, database: string, schema: string, table: string): Promise<string[]> {
   return get(`/api/schema/invalid-indexes?${qs({ connection_id: connectionId, database, schema, table })}`);
 }
@@ -2075,6 +2082,14 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return post("/api/query/analyze-sql-references", { sql, dialect });
 }
 
+export async function analyzeSqlSyntax(sql: string, dialect?: string): Promise<SqlSyntaxDiagnostic[]> {
+  return post("/api/query/analyze-sql-syntax", { sql, dialect });
+}
+
+export async function analyzeSqlEditor(sql: string, dialect?: string): Promise<SqlEditorAnalysis> {
+  return post("/api/query/analyze-sql-editor", { sql, dialect });
+}
+
 export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
   return post("/api/query/find-statement-at-cursor", {
     sql,
@@ -2265,6 +2280,12 @@ export async function buildCopyTableDataSql(options: CopyTableDataSqlOptions): P
 
 export async function buildExecutableObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<string[]> {
   return post("/api/query/build-executable-object-source-statements", {
+    input,
+  });
+}
+
+export async function buildNewObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<NewObjectSourceStatements> {
+  return post("/api/query/build-new-object-source-statements", {
     input,
   });
 }
@@ -3474,7 +3495,7 @@ export async function listSqlFilesInFolder(_folderPath: string, _fileFilter?: st
   throw new Error("Listing SQL files in a folder is only available in the desktop app");
 }
 
-export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {
+export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string, _includeContentHash?: boolean): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {
   throw new Error("Searching SQL file contents is only available in the desktop app");
 }
 
@@ -3555,6 +3576,11 @@ export async function cancelGlobalSearch(_searchId: string): Promise<void> {
 export interface GlobalSearchSettings {
   roots: string[];
   extensions: string[];
+  matchMode?: "precise" | "enhanced";
+  showQuickFilters?: boolean;
+  itemTypes?: Record<string, boolean>;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
 }
 
 export async function loadGlobalSearchSettings(): Promise<GlobalSearchSettings | null> {
@@ -4037,9 +4063,11 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
   const { exportId } = request;
+  // A proxy may hold the SSE response until the first progress event. The server
+  // replays the latest event even if a small table finishes before we subscribe.
+  await post("/api/export/table", { request });
 
   return new Promise((resolve, reject) => {
-    let started = false;
     let settled = false;
     const eventSource = new EventSource(apiUrl(`/api/export/table/progress/${exportId}`));
 
@@ -4048,14 +4076,6 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       settled = true;
       eventSource.close();
       callback();
-    };
-
-    eventSource.onopen = () => {
-      if (started) return;
-      started = true;
-      post("/api/export/table", { request }).catch((error) => {
-        finish(() => reject(error));
-      });
     };
 
     eventSource.onmessage = (event) => {

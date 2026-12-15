@@ -59,31 +59,39 @@ vi.mock("@/components/ui/button", async () => {
 });
 
 import SshHostKeyPromptDialog from "@/components/ssh/SshHostKeyPromptDialog.vue";
+import { subscribeConnectionIdleClosed, subscribeConnectionLiveness } from "@/lib/backend/http";
 
-class MockEventSource {
+class MockEventSource extends EventTarget {
   static instances: MockEventSource[] = [];
+  static readonly OPEN = 1;
 
   readonly url: string;
-  onmessage: ((event: MessageEvent<string>) => void) | null = null;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
+
   closed = false;
+  readyState = 0;
 
   constructor(url: string | URL) {
+    super();
     this.url = String(url);
     MockEventSource.instances.push(this);
   }
 
   emit(data: unknown) {
-    this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(data) }));
+    this.emitNamed("ssh-prompt", data);
+  }
+
+  emitNamed(name: string, data: unknown) {
+    this.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) }));
   }
 
   open() {
-    this.onopen?.();
+    this.readyState = MockEventSource.OPEN;
+    this.dispatchEvent(new Event("open"));
   }
 
   error() {
-    this.onerror?.();
+    this.readyState = 0;
+    this.dispatchEvent(new Event("error"));
   }
 
   close() {
@@ -124,6 +132,41 @@ async function mountDialog() {
 }
 
 describe("SshHostKeyPromptDialog web bridge", () => {
+  it("shares one web stream for connection notifications and SSH prompts", async () => {
+    const onLiveness = vi.fn();
+    const onIdleClosed = vi.fn();
+    const stopLiveness = await subscribeConnectionLiveness(onLiveness);
+    const stopIdleClosed = await subscribeConnectionIdleClosed(onIdleClosed);
+    try {
+      await mountDialog();
+      expect(MockEventSource.instances).toHaveLength(1);
+      const source = MockEventSource.instances[0]!;
+      expect(source.url).toBe("/api/events");
+
+      source.emitNamed("connection-liveness", { kind: "resync" });
+      source.emitNamed("connection-idle-closed", { connectionId: "demo" });
+      source.emitNamed("ssh-prompt", { type: "prompt", request: { id: "shared-stream", kind: "HostKeyVerify", host: "shared.example.test", port: 22 } });
+      await nextTick();
+
+      expect(onLiveness.mock.calls).toEqual([[{ kind: "resync" }]]);
+      expect(onIdleClosed.mock.calls).toEqual([[{ connectionId: "demo" }]]);
+      expect(document.body.textContent).toContain("shared.example.test");
+
+      stopLiveness();
+      source.emitNamed("connection-liveness", { kind: "resync" });
+      expect(onLiveness).toHaveBeenCalledTimes(1);
+      expect(source.closed).toBe(false);
+
+      mountedApps.pop()!.unmount();
+      expect(source.closed).toBe(false);
+      stopIdleClosed();
+      expect(source.closed).toBe(true);
+    } finally {
+      stopLiveness();
+      stopIdleClosed();
+    }
+  });
+
   it("keeps the prompt above a later body-mounted connection dialog and answerable", async () => {
     await mountDialog();
 
@@ -173,7 +216,6 @@ describe("SshHostKeyPromptDialog web bridge", () => {
     await mountDialog();
 
     const eventSource = MockEventSource.instances[0];
-    expect(eventSource?.url).toBe("/api/ssh/prompts");
 
     eventSource?.emit({
       type: "prompt",

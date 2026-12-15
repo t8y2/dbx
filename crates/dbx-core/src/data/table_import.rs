@@ -274,6 +274,7 @@ pub enum TableImportTextEncoding {
     Auto,
     Utf8,
     Gbk,
+    Windows1252,
     Utf16Le,
     Utf16Be,
 }
@@ -284,6 +285,7 @@ impl TableImportTextEncoding {
             TableImportTextEncoding::Auto => None,
             TableImportTextEncoding::Utf8 => Some(encoding_rs::UTF_8),
             TableImportTextEncoding::Gbk => Some(encoding_rs::GBK),
+            TableImportTextEncoding::Windows1252 => Some(encoding_rs::WINDOWS_1252),
             TableImportTextEncoding::Utf16Le => Some(encoding_rs::UTF_16LE),
             TableImportTextEncoding::Utf16Be => Some(encoding_rs::UTF_16BE),
         }
@@ -294,6 +296,7 @@ impl TableImportTextEncoding {
             TableImportTextEncoding::Auto => "auto",
             TableImportTextEncoding::Utf8 => "UTF-8",
             TableImportTextEncoding::Gbk => "GBK / GB18030",
+            TableImportTextEncoding::Windows1252 => "Windows-1252",
             TableImportTextEncoding::Utf16Le => "UTF-16 LE",
             TableImportTextEncoding::Utf16Be => "UTF-16 BE",
         }
@@ -1150,7 +1153,7 @@ fn auto_detect_text_encoding_from_bytes(bytes: &[u8]) -> Result<(TableImportText
             return Ok((encoding, 0));
         }
     }
-    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string())
+    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string())
 }
 
 pub(crate) fn resolve_text_encoding_from_bytes(
@@ -1251,7 +1254,7 @@ fn auto_detect_text_encoding_from_file_with_progress(
     if gbk.valid {
         return Ok((TableImportTextEncoding::Gbk, 0));
     }
-    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string())
+    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string())
 }
 
 pub(crate) fn resolve_text_encoding_from_file_with_progress(
@@ -1378,7 +1381,9 @@ pub fn parse_delimited_file_with_options(
                 Err(error) => return Err(error),
             }
         }
-        return Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string());
+        return Err(
+            "Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string()
+        );
     }
 
     let (reader, config, encoding) = open_delimited_csv_reader_with_progress(path, source_format, options, |_| {})?;
@@ -1482,7 +1487,9 @@ fn parse_delimited_preview_file_with_options(
                 Err(error) => return Err(error),
             }
         }
-        return Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string());
+        return Err(
+            "Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string()
+        );
     }
 
     let (reader, config, encoding) = open_delimited_csv_reader_with_progress(path, source_format, options, |_| {})?;
@@ -5468,6 +5475,7 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
         DatabaseType::Iris => 1,
         DatabaseType::SapHana => 1,
+        DatabaseType::Oscar => 1,
         DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
@@ -5673,6 +5681,10 @@ pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String
     let full_table = qualified_table(table, schema, db_type, None);
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). The import truncate always runs as
+        // its own statement, so the "must be the first statement in a transaction" rule holds.
+        DatabaseType::Db2 => format!("TRUNCATE TABLE {full_table} IMMEDIATE"),
         _ => format!("TRUNCATE TABLE {full_table}"),
     }
 }
@@ -5787,7 +5799,11 @@ fn text_data_type(db_type: &DatabaseType) -> &'static str {
     match db_type {
         DatabaseType::SqlServer => "NVARCHAR(MAX)",
         DatabaseType::SapHana => "NCLOB",
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng | DatabaseType::Db2 => "CLOB",
+        DatabaseType::Oracle
+        | DatabaseType::OceanbaseOracle
+        | DatabaseType::Dameng
+        | DatabaseType::Db2
+        | DatabaseType::Oscar => "CLOB",
         DatabaseType::ClickHouse => "String",
         DatabaseType::Hive
         | DatabaseType::Transwarp
@@ -11280,6 +11296,28 @@ second</t></si>
     }
 
     #[test]
+    fn parses_windows_1252_csv_when_selected_explicitly() {
+        // The byte for "Å" before the newline is invalid UTF-8 and GBK.
+        let (bytes, _, had_errors) = encoding_rs::WINDOWS_1252.encode("id,city\n1,Å\n2,Ålesund\n");
+        assert!(!had_errors);
+
+        assert!(auto_detect_text_encoding_from_bytes(bytes.as_ref()).is_err());
+
+        let parsed = parse_delimited_bytes_with_options(
+            bytes.as_ref(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions { encoding: Some(TableImportTextEncoding::Windows1252), ..Default::default() },
+            10,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.effective_encoding, Some(TableImportTextEncoding::Windows1252));
+        assert_eq!(parsed.columns, vec!["id", "city"]);
+        assert_eq!(parsed.rows[0], vec![serde_json::json!("1"), serde_json::json!("Å")]);
+        assert_eq!(parsed.rows[1], vec![serde_json::json!("2"), serde_json::json!("Ålesund")]);
+    }
+
+    #[test]
     fn file_encoding_detection_validates_utf8_and_gbk_in_one_monotonic_scan() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-encoding-{}.csv", uuid::Uuid::new_v4()));
         let bytes = b"id,name\n1,\xD6\xD0\n";
@@ -11294,6 +11332,40 @@ second</t></si>
 
         assert_eq!(encoding, TableImportTextEncoding::Gbk);
         assert_eq!(bom_len, 0);
+        assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
+        assert!(progress.windows(2).all(|window| window[0] <= window[1]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn windows_1252_file_requires_explicit_encoding_for_preview_and_import() {
+        // The byte for "Å" before the newline is invalid UTF-8 and GBK.
+        let (bytes, _, had_errors) = encoding_rs::WINDOWS_1252.encode("id,city\n1,Å\n2,Ålesund\n");
+        assert!(!had_errors);
+        let path = std::env::temp_dir().join(format!("dbx-table-import-encoding-1252-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, bytes.as_ref()).unwrap();
+        let mut progress = Vec::new();
+
+        let error = auto_detect_text_encoding_from_file_with_progress(&path.to_string_lossy(), |bytes_read| {
+            progress.push(bytes_read)
+        })
+        .unwrap_err();
+        assert!(error.contains("Windows-1252"), "{error}");
+        let options =
+            TableImportParseOptions { encoding: Some(TableImportTextEncoding::Windows1252), ..Default::default() };
+        let preview = parse_delimited_preview_file_with_options(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            10,
+        )
+        .unwrap();
+        let imported =
+            parse_delimited_file_with_options(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 10)
+                .unwrap();
+        assert_eq!(preview.effective_encoding, Some(TableImportTextEncoding::Windows1252));
+        assert_eq!(preview.rows, imported.rows);
+        assert_eq!(imported.rows[1], vec![serde_json::json!("2"), serde_json::json!("Ålesund")]);
         assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
         assert!(progress.windows(2).all(|window| window[0] <= window[1]));
         let _ = std::fs::remove_file(path);
@@ -14017,6 +14089,47 @@ second</t></si>
     }
 
     #[test]
+    fn oscar_create_table_plan_uses_clob_and_native_oscar_types() {
+        let data = ParsedImportFile {
+            columns: vec![
+                "id".to_string(),
+                "active".to_string(),
+                "amount".to_string(),
+                "created_on".to_string(),
+                "created_at".to_string(),
+                "notes".to_string(),
+            ],
+            rows: vec![vec![
+                serde_json::json!(1),
+                serde_json::json!(true),
+                serde_json::json!("12.5"),
+                serde_json::json!("2026-07-07"),
+                serde_json::json!("2026-07-07 08:15:00"),
+                serde_json::json!("long text"),
+            ]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = data
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+
+        let plan = build_import_create_table_plan(&data, &mappings, "events", "SYSDBA", &DatabaseType::Oscar).unwrap();
+
+        assert_eq!(
+            plan.sql,
+            "CREATE TABLE \"SYSDBA\".\"events\" (\n  \"id\" BIGINT,\n  \"active\" BOOLEAN,\n  \"amount\" DOUBLE,\n  \"created_on\" DATE,\n  \"created_at\" TIMESTAMP,\n  \"notes\" CLOB\n)"
+        );
+    }
+
+    #[test]
     fn create_table_plan_uses_sqlserver_float_for_inferred_decimals() {
         let data = ParsedImportFile {
             columns: vec![
@@ -14398,6 +14511,70 @@ second</t></si>
     }
 
     #[test]
+    fn oscar_import_uses_schema_qualified_single_row_inserts_with_literal_backslashes() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "ID".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "active".to_string(),
+                target_column: "ACTIVE".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "path".to_string(),
+                target_column: "PATH".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "active".to_string(), "path".to_string()],
+            rows: vec![
+                vec![serde_json::json!(1), serde_json::json!(true), serde_json::json!(r"C:\tmp\o'clock")],
+                vec![serde_json::json!(2), serde_json::json!(false), serde_json::json!("Grace")],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[
+                ("ID".to_string(), "BIGINT".to_string()),
+                ("ACTIVE".to_string(), "BOOLEAN".to_string()),
+                ("PATH".to_string(), "CLOB".to_string()),
+            ],
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(1, TRUE, 'C:\\tmp\\o''clock')"
+                        .to_string(),
+                    row_count: 1,
+                },
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(2, FALSE, 'Grace')"
+                        .to_string(),
+                    row_count: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn transwarp_import_batches_preserve_values_across_multiple_statements() {
         let mappings = vec!["id", "label", "payload"]
             .into_iter()
@@ -14631,6 +14808,7 @@ second</t></si>
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Postgres, 1000), 1000);
@@ -14932,6 +15110,16 @@ second</t></si>
             &[vec![serde_json::json!("row1")]],
         )
         .is_some());
+    }
+
+    #[test]
+    fn import_truncate_uses_db2_immediate_and_keeps_other_engines_unchanged() {
+        assert_eq!(
+            truncate_sql("WORKFLOW_MATCH_LIST", "DB2INST1", &DatabaseType::Db2),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE"
+        );
+        assert_eq!(truncate_sql("events", "public", &DatabaseType::Postgres), "TRUNCATE TABLE \"public\".\"events\"");
+        assert_eq!(truncate_sql("events", "main", &DatabaseType::Sqlite), "DELETE FROM \"main\".\"events\"");
     }
 
     #[test]

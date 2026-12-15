@@ -4,10 +4,16 @@ import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const windowState = vi.hoisted(() => ({ label: "main", alwaysOnTop: false }));
+const windowState = vi.hoisted(() => ({ label: "main", alwaysOnTop: false, windows: false }));
 const listeners = vi.hoisted(() => [] as Array<{ event: string; unlisten: () => void }>);
+const startDragging = vi.hoisted(() => vi.fn(async () => {}));
+const toggleMaximize = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/backend/platform")>()),
+  isWindows: () => windowState.windows,
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (event: string) => {
@@ -37,7 +43,8 @@ vi.mock("@tauri-apps/api/window", () => ({
     onResized: async () => () => {},
     onFocusChanged: async () => () => {},
     minimize: async () => {},
-    toggleMaximize: async () => {},
+    startDragging,
+    toggleMaximize,
   }),
 }));
 
@@ -118,6 +125,10 @@ function clickPin(host: HTMLElement, label: string = PIN_ON_LABEL): void {
   button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 }
 
+function toolbarPointer(target: Element, type: string, x: number, buttons: number) {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, clientX: x, buttons }));
+}
+
 const toolbarProps = {
   isDark: false,
   themeMode: "light",
@@ -145,23 +156,70 @@ const toolbarProps = {
   immediateSyncing: false,
 };
 
-describe("always-on-top button visibility", () => {
+describe("desktop window toolbar", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
     listeners.length = 0;
     windowState.label = "main";
     windowState.alwaysOnTop = false;
+    windowState.windows = false;
+    startDragging.mockClear();
+    toggleMaximize.mockClear();
     pinia = createPinia();
     setActivePinia(pinia);
   });
 
-  it("keeps the actual title bar on Tauri's intentional native drag path", async () => {
+  it("keeps Tauri's native drag path on platforms other than Windows", async () => {
     const { host, unmount } = mount(AppToolbar, toolbarProps);
     await settled();
 
     expect(host.querySelector(".app-toolbar")?.getAttribute("data-tauri-drag-region")).toBe("");
     expect(host.querySelector('.app-toolbar > [data-tauri-drag-region=""]')).not.toBeNull();
 
+    unmount();
+  });
+
+  it.each([".app-toolbar", "[data-toolbar-workspace-spacer]"])("only starts a Windows window move after a held pointer travels on %s", async (selector) => {
+    windowState.windows = true;
+    const { host, unmount } = mount(AppToolbar, toolbarProps);
+    await settled();
+
+    const region = host.querySelector(selector)!;
+    // Tauri's injected handler must leave these regions alone on Windows.
+    expect(region.hasAttribute("data-tauri-drag-region")).toBe(false);
+    toolbarPointer(region, "pointerdown", 0, 1);
+    toolbarPointer(region, "pointermove", 2, 1);
+    toolbarPointer(region, "pointerup", 2, 0);
+    toolbarPointer(region, "pointermove", 20, 0);
+    expect(startDragging).not.toHaveBeenCalled();
+
+    toolbarPointer(region, "pointerdown", 0, 1);
+    toolbarPointer(region, "pointermove", 20, 1);
+    toolbarPointer(region, "pointermove", 30, 1);
+    expect(startDragging).toHaveBeenCalledOnce();
+
+    unmount();
+  });
+
+  it("ignores canceled Windows drags and gestures starting on toolbar buttons", async () => {
+    windowState.windows = true;
+    const { host, unmount } = mount(AppToolbar, toolbarProps);
+    await settled();
+
+    const toolbar = host.querySelector(".app-toolbar")!;
+    const button = toolbar.querySelector("button")!;
+    toolbarPointer(toolbar, "pointerdown", 0, 1);
+    toolbarPointer(toolbar, "pointercancel", 0, 0);
+    toolbarPointer(toolbar, "pointermove", 20, 1);
+
+    toolbarPointer(button, "pointerdown", 0, 1);
+    toolbarPointer(button, "pointermove", 20, 1);
+    button.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(startDragging).not.toHaveBeenCalled();
+    expect(toggleMaximize).not.toHaveBeenCalled();
+
+    toolbar.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await vi.waitFor(() => expect(toggleMaximize).toHaveBeenCalledOnce());
     unmount();
   });
 

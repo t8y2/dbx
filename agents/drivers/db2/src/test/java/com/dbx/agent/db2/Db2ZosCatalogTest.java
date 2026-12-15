@@ -124,7 +124,7 @@ class Db2ZosCatalogTest {
         TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
             rows(),
             rows(row("NAME", "REUSE_COPY_ID", "TYPENAME", "INTEGER", "NULLS", "Y", "DEFAULT", "-1",
-                     "LENGTH", 4, "SCALE", 0, "REMARKS", ""))));
+                     "DEFAULT_SOURCE", "4", "LENGTH", 4, "SCALE", 0, "REMARKS", ""))));
 
         List<ColumnInfo> columns = agent.getColumns("APP", "STATEMENT_TABLE");
 
@@ -132,6 +132,8 @@ class Db2ZosCatalogTest {
         String columnSql = captured.get(1);
         assertTrue(columnSql.contains("DEFAULTVALUE AS DEFAULT"),
             "z/OS keeps the value in DEFAULTVALUE; DEFAULT is only a source code");
+        // LOB length lives in LENGTH2: LENGTH holds the 4-byte descriptor.
+        assertTrue(columnSql.contains("LENGTH2"), "a LOB's real maximum is in LENGTH2");
     }
 
     @Test
@@ -175,7 +177,7 @@ class Db2ZosCatalogTest {
     }
 
     @Test
-    void zosViewSourceCastsTheLobInsteadOfSelectingItDirectly() {
+    void zosViewSourceReadsStatementBecauseTextIsUnusedOnZos() {
         Db2Agent agent = new Db2Agent();
         zosCatalog(agent);
         List<String> captured = new ArrayList<>();
@@ -187,9 +189,11 @@ class Db2ZosCatalogTest {
         assertEquals("CREATE VIEW APP.ORDER_VIEW AS SELECT 1 AS ID FROM SYSIBM.SYSDUMMY1", source.getSource());
         String sql = captured.get(0);
         assertTrue(sql.contains("FROM SYSIBM.SYSVIEWS WHERE CREATOR = ?"), sql);
-        // z/OS raises SQLCODE -134 when a LOB column is selected without narrowing,
-        // and -138 when the CAST is wider than the declared VARCHAR(1500).
-        assertTrue(sql.contains("CAST(SUBSTR(TEXT,1,1500) AS VARCHAR(1500))"), sql);
+        // SYSVIEWS.TEXT and SEQNO are documented as "not used" on z/OS, and a live
+        // catalog confirms it: all 648 views have TEXT blank and STATEMENT filled.
+        // Reading TEXT returned an empty source for every view.
+        assertTrue(sql.contains("SUBSTR(STATEMENT,1,32704)"), sql);
+        assertFalse(sql.contains("TEXT"), "SYSVIEWS.TEXT is empty on z/OS");
     }
 
     @Test
@@ -319,9 +323,12 @@ class Db2ZosCatalogTest {
         assertTrue(sql.contains("UNIQUERULE = 'P'"), sql);
         assertTrue(sql.contains("K.COLSEQ = F.COLSEQ"), sql);
         assertFalse(sql.contains("R.IXNAME"), sql);
-        // One table name has a primary index in many schemas; without the collapse the
-        // join multiplies rows.
-        assertTrue(sql.contains("GROUP BY TBNAME"), sql);
+        // The parent is identified by schema and name. Resolving by name alone and
+        // picking one owner with MIN(TBCREATOR) matched 4 real foreign keys to a
+        // different table, whose primary key has other columns in those positions.
+        assertTrue(sql.contains("I.TBCREATOR = R.REFTBCREATOR"), sql);
+        assertFalse(sql.contains("MIN(TBCREATOR)"), sql);
+        assertFalse(sql.contains("GROUP BY TBNAME"), sql);
         // A single round trip: the previous version issued one query per relationship.
         assertEquals(1, captured.size());
     }
@@ -369,12 +376,20 @@ class Db2ZosCatalogTest {
                 row("NAME", "NO_DEFAULT", "TYPENAME", "CHAR", "NULLS", "N",
                     "DEFAULT", "", "DEFAULT_SOURCE", "N",
                     "LENGTH", 10, "SCALE", 0, "REMARKS", ""),
-                // 'Y' = no constant default either. Many of these columns are NOT NULL,
-                // where a NULL default would be contradictory, so the code does not mean
-                // "DEFAULT NULL"; the value column is filler and must not become ''.
-                row("NAME", "NO_CONSTANT_DEFAULT", "TYPENAME", "VARCHAR", "NULLS", "Y",
+                // 'Y' with NULLS='Y' = DEFAULT NULL.
+                row("NAME", "NULL_DEFAULT", "TYPENAME", "VARCHAR", "NULLS", "Y",
                     "DEFAULT", "", "DEFAULT_SOURCE", "Y",
                     "LENGTH", 20, "SCALE", 0, "REMARKS", ""),
+                // 'Y' with NULLS='N' = NOT NULL WITH DEFAULT, which is the type's
+                // default: an empty string for a varying-length character column.
+                // 26998 columns in a live catalog carry this combination.
+                row("NAME", "TYPE_DEFAULT", "TYPENAME", "VARCHAR", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 20, "SCALE", 0, "REMARKS", ""),
+                // The numeric form of the same combination is a zero, not ''.
+                row("NAME", "NUMERIC_TYPE_DEFAULT", "TYPENAME", "INTEGER", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 4, "SCALE", 0, "REMARKS", ""),
                 // '1' = constant. A single blank is the real value of a CHAR column,
                 // so it has to survive as ' ' rather than collapse to absent.
                 row("NAME", "BLANK_CONSTANT", "TYPENAME", "CHAR", "NULLS", "N",
@@ -384,8 +399,12 @@ class Db2ZosCatalogTest {
         List<ColumnInfo> columns = agent.getColumns("APP", "ITEM");
 
         assertNull(columns.get(0).getColumn_default(), "N means there is no default");
-        assertNull(columns.get(1).getColumn_default(), "Y means there is no constant default");
-        assertEquals("' '", columns.get(2).getColumn_default(), "a blank constant is real data");
+        assertEquals("NULL", columns.get(1).getColumn_default(), "Y with NULLS=Y is DEFAULT NULL");
+        assertEquals("''", columns.get(2).getColumn_default(),
+            "Y with NULLS=N is NOT NULL WITH DEFAULT: the type's default");
+        assertEquals("0", columns.get(3).getColumn_default(),
+            "the type default of a numeric column is zero");
+        assertEquals("' '", columns.get(4).getColumn_default(), "a blank constant is real data");
     }
 
     /**
@@ -393,6 +412,121 @@ class Db2ZosCatalogTest {
      * arithmetic or a syntax error: 1900-01-01 evaluates to 1898, and 00.00.00
      * fails with -104. They have to be quoted like character values.
      */
+    /**
+     * z/OS catalog type codes are not SQL type names. Passing them through put
+     * {@code TIMESTMP}, {@code VARG(10)} and {@code VARBIN(4)} into generated DDL,
+     * which z/OS rejects: -204 for the unknown name and -104 for the length form.
+     * A LOB also came out as {@code CLOB(4)} because LENGTH is the descriptor and
+     * the real maximum is in LENGTH2.
+     */
+    @Test
+    void zosColumnTypesAreTranslatedFromCatalogSpellingToSql() {
+        Db2Agent agent = new Db2Agent();
+        zosCatalog(agent);
+        List<String> captured = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
+            rows(),
+            rows(
+                row("NAME", "LOAD_TS", "TYPENAME", "TIMESTMP", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 10, "SCALE", 6, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "DOC_CLOB", "TYPENAME", "CLOB", "NULLS", "Y",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 4, "SCALE", 0, "LENGTH2", 2097152, "REMARKS", ""),
+                row("NAME", "LONG_TXT", "TYPENAME", "LONGVAR", "NULLS", "Y",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 4028, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "BIN_COL", "TYPENAME", "VARBIN", "NULLS", "Y",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 16, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "AMOUNT", "TYPENAME", "DECIMAL", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 11, "SCALE", 2, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "RATIO", "TYPENAME", "FLOAT", "NULLS", "Y",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "N",
+                    "LENGTH", 8, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""))));
+
+        List<ColumnInfo> columns = agent.getColumns("APP", "ITEM");
+
+        assertEquals("TIMESTAMP(6)", columns.get(0).getData_type(),
+            "TIMESTMP is not a SQL type; the precision is in SCALE");
+        assertEquals("CLOB(2097152)", columns.get(1).getData_type(),
+            "a LOB's length is LENGTH2, not the 4-byte descriptor in LENGTH");
+        assertEquals("VARCHAR(4028)", columns.get(2).getData_type(),
+            "LONGVAR maps to VARCHAR");
+        assertEquals("VARBINARY(16)", columns.get(3).getData_type(),
+            "VARBIN maps to VARBINARY");
+        assertEquals("DECIMAL(11,2)", columns.get(4).getData_type());
+        assertEquals("DOUBLE", columns.get(5).getData_type(),
+            "LENGTH 8 is double precision; FLOAT(n) is not valid on z/OS");
+    }
+
+    /**
+     * A NOT NULL column with no constant default still carries one on z/OS:
+     * {@code DEFAULT='Y'} with {@code NULLS='N'} means NOT NULL WITH DEFAULT,
+     * where the value is the type's own default. Reporting it as absent dropped
+     * that from 26998 columns in a live catalog.
+     */
+    @Test
+    void zosNotNullWithDefaultCarriesTheTypeDefault() {
+        Db2Agent agent = new Db2Agent();
+        zosCatalog(agent);
+        List<String> captured = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
+            rows(),
+            rows(
+                row("NAME", "CHG_TS", "TYPENAME", "TIMESTMP", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 10, "SCALE", 6, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "CHG_DATE", "TYPENAME", "DATE", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 4, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "TOTAL_QTY", "TYPENAME", "INTEGER", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 4, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "NOTE_TXT", "TYPENAME", "VARCHAR", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "Y",
+                    "LENGTH", 40, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""))));
+
+        List<ColumnInfo> columns = agent.getColumns("APP", "ITEM");
+
+        assertEquals("CURRENT TIMESTAMP", columns.get(0).getColumn_default());
+        assertEquals("CURRENT DATE", columns.get(1).getColumn_default());
+        assertEquals("0", columns.get(2).getColumn_default());
+        assertEquals("''", columns.get(3).getColumn_default());
+    }
+
+    /**
+     * The remaining default source codes that carry meaning: S and U are special
+     * registers that must stay unquoted, and 5/6 are hex and UX constants that
+     * have to keep their bit-string form.
+     */
+    @Test
+    void zosSpecialRegisterAndHexDefaultsKeepTheirExpressionForm() {
+        Db2Agent agent = new Db2Agent();
+        zosCatalog(agent);
+        List<String> captured = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
+            rows(),
+            rows(
+                row("NAME", "UPDATED_BY", "TYPENAME", "CHAR", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "S",
+                    "LENGTH", 10, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "MODIFIED_BY", "TYPENAME", "CHAR", "NULLS", "N",
+                    "DEFAULT", "", "DEFAULT_SOURCE", "U",
+                    "LENGTH", 10, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""),
+                row("NAME", "BITS", "TYPENAME", "CHAR", "NULLS", "N",
+                    "DEFAULT", "0000", "DEFAULT_SOURCE", "5",
+                    "LENGTH", 2, "SCALE", 0, "LENGTH2", 0, "REMARKS", ""))));
+
+        List<ColumnInfo> columns = agent.getColumns("APP", "ITEM");
+
+        // Quoting these would turn the register into the literal 'CURRENT SQLID'.
+        assertEquals("CURRENT SQLID", columns.get(0).getColumn_default());
+        assertEquals("SESSION_USER", columns.get(1).getColumn_default());
+        assertEquals("X'0000'", columns.get(2).getColumn_default());
+    }
+
     @Test
     void zosTemporalDefaultsAreQuotedBecauseBareTextIsNotALiteral() {
         Db2Agent agent = new Db2Agent();

@@ -36,6 +36,10 @@ describe("sidebar connection badges", () => {
     }
     expect(databaseIconAssetName("SQLite-Worker")).toBe("sqlite");
     expect(databaseIconAssetName("oracle-10g")).toBe("oracle");
+    // connectionIconType returns driver_profile, so a saved z/OS connection asks
+    // for "db2-zos" (normalised to db2_zos). Without an entry here DatabaseIcon
+    // found no asset and fell back to the generic Lucide icon.
+    expect(databaseIconAssetName("db2-zos")).toBe("db2");
     expect(databaseIconAssetName("toString")).toBeUndefined();
   });
 

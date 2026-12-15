@@ -81,8 +81,14 @@ public final class Db2Agent extends AbstractJdbcAgent {
      * have a branch in {@link #zosTableType}: a code without one reaches the
      * client as a bare letter, and "G" is additionally dropped by any table-type
      * filter because it normalises to no known kind.
+     *
+     * <p>The list is the documented set minus the values that are not tables
+     * under a schema's tree: H (history), R (archive), C (clone) and D
+     * (accelerator-only) are not separately browsable, but P (XML implicit) is a
+     * real table - one is present in a live catalog - so it is included. A type
+     * left out of this list disappears from the tree entirely.
      */
-    private static final String ZOS_TABLE_TYPES = "'T','V','A','M','X','G'";
+    private static final String ZOS_TABLE_TYPES = "'T','V','A','M','X','G','P'";
     /**
      * SYSIBM.SYSINDEXES.UNIQUERULE values that make an index unique, verified
      * against a live z/OS catalog: P (unique, no nullable key), U (unique),
@@ -90,6 +96,16 @@ public final class Db2Agent extends AbstractJdbcAgent {
      * Note that P does not imply a primary key; use SYSTABCONST for that.
      */
     private static final Set<String> ZOS_UNIQUE_INDEX_RULES = Set.of("P", "U", "C", "X");
+    /**
+     * SYSIBM.SYSCOLUMNS.DEFAULT source codes understood by
+     * {@link #zosDefaultLiteral}: the constant codes (1, 3, 4) whose text is in
+     * DEFAULTVALUE, and the generated-default codes (A, B, D, E, F, I, J, K, L,
+     * Q, R, X, d) whose DEFAULTVALUE is blank. Verified against a live catalog.
+     * A code outside this set is treated as "no explicit default" rather than
+     * rendering its DEFAULTVALUE as a literal.
+     */
+    private static final Set<String> KNOWN_DEFAULT_CODES =
+        Set.of("1", "3", "4", "A", "B", "D", "E", "F", "I", "J", "K", "L", "Q", "R", "X", "d");
 
     /** Set once per connection; every z/OS metadata query branches on it. */
     private volatile boolean zosCatalog;
@@ -379,29 +395,34 @@ public final class Db2Agent extends AbstractJdbcAgent {
             if (zosCatalog) {
                 // z/OS keeps definitions in SYSIBM.SYSVIEWS / SYSIBM.SYSROUTINES,
                 // where the schema column is CREATOR for views and SCHEMA for
-                // routines. TEXT cannot be selected directly (SQLCODE -134), so it
-                // is narrowed with SUBSTR before the CAST.
+                // routines.
                 //
-                // The two TEXT columns have very different declared sizes: the
-                // SYSVIEWS one is VARCHAR(1500) and the SYSROUTINES one is a LOB.
-                // A CAST batch wider than the declared length fails with -138
-                // (SQLSTATE 22011), so each branch uses its own bound. Views are
-                // stored one row per SEQNO, so their segments are concatenated;
-                // in practice a view fits in a single segment.
+                // The view definition lives in STATEMENT, not TEXT: on this
+                // platform TEXT and SEQNO are documented as "not used", and a live
+                // catalog confirms it - every one of 648 SYSVIEWS rows has TEXT
+                // blank (1500 spaces) and STATEMENT filled. Reading TEXT returned an
+                // empty string for every view, which also emptied anything generated
+                // from the retrieved source. STATEMENT is a CLOB, so it is narrowed
+                // with SUBSTR before the CAST; the widest view seen is 9554 bytes.
+                //
+                // SUBSTR pads a short value with blanks up to the requested length,
+                // so the result is trimmed back: without it every view source came
+                // back as exactly 32704 characters with the definition followed by
+                // 23000 blanks, which also broke any diff against the same view.
+                //
+                // The routine branch keeps TEXT, which is populated there: also
+                // verified against the live catalog. Its bound differs because that
+                // TEXT is a LOB rather than a VARCHAR.
                 if ("VIEW".equals(normalizedType)) {
-                    String sql = "SELECT CAST(SUBSTR(TEXT,1,1500) AS VARCHAR(1500)) AS TXT "
-                        + "FROM SYSIBM.SYSVIEWS WHERE CREATOR = ? AND NAME = ? ORDER BY SEQNO";
-                    StringBuilder text = new StringBuilder();
+                    String sql = "SELECT RTRIM(CAST(SUBSTR(STATEMENT,1,32704) AS VARCHAR(32704))) AS TXT "
+                        + "FROM SYSIBM.SYSVIEWS WHERE CREATOR = ? AND NAME = ?";
                     try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                         stmt.setString(1, schema);
                         stmt.setString(2, name);
                         try (ResultSet rs = stmt.executeQuery()) {
-                            while (rs.next()) {
-                                text.append(coalesce(rs.getString(1)));
-                            }
+                            source = rs.next() ? coalesce(rs.getString(1)) : "";
                         }
                     }
-                    source = text.toString();
                 } else {
                     String sql = "SELECT CAST(SUBSTR(TEXT,1,32704) AS VARCHAR(32704)) AS TXT "
                         + "FROM SYSIBM.SYSROUTINES WHERE SCHEMA = ? AND NAME = ?";
@@ -436,10 +457,29 @@ public final class Db2Agent extends AbstractJdbcAgent {
             Set<String> pkColumns = new java.util.HashSet<>();
             // z/OS has no SYSCAT.KEYCOLUSE/TABCONST (-204). Primary key columns are
             // reachable through the constraint's backing index in SYSIBM.SYSKEYS.
+            //
+            // SYSTABCONST alone is not enough: 2078 of the 13454 primary indexes in a
+            // live catalog have no SYSTABCONST row at all, and for those the column
+            // list came back empty, so the tree showed no primary key. The index is
+            // the authority when the constraint is missing, which is why the second
+            // branch reads UNIQUERULE 'P' directly.
+            //
+            // The constraint branch is preferred when both exist because a table can
+            // carry more than one index with UNIQUERULE 'P' - that value means
+            // "unique with no nullable key", not "primary key" - and only
+            // SYSTABCONST says which one backs the declared constraint. The index
+            // branch is restricted to tables with no constraint so it cannot add a
+            // competing index's columns.
             String pkSql = zosCatalog
-                ? "SELECT K.COLNAME FROM SYSIBM.SYSTABCONST C "
+                ? "SELECT K.COLNAME FROM SYSIBM.SYSKEYS K "
+                    + "JOIN SYSIBM.SYSINDEXES I ON I.NAME = K.IXNAME AND I.CREATOR = K.IXCREATOR "
+                    + "WHERE I.UNIQUERULE = 'P' AND I.TBCREATOR = ? AND I.TBNAME = ? "
+                    + "AND NOT EXISTS (SELECT 1 FROM SYSIBM.SYSTABCONST C "
+                    + "  WHERE C.TYPE = 'P' AND C.TBCREATOR = ? AND C.TBNAME = ?) "
+                    + "UNION "
+                    + "SELECT K.COLNAME FROM SYSIBM.SYSTABCONST C "
                     + "JOIN SYSIBM.SYSKEYS K ON K.IXNAME = C.IXNAME AND K.IXCREATOR = C.IXOWNER "
-                    + "WHERE C.TYPE = 'P' AND C.TBCREATOR = ? AND C.TBNAME = ? ORDER BY K.COLSEQ"
+                    + "WHERE C.TYPE = 'P' AND C.TBCREATOR = ? AND C.TBNAME = ?"
                 : """
                 SELECT kc.COLNAME FROM SYSCAT.KEYCOLUSE kc
                 JOIN SYSCAT.TABCONST tc ON kc.CONSTNAME = tc.CONSTNAME AND kc.TABSCHEMA = tc.TABSCHEMA AND kc.TABNAME = tc.TABNAME
@@ -448,6 +488,12 @@ public final class Db2Agent extends AbstractJdbcAgent {
             try (PreparedStatement stmt = requireConnected().prepareStatement(pkSql)) {
                 stmt.setString(1, schema);
                 stmt.setString(2, table);
+                if (zosCatalog) {
+                    stmt.setString(3, schema);
+                    stmt.setString(4, table);
+                    stmt.setString(5, schema);
+                    stmt.setString(6, table);
+                }
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         pkColumns.add(rs.getString(1).trim());
@@ -465,7 +511,7 @@ public final class Db2Agent extends AbstractJdbcAgent {
             // generated DDL and made it fail with SQLCODE -104.
             String colSql = zosCatalog
                 ? "SELECT NAME, TYPENAME, COLTYPE, NULLS, DEFAULTVALUE AS DEFAULT, DEFAULT AS DEFAULT_SOURCE, "
-                    + "LENGTH, SCALE, REMARKS "
+                    + "LENGTH, LENGTH2, SCALE, REMARKS "
                     + "FROM SYSIBM.SYSCOLUMNS WHERE TBCREATOR = ? AND TBNAME = ? ORDER BY COLNO"
                 : """
                 SELECT COLNAME, TYPENAME, NULLS, DEFAULT, LENGTH, SCALE, REMARKS
@@ -483,19 +529,26 @@ public final class Db2Agent extends AbstractJdbcAgent {
                         String typeName = zosCatalog ? zosTypeName(rs) : rs.getString(2).trim();
                         Integer length = intObject(rs, "LENGTH");
                         Integer scale = intObject(rs, "SCALE");
-                        String dataType = formatDataType(typeName, length, scale);
+                        ZosType zosType = zosCatalog
+                            ? zosType(typeName, length, intObject(rs, "LENGTH2"), scale)
+                            : null;
+                        String dataType = zosCatalog
+                            ? zosType.sqlType()
+                            : formatDataType(typeName, length, scale);
 
                         String rawDefault = metadataString(rs, "DEFAULT");
+                        boolean nullable = "Y".equals(trimToEmpty(rs.getString("NULLS")).trim());
                         String defaultValue;
                         if (zosCatalog) {
                             // DEFAULT is a source code on z/OS, not the value: the
-                            // text lives in DEFAULTVALUE. Both are needed to tell a
-                            // blank constant from "no default", so the value is not
-                            // trimmed here - a CHAR default of ' ' is real data.
+                            // text lives in DEFAULTVALUE, aliased to DEFAULT here.
+                            // The value is not trimmed - a CHAR default of ' ' is
+                            // real data, and blank-versus-absent depends on NULLS.
                             defaultValue = zosDefaultLiteral(
-                                typeName,
+                                zosType,
                                 metadataString(rs, "DEFAULT_SOURCE"),
-                                rawDefault);
+                                rawDefault,
+                                !nullable);
                         } else {
                             defaultValue = trimNullable(rawDefault);
                         }
@@ -503,14 +556,20 @@ public final class Db2Agent extends AbstractJdbcAgent {
                         result.add(new ColumnInfo(
                             name,
                             dataType,
-                            "Y".equals(rs.getString("NULLS").trim()),
+                            nullable,
                             defaultValue,
                             pkColumns.contains(name),
                             null,
                             metadataString(rs, "REMARKS"),
-                            NUMERIC_PRECISION_TYPES.contains(typeName) ? length : null,
-                            NUMERIC_SCALE_TYPES.contains(typeName) ? scale : null,
-                            CHARACTER_LENGTH_TYPES.contains(typeName) ? length : null
+                            zosCatalog
+                                ? zosType.numericPrecision()
+                                : (NUMERIC_PRECISION_TYPES.contains(typeName) ? length : null),
+                            zosCatalog
+                                ? zosType.numericScale()
+                                : (NUMERIC_SCALE_TYPES.contains(typeName) ? scale : null),
+                            zosCatalog
+                                ? zosType.characterLength()
+                                : (CHARACTER_LENGTH_TYPES.contains(typeName) ? length : null)
                         ));
                     }
                 }
@@ -750,24 +809,26 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 // and SYSFOREIGNKEYS only stores the referencing side. The referenced
                 // column comes from the referenced table's primary key, joined by COLSEQ.
                 //
-                // The primary key is read from SYSINDEXES (UNIQUERULE 'P') rather than
-                // SYSTABCONST: on the subsystems seen so far nearly every SYSRELS row has
-                // a blank IXNAME, and some tables have a primary index with no
-                // SYSTABCONST row at all, which silently drops the referenced column.
+                // The parent is identified by REFTBCREATOR + REFTBNAME, never by name
+                // alone. A table name is not unique across schemas - STR_PROV_STR_XREF
+                // lives in 7 of them - and the schemas do not hold the same key: for
+                // STAGE_PRICING_ACTN the CNPRICE owner has a 4-column primary key while
+                // CNSPRICE has one column. Matching on name and picking one owner by
+                // MIN(TBCREATOR) resolved 4 real foreign keys against the wrong table,
+                // so their referenced column came back as an unrelated column of the
+                // same position.
                 //
-                // The referenced table is looked up by name across schemas (the GROUP BY
-                // collapse picks one owner) because the constraint is registered under a
-                // different schema than REFTBCREATOR names for several tables. Without
-                // the collapse the join multiplies rows, since one table name can have a
-                // primary index in a dozen schemas.
+                // The primary key is read from SYSINDEXES (UNIQUERULE 'P') rather than
+                // SYSTABCONST: some tables have a primary index with no SYSTABCONST row,
+                // which silently drops the referenced column. IXNAME/IXOWNER would name
+                // the parent key index directly, but on this platform they are blank for
+                // all but 3 of 8859 SYSRELS rows, so the primary index is used instead.
                 String sql = "SELECT R.RELNAME, R.REFTBNAME, F.COLNAME AS FK_COL, K.COLNAME AS REF_COL "
                     + "FROM SYSIBM.SYSRELS R "
                     + "JOIN SYSIBM.SYSFOREIGNKEYS F ON F.RELNAME = R.RELNAME "
                     + "AND F.CREATOR = R.CREATOR AND F.TBNAME = R.TBNAME "
-                    + "LEFT JOIN (SELECT TBNAME, MIN(TBCREATOR) AS CRE FROM SYSIBM.SYSINDEXES "
-                    + "WHERE UNIQUERULE = 'P' GROUP BY TBNAME) G ON G.TBNAME = R.REFTBNAME "
-                    + "LEFT JOIN SYSIBM.SYSINDEXES I ON I.TBNAME = G.TBNAME "
-                    + "AND I.TBCREATOR = G.CRE AND I.UNIQUERULE = 'P' "
+                    + "LEFT JOIN SYSIBM.SYSINDEXES I ON I.TBNAME = R.REFTBNAME "
+                    + "AND I.TBCREATOR = R.REFTBCREATOR AND I.UNIQUERULE = 'P' "
                     + "LEFT JOIN SYSIBM.SYSKEYS K ON K.IXNAME = I.NAME "
                     + "AND K.IXCREATOR = I.CREATOR AND K.COLSEQ = F.COLSEQ "
                     + "WHERE R.CREATOR = ? AND R.TBNAME = ? ORDER BY R.RELNAME, F.COLSEQ";
@@ -1163,18 +1224,22 @@ public final class Db2Agent extends AbstractJdbcAgent {
             case "M" -> "MATERIALIZED VIEW";
             case "X" -> "AUXILIARY TABLE";
             case "G" -> "GLOBAL TEMPORARY TABLE";
+            case "P" -> "TABLE";
             default -> zosType;
         };
     }
 
     /**
-     * Read a z/OS column's data type.
+     * Read a z/OS column's catalog type name.
      *
      * <p>z/OS puts the type in TYPENAME, but it is blank for a large part of the
      * catalog - tens of thousands of columns, every one of which has COLTYPE
      * set. When TYPENAME is blank the generated DDL lost the type entirely and
      * rendered a bare value where the type should be, so the DDL did not run.
      * COLTYPE is the same value padded, so it is the fallback.
+     *
+     * <p>This is the catalog vocabulary, not SQL. {@link #zosType} translates it;
+     * on z/OS the two are never the same string for every type.
      */
     private static String zosTypeName(ResultSet rs) throws SQLException {
         String typeName = rs.getString("TYPENAME");
@@ -1186,44 +1251,170 @@ public final class Db2Agent extends AbstractJdbcAgent {
     }
 
     /**
-     * Convert a z/OS column default into a SQL literal.
+     * A z/OS catalog type translated into the SQL type it stands for, together
+     * with the length, precision and scale that belong to it.
      *
-     * <p>z/OS splits the information across two columns, and both matter:
-     * {@code DEFAULT} is a source code and {@code DEFAULTVALUE} is the text. The
-     * code decides how that text has to be read, so this method takes both.
+     * <p>z/OS spells several types differently from LUW and shortens others, and
+     * passing the catalog spelling through produced DDL that does not run:
+     * {@code TIMESTMP} is not a type ({@code -204}), {@code VARG(10)} and
+     * {@code VARBIN(4)} are syntax errors ({@code -104}), and a LOB came out as
+     * {@code CLOB(4)} - the 4-byte descriptor in LENGTH, not the 2097152 the
+     * column really holds, which is in LENGTH2.
      *
+     * @param sqlType          a type name accepted by Db2 for z/OS
+     * @param numericPrecision precision for DdlBuilder; null when not numeric
+     * @param numericScale     scale for DdlBuilder; null when the type has none
+     * @param characterLength  length in characters/bytes for DdlBuilder
+     */
+    private record ZosType(
+        String sqlType,
+        Integer numericPrecision,
+        Integer numericScale,
+        Integer characterLength
+    ) {}
+
+    /**
+     * Translate a z/OS catalog type into its SQL type.
+     *
+     * <p>Every branch is driven by the values a live z/OS catalog actually holds,
+     * not by the LUW vocabulary: CHAR, VARCHAR, LONGVAR, CLOB, BLOB, DECIMAL,
+     * SMALLINT, INTEGER, BIGINT, FLOAT, DATE, TIME, TIMESTMP, BINARY, VARBIN,
+     * ROWID and XML. VARG, LONGVARG, TIMESTZ and DECFLOAT appear in IBM's
+     * documentation but not in this catalog; they are mapped too so a subsystem
+     * that has them does not fall through to a bare code.
+     *
+     * <p>LENGTH means different things per type, so each branch reads the field
+     * that applies rather than guessing:
      * <ul>
-     *   <li>{@code N} - no default. {@code DEFAULTVALUE} is blank or a single
-     *       blank used as a filler; report absent, not an empty literal.</li>
-     *   <li>{@code Y} - no constant default either. Most of these columns are
-     *       NOT NULL, where a NULL default would be contradictory, so Y is not
-     *       "DEFAULT NULL" here; the value column is filler in both cases.</li>
-     *   <li>{@code 1 3 4 5} - a constant. The text is the literal, and whether
-     *       it needs quotes depends on the type. A {@code CHAR(1)} default of
-     *       {@code ' '} is real data and must survive as {@code ' '}, so this
-     *       branch never treats a blank as absent.</li>
-     *   <li>{@code a} - a special register such as CURRENT SQLID. The text is
-     *       an SQL expression and must not be quoted, or it becomes the string
-     *       literal 'CURRENT SQLID'.</li>
+     *   <li>CHAR/VARCHAR/BINARY/VARBIN carry the length directly.</li>
+     *   <li>LONGVAR/LONGVARG carry a length as well (3186..4028 in this catalog),
+     *       which is the VARCHAR bound they map to.</li>
+     *   <li>CLOB/BLOB carry 4 in LENGTH - the descriptor - and the real maximum
+     *       in LENGTH2, so LENGTH2 is what the SQL type takes.</li>
+     *   <li>TIMESTMP/TIMESTZ carry the fractional-seconds precision in SCALE
+     *       (6 for the common TIMESTMP(10,6)); LENGTH is the byte size.</li>
+     *   <li>TIME on this platform has no fractional seconds (SCALE 0) and
+     *       {@code TIME(6)} is a syntax error, so it stays unparameterised.</li>
+     *   <li>DECIMAL carries precision in LENGTH and scale in SCALE.</li>
      * </ul>
      */
-    private static String zosDefaultLiteral(String typeName, String defaultCode, String value) {
+    private static ZosType zosType(String typeName, Integer length, Integer length2, Integer scale) {
+        String upper = typeName.toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "CHAR", "CHARACTER" -> new ZosType(withLength("CHAR", length), null, null, length);
+            case "VARCHAR" -> new ZosType(withLength("VARCHAR", length), null, null, length);
+            case "LONGVAR" -> new ZosType(withLength("VARCHAR", length), null, null, length);
+            case "VARG" -> new ZosType(withLength("VARGRAPHIC", length), null, null, length);
+            case "LONGVARG" -> new ZosType(withLength("VARGRAPHIC", length), null, null, length);
+            case "GRAPHIC" -> new ZosType(withLength("GRAPHIC", length), null, null, length);
+            case "CLOB" -> new ZosType(withLength("CLOB", length2), null, null, length2);
+            case "DBCLOB" -> new ZosType(withLength("DBCLOB", length2), null, null, length2);
+            case "BLOB" -> new ZosType(withLength("BLOB", length2), null, null, null);
+            case "BINARY" -> new ZosType(withLength("BINARY", length), null, null, null);
+            case "VARBIN" -> new ZosType(withLength("VARBINARY", length), null, null, null);
+            case "DECIMAL", "NUMERIC" ->
+                new ZosType(withPrecision("DECIMAL", length, scale), length, scale, null);
+            case "DECFLOAT" -> new ZosType(withLength("DECFLOAT", length), null, null, null);
+            case "SMALLINT" -> new ZosType("SMALLINT", 5, 0, null);
+            case "INTEGER", "INT" -> new ZosType("INTEGER", 10, 0, null);
+            case "BIGINT" -> new ZosType("BIGINT", 19, 0, null);
+            case "FLOAT" -> {
+                // LENGTH 4 is single precision, 8 is double. FLOAT(n) is not a
+                // valid z/OS type, so the two are spelled out.
+                boolean doublePrecision = length != null && length > 4;
+                yield new ZosType(doublePrecision ? "DOUBLE" : "REAL", null, null, null);
+            }
+            case "REAL" -> new ZosType("REAL", null, null, null);
+            case "DOUBLE" -> new ZosType("DOUBLE", null, null, null);
+            case "DATE" -> new ZosType("DATE", null, null, null);
+            case "TIME" -> new ZosType("TIME", null, null, null);
+            case "TIMESTMP", "TIMESTAMP" ->
+                new ZosType(withPrecision("TIMESTAMP", scale, null), null, null, null);
+            case "TIMESTZ" ->
+                new ZosType(withPrecision("TIMESTAMP", scale, null) + " WITH TIME ZONE", null, null, null);
+            case "ROWID" -> new ZosType("ROWID", null, null, null);
+            case "XML" -> new ZosType("XML", null, null, null);
+            default -> new ZosType(upper, null, null, null);
+        };
+    }
+
+    private static String withLength(String sqlType, Integer length) {
+        return length != null && length > 0 ? sqlType + "(" + length + ")" : sqlType;
+    }
+
+    private static String withPrecision(String sqlType, Integer precision, Integer scale) {
+        if (precision == null || precision <= 0) {
+            return sqlType;
+        }
+        return scale != null && scale > 0
+            ? sqlType + "(" + precision + "," + scale + ")"
+            : sqlType + "(" + precision + ")";
+    }
+
+    /**
+     * Convert a z/OS column default into a SQL literal.
+     *
+     * <p>z/OS splits the information across two columns, and all three inputs
+     * matter: {@code DEFAULT} is a source code, {@code DEFAULTVALUE} is the text
+     * and {@code NULLS} decides what {@code Y} means.
+     *
+     * <ul>
+     *   <li>{@code N} - no default.</li>
+     *   <li>{@code Y} with {@code NULLS='Y'} - DEFAULT NULL.</li>
+     *   <li>{@code Y} with {@code NULLS='N'} - NOT NULL WITH DEFAULT, which is
+     *       the type's default (0, blanks, empty string, current date/time). This
+     *       covers 26998 columns in a live catalog; reporting it as "no default"
+     *       dropped the WITH DEFAULT semantics from every one of them.</li>
+     *   <li>{@code 1 3 4 5 6} - a constant, read from DEFAULTVALUE. 5 is a hex
+     *       string and 6 a UX string; both are emitted as {@code X'...'}.</li>
+     *   <li>{@code a S U} - a special register. DEFAULTVALUE holds the expression
+     *       for {@code a}; {@code S} is CURRENT SQLID and {@code U} SESSION_USER.
+     *       All are SQL expressions and must not be quoted.</li>
+     *   <li>the remaining one-letter codes are generated defaults (identity,
+     *       ROWID, CURRENT TIMESTAMP and friends) whose DEFAULTVALUE is blank.
+     *       They are reported as absent rather than as an empty literal.</li>
+     * </ul>
+     */
+    private static String zosDefaultLiteral(
+        ZosType type,
+        String defaultCode,
+        String value,
+        boolean notNull
+    ) {
+        String code = defaultCode == null ? "" : defaultCode.trim();
+        if ("N".equals(code) || code.isEmpty()) {
+            return null;
+        }
+        if ("Y".equals(code)) {
+            if (!notNull) {
+                return "NULL";
+            }
+            // NOT NULL WITH DEFAULT: the value is implied by the type, so the
+            // generated DDL needs the type's default rather than a literal.
+            return typeDefault(type);
+        }
+        if ("a".equals(code)) {
+            String expression = value == null ? "" : value.trim();
+            return expression.isEmpty() ? null : expression;
+        }
+        if ("S".equals(code)) {
+            return "CURRENT SQLID";
+        }
+        if ("U".equals(code)) {
+            return "SESSION_USER";
+        }
         if (value == null) {
             return null;
         }
-        String code = defaultCode == null ? "" : defaultCode.trim();
-        // N and Y both mean "no constant default"; DEFAULTVALUE is filler in
-        // both cases, so anything read from it would be invented.
-        if ("N".equals(code) || "Y".equals(code)) {
+        if ("5".equals(code) || "6".equals(code)) {
+            // A hex or UX constant is already a bit string, not text.
+            String digits = value.trim();
+            return digits.isEmpty() ? null : "X'" + digits.replace("'", "''") + "'";
+        }
+        if (!KNOWN_DEFAULT_CODES.contains(code)) {
             return null;
         }
-        // A special register is already an SQL expression.
-        if ("a".equals(code)) {
-            String expression = value.trim();
-            return expression.isEmpty() ? null : expression;
-        }
-        String upper = typeName.toUpperCase(Locale.ROOT);
-        if (value.trim().isEmpty() && !isCharacterType(upper)) {
+        if (value.trim().isEmpty() && !isTextual(type.sqlType())) {
             // A blank is not a literal for these types: a TIMESTMP default of
             // '' or ' ' fails with SQLCODE -180, and a numeric one is
             // meaningless. An empty DEFAULTVALUE therefore means the column has
@@ -1231,7 +1422,7 @@ public final class Db2Agent extends AbstractJdbcAgent {
             // DEFAULT '' and the generated DDL did not run.
             return null;
         }
-        if (needsQuotedDefault(upper)) {
+        if (needsQuotedDefault(type.sqlType())) {
             // Character defaults are stored unquoted, so any single quote in the
             // text is data and has to be doubled. Trimming would drop a blank
             // padding default, which is a valid value for CHAR.
@@ -1239,6 +1430,42 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * The default a NOT NULL column of this type receives from
+     * {@code NOT NULL WITH DEFAULT}.
+     *
+     * <p>Taken from the type the column really has: an empty string for
+     * varying-length types, a zero for numbers and a current timestamp for the
+     * temporal types, which is what z/OS substitutes when the column is omitted
+     * from an INSERT.
+     */
+    private static String typeDefault(ZosType type) {
+        String sql = type.sqlType();
+        String upper = sql.toUpperCase(Locale.ROOT);
+        if (upper.startsWith("TIMESTAMP") || upper.startsWith("TIMESTZ")) {
+            return "CURRENT TIMESTAMP";
+        }
+        if (upper.startsWith("DATE")) {
+            return "CURRENT DATE";
+        }
+        if (upper.equals("TIME") || upper.startsWith("TIME(")) {
+            return "CURRENT TIME";
+        }
+        if (upper.startsWith("DECIMAL") || upper.startsWith("DECFLOAT")
+            || upper.startsWith("SMALLINT") || upper.startsWith("INTEGER")
+            || upper.startsWith("BIGINT") || upper.startsWith("REAL")
+            || upper.startsWith("DOUBLE")) {
+            return "0";
+        }
+        if (isTextual(sql)) {
+            return "''";
+        }
+        // LOB and every other type have no literal default that is valid here:
+        // DEFAULT '' is rejected for CLOB/BLOB, and no expression reproduces the
+        // "omitted from INSERT" semantics for them.
+        return null;
     }
 
     /**
@@ -1250,21 +1477,35 @@ public final class Db2Agent extends AbstractJdbcAgent {
      * are arithmetic or a syntax error rather than a temporal literal - a bare
      * {@code 1900-01-01} evaluates to 1898. Numbers stay bare.
      */
-    private static boolean needsQuotedDefault(String upperTypeName) {
-        return isCharacterType(upperTypeName)
-            || upperTypeName.startsWith("DATE")
-            || upperTypeName.startsWith("TIME")
-            || upperTypeName.startsWith("TIMESTMP")
-            || upperTypeName.startsWith("TIMESTAMP");
+    private static boolean needsQuotedDefault(String sqlType) {
+        String upper = sqlType.toUpperCase(Locale.ROOT);
+        return isTextual(sqlType)
+            || upper.startsWith("DATE")
+            || upper.equals("TIME")
+            || upper.startsWith("TIME(")
+            || upper.startsWith("TIMESTAMP")
+            || upper.startsWith("TIMESTZ");
     }
 
-    private static boolean isCharacterType(String upperTypeName) {
-        return upperTypeName.startsWith("CHAR")
-            || upperTypeName.startsWith("VARCHAR")
-            || upperTypeName.startsWith("GRAPHIC")
-            || upperTypeName.startsWith("VARGRAPHIC")
-            || upperTypeName.startsWith("CLOB")
-            || upperTypeName.startsWith("DBCLOB");
+    /**
+     * Character types that take a string literal default.
+     *
+     * <p>Tested on the translated SQL type so the z/OS-only spellings (VARG,
+     * LONGVAR, LONGVARG) are covered by the SQL name they map to rather than by
+     * another list that can drift.
+     *
+     * <p>LOB types are excluded on purpose: {@code DEFAULT ''} is not a valid
+     * default for a CLOB or BLOB, and the catalog does not record one - those
+     * rows carry a blank DEFAULTVALUE under a code that means "no explicit
+     * default". Including them emitted {@code DEFAULT ''} on CLOB and BLOB
+     * columns of every LOB-bearing table.
+     */
+    private static boolean isTextual(String sqlType) {
+        String upper = sqlType.toUpperCase(Locale.ROOT);
+        return upper.startsWith("CHAR")
+            || upper.startsWith("VARCHAR")
+            || upper.startsWith("GRAPHIC")
+            || upper.startsWith("VARGRAPHIC");
     }
 
     private static Integer intObject(ResultSet rs, String column) throws Exception {

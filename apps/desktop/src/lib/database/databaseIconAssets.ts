@@ -66,6 +66,10 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   ignite3: "apache_ignite",
   cockroachdb: "cockroachdb",
   db2: "db2",
+  // connectionIconType returns the driver profile, so a saved z/OS connection
+  // asks for "db2-zos" (normalised to db2_zos). Without this entry DatabaseIcon
+  // found no asset and fell back to the generic Lucide icon.
+  db2_zos: "db2",
   dremio: "dremio",
   bigquery: "bigquery",
   spanner: "spanner",

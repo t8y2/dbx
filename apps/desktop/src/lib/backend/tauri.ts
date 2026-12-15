@@ -3923,7 +3923,15 @@ export interface DownloadedUpdate {
   is_promoted?: boolean;
 }
 
+export interface UpdateDownloadRoute {
+  source: string;
+  fallback_from: string | null;
+  rate_limited: boolean;
+  retry: { attempt: number; limit: number; seconds: number } | null;
+}
+
 export interface UpdateDownloadProgress {
+  route?: UpdateDownloadRoute;
   attempt_id: string;
   version: string;
   downloaded: number;

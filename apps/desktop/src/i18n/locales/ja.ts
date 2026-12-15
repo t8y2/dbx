@@ -1388,6 +1388,10 @@ export default withEnglishFallback({
     source: "更新ソース",
     sourceOfficial: "公式ソース",
     sourceCnb: "CNB",
+    sourceActive: "{source} からダウンロード中",
+    sourceRetry: "{source} のリクエスト制限に達しました。{seconds} 秒後に再試行します（{attempt}/{limit}）",
+    sourceRateLimited: "{from} のリクエスト制限に達したため、{source} に切り替えました。",
+    sourceSwitched: "{from} からのダウンロードに失敗したため、{source} に切り替えました。",
   },
   pluginDock: {
     close: "ターミナルを閉じる",

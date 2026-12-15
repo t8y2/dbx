@@ -7385,6 +7385,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk: "目標資料庫恢復外鍵檢查時不會重新驗證既有資料。覆寫父資料表或漏傳被參照的鍵，即使傳輸顯示成功，也可能留下找不到父記錄的孤立資料。DBX 不會在傳輸後驗證外鍵，也不會提示缺少的參照。",
     modeOverwrite: "覆蓋 (TRUNCATE + INSERT)",
     modeReplaceExisting: "已有物件則取代",
+    modeSkipDuplicates: "略過重複鍵（保留已有資料）",
+    skipDuplicatesHint: "僅限 MySQL 直連。逐筆插入，略過主鍵與唯一鍵衝突，其他錯誤仍會回報。速度較慢，已寫入的資料不會回滾。",
     modeUpsert: "更新插入 (按主鍵 INSERT 或 UPDATE)",
     batchSize: "每批筆數",
     batchSizeAuto: "自動",

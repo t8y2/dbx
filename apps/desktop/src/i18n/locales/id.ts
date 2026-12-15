@@ -7582,6 +7582,8 @@ export default withEnglishFallback({
     skipTargetForeignKeyChecksRisk:
       "Basis data target tidak memeriksa ulang baris yang sudah ada saat pemeriksaan kunci asing diaktifkan kembali. Menimpa tabel induk atau melewatkan kunci yang direferensikan dapat meninggalkan baris yatim meskipun transfer berhasil. DBX tidak memvalidasi kunci asing setelah transfer atau memperingatkan referensi yang hilang.",
     modeOverwrite: "Timpa (TRUNCATE + INSERT)",
+    modeSkipDuplicates: "Lewati kunci duplikat",
+    skipDuplicatesHint: "Hanya MySQL langsung. Menyisipkan per baris dan melewati konflik kunci utama atau unik. Lebih lambat, baris sebelumnya tetap ada jika terjadi kesalahan.",
     modeUpsert: "Upsert (INSERT atau UPDATE berdasarkan PK)",
     targetTableNameCase: "Kapitalisasi nama tabel target",
     targetColumnNameCase: "Kapitalisasi nama kolom target",

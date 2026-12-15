@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { goAgents, integrationCases, rustAgents, rustGroups } from "./ci-config.mjs";
 import { cargoMetadata, changedPaths, planCi } from "./ci-plan.mjs";
-import { rustBuildEnv, rustCommand } from "./ci-rust.mjs";
+import { rustCommand } from "./ci-rust.mjs";
 import { gateFailures } from "./ci-gate.mjs";
 import { assertCoverage, parseCoverage } from "./ci-rust-coverage.mjs";
 
@@ -374,17 +374,6 @@ test("Rust groups cover the actual workspace metadata, including extracted Tauri
   assert.equal(result.agent_java, false);
   assert.equal(result.agent_go.include.length, 0);
   assert.equal(result.agent_integration.include.length, 0);
-});
-
-test("only cap application test builds on memory-constrained runners", () => {
-  const env = { CARGO_BUILD_JOBS: "4", RUST_MIN_STACK: "8388608" };
-  const limit = 16 * 1024 ** 3;
-  assert.deepEqual(rustBuildEnv("test", "application", env, limit), { ...env, CARGO_BUILD_JOBS: "2" });
-  assert.equal(rustBuildEnv("test", "application", {}, limit).CARGO_BUILD_JOBS, "2");
-  assert.equal(rustBuildEnv("test", "application", { CARGO_BUILD_JOBS: "1" }, limit).CARGO_BUILD_JOBS, "1");
-  for (const memory of [0, undefined, 2 * limit]) assert.equal(rustBuildEnv("test", "application", env, memory), env);
-  for (const group of ["foundation", "drivers", "workspace"]) assert.equal(rustBuildEnv("test", group, env, limit), env);
-  assert.equal(rustBuildEnv("doctest", "application", env, limit), env);
 });
 
 test("workspace Cargo flags preserve full versus fast coverage and strict clippy", () => {

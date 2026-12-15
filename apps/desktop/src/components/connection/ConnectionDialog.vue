@@ -160,6 +160,7 @@ import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupp
 import { copyDialogPasswordFieldValue, preventDialogDocumentSelectAll } from "@/lib/connection/dialogTextSelection";
 import { postgresLegacyTlsEnabled, postgresTlsModeForForm, setPostgresLegacyTlsEnabled } from "@/lib/connection/postgresTlsMode";
 import { buildMqKafkaConnectionExtra, mqKafkaConnectionTarget, resolveMqKafkaConnectionSource, type MqKafkaConnectionSource } from "@/lib/connection/mqKafkaConnection";
+import { KAFKA_SCHEMA_REGISTRY_URL_PROPERTY, normalizeKafkaSchemaRegistryUrl } from "@/lib/connection/kafkaSchemaRegistry";
 import { buildKafkaTlsSection, kafkaTlsFromExternalConfig, type KafkaTlsConfig } from "@/lib/connection/kafkaTlsOptions";
 import { assertCompleteDatabaseCategories, databaseSelectionForCategory } from "@/lib/connection/databaseCategoryOptions";
 import { loadConnectionPickerView, saveConnectionPickerView, type DbPickerView } from "@/lib/connection/connectionPickerViewPreference";
@@ -1125,6 +1126,7 @@ const mqRabbitmqVirtualHost = ref("/");
 const mqKafkaBootstrapServers = ref("127.0.0.1:9092");
 const mqKafkaUseBootstrapForBrokers = ref(false);
 const mqKafkaZooKeeperServers = ref("");
+const mqKafkaSchemaRegistryUrl = ref("");
 const mqKafkaSecurityProtocol = ref(MQ_KAFKA_SECURITY_PROTOCOL_AUTO);
 const mqKafkaSaslMechanism = ref("PLAIN");
 const mqKafkaKerberosPrincipal = ref("");
@@ -1522,6 +1524,7 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqKafkaBootstrapServers.value = mqExtraString(extra, "bootstrapServers") || "127.0.0.1:9092";
   mqKafkaUseBootstrapForBrokers.value = extra.useBootstrapForBrokers === true;
   mqKafkaZooKeeperServers.value = mqExtraString(extra, "zookeeperServers");
+  mqKafkaSchemaRegistryUrl.value = mqExtraPropertyString(extra, KAFKA_SCHEMA_REGISTRY_URL_PROPERTY);
   const rocketmq = hydrateRocketMqConfig(config);
   mqRocketmqNamesrvAddr.value = rocketmq.namesrvAddr;
   mqRocketmqClusterName.value = rocketmq.clusterName;
@@ -2322,6 +2325,9 @@ function buildMqAdminConfig(): MqAdminConfig {
         properties["java.security.krb5.conf"] = mqKafkaKrb5ConfPath.value.trim();
       }
     }
+    const schemaRegistryUrl = normalizeKafkaSchemaRegistryUrl(mqKafkaSchemaRegistryUrl.value);
+    if (schemaRegistryUrl === undefined) throw new Error(t("connection.mqKafkaSchemaRegistryUrlInvalid"));
+    if (schemaRegistryUrl) properties[KAFKA_SCHEMA_REGISTRY_URL_PROPERTY] = schemaRegistryUrl;
     if (Object.keys(properties).length) extra.properties = properties;
     // TLS 区只在协议实际启用 TLS 时参与构建与校验（与表单显隐用同一判据）：
     // PLAINTEXT 等场景下隐藏字段里的残留值不应触发误拦截，tls 也不落盘。
@@ -8741,6 +8747,13 @@ function openExternalUrl(url: string) {
                             </SelectItem>
                           </SelectContent>
                         </Select>
+                      </div>
+                      <div class="grid grid-cols-4 items-start gap-4">
+                        <Label for="kafka-schema-registry-url" :class="connectionLabelClass">{{ t("connection.mqKafkaSchemaRegistryUrl") }}</Label>
+                        <div class="col-span-3 space-y-1">
+                          <Input id="kafka-schema-registry-url" v-model="mqKafkaSchemaRegistryUrl" placeholder="http://127.0.0.1:8080/apis/registry/v3" aria-describedby="kafka-schema-registry-url-hint" />
+                          <p id="kafka-schema-registry-url-hint" class="text-xs text-muted-foreground">{{ t("connection.mqKafkaSchemaRegistryUrlHint") }}</p>
+                        </div>
                       </div>
                     </template>
                     <template v-else-if="mqSystemKind === 'rocketmq'">

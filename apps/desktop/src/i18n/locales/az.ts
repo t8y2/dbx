@@ -2922,6 +2922,7 @@ export default withEnglishFallback({
     truncatedHint: "{count} sətir yükləndikdən sonra nəticələr kəsildi. Yüklənmiş məlumatlara baxmaq üçün aşağıdakı səhifələmədən istifadə edin; tam nəticənin ixracı verilənlər bazası sorğusunu yenidən işlədir.",
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
+    tableInfoInlineColumnComments: "Sütun adı və şərh eyni sətirdə göstərilir",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

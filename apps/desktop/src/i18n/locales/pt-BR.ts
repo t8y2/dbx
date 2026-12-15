@@ -4079,6 +4079,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Usar REPLACE INTO (substitui o registro original em caso de conflito de chave)",
     filterBuilderLikePattern: "Corresponde ao padrão LIKE",
     filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
+    tableInfoInlineColumnComments: "Exibir nomes de colunas e comentários na mesma linha",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

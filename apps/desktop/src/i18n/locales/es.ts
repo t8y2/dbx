@@ -4080,6 +4080,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Usar REPLACE INTO (reemplazar el registro original cuando haya conflicto de clave)",
     filterBuilderLikePattern: "Coincide con el patrón LIKE",
     filterBuilderNotLikePattern: "No coincide con el patrón LIKE",
+    tableInfoInlineColumnComments: "Nombre de columna y comentario en la misma línea",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",

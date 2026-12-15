@@ -2031,12 +2031,36 @@ func normalizeValue(value any, columnTypeName string) any {
 }
 
 func isKingbaseTimezoneLessDateTime(columnTypeName string) bool {
-	switch normalizedKingbaseColumnType(columnTypeName) {
-	case "DATE", "TIMESTAMP":
+	switch normalizedKingbaseTemporalType(columnTypeName) {
+	case "DATE", "TIMESTAMP", "TIMESTAMPWITHOUTTIMEZONE", "DATETIME", "DATETIMEWITHOUTTIMEZONE":
 		return true
 	default:
 		return false
 	}
+}
+
+// normalizedKingbaseTemporalType removes schema qualification, spaces and precision
+// modifiers such as `(6)` while keeping the `without time zone` wording. gokb can
+// return `datetime` from MySQL-compatible Kingbase and `timestamp(3) without time
+// zone` from PostgreSQL-compatible mode; both are wall-clock columns.
+func normalizedKingbaseTemporalType(columnTypeName string) string {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	if index := strings.LastIndexByte(normalized, '.'); index >= 0 {
+		normalized = normalized[index+1:]
+	}
+	for {
+		open := strings.IndexByte(normalized, '(')
+		if open < 0 {
+			break
+		}
+		closeOffset := strings.IndexByte(normalized[open:], ')')
+		if closeOffset < 0 {
+			normalized = normalized[:open]
+			break
+		}
+		normalized = normalized[:open] + normalized[open+closeOffset+1:]
+	}
+	return normalized
 }
 
 // isKingbaseTimeOnlyType matches the type names a "time" column can carry: the

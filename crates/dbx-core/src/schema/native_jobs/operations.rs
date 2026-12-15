@@ -658,7 +658,7 @@ pub async fn native_job_prepare_core(
 ) -> Result<NativeJobPreparedPlan, String> {
     arguments::normalize_core(state, &mut request).await.map_err(str::to_string)?;
     native_job_prepare_request_with(state, request, |target| async move {
-        super::native_job_read_core(state, &target).await.map_err(|_| "native_job_readback_failed")
+        super::service::native_job_read_internal_core(state, &target).await.map_err(|_| "native_job_readback_failed")
     })
     .await
     .map_err(str::to_string)
@@ -1358,7 +1358,9 @@ impl NativeJobMutationSession for OwnedPoolSession {
         }
         // A separate read scope proves visibility after commit; do not verify using an operation's
         // potentially uncommitted connection after an unknown response.
-        super::native_job_read_core(&self.state, target).await.map_err(|_| "native_job_readback_failed")
+        super::service::native_job_read_internal_core(&self.state, target)
+            .await
+            .map_err(|_| "native_job_readback_failed")
     }
     async fn execute(&mut self, step: &NativeJobSqlStep) -> NativeJobStepReceipt {
         if let Err(reason) = require_write(&self.state, &self.binding).await {

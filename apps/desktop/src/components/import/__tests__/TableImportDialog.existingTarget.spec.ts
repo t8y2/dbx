@@ -210,6 +210,13 @@ async function mountDialog(
   await flushAsyncUpdates();
 }
 
+async function chooseExistingTable() {
+  const button = buttonContaining("Existing table");
+  expect(button?.disabled).toBe(false);
+  button!.click();
+  await flushAsyncUpdates();
+}
+
 async function selectWorkbook(fileName = "rows.xlsx") {
   const fileInput = document.body.querySelector<HTMLInputElement>('input[type="file"]');
   expect(fileInput).toBeTruthy();
@@ -292,6 +299,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook(fileName);
+    await chooseExistingTable();
 
     mocks.previewTableImportFile.mockResolvedValueOnce({
       fileName,
@@ -419,9 +427,13 @@ describe("TableImportDialog existing targets", () => {
     });
   });
 
-  it("keeps a table-level import prefilled without loading the table list", async () => {
+  it("defaults to creating a table and keeps the original table available without loading the table list", async () => {
     i18n.global.locale.value = "en";
     await mountDialog({ prefillTable: "existing_target", schema: "main" });
+    await selectWorkbook("new_target.csv");
+    expect(mocks.getColumns).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("SQLite / main / new_target");
+    await chooseExistingTable();
 
     expect(mocks.listTables).not.toHaveBeenCalled();
     expect(mocks.getColumns).toHaveBeenCalledWith("connection-1", "main", "main", "existing_target");
@@ -740,6 +752,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ connectionId: "sqlserver-1", database: "mydb", schema: "sales", prefillTable: "existing_target" });
     await selectWorkbook();
+    await chooseExistingTable();
 
     expect(document.body.querySelector("select.existing-schema-select-stub")).toBeNull();
     expect(document.body.textContent).toContain("sales");
@@ -757,6 +770,7 @@ describe("TableImportDialog existing targets", () => {
     i18n.global.locale.value = "en";
     await mountDialog({ connectionId: "connection-1", database: "main", prefillTable: "existing_target" });
     await selectWorkbook();
+    await chooseExistingTable();
 
     expect(document.body.textContent).toContain("SQLite / main / existing_target");
     expect(document.body.textContent).not.toContain("main / main");
@@ -777,6 +791,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("unmatched.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();
@@ -823,6 +838,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("unmatched.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
     buttonContaining("Next")?.click();
     await flushAsyncUpdates();
@@ -875,6 +891,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("preview_strikethrough.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();
@@ -948,6 +965,7 @@ describe("TableImportDialog existing targets", () => {
 
     await mountDialog({ prefillTable: "existing_target" });
     await selectWorkbook("users_no_id.csv");
+    await chooseExistingTable();
     await vi.waitFor(() => expect(buttonContaining("Next")?.disabled).toBe(false));
 
     buttonContaining("Next")?.click();

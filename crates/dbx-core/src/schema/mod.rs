@@ -5572,6 +5572,19 @@ done
     }
 
     #[test]
+    fn mysql_object_statistics_budget_follows_the_native_browser_timeout() {
+        let mut config = test_connection_config(DatabaseType::Mysql);
+        for (timeout, expected) in [(300, 305), (1, 15), (0, 60)] {
+            config.query_timeout_secs = timeout;
+            assert_eq!(super::mysql_object_statistics_budget(Some(&config)), Some(Duration::from_secs(expected)));
+        }
+
+        config.driver_profile = Some("tidb".to_string());
+        assert_eq!(super::mysql_object_statistics_budget(Some(&config)), None);
+        assert_eq!(super::mysql_object_statistics_budget(None), None);
+    }
+
+    #[test]
     fn metadata_retry_excludes_pool_saturation_from_reconnects() {
         assert!(!is_retryable_metadata_error("Pool not found"));
         assert!(!is_retryable_metadata_error(crate::query::METADATA_POOL_BUSY_ERROR));
@@ -8905,6 +8918,10 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
+fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<Duration> {
+    config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
+}
+
 fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Mysql
         && config
@@ -9691,7 +9708,7 @@ async fn list_object_statistics_once(
                     p,
                     database,
                     include_mysql_details,
-                    db_config.as_ref().is_some_and(is_native_mysql_browser_config),
+                    mysql_object_statistics_budget(db_config.as_ref()),
                 )
                 .await
             }

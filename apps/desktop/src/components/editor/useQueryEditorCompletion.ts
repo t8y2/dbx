@@ -1464,7 +1464,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function localSchemaTableKey(table: SqlCompletionTable & { nameQuoted?: boolean; schemaQuoted?: boolean }): string {
-    const part = (value: string | undefined, quoted: boolean | undefined) => (value === undefined ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
+    // Restored tabs can leave null scope fields in the shared table index.
+    const part = (value: string | null | undefined, quoted: boolean | undefined) => (value == null ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
     return JSON.stringify([part(table.catalog, false), part(table.database, false), part(table.schema, table.schemaQuoted), part(table.name, table.nameQuoted)]);
   }
 

@@ -4594,16 +4594,7 @@ async fn browser_metadata_rows(pool: &MySqlPool, sql: &str) -> Result<Vec<mysql_
     browser_metadata_rows_with_budget(pool, sql, false, BROWSER_METADATA_TIMEOUT).await
 }
 
-async fn browser_metadata_rows_with_fresh_statistics(
-    pool: &MySqlPool,
-    sql: &str,
-    fresh_statistics: bool,
-) -> Result<Vec<mysql_async::Row>, String> {
-    browser_metadata_rows_with_budget(pool, sql, fresh_statistics, BROWSER_METADATA_TIMEOUT).await
-}
-
-/// `budget` bounds interactive browsing (enumeration keeps the snappy default) and
-/// user-initiated reads (details/storage), which pass the session-derived budget.
+/// The browser supplies a session-derived budget for object lists, statistics and storage.
 async fn browser_metadata_rows_with_budget(
     pool: &MySqlPool,
     sql: &str,
@@ -6305,14 +6296,14 @@ pub async fn list_object_statistics(
     database: &str,
     include_mysql_details: bool,
 ) -> Result<Vec<ObjectStatistics>, String> {
-    list_object_statistics_with_budget(pool, database, include_mysql_details, false).await
+    list_object_statistics_with_budget(pool, database, include_mysql_details, None).await
 }
 
 pub async fn list_object_statistics_with_budget(
     pool: &MySqlPool,
     database: &str,
     include_mysql_details: bool,
-    bounded: bool,
+    budget: Option<Duration>,
 ) -> Result<Vec<ObjectStatistics>, String> {
     let columns = if include_mysql_details {
         "TABLE_NAME, TABLE_ROWS, DATA_LENGTH, ENGINE, CREATE_TIME, UPDATE_TIME, TABLE_COLLATION, ROW_FORMAT, AVG_ROW_LENGTH, MAX_DATA_LENGTH, CHECK_TIME, INDEX_LENGTH, AUTO_INCREMENT, DATA_FREE, COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) AS TOTAL_BYTES"
@@ -6325,8 +6316,8 @@ pub async fn list_object_statistics_with_budget(
          ORDER BY TABLE_NAME",
         quote_value(database),
     );
-    let rows = if bounded {
-        browser_metadata_rows_with_fresh_statistics(pool, &sql, true).await?
+    let rows = if let Some(budget) = budget {
+        browser_metadata_rows_with_budget(pool, &sql, true, budget).await?
     } else {
         let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
         enable_fresh_table_statistics(&mut conn, "reading object statistics").await;

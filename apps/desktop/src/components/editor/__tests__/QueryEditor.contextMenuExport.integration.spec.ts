@@ -38,7 +38,7 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}) {
   useConnectionStore();
   const props = reactive<QueryEditorProps>({ modelValue: "", tabId: "context-menu-export", databaseType: "clickhouse", dialect: "clickhouse", autoFocus: false, ...overrides });
   const editor = shallowRef<InstanceType<typeof QueryEditor>>();
-  const emitted: Array<{ sql: string; format: string }> = [];
+  const emitted: Array<{ sql: string; format: string; statements?: string[] }> = [];
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -46,7 +46,7 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}) {
       h(QueryEditor, {
         ...props,
         ref: editor,
-        onExportQuery: (payload: { sql: string; format: string }) => emitted.push(payload),
+        onExportQuery: (payload: { sql: string; format: string; statements?: string[] }) => emitted.push(payload),
       }),
   });
   app.use(pinia);
@@ -86,5 +86,23 @@ describe("QueryEditor context-menu query export", () => {
     await vi.waitFor(() => expect(emitted).toHaveLength(1));
     expect(apiMocks.findStatementAtCursor).toHaveBeenCalledExactlyOnceWith(DOCUMENT, caret, "clickhouse");
     expect(emitted[0]).toEqual({ sql: WITH_STATEMENT, format: "csv" });
+  });
+
+  it("exports every statement of a multi-statement selection separately", async () => {
+    const { view, host, emitted } = await mountEditor({ modelValue: DOCUMENT });
+    vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(null);
+    const from = DOCUMENT.indexOf("WITH");
+    view.dispatch({ selection: { anchor: from, head: DOCUMENT.length } });
+    await nextTick();
+
+    host.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
+    await nextTick();
+    menuButton("menuCustomization.exportResults").click();
+    await nextTick();
+    menuButton("editor.contextMenu.exportQueryResultTo").click();
+
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(apiMocks.findStatementAtCursor).not.toHaveBeenCalled();
+    expect(emitted[0]).toEqual({ sql: DOCUMENT.slice(from), format: "csv", statements: ["WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id", "SELECT 2"] });
   });
 });

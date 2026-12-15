@@ -947,6 +947,12 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ resultRunDisplayMode: "invalid" as any }).resultRunDisplayMode).toBe("tabs");
   });
 
+  it("keeps the DDL button visible unless explicitly disabled", () => {
+    expect(normalizeEditorSettings({}).showQueryResultDdlButton).toBe(true);
+    expect(normalizeEditorSettings({ showQueryResultDdlButton: false }).showQueryResultDdlButton).toBe(false);
+    expect(normalizeEditorSettings({ showQueryResultDdlButton: "false" } as any).showQueryResultDdlButton).toBe(true);
+  });
+
   it("defaults multi-statement execution to the result table and preserves the summary option", () => {
     expect(normalizeEditorSettings({}).multiStatementDefaultView).toBe("result");
     expect(normalizeEditorSettings({ multiStatementDefaultView: "summary" }).multiStatementDefaultView).toBe("summary");

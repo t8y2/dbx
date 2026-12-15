@@ -309,6 +309,23 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     expect((await provide(false))?.options.map((option) => option.label)).toContain(target.name);
   });
 
+  it("does not reopen a dismissed list when a queued table refresh runs", async () => {
+    const { currentView, provide, store, runtime, startCompletion } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
+    currentView.dispatch({ selection: { anchor: position } });
+    runtime.codeMirrorCompletionStatus = () => "active";
+    const cached = { name: "monthly_archive" };
+    store.lookupLocalCompletionTables.mockReturnValue([cached]);
+    store.refreshCompletionTables.mockImplementationOnce(async () => {
+      store.lookupLocalCompletionTables.mockReturnValue([cached, { name: "monthly_policy" }]);
+      return [];
+    });
+    await provide(false);
+    await Promise.resolve();
+    runtime.codeMirrorCompletionStatus = () => null;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(startCompletion).not.toHaveBeenCalled();
+  });
+
   it("waits for remote candidates when the fuzzy cache cannot produce a visible match", async () => {
     const { currentView, provide, store, settings } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
     currentView.dispatch({ selection: { anchor: position } });

@@ -91,10 +91,7 @@ describe("exportPath", () => {
 
   describe("multiQueryExportFileNames", () => {
     it("numbers the files of one batch under a shared timestamp and token", () => {
-      expect(multiQueryExportFileNames(2, "csv", new Date(2026, 0, 2, 3, 4, 5), "0000001")).toEqual([
-        "query-result-20260102-030405-0000001-1.csv",
-        "query-result-20260102-030405-0000001-2.csv",
-      ]);
+      expect(multiQueryExportFileNames(2, "csv", new Date(2026, 0, 2, 3, 4, 5), "0000001")).toEqual(["query-result-20260102-030405-0000001-1.csv", "query-result-20260102-030405-0000001-2.csv"]);
     });
 
     it("pads the index so the files sort in statement order", () => {

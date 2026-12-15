@@ -2973,7 +2973,9 @@ async function presentSidebarDdlTemplate(targets: Array<TreeNode & { connectionI
       return buildViewDdl({
         databaseType: databaseTypeForNode(target),
         identifierQuote: connectionStore.connectionIdentifierQuote?.(target.connectionId),
-        schema: connectionTableSqlSchema(connectionStore.getConfig(target.connectionId), schema),
+        // Oracle family reads report the dictionary owner they matched; the generated DDL must
+        // carry that owner, not the spelling the tree happened to request.
+        schema: connectionTableSqlSchema(connectionStore.getConfig(target.connectionId), result.schema?.trim() || schema),
         name: target.label,
         source: result.source,
       });

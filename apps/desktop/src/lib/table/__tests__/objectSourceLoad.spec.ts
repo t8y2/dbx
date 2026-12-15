@@ -215,3 +215,43 @@ describe("exact trigger source loading", () => {
     expect(mocks.prepare).not.toHaveBeenCalled();
   });
 });
+
+describe("loadEditableObjectSourceForEditor resolved owner", () => {
+  it("builds the editable DDL and reports the owner the backend actually read", async () => {
+    const read = vi.fn().mockResolvedValue({ name: "MY_VIEW", schema: "QAUP", object_type: "VIEW", source: "SELECT 1 FROM DUAL" } satisfies ObjectSource);
+    const formatter = vi.fn().mockImplementation(async (input) => `CREATE OR REPLACE VIEW "${input.schema}"."${input.name}" AS\n${input.source}`);
+
+    const loaded = await loadEditableObjectSourceForEditor(read, formatter, {
+      connectionId: "c1",
+      database: "XE",
+      schema: "qaup",
+      name: "MY_VIEW",
+      objectType: "VIEW",
+      databaseType: "oracle",
+    });
+
+    // The tree passed the quoted lowercase owner; the backend settled on QAUP. The editable DDL
+    // header (and therefore the save target) must follow what was read, not the request.
+    expect(read).toHaveBeenCalledWith("c1", "XE", "qaup", "MY_VIEW", "VIEW", undefined, undefined);
+    expect(formatter.mock.calls[0][0]).toMatchObject({ schema: "QAUP", name: "MY_VIEW" });
+    expect(loaded.resolvedSchema).toBe("QAUP");
+    expect(loaded.editableSource).toContain('"QAUP"."MY_VIEW"');
+  });
+
+  it("keeps the requested owner when the backend does not report one", async () => {
+    const read = vi.fn().mockResolvedValue({ name: "MY_VIEW", object_type: "VIEW", source: "SELECT 1 FROM DUAL" } satisfies ObjectSource);
+    const formatter = vi.fn().mockResolvedValue("CREATE OR REPLACE VIEW ...");
+
+    const loaded = await loadEditableObjectSourceForEditor(read, formatter, {
+      connectionId: "c1",
+      database: "xe",
+      schema: "qaup",
+      name: "MY_VIEW",
+      objectType: "VIEW",
+      databaseType: "mysql",
+    });
+
+    expect(formatter.mock.calls[0][0]).toMatchObject({ schema: "qaup" });
+    expect(loaded.resolvedSchema).toBe("qaup");
+  });
+});

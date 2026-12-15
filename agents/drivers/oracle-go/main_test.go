@@ -4437,6 +4437,7 @@ func TestGetObjectSourceViewFallsBackToUppercaseOwner(t *testing.T) {
 	const source = "SELECT ID, AMOUNT FROM T_ORDER WHERE AMOUNT > 0"
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "dbxt"}, err: errors.New("ORA-31603: object not found")},
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: [][]driver.Value{{source}}},
 	})
 	s := newServer()
@@ -4449,6 +4450,9 @@ func TestGetObjectSourceViewFallsBackToUppercaseOwner(t *testing.T) {
 	if result["source"] != source {
 		t.Fatalf("unexpected view source: %#v", result["source"])
 	}
+	if result["schema"] != "DBXT" {
+		t.Fatalf("source read must report the matched dictionary owner, got %#v", result["schema"])
+	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
 	}
@@ -4458,8 +4462,8 @@ func TestGetObjectSourceViewUsesUppercaseOwnerMetadataFallback(t *testing.T) {
 	const ddl = "CREATE OR REPLACE VIEW \"DBXT\".\"V_ORDER_SUMMARY\" AS SELECT 1 FROM DUAL"
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
-		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, err: errors.New("ORA-00942: table or view does not exist")},
 		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "dbxt"}, err: errors.New("ORA-31603: object not found")},
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, err: errors.New("ORA-00942: table or view does not exist")},
 		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "DBXT"}, rows: [][]driver.Value{{ddl}}},
 	})
 	s := newServer()
@@ -4472,14 +4476,109 @@ func TestGetObjectSourceViewUsesUppercaseOwnerMetadataFallback(t *testing.T) {
 	if result["source"] != ddl {
 		t.Fatalf("unexpected view source: %#v", result["source"])
 	}
+	if result["schema"] != "DBXT" {
+		t.Fatalf("source read must report the matched dictionary owner, got %#v", result["schema"])
+	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+// The two read methods must be tried per owner: an owner whose ALL_VIEWS.TEXT is not usable
+// (LONG column, empty text) still has a DBMS_METADATA definition, and reading the case sibling's
+// ALL_VIEWS text instead of that definition returns a different object's source.
+func TestGetObjectSourceViewPrefersSameOwnerMetadataBeforeSiblingOwner(t *testing.T) {
+	const ddl = "CREATE OR REPLACE VIEW \"qaup\".\"MY_VIEW\" AS SELECT 'lower' FROM DUAL"
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"qaup", "MY_VIEW"}, rows: [][]driver.Value{{nil}}},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"MY_VIEW", "qaup"}, rows: [][]driver.Value{{ddl}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("qaup", "MY_VIEW", "VIEW")
+	if err != nil {
+		t.Fatalf("same-owner metadata read must answer before the uppercase sibling is consulted: %v", err)
+	}
+	if result["source"] != ddl || result["schema"] != "qaup" {
+		t.Fatalf("must return the quoted owner's own definition, got %#v", result)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("sibling owner must never be queried; queries=%d", scripted.next)
+	}
+}
+
+// A dictionary identity from the tree (exact_identity) must not fall back to a case sibling:
+// "qaup".MY_VIEW and QAUP.MY_VIEW are different objects.
+func TestGetObjectSourceExactIdentityKeepsViewOnGivenOwner(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"qaup", "MY_VIEW"}, rows: nil},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"MY_VIEW", "qaup"}, err: errors.New("ORA-31603: object not found")},
+	})
+	s := newServer()
+	s.db = db
+
+	_, err := s.getObjectSourceWithIdentity("qaup", "MY_VIEW", "VIEW", true)
+	if err == nil || !strings.Contains(err.Error(), "view source not found: qaup.MY_VIEW") {
+		t.Fatalf("exact identity must not resolve to the uppercase sibling: %v", err)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("exact identity must only query the given owner; queries=%d", scripted.next)
+	}
+}
+
+// Stored-source routines report the owner the dictionary matched, so the editor builds DDL and
+// saves against the object it read instead of the requested spelling.
+func TestGetObjectSourceProcedureReportsMatchedOwner(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"qaup", "P_MIXED", "PROCEDURE"}, rows: [][]driver.Value{{nil}}},
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"QAUP", "P_MIXED", "PROCEDURE"}, rows: [][]driver.Value{{"PROCEDURE P_MIXED IS BEGIN NULL; END;"}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSource("qaup", "P_MIXED", "PROCEDURE")
+	if err != nil {
+		t.Fatalf("procedure source read failed: %v", err)
+	}
+	if result["schema"] != "QAUP" {
+		t.Fatalf("procedure source must report the matched owner, got %#v", result["schema"])
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetObjectSourceExactIdentityKeepsProcedureOnGivenOwner(t *testing.T) {
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "DBMS_XMLGEN.CONVERT", args: []driver.Value{"qaup", "P_MIXED", "PROCEDURE"}, rows: [][]driver.Value{{"PROCEDURE P_MIXED IS BEGIN NULL; END;"}}},
+	})
+	s := newServer()
+	s.db = db
+
+	result, err := s.getObjectSourceWithIdentity("qaup", "P_MIXED", "PROCEDURE", true)
+	if err != nil {
+		t.Fatalf("exact procedure source read failed: %v", err)
+	}
+	if result["schema"] != "qaup" || result["source"] != "PROCEDURE P_MIXED IS BEGIN NULL; END;" {
+		t.Fatalf("exact identity must stay on the given owner, got %#v", result)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("exact identity must only query the given owner; queries=%d", scripted.next)
+	}
+}
+
+func TestGetObjectSourceExactIdentityRequiresOwner(t *testing.T) {
+	s := newServer()
+	if _, err := s.getObjectSourceWithIdentity("", "V1", "VIEW", true); err == nil || !strings.Contains(err.Error(), "requires a schema owner") {
+		t.Fatalf("exact identity without an owner must fail fast, got %v", err)
 	}
 }
 
 func TestGetObjectSourceViewRetriesUppercaseOwnerForMixedCaseInput(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"App", "V_MIXED"}, rows: nil},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_MIXED", "App"}, err: errors.New("ORA-31603: object not found")},
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"APP", "V_MIXED"}, rows: [][]driver.Value{{"SELECT 1 FROM DUAL"}}},
 	})
 	s := newServer()
@@ -4608,6 +4707,7 @@ func TestGetTableDDLKeepsExactViewOwnerExact(t *testing.T) {
 func TestBuildViewDDLUsesMatchedDictionaryOwner(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"dbxt", "V_ORDER_SUMMARY"}, rows: nil},
+		{queryContains: "DBMS_METADATA.GET_DDL('VIEW'", args: []driver.Value{"V_ORDER_SUMMARY", "dbxt"}, err: errors.New("ORA-31603: object not found")},
 		{queryContains: "FROM ALL_VIEWS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: [][]driver.Value{{"SELECT ID FROM T_ORDER"}}},
 		{queryContains: "FROM ALL_TAB_COMMENTS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, rows: nil},
 		{queryContains: "FROM ALL_COL_COMMENTS", args: []driver.Value{"DBXT", "V_ORDER_SUMMARY"}, columns: []string{"COLUMN_NAME", "COMMENTS"}, rows: nil},

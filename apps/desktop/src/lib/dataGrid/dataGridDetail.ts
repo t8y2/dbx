@@ -54,7 +54,7 @@ export interface BuildDataGridCellDetailOptions {
   typeByColumn?: ReadonlyMap<string, string>;
   resultColumnTypes?: readonly string[];
   commentByColumn?: ReadonlyMap<string, string>;
-  displayValue: (value: CellValue, columnIndex: number) => string;
+  displayValue: (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
   isEditable: boolean;
   rawValue?: (value: CellValue, columnIndex: number) => string;
   isNullValue?: (value: CellValue) => boolean;
@@ -74,7 +74,7 @@ export interface BuildDataGridRowDetailOptions {
   typeByColumn?: ReadonlyMap<string, string>;
   resultColumnTypes?: readonly string[];
   commentByColumn?: ReadonlyMap<string, string>;
-  displayValue: (value: CellValue, columnIndex: number) => string;
+  displayValue: (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
   rawValue?: (value: CellValue, columnIndex: number) => string;
   isNullValue?: (value: CellValue) => boolean;
   isEditableColumn?: (columnIndex: number) => boolean;
@@ -100,7 +100,7 @@ export interface BuildDataGridColumnDetailOptions {
   commentByColumn?: ReadonlyMap<string, string>;
   /** Result-ordinal comment resolved by the grid; wins over the name map. */
   comment?: string;
-  displayValue: (value: CellValue, columnIndex: number) => string;
+  displayValue: (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
   rawValue?: (value: CellValue, columnIndex: number) => string;
   isNullValue?: (value: CellValue) => boolean;
 }
@@ -112,7 +112,7 @@ export function buildDataGridCellDetail(options: BuildDataGridCellDetailOptions)
   const value = options.row[options.columnIndex] ?? null;
   const rawValue = options.rawValue?.(value, options.columnIndex) ?? displayCellValue(value);
   const isNull = options.isNullValue?.(value) ?? value === null;
-  const displayValue = options.displayValue(value, options.columnIndex);
+  const displayValue = options.displayValue(value, options.columnIndex, options.row);
   const formattedJson = options.pendingDecodePlaceholder === undefined && typeof value === "string" ? detailFormattedJson(value, options.databaseType) : "";
   const rawValuePreview = options.pendingDecodePlaceholder ?? previewText(rawValue);
   const displayValuePreview = options.pendingDecodePlaceholder ?? previewText(displayValue);

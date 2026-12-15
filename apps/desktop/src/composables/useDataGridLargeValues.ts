@@ -67,8 +67,8 @@ export interface UseDataGridLargeValuesOptions {
   displayItemAt: (displayIndex: number) => LargeValueRowItem | undefined;
   getRowItem: (rowId: number) => LargeValueRowItem | undefined;
   tableColumnForGridColumn: (columnIndex: number) => ColumnInfo | undefined;
-  formatCell: (value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay?: boolean) => string;
-  formatCellCached: (value: CellValue, columnIndex?: number, originalBytes?: number) => string;
+  formatCell: (value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay?: boolean, row?: readonly CellValue[]) => string;
+  formatCellCached: (value: CellValue, columnIndex?: number, originalBytes?: number, row?: readonly CellValue[]) => string;
   scheduleCanvasDraw: () => void;
   clearCellFormatCache: () => void;
   invalidateResultEstimate: (result: QueryResult) => void;
@@ -156,7 +156,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
   function formatGridItemCell(item: LargeValueRowItem, columnIndex: number, includeSnapshotLabel = true): string {
     if (isPendingDecode(item, columnIndex)) return options.translate("grid.largeValuePendingDecode");
     const preview = visibleLargeValuePreviewValue(item.sourceIndex, columnIndex);
-    const text = options.formatCellCached(preview === undefined ? (item.data[columnIndex] ?? null) : preview, columnIndex, largeValueOriginalBytes(item, columnIndex));
+    const text = options.formatCellCached(preview === undefined ? (item.data[columnIndex] ?? null) : preview, columnIndex, largeValueOriginalBytes(item, columnIndex), item.data);
     return includeSnapshotLabel && snapshotReference(item, columnIndex) ? options.translate("grid.largeValueSnapshotPreview", { value: text }) : text;
   }
 
@@ -216,7 +216,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
 
   function formatGridItemCellForConfirmation(item: LargeValueRowItem, columnIndex: number): string {
     if (isPendingDecode(item, columnIndex)) return options.translate("grid.largeValuePendingDecode");
-    return options.formatCell(item.data[columnIndex], columnIndex, largeValueOriginalBytes(item, columnIndex), false);
+    return options.formatCell(item.data[columnIndex], columnIndex, largeValueOriginalBytes(item, columnIndex), false, item.data);
   }
 
   function requiresOriginalKeys(result = options.result.value): boolean {

@@ -67,6 +67,11 @@ export interface CustomColumnFormatterConfig {
   template: string;
 }
 
+export interface ForeignKeyDisplayKeyPair {
+  sourceColumn: string;
+  refColumn: string;
+}
+
 export interface ForeignKeyDisplayFilterConfig {
   column: string;
   mode: DataGridContextFilterMode;
@@ -134,7 +139,8 @@ export type ColumnFormatterConfig =
       referenceMode?: "foreign-key" | "manual";
       refSchema?: string;
       refTable: string;
-      refColumn: string;
+      /** Ordered sourceColumn -> refColumn pairs (length >= 1; single-column or composite). */
+      keyPairs: ForeignKeyDisplayKeyPair[];
       displayColumn: string;
       filter?: ForeignKeyDisplayFilterConfig;
     }
@@ -151,6 +157,18 @@ export interface ColumnFormatterKeyParts {
 
 export function buildColumnFormatterKey(parts: ColumnFormatterKeyParts): string {
   return [parts.connectionId, parts.database ?? "", parts.schema ?? "", parts.tableName, parts.column].join("::");
+}
+
+export function columnNameFromFormatterKey(key: string): string | undefined {
+  const parts = key.split("::");
+  if (parts.length < 5) return undefined;
+  const column = parts.slice(4).join("::").trim();
+  return column || undefined;
+}
+
+export interface NormalizeColumnFormatterOptions {
+  /** Fallback source column derived from the persisted formatter map key when migrating legacy single-column `refColumn` configs. */
+  fallbackSourceColumn?: string;
 }
 
 export interface ColumnFormatterKeyContext {
@@ -236,7 +254,7 @@ export function columnFormatterKeys(context: ColumnFormatterKeyContext): string[
   return [...keys];
 }
 
-export function normalizeColumnFormatter(value: unknown): ColumnFormatterConfig | undefined {
+export function normalizeColumnFormatter(value: unknown, options?: NormalizeColumnFormatterOptions): ColumnFormatterConfig | undefined {
   if (!value || typeof value !== "object") return undefined;
   const config = value as Record<string, any>;
 
@@ -271,8 +289,10 @@ export function normalizeColumnFormatter(value: unknown): ColumnFormatterConfig 
 
   if (config.kind === "foreign-key-display") {
     if (typeof config.refTable !== "string" || !config.refTable.trim()) return undefined;
-    if (typeof config.refColumn !== "string" || !config.refColumn.trim()) return undefined;
     if (typeof config.displayColumn !== "string" || !config.displayColumn.trim()) return undefined;
+    const fallbackSourceColumn = typeof options?.fallbackSourceColumn === "string" ? options.fallbackSourceColumn.trim() : "";
+    const keyPairs = config.keyPairs !== undefined ? normalizeForeignKeyDisplayKeyPairs(config.keyPairs, fallbackSourceColumn) : typeof config.refColumn === "string" && config.refColumn.trim() ? [{ sourceColumn: fallbackSourceColumn, refColumn: config.refColumn.trim() }] : undefined;
+    if (!keyPairs) return undefined;
     const filter = normalizeForeignKeyDisplayFilter(config.filter);
     if (config.filter !== undefined && !filter) return undefined;
     return {
@@ -280,7 +300,7 @@ export function normalizeColumnFormatter(value: unknown): ColumnFormatterConfig 
       ...(config.referenceMode === "manual" || config.referenceMode === "foreign-key" ? { referenceMode: config.referenceMode } : {}),
       refSchema: typeof config.refSchema === "string" && config.refSchema.trim() ? config.refSchema.trim() : undefined,
       refTable: config.refTable.trim(),
-      refColumn: config.refColumn.trim(),
+      keyPairs,
       displayColumn: config.displayColumn.trim(),
       ...(filter ? { filter } : {}),
     };
@@ -321,6 +341,28 @@ const FOREIGN_KEY_DISPLAY_FILTER_MODES = new Set<DataGridContextFilterMode>([
   "between",
   "not-between",
 ]);
+
+function normalizeForeignKeyDisplayKeyPairs(value: unknown, fallbackSourceColumn = ""): ForeignKeyDisplayKeyPair[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const normalized: ForeignKeyDisplayKeyPair[] = [];
+  const seenSource = new Set<string>();
+  const seenRef = new Set<string>();
+  const singleEntry = value.length === 1;
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
+    const record = item as Record<string, unknown>;
+    if (typeof record.sourceColumn !== "string") return undefined;
+    const sourceColumn = record.sourceColumn.trim() || (singleEntry ? fallbackSourceColumn : "");
+    if (!sourceColumn && !singleEntry) return undefined;
+    if (typeof record.refColumn !== "string" || !record.refColumn.trim()) return undefined;
+    const refColumn = record.refColumn.trim();
+    if ((sourceColumn && seenSource.has(sourceColumn)) || seenRef.has(refColumn)) return undefined;
+    if (sourceColumn) seenSource.add(sourceColumn);
+    seenRef.add(refColumn);
+    normalized.push({ sourceColumn, refColumn });
+  }
+  return normalized;
+}
 
 function normalizeForeignKeyDisplayFilter(value: unknown): ForeignKeyDisplayFilterConfig | undefined {
   if (!value || typeof value !== "object") return undefined;

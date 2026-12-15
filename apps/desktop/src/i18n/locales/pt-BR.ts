@@ -11735,6 +11735,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    sidebarPreloadSqlServerLinkedServers: "Pré-carregar servidores vinculados do SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Quando desativado, ao expandir uma conexão do SQL Server, a enumeração de servidores vinculados é ignorada; os servidores vinculados são carregados ao expandir o grupo \"Servidores Vinculados\".",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

@@ -10547,6 +10547,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Alihkan huruf besar/kecil seleksi",
     shortcutConvertNamingStyle: "Alihkan gaya penamaan",
     shortcutExPasteSqlInCondition: "ExPaste: tempel sebagai kondisi IN",
+    sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup \"Server Tertaut\".",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

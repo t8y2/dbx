@@ -10608,6 +10608,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Przełącz wielkość liter zaznaczenia",
     shortcutConvertNamingStyle: "Zmień styl nazewnictwa",
     shortcutExPasteSqlInCondition: "ExPaste: wklej jako warunek IN",
+    sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

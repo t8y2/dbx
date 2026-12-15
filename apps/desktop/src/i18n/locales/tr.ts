@@ -9608,6 +9608,8 @@ export default withEnglishFallback({
     shortcutLowercaseSelection: "Seçimi küçük harfe dönüştür",
     shortcutToggleCaseSelection: "Seçimin büyük/küçük harf durumunu değiştir",
     shortcutExPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
+    sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

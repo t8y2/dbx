@@ -11440,6 +11440,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "마지막 편집 위치로 이동",
     shortcutToggleLineCommentAndAdvance: "줄 주석 전환 및 다음 줄로 이동",
     mcpToolQuery: "읽기 전용 SQL 쿼리 실행",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
+    sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

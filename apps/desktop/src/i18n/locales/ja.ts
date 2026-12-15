@@ -11758,6 +11758,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "前回の編集位置に移動",
     shortcutToggleLineCommentAndAdvance: "行コメントを切り替えて次の行へ移動",
     mcpToolQuery: "読み取り専用のSQLクエリを実行",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
+    sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

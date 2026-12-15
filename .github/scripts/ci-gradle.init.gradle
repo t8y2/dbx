@@ -6,10 +6,10 @@ def initialization = gradle.extensions.extraProperties
 if (initialization.has('dbxCiDependencyAcquisitionConfigured')) return
 initialization.set('dbxCiDependencyAcquisitionConfigured', true)
 
-def target = System.getenv('DBX_CI_GRADLE_ROOT')
+def dbxCiGradleRoot = System.getenv('DBX_CI_GRADLE_ROOT')
 def backup = System.getenv('DBX_CI_GRADLE_SOURCE') == 'backup'
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
-def applies = { File directory -> target != null && directory.canonicalPath == target }
+def applies = { File directory -> dbxCiGradleRoot != null && directory.canonicalPath == dbxCiGradleRoot }
 
 beforeSettings { settings ->
     if (applies(settings.settingsDir)) {

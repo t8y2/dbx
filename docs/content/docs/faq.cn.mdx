@@ -30,6 +30,15 @@ description: DBX 常见问题：连接数据保存在哪里、如何备份、如
 
     `portable.dbx` 标记仅对 Windows 生效，且当 exe 旁存在 `uninstall.exe`（安装版）时会被忽略；解压版目录中手动创建该标记同样可以启用便携模式。应用内没有切换数据目录的设置项。
   </Accordion>
+  <Accordion title="可以同时运行多个 DBX 实例吗？">
+    正式桌面版按解析后的数据目录区分单实例：同一目录再次启动时，仍将文件和深链接转交给已有实例；不同目录可以同时运行。适用于隔离空间中各自独立的 AppData、多个 Windows 便携目录，或通过 `DBX_DATA_DIR` 区分的配置。
+
+    路径会先创建并规范化，指向同一目录的路径别名不会绕过单实例保护。无法创建或解析目录时启动失败，不会退回到无锁运行。数据库及 WAL 文件仍位于各自的数据目录，不允许通过多个实例并发打开同一配置数据库。
+
+    自定义目录和便携模式的 `.window-state.json`、`.window-geometry.json` 也保存在该数据目录；默认安装仍使用原有窗口状态位置。MCP 桥接为每个实例分配系统空闲端口，端口发现文件 `mcp-bridge-port` 保存在对应数据目录，MCP 客户端应选择相同的 `DBX_DATA_DIR`。
+
+    应用 identifier、凭据身份及更新标识不会因数据目录改变。本功能不改变 WebView 缓存位置，也不提供系统账号或网络隔离；需要安全隔离时仍应使用独立系统账号、沙盒或隔离空间。升级前请完全退出旧版本实例，不要让旧版与新版同时访问同一个数据目录。开发构建仍沿用不启用单实例插件的行为。
+  </Accordion>
   <p>升级已有安装前，请先阅读[数据安全升级与迁移说明](/cn/docs/data-security-migration)。</p>
 </Accordions>
 
@@ -45,7 +54,9 @@ description: DBX 常见问题：连接数据保存在哪里、如何备份、如
 DBX_LINUX_FLOATING_FRAME=1 dbx
 ```
 
-若在 GNOME Wayland 上出现闪烁、内容消失或必须缩放窗口才能重绘，请完全退出 DBX（包括托盘），并使用 `DBX_LINUX_FLOATING_FRAME=0 dbx` 重新启动以强制使用不透明窗口。没有窗口合成时始终不启用浮动边框。AppImage 用户请将 `dbx` 替换为实际的 AppImage 文件路径。
+若在 GNOME Wayland 上出现闪烁、内容消失或必须缩放窗口才能重绘，请完全退出 DBX（包括托盘），并使用 `DBX_LINUX_FLOATING_FRAME=0 dbx` 重新启动以强制使用不透明窗口。没有窗口合成时始终不启用浮动边框；当 WebKitGTK 未使用 DMABuf 渲染器时（`WEBKIT_DISABLE_DMABUF_RENDERER` 被设为 `0` 以外的任意值，无论来自用户、FlatPark Flatpak 等打包封装脚本，还是 DBX 自身针对 NVIDIA、Nouveau、虚拟 GPU 和 AppImage 的兼容处理）也不会启用：在该渲染路径下透明窗口只会重绘受损区域，导致界面闪烁或只剩一条窄带。AppImage 用户请将 `dbx` 替换为实际的 AppImage 文件路径。Flatpak 用户请改用 `flatpak override --user --env=DBX_LINUX_FLOATING_FRAME=0 com.dbxio.dbx`。
+
+DBX 启动时会在终端输出窗口的创建方式：`[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`。反馈问题时请附上这一行。
 
 如果默认的不透明窗口仍有问题，请在反馈中提供 DBX 版本、安装方式、KDE/Plasma 版本、Wayland/X11 会话类型、显卡及驱动信息，以及系统 WebKitGTK 版本。
 

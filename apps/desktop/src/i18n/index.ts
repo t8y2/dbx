@@ -3,14 +3,20 @@ import en from "./locales/en";
 import { safeLocalStorageGet } from "@/lib/backend/safeStorage";
 import { persistAppLocale } from "@/lib/app/appAppearance";
 
-export type Locale = "az" | "en" | "es" | "id" | "it" | "ja" | "ko" | "pt-BR" | "pl" | "ru" | "th" | "tr" | "zh-CN" | "zh-TW";
+export type Locale = "az" | "en" | "es" | "fr" | "id" | "it" | "ja" | "ko" | "pt-BR" | "pl" | "ru" | "th" | "tr" | "zh-CN" | "zh-TW";
 type LocaleMessages = Record<string, unknown>;
 type I18nGlobal = {
   locale: { value: Locale };
   setLocaleMessage: (locale: Locale, messages: LocaleMessages) => void;
 };
 
-const supportedLocales: Locale[] = ["az", "en", "es", "id", "it", "ja", "ko", "pt-BR", "pl", "ru", "th", "tr", "zh-CN", "zh-TW"];
+function syncDocumentLanguage(locale: Locale) {
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.lang = locale;
+  }
+}
+
+const supportedLocales: Locale[] = ["az", "en", "es", "fr", "id", "it", "ja", "ko", "pt-BR", "pl", "ru", "th", "tr", "zh-CN", "zh-TW"];
 const defaultLocale: Locale = "en";
 const loadedLocales = new Set<Locale>([defaultLocale]);
 const localeLoaders: Record<Exclude<Locale, "en">, () => Promise<{ default: LocaleMessages }>> = {
@@ -18,6 +24,7 @@ const localeLoaders: Record<Exclude<Locale, "en">, () => Promise<{ default: Loca
   es: () => import("./locales/es"),
   id: () => import("./locales/id"),
   it: () => import("./locales/it"),
+  fr: () => import("./locales/fr"),
   ja: () => import("./locales/ja"),
   ko: () => import("./locales/ko"),
   "pt-BR": () => import("./locales/pt-BR"),
@@ -50,6 +57,7 @@ export function localeFromLanguageTag(value: string | null | undefined): Locale 
   if (normalized === "es" || normalized.startsWith("es-")) return "es";
   if (normalized === "id" || normalized.startsWith("id-")) return "id";
   if (normalized === "it" || normalized.startsWith("it-")) return "it";
+  if (normalized === "fr" || normalized.startsWith("fr-")) return "fr";
   if (normalized === "ja" || normalized.startsWith("ja-")) return "ja";
   if (normalized === "ko" || normalized.startsWith("ko-")) return "ko";
   if (normalized === "pt" || normalized.startsWith("pt-")) return "pt-BR";
@@ -94,6 +102,7 @@ const i18n = createI18n({
   },
 });
 const i18nGlobal = i18n.global as unknown as I18nGlobal;
+syncDocumentLanguage(initialLocale);
 
 export async function loadLocaleMessages(locale: Locale) {
   if (loadedLocales.has(locale)) return;
@@ -114,6 +123,7 @@ async function applyTransientLocale(locale: Locale) {
   await loadLocaleMessages(locale);
   if (requestId !== localeRequestId) return;
   i18nGlobal.locale.value = locale;
+  syncDocumentLanguage(locale);
 }
 
 // Temporary previews deliberately skip persistence and backend synchronization.
@@ -139,6 +149,7 @@ export async function setLocale(locale: Locale) {
   // A later explicit selection wins; hover/restore requests must not undo it.
   if (persistedLocale !== locale) return;
   i18nGlobal.locale.value = locale;
+  syncDocumentLanguage(locale);
 }
 
 export async function applySharedLocale(value: string) {

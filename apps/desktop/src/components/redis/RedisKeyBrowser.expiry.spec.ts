@@ -6,6 +6,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calendarDateTimeToUnixSeconds } from "@/components/ui/date-time-picker/dateTimePicker";
 import type { RedisKeyInfo } from "@/lib/backend/api";
+import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 
 const mocks = vi.hoisted(() => ({
   redisScanKeysBatch: vi.fn(),
@@ -1227,6 +1228,23 @@ describe("RedisKeyBrowser command completion", () => {
   });
 });
 
+describe("RedisKeyBrowser command terminal theme", () => {
+  it("uses readable light-mode colors while preserving the dark terminal palette", async () => {
+    mountBrowser();
+    await settle();
+    await openCommandPanel();
+
+    const input = requiredElement<HTMLInputElement>("[data-redis-command-input]");
+    const terminalShell = input.closest("form")?.parentElement;
+    expect(terminalShell?.className).toContain("bg-white");
+    expect(terminalShell?.className).toContain("text-slate-800");
+    expect(terminalShell?.className).toContain("dark:bg-[#171b21]");
+    expect(terminalShell?.className).toContain("dark:text-slate-200");
+    expect(input.className).toContain("text-slate-800");
+    expect(input.className).toContain("dark:text-slate-200");
+  });
+});
+
 describe("RedisKeyBrowser command console echo", () => {
   it("echoes the submitted command to the terminal before the response arrives, then fills in the result", async () => {
     const pending = deferred<{ value: unknown }>();
@@ -1348,7 +1366,7 @@ describe("RedisKeyBrowser expiry creation", () => {
     await submitCreate();
 
     expectWriterBefore(mocks.redisSetString, mocks.redisSetTtl);
-    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, 65536);
+    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, redisValuePreviewLimitBytes(undefined));
     expect(mocks.redisDeleteKey).not.toHaveBeenCalled();
     expect(mocks.redisDeleteKeys).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("TTL command failed", 5000);
@@ -2867,12 +2885,12 @@ describe("RedisKeyBrowser connection default key scope", () => {
     expect(mocks.redisScanValues).not.toHaveBeenCalled();
     expect(groupRowOrUndefined("order")).toBeDefined();
     await submitKeySearch("value-needle");
-    expect(mocks.redisScanValues).toHaveBeenCalledWith("connection", 0, 0, "order:*", "value-needle", 100, mode === "all");
+    expect(mocks.redisScanValues).toHaveBeenCalledWith("connection", 0, 0, "order:*", "value-needle", 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1+ keys");
     clickButtonWithText("redis.fetchAllKeys");
     await settle();
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("redis.stopFetchAll"));
-    expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 7, "order:*", "value-needle", 100, mode === "all");
+    expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 7, "order:*", "value-needle", 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2 keys");
     expect(groupRowOrUndefined("session")).toBeUndefined();
     await submitKeySearch("");
@@ -2993,7 +3011,7 @@ describe("RedisKeyBrowser connection default key scope", () => {
     }
     const query = valueSearch ? "value-needle" : first.key_display;
     await submitKeySearch(query);
-    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys");
+    await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys"));
     const scanCalls = valueSearch ? mocks.redisScanValues.mock.calls.length : mocks.redisScanKeysBatch.mock.calls.length;
     mocks.redisGetValue.mockResolvedValue({ ...redisValue(created.key_raw), key_display: created.key_display });
     await openCreateDialog();
@@ -3002,11 +3020,11 @@ describe("RedisKeyBrowser connection default key scope", () => {
     await submitCreate();
     expect(mocks.redisSetString).toHaveBeenCalledWith("connection", 0, created.key_raw, "value");
     expect(requiredElement<HTMLInputElement>("[data-redis-search-input]").value).toBe(query);
-    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys");
+    await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys"));
     expect(document.querySelector(`[data-redis-leaf="${created.key_raw}"]`)).toBeNull();
     if (valueSearch) {
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(scanCalls + 1);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "order:*", query, 100, mode === "all");
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "order:*", query, 100, mode === "all", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     } else {
       expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(scanCalls + 1);
       expect(mocks.redisScanKeysBatch.mock.calls[mocks.redisScanKeysBatch.mock.calls.length - 1]?.[3]).toBe(query);

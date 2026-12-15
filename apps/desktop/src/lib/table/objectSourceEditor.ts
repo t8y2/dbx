@@ -11,6 +11,10 @@ export type BuildEditableObjectSourceSqlInput = {
   schema?: string | null;
   name: string;
   source: string;
+  /** Quote character reported by the connected server, for types whose quote is not fixed by the
+   * database type alone (Cloud Spanner's two dialects differ). Mirrors `identifierQuote` on the
+   * table-data SQL options. */
+  identifierQuote?: string;
 };
 
 export type ValidateOracleExecutableObjectSourceInput = {
@@ -94,6 +98,25 @@ export function buildExecutableObjectSourceStatements(input: BuildEditableObject
 
 export async function buildExecutableObjectSourceSql(input: BuildEditableObjectSourceSqlInput): Promise<string> {
   return api.buildExecutableObjectSourceSql(input);
+}
+
+export type NewObjectSourceStatements = {
+  statements: string[];
+  /**
+   * Object the draft's source declares, unquoted; `schema` only when the source qualifies the
+   * name. Absent when the header cannot be read: the statements still run, but the tab then has
+   * no object it can bind itself to.
+   */
+  target?: { schema?: string; name: string };
+};
+
+/**
+ * Statements that create a brand-new object from a template draft. Nothing is dropped, unlike
+ * the replacement sequence: a draft never selected the object behind its placeholder name, nor
+ * whatever already holds the name it declares.
+ */
+export function buildNewObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<NewObjectSourceStatements> {
+  return api.buildNewObjectSourceStatements(input);
 }
 
 export function resolveObjectSourceEditDraft(databaseType: DatabaseType | undefined, objectType: ObjectSourceKind, formatted: string, editable: string): string {

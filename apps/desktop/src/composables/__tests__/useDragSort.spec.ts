@@ -78,7 +78,7 @@ describe("drag sort edge auto-scroll", () => {
     vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ left: 100, right: 300, top: 100, bottom: 128, width: 200, height: 28, x: 100, y: 100, toJSON: () => ({}) } as DOMRect);
     vi.spyOn(document, "elementFromPoint").mockReturnValue(target);
 
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     expect(state.active).toBe(true);
@@ -139,7 +139,7 @@ describe("drag sort edge auto-scroll", () => {
     vi.spyOn(validTarget, "getBoundingClientRect").mockReturnValue({ left: 100, right: 300, top: 100, bottom: 128, width: 200, height: 28, x: 100, y: 100, toJSON: () => ({}) } as DOMRect);
     vi.spyOn(document, "elementFromPoint").mockReturnValueOnce(validTarget).mockReturnValue(invalidTarget);
 
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     const firstFrameEntry = [...frames.entries()][0];
@@ -164,7 +164,7 @@ describe("drag sort edge auto-scroll", () => {
 
     const { state, startDrag } = useDragSort(vi.fn());
     source.addEventListener("mousedown", (event) => startDrag(event, "dragged", "connection"));
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 150, clientY: 95 }));
 
     expect(state.active).toBe(true);
@@ -178,9 +178,110 @@ describe("drag sort edge auto-scroll", () => {
 
     const { startDrag } = useDragSort(vi.fn());
     source.addEventListener("mousedown", (event) => startDrag(event, "dragged", "__pinned-tree-node__", { onEnd }));
-    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150, clientY: 150 }));
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 150, clientY: 150 }));
     document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 
     expect(onEnd).toHaveBeenCalledOnce();
+  });
+
+  it("ignores macOS trackpad tap-to-click (buttons=0) even when the pointer moves afterward", () => {
+    const source = document.createElement("div");
+    const target = document.createElement("div");
+    document.body.append(source, target);
+
+    const onDrop = vi.fn();
+    const { state, startDrag, updateTarget } = useDragSort(onDrop);
+    source.addEventListener("mousedown", (event) => startDrag(event, "conn-1", "connection"));
+    target.addEventListener("mousemove", (event) => updateTarget(event, "group-1", "connection-group"));
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ left: 0, right: 200, top: 100, bottom: 130, width: 200, height: 30, x: 0, y: 100, toJSON: () => ({}) } as DOMRect);
+
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 100, clientY: 100 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 100, clientY: 115 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+
+    expect(state.active).toBe(false);
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("absorbs sub-threshold trackpad click jitter and activates once movement reaches the threshold", () => {
+    const source = document.createElement("div");
+    const target = document.createElement("div");
+    document.body.append(source, target);
+
+    const onDrop = vi.fn();
+    const { state, startDrag, updateTarget, consumeSuppressedClick } = useDragSort(onDrop);
+    source.addEventListener("mousedown", (event) => startDrag(event, "conn-1", "connection"));
+    target.addEventListener("mousemove", (event) => updateTarget(event, "group-1", "connection-group"));
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ left: 0, right: 200, top: 100, bottom: 130, width: 200, height: 30, x: 0, y: 100, toJSON: () => ({}) } as DOMRect);
+
+    // 6px horizontal + 6px vertical jitter (~8.49px) must not arm a drag or suppress click.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 109 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 106, clientY: 115 }));
+    expect(state.active).toBe(false);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(consumeSuppressedClick()).toBe(false);
+
+    // Intentional >= 10px drag still drops cleanly and suppresses the trailing click.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 100 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 100, clientY: 115 }));
+    expect(state.active).toBe(true);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    expect(onDrop).toHaveBeenCalledWith("conn-1", "group-1", "inside");
+    expect(consumeSuppressedClick()).toBe(true);
+  });
+
+  it("cancels pending or active drags without dropping when button is released, Escape is pressed, or window blurs", () => {
+    const source = document.createElement("div");
+    const target = document.createElement("div");
+    document.body.append(source, target);
+
+    const onDrop = vi.fn();
+    const { state, startDrag, updateTarget, consumeSuppressedClick } = useDragSort(onDrop);
+    source.addEventListener("mousedown", (event) => startDrag(event, "conn-1", "connection"));
+    target.addEventListener("mousemove", (event) => updateTarget(event, "group-1", "connection-group"));
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({ left: 0, right: 200, top: 100, bottom: 130, width: 200, height: 30, x: 0, y: 100, toJSON: () => ({}) } as DOMRect);
+
+    // Button dropped mid-move (missed mouseup) cancels without dropping.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 100 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 100, clientY: 115 }));
+    expect(state.active).toBe(true);
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0, clientX: 100, clientY: 116 }));
+    expect(state.active).toBe(false);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    expect(onDrop).not.toHaveBeenCalled();
+
+    // Escape during an active drag cancels and suppresses the eventual release click.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 100 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 100, clientY: 115 }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(state.active).toBe(false);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(consumeSuppressedClick()).toBe(true);
+
+    // Window blur cancels cleanly without dropping.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 100 }));
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 100, clientY: 115 }));
+    window.dispatchEvent(new Event("blur"));
+    expect(state.active).toBe(false);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("clears post-drag click suppression when a fresh trackpad tap arrives", () => {
+    const source = document.createElement("div");
+    document.body.append(source);
+
+    const { startDrag, consumeSuppressedClick } = useDragSort(vi.fn());
+    source.addEventListener("mousedown", (event) => startDrag(event, "conn-1", "connection"));
+
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, clientX: 100, clientY: 100 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1, clientX: 100, clientY: 120 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+
+    // A later macOS trackpad tap (buttons=0) starts a fresh gesture and clears suppression.
+    source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 0, clientX: 100, clientY: 100 }));
+    expect(consumeSuppressedClick()).toBe(false);
   });
 });

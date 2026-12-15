@@ -6,6 +6,7 @@ import { BackendErrorException, formatError, normalizeBackendError, sanitizeBack
 import az from "@/i18n/locales/az";
 import en from "@/i18n/locales/en";
 import es from "@/i18n/locales/es";
+import fr from "@/i18n/locales/fr";
 import id from "@/i18n/locales/id";
 import it from "@/i18n/locales/it";
 import ja from "@/i18n/locales/ja";
@@ -27,6 +28,7 @@ const LOCALES = {
   ja,
   ko,
   "pt-BR": ptBR,
+  fr,
   ru,
   th,
   tr,
@@ -92,6 +94,19 @@ const CASES: { name: string; message: string; key: string; params?: Record<strin
     name: "plugin downgrade is rejected",
     message: "Plugin downgrade to version 1.0.5 is not allowed (installed 1.1.0)",
     key: "pluginPlatform.updateDowngradeRejected",
+  },
+  {
+    name: "plugin version needs a newer DBX",
+    // Literal emitted by crates/dbx-plugin-runtime/src/plugins/manifest.rs validate_engine_requirement.
+    message: "Plugin 'io.dbx.example' is incompatible: Plugin requires DBX >=0.7.0, but 0.6.60 is installed",
+    key: "pluginPlatform.updateBlockedByNewerDbx",
+    params: { requirement: "DBX >=0.7.0", current: "0.6.60" },
+  },
+  {
+    name: "plugin version needs a newer host API",
+    message: "Plugin 'io.dbx.example' is incompatible: Plugin requires DBX Host API ^2.0, but 1.4.0 is installed",
+    key: "pluginPlatform.updateBlockedByNewerDbx",
+    params: { requirement: "DBX Host API ^2.0", current: "1.4.0" },
   },
   {
     name: "connection admission waits for plugin update",

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { computed, createApp, defineComponent, h, nextTick, reactive, ref } from "vue";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
@@ -52,6 +53,8 @@ function mountSearch() {
     useSidebarRemoteSearch,
     runSidebarSearchTasks,
     collectSidebarRemoteSearchResults,
+    qualifiedTableQueryMatchesScope,
+    splitQualifiedTableQuery,
     findNodePathByIdentity,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
@@ -224,4 +227,76 @@ test.each(["clear", "local", "regex", "disconnect", "refresh", "unmount"])("%s c
   await nextTick();
   expect(view.toast).not.toHaveBeenCalled();
   expect(view.remoteSearchResults.value).toEqual([]);
+  expect(view.isRemoteSearchLoading.value).toBe(false);
+});
+
+test("does not discover unopened SQL Server linked servers or catalogs and clears loading promptly (#15665)", async () => {
+  const view = mountSearch();
+  view.settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly = true;
+  const localProc: TreeNode = { id: "conn:app:dbo:__procedures", label: "Procedures", type: "group-procedures", connectionId: "conn", database: "app", schema: "dbo", children: [] };
+  const localSchema: TreeNode = { id: "conn:app:dbo", label: "dbo", type: "schema", connectionId: "conn", database: "app", schema: "dbo", children: [localProc] };
+  const openedDb: TreeNode = { id: "conn:app", label: "app", type: "database", connectionId: "conn", database: "app", children: [localSchema] };
+  const unopenedCatalog: TreeNode = {
+    id: "conn:__linked_servers:SRV_EXPANDED:RemoteClosed",
+    label: "RemoteClosed",
+    type: "linked-server-catalog",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV_EXPANDED",
+    linkedCatalog: "RemoteClosed",
+    children: [],
+  };
+  const expandedLinkedServer: TreeNode = {
+    id: "conn:__linked_servers:SRV_EXPANDED",
+    label: "SRV_EXPANDED",
+    type: "linked-server",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV_EXPANDED",
+    children: [unopenedCatalog],
+  };
+  const unopenedLinkedServer: TreeNode = {
+    id: "conn:__linked_servers:SRV_UNOPENED",
+    label: "SRV_UNOPENED",
+    type: "linked-server",
+    connectionId: "conn",
+    database: "master",
+    linkedServer: "SRV_UNOPENED",
+    children: [],
+  };
+  const linkedRoot: TreeNode = {
+    id: "conn:__linked_servers",
+    label: "tree.linkedServers",
+    type: "linked-server-root",
+    connectionId: "conn",
+    database: "master",
+    children: [expandedLinkedServer, unopenedLinkedServer],
+  };
+  view.store.treeNodes = [{ id: "conn", label: "sqlserver", type: "connection", connectionId: "conn", children: [openedDb, linkedRoot] }];
+  view.store.isTreeNodeChildrenLoaded.mockImplementation((nodeId: string) => nodeId === "conn" || nodeId === openedDb.id || nodeId === localSchema.id || nodeId === linkedRoot.id || nodeId === expandedLinkedServer.id);
+  view.store.loadTreeNodeChildren.mockImplementation(() => new Promise(() => {}));
+
+  view.type("orders");
+  await vi.advanceTimersByTimeAsync(600);
+  await nextTick();
+
+  expect(view.store.loadTreeNodeChildren).not.toHaveBeenCalled();
+  expect(view.store.searchSidebarObjects).toHaveBeenCalledExactlyOnceWith(localProc, "orders", expect.any(AbortSignal), expect.any(Function));
+  expect(view.isRemoteSearchLoading.value).toBe(false);
+  expect(view.toast).not.toHaveBeenCalled();
+});
+
+test("clears remote search loading state if a search callback throws synchronously", async () => {
+  const view = mountSearch();
+  view.store.searchSidebarObjects.mockImplementationOnce(() => {
+    throw new Error("sync boom");
+  });
+
+  view.type("orders");
+  await vi.advanceTimersByTimeAsync(300);
+  await nextTick();
+  await nextTick();
+
+  expect(view.isRemoteSearchLoading.value).toBe(false);
+  expect(view.toast).toHaveBeenCalledOnce();
 });

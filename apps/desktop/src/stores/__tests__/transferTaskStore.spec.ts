@@ -171,6 +171,41 @@ describe("transferTaskStore", () => {
     expect(reloaded.getTask("legacy")?.config.targetColumnNameCase).toBe("preserve");
   });
 
+  it("round-trips stripNotNull and defaults legacy tasks to false", async () => {
+    const legacyConfig = makeConfig() as Partial<TransferTaskConfig>;
+    delete legacyConfig.stripNotNull;
+    const store = useTransferTaskStore();
+    const enabled = await store.saveTask({ name: "strip-enabled", config: makeConfig({ stripNotNull: true }) });
+    const disabled = await store.saveTask({ name: "strip-disabled", config: makeConfig({ stripNotNull: false }) });
+    vi.mocked(api.loadTransferTaskLibrary).mockResolvedValue({
+      version: 1,
+      folders: [],
+      tasks: [enabled, disabled, { id: "legacy", name: "legacy", config: legacyConfig, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }],
+    } as unknown as TransferTaskLibrary);
+
+    setActivePinia(createPinia());
+    const reloaded = useTransferTaskStore();
+    await reloaded.initFromStorage();
+
+    expect(reloaded.getTask(enabled.id)?.config.stripNotNull).toBe(true);
+    expect(reloaded.getTask(disabled.id)?.config.stripNotNull).toBe(false);
+    expect(reloaded.getTask("legacy")?.config.stripNotNull).toBe(false);
+  });
+
+  it("reloads automatic and explicitly configured transfer batch sizes", async () => {
+    const store = useTransferTaskStore();
+    const automatic = await store.saveTask({ name: "automatic", config: makeConfig({ batchSize: 0 }) });
+    const manual = await store.saveTask({ name: "manual", config: makeConfig({ batchSize: 1000 }) });
+    vi.mocked(api.loadTransferTaskLibrary).mockResolvedValue({ version: 1, folders: [], tasks: [automatic, manual] });
+
+    setActivePinia(createPinia());
+    const reloaded = useTransferTaskStore();
+    await reloaded.initFromStorage();
+
+    expect(reloaded.getTask(automatic.id)?.config.batchSize).toBe(0);
+    expect(reloaded.getTask(manual.id)?.config.batchSize).toBe(1000);
+  });
+
   it("keeps legacy tasks on inherited timeouts and round-trips a custom timeout", async () => {
     const store = useTransferTaskStore();
     const inherited = await store.saveTask({ name: "inherited", config: makeConfig() });

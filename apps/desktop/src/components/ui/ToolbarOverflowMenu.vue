@@ -24,6 +24,8 @@ withDefaults(
     contentClass: "w-56",
   },
 );
+
+const emit = defineEmits<{ closeAutoFocus: [event: Event] }>();
 </script>
 
 <template>
@@ -33,7 +35,7 @@ withDefaults(
         <MoreHorizontal class="h-3.5 w-3.5" />
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent :align="align" :class="contentClass">
+    <DropdownMenuContent :align="align" :class="contentClass" @close-auto-focus="emit('closeAutoFocus', $event)">
       <slot />
     </DropdownMenuContent>
   </DropdownMenu>

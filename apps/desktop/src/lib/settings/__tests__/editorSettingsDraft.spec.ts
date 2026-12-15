@@ -30,10 +30,12 @@ function makeSettings(overrides: Partial<EditorSettings> = {}): EditorSettings {
     maxRowsPerPage: 50000,
     showHiddenFiles: false,
     confirmDangerousSqlExecution: true,
+    blockDdlExecution: false,
     continueOnErrorOnBatch: false,
     confirmUnsavedSqlClose: true,
     savedSqlOpenTargetMode: "saved",
     ddlOpenMode: "dialog",
+    ddlDisplayMode: "formatted",
     objectBrowserViewMode: "list",
     sqlVariableSubstitutionEnabled: true,
     sqlVariableSyntaxOverrides: {},
@@ -86,6 +88,10 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("ddlOpenMode");
   });
 
+  it("includes the default DDL display mode (#16751)", () => {
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("ddlDisplayMode");
+  });
+
   it("includes caretBrowsingEnabled (#11827)", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("caretBrowsingEnabled");
     const draft = editorSettingsDraftFromSettings(makeSettings({ caretBrowsingEnabled: true } as Partial<EditorSettings>));
@@ -106,6 +112,14 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
 
   it("includes continueOnErrorOnBatch", () => {
     expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("continueOnErrorOnBatch");
+  });
+
+  it("tracks blockDdlExecution in the editor settings draft", () => {
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("blockDdlExecution");
+    const base = editorSettingsDraftFromSettings(makeSettings({ blockDdlExecution: false }));
+    const draft = editorSettingsDraftFromSettings(makeSettings({ blockDdlExecution: true }));
+    expect(editorSettingsDraftChanged(draft, base)).toBe(true);
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ blockDdlExecution: true });
   });
 
   it("includes the table-open page size", () => {
@@ -578,6 +592,19 @@ describe("editorSettingsDraftFromSettings - ddlOpenMode", () => {
     draft.ddlOpenMode = "tab";
     expect(editorSettingsDraftChanged(draft, base)).toBe(true);
     expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ ddlOpenMode: "tab" });
+  });
+});
+
+describe("editorSettingsDraftFromSettings - ddlDisplayMode (#16751)", () => {
+  it("maps and tracks the default DDL display mode", () => {
+    const settings = makeSettings({ ddlDisplayMode: "formatted" });
+    const draft = editorSettingsDraftFromSettings(settings);
+    const base = editorSettingsDraftFromSettings(settings);
+
+    expect(draft.ddlDisplayMode).toBe("formatted");
+    draft.ddlDisplayMode = "original";
+    expect(editorSettingsDraftChanged(draft, base)).toBe(true);
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ ddlDisplayMode: "original" });
   });
 });
 

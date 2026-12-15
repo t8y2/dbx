@@ -201,6 +201,7 @@ function createGroupFor(tableKey: string): void {
         :group="activeGroup"
         :annotation-groups="annotationGroups"
         :readonly="isReadonly"
+        :database-type="snapshot.project.databaseType"
         :translate="translate"
         @select="open"
         @edit="emit('edit', $event)"

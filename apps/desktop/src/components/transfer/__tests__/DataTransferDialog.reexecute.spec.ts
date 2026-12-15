@@ -8,6 +8,7 @@ import { createOracleRoutineDeployment } from "@/lib/schema/oracleRoutineDeploy"
 import type { OracleRoutineSnapshot } from "@/types/schemaDiff";
 
 const calls = vi.hoisted(() => ({
+  create: vi.fn(),
   preview: vi.fn(),
   start: vi.fn(),
   cancelTransfer: vi.fn(),
@@ -24,6 +25,8 @@ const targetConnection = { id: "target-conn", name: "Target Connection", db_type
 const connections = [sourceConnection, targetConnection];
 
 vi.mock("@/lib/backend/api", () => ({
+  executeQuery: calls.create,
+  listDatabaseMetadata: async () => [{ name: "postgres", default_charset: "utf8mb4" }],
   previewTransferOwnership: calls.preview,
   startTransfer: calls.start,
   cancelTransfer: calls.cancelTransfer,
@@ -45,6 +48,8 @@ vi.mock("@/stores/connectionStore", () => ({
     sidebarLayout: { groups: [], order: [] },
     getConfig: (id: string) => connections.find((c) => c.id === id),
     ensureConnected: async () => {},
+    ensureVisibleDatabase: vi.fn(),
+    loadDatabases: vi.fn(),
     refreshObjectListTreeNode: vi.fn(),
   }),
 }));
@@ -64,6 +69,16 @@ vi.mock("@/components/transfer/TransferTaskTree.vue", () => ({
   default: defineComponent({
     setup() {
       return () => h("div", { "data-testid": "task-tree" });
+    },
+  }),
+}));
+
+vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
+  default: defineComponent({
+    props: ["modelValue", "allowCustom", "placeholder"],
+    emits: ["update:modelValue"],
+    setup(props, { emit }) {
+      return () => (props.allowCustom ? h("input", { placeholder: props.placeholder, onInput: (event: Event) => emit("update:modelValue", (event.target as HTMLInputElement).value) }) : h("span", props.modelValue));
     },
   }),
 }));
@@ -114,6 +129,7 @@ vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: { value: f
 vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (t: string) => t }) }));
 vi.mock("@/lib/editor/editorThemes", () => ({ loadEditorTheme: async () => [], editorFontTheme: () => [] }));
 vi.mock("@/lib/editor/codemirrorSqlDialect", () => ({ createDbxCodeMirrorSqlDialect: () => undefined }));
+vi.mock("@/lib/editor/codemirrorSqlFunctionHighlight", () => ({ loadSqlFunctionHighlight: async () => [] }));
 vi.mock("@/lib/metadata/objectDdlCache", () => ({ invalidateObjectDdlCache: vi.fn() }));
 vi.mock("@/lib/sql/sqlHighlighter", () => ({
   createShikiSqlHighlighter: async () => (sql: string) => sql,
@@ -148,7 +164,7 @@ vi.mock("@codemirror/lang-sql", () => ({ sql: () => [] }));
 vi.mock("codemirror", () => ({ basicSetup: [] }));
 
 import DataTransferDialog from "@/components/transfer/DataTransferDialog.vue";
-import { useExportTracker } from "@/composables/useExportTracker";
+import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 
 const apps: App[] = [];
 
@@ -207,6 +223,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  sourceConnection.db_type = targetConnection.db_type = "postgres";
   apps.splice(0).forEach((app) => app.unmount());
   const tracker = useExportTracker();
   tracker.clearFinished();
@@ -307,6 +324,72 @@ describe("DataTransferDialog Re-execution (#13621 / P1 review)", () => {
     expect(startArg.mode).toBe("overwrite");
     expect(startArg.dropTargetConfirmed).toBe(false);
     expect(startArg.tables).toEqual(["orders"]);
+  });
+
+  it("keeps an explicit target table name when a finished transfer is re-executed (#14870)", async () => {
+    const tracker = useExportTracker();
+    const task = tracker.startDataTransferTask(
+      {
+        transferId: "task-initial-renamed",
+        sourceConnectionId: sourceConnection.id,
+        sourceDatabase: "postgres",
+        sourceSchema: "public",
+        targetConnectionId: targetConnection.id,
+        targetDatabase: "tenant",
+        targetSchema: "public",
+        tables: ["orders"],
+        createTable: true,
+        content: "structureAndData",
+        objects: [{ objectType: "TABLE", names: ["orders"] }],
+        mode: "append",
+        targetTableNameCase: "preserve",
+        targetTableNames: { orders: "base_orders_archive" },
+        quoteTargetColumnNames: true,
+        batchSize: 500,
+        dropTargetBeforeCreate: false,
+        dropTargetConfirmed: false,
+      },
+      "postgres → tenant",
+    );
+    tracker.updateDataTransferTask(task.exportId, {
+      transferId: task.exportId,
+      table: "orders",
+      tableIndex: 1,
+      totalTables: 1,
+      rowsTransferred: 10,
+      totalRows: 10,
+      status: "done",
+      terminal: true,
+      error: null,
+    });
+    await nextTick();
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const state = reactive({ open: true, taskId: task.exportId as string | null });
+    const app = createApp({
+      render: () =>
+        h(TooltipProvider, {}, () =>
+          h(DataTransferDialog, {
+            open: state.open,
+            taskId: state.taskId,
+            "onUpdate:open": (v: boolean) => (state.open = v),
+            "onUpdate:taskId": (v: string | null) => (state.taskId = v),
+          }),
+        ),
+    });
+    apps.push(app);
+    app.use(i18n);
+    app.mount(host);
+    await nextTick();
+
+    findButton((text) => text.includes("Re-execute"))!.click();
+    await vi.waitFor(() => expect(calls.preview).toHaveBeenCalled());
+    expect((calls.preview.mock.calls[0][0] as TransferRequest).targetTableNames).toEqual({ orders: "base_orders_archive" });
+
+    findButton((text) => text === "Start Transfer" || text === "Start")!.click();
+    await vi.waitFor(() => expect(calls.start).toHaveBeenCalledTimes(2));
+    expect((calls.start.mock.calls[1][0] as TransferRequest).targetTableNames).toEqual({ orders: "base_orders_archive" });
   });
 
   it("re-executes rebuild transfer: displays SQL preview, danger warning, and only sets dropTargetConfirmed on acceptance", async () => {
@@ -543,6 +626,99 @@ describe("DataTransferDialog Re-execution (#13621 / P1 review)", () => {
     expect(state.taskId).toBeNull();
   });
 
+  it.each(["cold", "mounted"] as const)("restores a %s retry and preserves the next normal prefill", async (entry) => {
+    const tracker = useExportTracker();
+    const task = tracker.addDataTransferTask(`failed-${entry}`, "failed transfer", 1);
+    task.status = "Error";
+    task.dataTransferRequest = {
+      transferId: task.exportId,
+      sourceConnectionId: sourceConnection.id,
+      sourceDatabase: "postgres",
+      sourceSchema: "public",
+      targetConnectionId: targetConnection.id,
+      targetDatabase: "tenant",
+      targetSchema: "public",
+      tables: ["orders"],
+      createTable: true,
+      content: "structureAndData",
+      objects: [{ objectType: "TABLE", names: ["orders"] }],
+      mode: "overwrite",
+      targetTableNameCase: "preserve",
+      quoteTargetColumnNames: true,
+      batchSize: 500,
+      dropTargetBeforeCreate: false,
+      dropTargetConfirmed: false,
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const state = reactive({
+      open: entry === "cold",
+      reexecuteTask: (entry === "cold" ? task : null) as ExportTask | null,
+      prefill: false,
+    });
+    const app = createApp({
+      render: () =>
+        h(TooltipProvider, {}, () =>
+          h(DataTransferDialog, {
+            open: state.open,
+            reexecuteTask: state.reexecuteTask,
+            "onUpdate:open": (v: boolean) => (state.open = v),
+            "onUpdate:reexecuteTask": (v: ExportTask | null) => (state.reexecuteTask = v),
+            ...(state.prefill && {
+              prefillConnectionId: sourceConnection.id,
+              prefillDatabase: "postgres",
+              prefillSchema: "public",
+              prefillTables: ["users"],
+              prefillTargetConnectionId: targetConnection.id,
+              prefillTargetDatabase: "tenant",
+              prefillTargetSchema: "public",
+            }),
+          }),
+        ),
+    });
+    apps.push(app);
+    app.use(i18n);
+    app.mount(host);
+    await nextTick();
+
+    if (entry === "mounted") {
+      state.open = true;
+      state.reexecuteTask = task;
+    }
+
+    await vi.waitFor(() => {
+      expect(calls.preview).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          tables: ["orders"],
+          sourceConnectionId: sourceConnection.id,
+          targetConnectionId: targetConnection.id,
+          dropTargetConfirmed: false,
+        }),
+      );
+      expect(document.body.textContent).toContain(i18n.global.t("transfer.startConfirmTitle"));
+    });
+    expect(state.reexecuteTask).toBeNull();
+    expect(calls.start).not.toHaveBeenCalled();
+
+    const confirmTitle = [...document.body.querySelectorAll('[data-slot="dialog-title"]')].find((title) => title.textContent === i18n.global.t("transfer.startConfirmTitle"));
+    const cancel = confirmTitle?.closest('[data-slot="dialog-content"]')?.querySelector<HTMLButtonElement>('button[data-variant="outline"]');
+    expect(cancel).not.toBeNull();
+    cancel!.click();
+    state.open = false;
+    await nextTick();
+    state.prefill = true;
+    state.open = true;
+
+    await vi.waitFor(() => {
+      const users = document.body.querySelector<HTMLInputElement>('[data-test="item-TABLE-users"] input');
+      const orders = document.body.querySelector<HTMLInputElement>('[data-test="item-TABLE-orders"] input');
+      expect(users?.checked).toBe(true);
+      expect(orders?.checked).toBe(false);
+    });
+    expect(calls.start).not.toHaveBeenCalled();
+  });
+
   it("does not reuse executed OracleRoutineDeployment instance", async () => {
     const dummySnapshot: OracleRoutineSnapshot = {
       endpoint: { connectionId: "source-conn", database: "postgres", schema: "public", databaseType: "postgres", generation: 1 },
@@ -582,4 +758,48 @@ describe("DataTransferDialog Re-execution (#13621 / P1 review)", () => {
     // The initial task tracker options do NOT retain oracleRoutineDeployment
     expect(task.dataTransferOptions?.oracleRoutineDeployment).toBeUndefined();
   });
+});
+
+it.each(["cancel", "denied", "success"])("reviews MySQL database creation before transfer preview (%s)", async (outcome) => {
+  sourceConnection.db_type = targetConnection.db_type = "mysql";
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({
+    render: () =>
+      h(TooltipProvider, {}, () =>
+        h(DataTransferDialog, {
+          open: true,
+          prefillConnectionId: sourceConnection.id,
+          prefillDatabase: "postgres",
+          prefillTables: ["orders"],
+          prefillTargetConnectionId: targetConnection.id,
+        }),
+      ),
+  });
+  apps.push(app);
+  app.use(i18n);
+  app.mount(host);
+  const placeholder = "Select a database or enter a new name";
+  const input = await vi.waitFor(() => {
+    const field = document.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`);
+    if (!field) throw new Error("Missing database field");
+    return field;
+  });
+  input.value = "archive";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+
+  await nextTick();
+  findButton((text) => text === "Start Transfer")!.click();
+  await vi.waitFor(() => expect(findButton((text) => text === "Execute")).toBeDefined());
+  expect(calls.create).not.toHaveBeenCalled();
+  if (outcome === "denied") calls.create.mockRejectedValueOnce(new Error("permission denied"));
+  const button = [...document.querySelectorAll("button")].reverse().find((b) => b.textContent?.trim() === (outcome === "cancel" ? "Cancel" : "Execute"));
+  button!.click();
+  if (outcome === "success") await vi.waitFor(() => expect(calls.preview).toHaveBeenCalledOnce());
+  if (outcome === "denied") await vi.waitFor(() => expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining("permission denied"), 5000));
+  if (outcome !== "success") expect(calls.preview).not.toHaveBeenCalled();
+  if (outcome === "cancel") expect(calls.create).not.toHaveBeenCalled();
+  else expect(calls.create).toHaveBeenCalledWith(targetConnection.id, "", "CREATE DATABASE IF NOT EXISTS `archive` DEFAULT CHARACTER SET utf8mb4");
+  expect(calls.start).not.toHaveBeenCalled();
 });

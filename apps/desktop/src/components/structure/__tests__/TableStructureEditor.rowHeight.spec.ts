@@ -28,37 +28,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-vi.mock("@lucide/vue", async () => {
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
-  return {
-    AlertTriangle: Icon,
-    Check: Icon,
-    ChevronDown: Icon,
-    ChevronLeft: Icon,
-    ChevronRight: Icon,
-    ChevronUp: Icon,
-    ClipboardList: Icon,
-    Copy: Icon,
-    Database: Icon,
-    Info: Icon,
-    Keyboard: Icon,
-    KeyRound: Icon,
-    ListChevronsUpDown: Icon,
-    Loader2: Icon,
-    Maximize2: Icon,
-    Pencil: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    Rows3: Icon,
-    Save: Icon,
-    Search: Icon,
-    Settings: Icon,
-    SlidersHorizontal: Icon,
-    Trash2: Icon,
-    UserRound: Icon,
-    X: Icon,
-  };
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -71,25 +45,6 @@ vi.mock("@/components/ui/button", async () => {
         (_props, { attrs, slots }) =>
         () =>
           h("button", attrs, slots.default?.()),
-    }),
-  };
-});
-vi.mock("@/components/ui/input", async () => {
-  const { defineComponent, h } = await import("vue");
-  return {
-    Input: defineComponent({
-      name: "Input",
-      inheritAttrs: false,
-      props: { modelValue: { type: [String, Number], default: "" } },
-      emits: ["update:modelValue"],
-      setup:
-        (props, { attrs, emit }) =>
-        () =>
-          h("input", {
-            ...attrs,
-            value: props.modelValue,
-            onInput: (event: Event) => emit("update:modelValue", (event.target as HTMLInputElement).value),
-          }),
     }),
   };
 });
@@ -392,6 +347,16 @@ describe("TableStructureEditor row height consistency (#13659)", () => {
     const rowTables = root.querySelectorAll(".structure-column-virtual-row-table") as NodeListOf<HTMLElement>;
     for (const table of Array.from(rowTables)) {
       expect(table.style.height).toBe("39px");
+    }
+
+    const nameInputs = root.querySelectorAll<HTMLInputElement>("[data-column-name-input]");
+    expect(nameInputs.length).toBe(2);
+    for (const input of Array.from(nameInputs)) {
+      expect(input.classList.contains("text-base")).toBe(false);
+      expect(input.classList.contains("md:text-sm")).toBe(false);
+      expect(input.classList.contains("text-[length:var(--structure-font-size)]")).toBe(true);
+      expect(input.classList.contains("md:text-[length:var(--structure-font-size)]")).toBe(true);
+      expect(input.classList.contains("leading-[var(--structure-control-height)]")).toBe(true);
     }
   });
 

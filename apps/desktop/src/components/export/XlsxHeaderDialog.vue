@@ -3,20 +3,35 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import type { XlsxExportOptions, XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import type { XlsxExportOptions, XlsxExportScope, XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import ExportExecutionMode from "./ExportExecutionMode.vue";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 
 const { t } = useI18n();
 
-const props = withDefaults(defineProps<{ showHeaderOptions?: boolean; showExecutionMode?: boolean; initialExecutionMode?: ManualExportMode }>(), {
-  showHeaderOptions: true,
-  initialExecutionMode: "immediate",
-});
+const props = withDefaults(
+  defineProps<{
+    showHeaderOptions?: boolean;
+    showBigintAsText?: boolean;
+    showExecutionMode?: boolean;
+    initialExecutionMode?: ManualExportMode;
+    showExportScope?: boolean;
+    loadedRowCount?: number;
+  }>(),
+  {
+    showHeaderOptions: true,
+    showBigintAsText: true,
+    initialExecutionMode: "immediate",
+    showExportScope: false,
+    loadedRowCount: 0,
+  },
+);
 const open = defineModel<boolean>("open", { default: false });
 const selected = ref<XlsxHeaderMode>("name");
 const autoFilter = ref(false);
+const bigintAsText = ref(false);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
+const exportScope = ref<XlsxExportScope>("all");
 
 const emit = defineEmits<{
   confirm: [options: XlsxExportOptions];
@@ -25,7 +40,13 @@ const emit = defineEmits<{
 
 function onConfirm() {
   open.value = false;
-  emit("confirm", { headerMode: selected.value, autoFilter: autoFilter.value, ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}) });
+  emit("confirm", {
+    headerMode: selected.value,
+    autoFilter: autoFilter.value,
+    ...(props.showBigintAsText && bigintAsText.value ? { bigintAsText: true } : {}),
+    ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
+    ...(props.showExportScope ? { exportScope: exportScope.value } : {}),
+  });
 }
 
 function onCancel() {
@@ -40,11 +61,27 @@ function onOpenChange(value: boolean) {
 
 <template>
   <Dialog v-model:open="open" @update:open="onOpenChange">
-    <DialogContent class="sm:max-w-sm" @interact-outside.prevent>
+    <DialogContent :class="props.showExportScope ? 'sm:max-w-md' : 'sm:max-w-sm'" @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle>{{ t("grid.xlsxExportTitle") }}</DialogTitle>
       </DialogHeader>
       <div class="space-y-5 py-2">
+        <div v-if="props.showExportScope" data-xlsx-export-scope class="space-y-2.5">
+          <p class="text-sm text-muted-foreground">{{ t("grid.xlsxExportScopePrompt") }}</p>
+          <div class="flex flex-col gap-2.5">
+            <label class="flex cursor-pointer items-center gap-2">
+              <input v-model="exportScope" type="radio" value="all" class="h-4 w-4" />
+              <span class="text-sm">{{ t("grid.xlsxExportScopeAll") }}</span>
+            </label>
+            <label class="flex cursor-pointer items-center gap-2">
+              <input v-model="exportScope" type="radio" value="loaded" class="h-4 w-4" />
+              <span class="text-sm">{{ t("grid.xlsxExportScopeLoaded", { count: props.loadedRowCount.toLocaleString() }) }}</span>
+            </label>
+          </div>
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            {{ exportScope === "all" ? t("grid.xlsxExportScopeAllHint", { count: props.loadedRowCount.toLocaleString() }) : t("grid.xlsxExportScopeLoadedHint", { count: props.loadedRowCount.toLocaleString() }) }}
+          </p>
+        </div>
         <div v-if="props.showHeaderOptions">
           <p class="mb-3 text-sm text-muted-foreground">{{ t("grid.xlsxHeaderPrompt") }}</p>
           <div class="flex flex-col gap-3">
@@ -74,6 +111,10 @@ function onOpenChange(value: boolean) {
             <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
           </label>
         </div>
+        <label v-if="props.showBigintAsText" class="flex cursor-pointer items-center gap-2">
+          <input v-model="bigintAsText" type="checkbox" class="h-4 w-4" />
+          <span class="text-sm">{{ t("grid.xlsxBigintAsText") }}</span>
+        </label>
         <ExportExecutionMode v-if="props.showExecutionMode" v-model="executionMode" />
       </div>
       <DialogFooter>

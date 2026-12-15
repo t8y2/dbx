@@ -305,6 +305,10 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" >> "$GITHUB_ENV"
           fi
 
+      - name: Prepare macOS Info.plist version
+        if: startsWith(matrix.platform, 'macos')
+        run: node .github/scripts/prepare-macos-plist-config.mjs "${RELEASE_TAG}" src-tauri/tauri.macos-version.conf.json src-tauri/Info.release-version.plist
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -324,8 +328,14 @@ jobs:
           tagName: ${{ inputs.release_tag || github.ref_name }}
           releaseDraft: true
           # Empty on x64 legs: tauri-action then keeps the default Tauri CLI names.
+          # tauri.macos-version.conf.json is generated on macOS legs and is empty for stable tags.
           assetNamePattern: ${{ matrix.asset_pattern }}
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }}${{ startsWith(matrix.platform, 'macos') && ' --config src-tauri/tauri.macos-version.conf.json' || '' }}
+
+      - name: Verify macOS Info.plist version
+        if: startsWith(matrix.platform, 'macos')
+        shell: bash
+        run: node .github/scripts/prepare-macos-plist-config.mjs --verify "${RELEASE_TAG}" "target/${{ matrix.target }}/release/bundle/macos/DBX.app/Contents/Info.plist" src-tauri/Info.plist
 
       - name: Verify AppImage runtime bundle
         if: startsWith(matrix.platform, 'ubuntu')
@@ -582,6 +592,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item $exePath (Join-Path $portableDir "DBX.exe") -Force
           Copy-Item "LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          Copy-Item "NOTICE" (Join-Path $portableDir "NOTICE") -Force
           Copy-Item "README.md" (Join-Path $portableDir "README.md") -Force
           Set-Content -Path (Join-Path $portableDir "portable.dbx") -Value "" -NoNewline
 
@@ -857,6 +868,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item $exePath (Join-Path $portableDir "dbx-web.exe") -Force
           Copy-Item "LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          Copy-Item "NOTICE" (Join-Path $portableDir "NOTICE") -Force
           Copy-Item "README.md" (Join-Path $portableDir "README.md") -Force
           Copy-Item ".github\scripts\start-dbx-web.bat" (Join-Path $portableDir "start.bat") -Force
 

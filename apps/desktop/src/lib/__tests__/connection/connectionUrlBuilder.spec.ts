@@ -22,6 +22,22 @@ const ASCII_SYMBOLS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 // stored credential for clients that never percent-decode.
 const ENCODED_ASCII_SYMBOLS = "%21%22%23%24%25%26%27%28%29%2A%2B%2C-.%2F%3A%3B%3C=%3E%3F%40%5B%5C%5D%5E_%60%7B%7C%7D~";
 
+describe("openGauss URL round trips", () => {
+  it("imports different ports and bracketed IPv6 with the openGauss driver", () => {
+    const connection = config({ db_type: "opengauss", host: "primary.example.test:15400,[2001:db8::8]:15401", port: 15400, password: " p=& ", ssl: true });
+    for (const format of ["jdbcUrl", "jdbcUrlWithCredentials"] as const) {
+      const url = buildConnectionUrlCopy(connection, format)!;
+      const parsed = parseConnectionUrl(url);
+      expect(parsed).toMatchObject({ dbType: "opengauss", driverProfile: "opengauss", host: connection.host, port: 15400, database: "appdb", ssl: true, urlParams: "ssl=true" });
+      expect(parsed.password).toBe(format === "jdbcUrlWithCredentials" ? connection.password : "");
+    }
+  });
+
+  it("rejects an empty endpoint within a list", () => {
+    expect(() => parseConnectionUrl("jdbc:opengauss://primary.example.test:15400,,standby.example.test:15401/appdb")).toThrow("Invalid connection URL");
+  });
+});
+
 describe("OceanBase copy readability and compatibility", () => {
   const oceanbase = (overrides: Partial<ConnectionUrlCopyConfig> = {}) => config({ db_type: "mysql", driver_profile: "oceanbase", port: 2881, username: "admin@tenant@cluster", ...overrides });
 
@@ -461,5 +477,34 @@ describe("TDengine connection URL copy", () => {
     const secure = config({ db_type: "tdengine", host: "td.example.com", port: 6041, username: "root", password: "secret", database: "power", ssl: true });
     expect(buildConnectionUrlCopy(secure, "url")).toBe("taoswss://root@td.example.com:6041/power?useSSL=true");
     expect(buildConnectionUrlCopy(secure, "jdbcUrl")).toBe("jdbc:TAOS-RS://td.example.com:6041/power?useSSL=true");
+  });
+});
+
+describe("InfluxDB connection URL copy", () => {
+  it("copies the API base path instead of the database name", () => {
+    const connection = config({ db_type: "influxdb", host: "influx.example.com", port: 8086, username: "", password: "token", database: "metrics", external_config: { basePath: "/influxdb" } });
+
+    expect(buildConnectionUrlCopy(connection, "url")).toBe("http://influx.example.com:8086/influxdb");
+  });
+
+  it("omits the path when no base path is configured", () => {
+    const connection = config({ db_type: "influxdb3", host: "influx.example.com", port: 8181, username: "", password: "token", database: "metrics" });
+
+    expect(buildConnectionUrlCopy(connection, "url")).toBe("http://influx.example.com:8181");
+  });
+
+  it("round-trips the copied URL back into the base path", () => {
+    const connection = config({ db_type: "influxdb", host: "influx.example.com", port: 8086, username: "", password: "token", database: "metrics", external_config: { basePath: "/influxdb/" } });
+    const copied = buildConnectionUrlCopy(connection, "url")!;
+
+    expect(parseConnectionUrl(copied, "influxdb").basePath).toBe("/influxdb");
+  });
+
+  it("does not fall back to the base path alias when the first key is null", () => {
+    // The driver stops at the first present key, so the copied URL must not
+    // advertise a prefix the driver would not request.
+    const connection = config({ db_type: "influxdb", host: "influx.example.com", port: 8086, username: "", password: "token", database: "metrics", external_config: { basePath: null, base_path: "/influxdb" } });
+
+    expect(buildConnectionUrlCopy(connection, "url")).toBe("http://influx.example.com:8086");
   });
 });

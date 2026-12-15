@@ -59,6 +59,7 @@ fn scheduler_sources(
             (sources[0].strip_prefix("SYS.").unwrap(), Database),
             (sources[2].strip_prefix("SYS.").unwrap(), CurrentUser),
         ],
+        NativeJobCatalogDialect::Gaussdb => Vec::new(),
     }
 }
 
@@ -91,6 +92,35 @@ pub fn native_job_catalog_queries(
         NativeJobCatalogPart::History => 200,
         _ => 10_000,
     };
+    if dialect == NativeJobCatalogDialect::Gaussdb {
+        let job_id = match target {
+            NativeJobRef::Legacy { job_id, .. } => job_id.clone(),
+            _ => return Err("native_job_kind_invalid"),
+        };
+        if job_id.is_empty() || !job_id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("native_job_identity_invalid");
+        }
+        let (projection, join, predicate) = match part {
+            NativeJobCatalogPart::Definition => (
+                "J.*, J.job_id::text AS \"DBX_JOB_ID\", P.what AS \"WHAT\", COALESCE(NULLIF(J.job_name, ''), J.job_id::text) AS \"NAME\"",
+                " LEFT JOIN pg_catalog.pg_job_proc P ON P.job_id = J.job_id",
+                format!("J.job_id = {job_id}"),
+            ),
+            NativeJobCatalogPart::Generation => {
+                ("J.job_id::text AS \"DBX_JOB_ID\"", "", format!("J.job_id = {job_id}"))
+            }
+            NativeJobCatalogPart::Running => {
+                ("J.*", "", format!("J.job_id = {job_id} AND J.current_postgres_pid IS NOT NULL"))
+            }
+            _ => return Ok(Vec::new()),
+        };
+        return Ok(vec![NativeJobCatalogQuery {
+            source: "pg_catalog.pg_job",
+            coverage: NativeJobCatalogCoverage::Database,
+            sql: format!("SELECT {projection} FROM pg_catalog.pg_job J{join} WHERE {predicate}"),
+            limit,
+        }]);
+    }
     match target {
         NativeJobRef::Scheduler { owner, name, .. }
             if part == NativeJobCatalogPart::Generation && dialect == NativeJobCatalogDialect::OceanbaseOracle =>
@@ -139,14 +169,22 @@ pub fn native_job_catalog_queries(
                 let (prefix, join) = if part == NativeJobCatalogPart::Arguments && dialect == NativeJobCatalogDialect::Oracle {
                     (crate::native_job_arguments::anydata_query_prefix(), crate::native_job_arguments::anydata_join(crate::native_job_arguments::AnydataColumn::JobArgument))
                 } else { (String::new(), String::new()) };
+                let base_sql = format!(
+                    "{prefix}SELECT {projection}{extra} FROM {source} J{join} WHERE {owner_column} = {} AND {name_column} = {}{filter}{order}",
+                    quote_string_literal(owner),
+                    quote_string_literal(name)
+                );
+                // Top-N stopkey avoids sorting the entire scheduler run-details history in TEMP while
+                // keeping one extra row so truncation detection (`rows.len() > limit`) stays exact.
+                let sql = if part == NativeJobCatalogPart::History {
+                    format!("SELECT * FROM ({base_sql}) WHERE ROWNUM <= {}", limit + 1)
+                } else {
+                    base_sql
+                };
                 NativeJobCatalogQuery {
                     source,
                     coverage,
-                    sql: format!(
-                        "{prefix}SELECT {projection}{extra} FROM {source} J{join} WHERE {owner_column} = {} AND {name_column} = {}{filter}{order}",
-                        quote_string_literal(owner),
-                        quote_string_literal(name)
-                    ),
+                    sql,
                     limit,
                 }
             })
@@ -185,8 +223,14 @@ pub fn native_job_catalog_queries(
                 ),
                 NativeJobCatalogPart::Arguments | NativeJobCatalogPart::NativeAttributes => return Ok(Vec::new()),
             };
-            Ok(sources.into_iter().map(|(source, coverage)| NativeJobCatalogQuery {
-                source, coverage, sql: format!("SELECT {projection} FROM {source} J WHERE {predicate}{order}"), limit
+            Ok(sources.into_iter().map(|(source, coverage)| {
+                let base_sql = format!("SELECT {projection} FROM {source} J WHERE {predicate}{order}");
+                let sql = if part == NativeJobCatalogPart::History {
+                    format!("SELECT * FROM ({base_sql}) WHERE ROWNUM <= {}", limit + 1)
+                } else {
+                    base_sql
+                };
+                NativeJobCatalogQuery { source, coverage, sql, limit }
             }).collect())
         }
         _ => Err("native_job_kind_invalid"),
@@ -214,6 +258,39 @@ pub fn native_job_list_queries(
         .and_then(|end| end.checked_add(1))
         .filter(|end| *end <= i32::MAX as usize)
         .ok_or("native_job_list_input_invalid")?;
+    if dialect == NativeJobCatalogDialect::Gaussdb {
+        if kind != NativeJobKind::Legacy {
+            return Err("native_job_kind_invalid");
+        }
+        let search =
+            quote_string_literal(&format!("%{}%", filter.replace('!', "!!").replace('%', "!%").replace('_', "!_")));
+        let mut predicates = Vec::new();
+        if let Some(schema) = schema {
+            predicates.push(format!("J.nspname = {}", quote_string_literal(schema)));
+        }
+        if !filter.is_empty() {
+            predicates.push(format!(
+                "(UPPER(J.job_id::text) LIKE UPPER({search}) ESCAPE '!' OR UPPER(COALESCE(J.job_name, '')) LIKE UPPER({search}) ESCAPE '!')"
+            ));
+        }
+        let condition =
+            if predicates.is_empty() { String::new() } else { format!(" WHERE {}", predicates.join(" AND ")) };
+        return Ok(vec![NativeJobCatalogQuery {
+            source: "pg_catalog.pg_job",
+            coverage: NativeJobCatalogCoverage::Database,
+            sql: format!(
+                "SELECT * FROM (SELECT J.job_id::text AS \"DBX_JOB_ID\", \
+                 COALESCE(NULLIF(J.job_name, ''), J.job_id::text) AS \"NAME\", \
+                 J.log_user AS \"LOG_USER\", J.priv_user AS \"PRIV_USER\", J.nspname AS \"SCHEMA_USER\", \
+                 CASE WHEN COALESCE(J.enable, J.job_status <> 'd') THEN 'N' ELSE 'Y' END AS \"BROKEN\", \
+                 J.next_run_date AS \"NEXT_DATE\", J.failure_count AS \"FAILURES\", J.job_status AS \"STATE\", \
+                 J.interval AS \"INTERVAL\", COALESCE(J.failure_msg, '') AS \"COMMENTS\", \
+                 ROW_NUMBER() OVER (ORDER BY J.job_id) AS DBX_ROW_NUM FROM pg_catalog.pg_job J{condition}) \
+                 WHERE DBX_ROW_NUM > {offset} AND DBX_ROW_NUM <= {end} ORDER BY DBX_ROW_NUM"
+            ),
+            limit,
+        }]);
+    }
     let scheduler = kind == NativeJobKind::Scheduler;
     let dm_native = dialect == NativeJobCatalogDialect::Dameng && !scheduler;
     let sources = match kind {

@@ -15,20 +15,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const queryEditorSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../components/editor/useQueryEditorBatchSelection.ts"), "utf8");
 
 function extractFunction(name: string): string {
-  const start = queryEditorSource.indexOf(`function ${name}(`);
-  if (start < 0) throw new Error(`Missing QueryEditor function: ${name}`);
-  // The signature can carry an inline object return type (its own `{ }`)
-  // before the body starts, so take the *last* brace on the signature line
-  // rather than the first brace after the function name.
-  const signatureEnd = queryEditorSource.indexOf("\n", start);
-  const bodyStart = queryEditorSource.lastIndexOf("{", signatureEnd);
-  let depth = 0;
-  for (let index = bodyStart; index < queryEditorSource.length; index++) {
-    const character = queryEditorSource[index];
-    if (character === "{") depth++;
-    if (character === "}" && --depth === 0) return queryEditorSource.slice(start, index + 1);
-  }
-  throw new Error(`Unterminated QueryEditor function: ${name}`);
+  // Locate the function through the TypeScript AST: a text scan of the
+  // signature breaks as soon as a parameter list spans several lines or
+  // carries an inline object type.
+  const sourceFile = ts.createSourceFile("queryEditor.ts", queryEditorSource, ts.ScriptTarget.Latest, true);
+  let declaration: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (declaration) return;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) {
+      declaration = node;
+      return;
+    }
+    node.forEachChild(visit);
+  };
+  visit(sourceFile);
+  if (!declaration) throw new Error(`Missing QueryEditor function: ${name}`);
+  return queryEditorSource.slice(declaration.getStart(sourceFile), declaration.getEnd());
 }
 
 interface FakeMouseEvent {

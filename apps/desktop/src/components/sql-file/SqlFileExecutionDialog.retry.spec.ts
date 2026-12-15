@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   rollbackManualTransaction: vi.fn(),
   cancelSqlFileExecution: vi.fn(),
   ensureConnected: vi.fn(),
+  ensureVisibleDatabase: vi.fn(),
+  loadDatabases: vi.fn(),
+  buildCreateDatabaseSql: vi.fn(),
+  executeQuery: vi.fn(),
   executeSqlFiles: vi.fn(),
   fetchSqlFileTargetOptions: vi.fn(),
   highlight: vi.fn(),
@@ -83,6 +87,8 @@ vi.mock("@/composables/useDatabaseOptions", () => ({
 }));
 vi.mock("@/lib/connection/connectionLevelDatabaseBootstrap", () => ({ requiresSqlFileTargetDatabaseSelection: () => false, supportsConnectionLevelDatabaseBootstrap: (connection: any) => connection?.db_type === "mysql" }));
 vi.mock("@/lib/database/productionSafety", () => ({ productionContextForDatabase: () => ({ active: false, databases: [] }) }));
+vi.mock("@/lib/database/createDatabaseSql", () => ({ buildCreateDatabaseSql: mocks.buildCreateDatabaseSql }));
+vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionSqlGuard: (options: { execute: () => Promise<unknown> }) => options.execute() }));
 vi.mock("@/stores/productionSafetyStore", () => ({
   useProductionSafetyStore: () => ({ requestConfirmation: mocks.requestConfirmation }),
 }));
@@ -95,6 +101,9 @@ vi.mock("@/stores/connectionStore", () => ({
       return mocks.treeNodes;
     },
     ensureConnected: mocks.ensureConnected,
+    ensureVisibleDatabase: mocks.ensureVisibleDatabase,
+    loadDatabases: mocks.loadDatabases,
+    connectionIdentifierQuote: () => undefined,
     getConfig: mocks.getConfig,
     refreshDatabaseTreeNode: mocks.refreshDatabaseTreeNode,
     refreshObjectListTreeNode: mocks.refreshObjectListTreeNode,
@@ -107,6 +116,7 @@ vi.mock("@/lib/backend/api", () => ({
   commitManualTransaction: mocks.commitManualTransaction,
   rollbackManualTransaction: mocks.rollbackManualTransaction,
   cancelSqlFileExecution: mocks.cancelSqlFileExecution,
+  executeQuery: mocks.executeQuery,
   executeSqlFiles: mocks.executeSqlFiles,
   listenSqlFileProgress: mocks.listenSqlFileProgress,
   previewSqlFile: mocks.previewSqlFile,
@@ -115,10 +125,6 @@ vi.mock("@/lib/backend/api", () => ({
   inspectSqlFileTables: mocks.inspectSqlFileTables,
   listSchemas: mocks.listSchemas,
 }));
-vi.mock("@lucide/vue", () => {
-  const Icon = passthrough("span");
-  return { Check: Icon, CheckSquare: Icon, ChevronRight: Icon, Copy: Icon, FileCode: Icon, FolderOpen: Icon, Loader2: Icon, Play: Icon, Square: Icon, X: Icon };
-});
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: defineComponent({
     emits: ["update:open"],
@@ -180,6 +186,25 @@ vi.mock("@/components/ui/select", () => ({
   SelectTrigger: passthrough("div"),
   SelectValue: passthrough("span"),
 }));
+vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", async () => {
+  const { Select, SelectItem } = await import("@/components/ui/select");
+  return {
+    default: defineComponent({
+      props: ["modelValue", "options"],
+      emits: ["update:modelValue"],
+      setup(props, { emit }) {
+        return () =>
+          h(
+            Select,
+            { modelValue: props.modelValue, "onUpdate:modelValue": (value: unknown) => emit("update:modelValue", value) },
+            {
+              default: () => props.options.map((value: string) => h(SelectItem, { value }, { default: () => value })),
+            },
+          );
+      },
+    }),
+  };
+});
 vi.mock("@/components/icons/DatabaseIcon.vue", () => ({ default: passthrough("span") }));
 vi.mock("@/components/connection/ConnectionGroupBadge.vue", () => ({ default: passthrough("span") }));
 
@@ -207,6 +232,13 @@ function findButton(label: string): HTMLButtonElement {
   const button = Array.from(root!.querySelectorAll("button")).find((item) => item.textContent?.trim().endsWith(label));
   expect(button, `button ${label}`).toBeDefined();
   return button!;
+}
+
+function findCheckbox(label: string): HTMLInputElement {
+  const wrapper = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.trim() === label);
+  const checkbox = wrapper?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect(checkbox, `checkbox ${label}`).toBeDefined();
+  return checkbox!;
 }
 
 async function mountReadyDialog(onOpenChange = vi.fn()) {
@@ -284,6 +316,10 @@ beforeEach(() => {
   mocks.commitManualTransaction.mockReset().mockResolvedValue(undefined);
   mocks.rollbackManualTransaction.mockReset().mockResolvedValue(undefined);
   mocks.ensureConnected.mockResolvedValue(undefined);
+  mocks.ensureVisibleDatabase.mockReset().mockResolvedValue(undefined);
+  mocks.loadDatabases.mockReset().mockResolvedValue(undefined);
+  mocks.buildCreateDatabaseSql.mockReset().mockImplementation(async (options: { name: string }) => `CREATE DATABASE ${options.name}`);
+  mocks.executeQuery.mockReset().mockResolvedValue({ columns: [], rows: [], affected_rows: 1 });
   mocks.inspectSqlFileTables.mockResolvedValue([
     { database: "app", name: "users" },
     { database: "app", name: "orders" },
@@ -564,6 +600,36 @@ describe("SqlFileExecutionDialog retries", () => {
     await vi.waitFor(() => expect(root!.textContent).toContain("sqlFile.status.done"));
   });
 
+  it.each([true, false])("sends the selected native MySQL autocommit setting (%s)", async (disableAutocommit) => {
+    await mountReadyDialog();
+    const label = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.trim() === "sqlFile.mysqlDisableAutocommit");
+    const input = label?.querySelector<HTMLInputElement>("input");
+    expect(input?.checked).toBe(true);
+    if (!disableAutocommit) {
+      input!.click();
+      await nextTick();
+    }
+    await completeFirstExecution();
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].mysqlDisableAutocommit).toBe(disableAutocommit ? true : undefined);
+    expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+  });
+
+  it("defaults to continuing on error and restores the choice after leaving manual mode", async () => {
+    await mountReadyDialog();
+    const continueOnError = findCheckbox("sqlFile.continueOnError");
+    const manualTransaction = findCheckbox("toolbar.manualTransaction");
+    expect(continueOnError.checked).toBe(true);
+    manualTransaction.click();
+    await nextTick();
+    expect(continueOnError.checked).toBe(false);
+    expect(continueOnError.disabled).toBe(true);
+    manualTransaction.click();
+    await nextTick();
+    expect(continueOnError.checked).toBe(true);
+    await completeFirstExecution();
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].continueOnError).toBe(true);
+  });
+
   async function enableManualTransaction() {
     await mountReadyDialog();
     const label = Array.from(root!.querySelectorAll("label")).find((item) => item.textContent?.includes("toolbar.manualTransaction"));
@@ -577,6 +643,7 @@ describe("SqlFileExecutionDialog retries", () => {
     await completeFirstExecution();
     await vi.waitFor(() => expect(findButton("toolbar.commit").disabled).toBe(false));
     expect(mocks.beginManualTransaction).toHaveBeenCalledWith("mysql-1", "");
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].mysqlDisableAutocommit).toBeUndefined();
     expect(mocks.executeSqlFiles.mock.calls[0]![0]).toMatchObject({ txnSessionId: "txn-1", continueOnError: false, skipRelationalConstraints: false });
     expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
@@ -1288,13 +1355,13 @@ describe("SqlFileExecutionDialog closeOnSuccess option (#12891)", () => {
     await mountReadyDialog();
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBeNull();
 
-    const toggleButton = findButton("sqlFile.closeOnSuccess");
-    toggleButton.click();
+    const checkbox = findCheckbox("sqlFile.closeOnSuccess");
+    checkbox.click();
     await nextTick();
 
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBe("true");
 
-    toggleButton.click();
+    checkbox.click();
     await nextTick();
 
     expect(localStorage.getItem("dbx-sql-file-close-on-success")).toBe("false");
@@ -1511,5 +1578,63 @@ describe("SqlFileExecutionDialog schema target", () => {
     expect(labels).not.toContain("sqlFile.database");
     // The picker already lists schemas, so no second one is added.
     expect(schemaSection()).toBeNull();
+  });
+});
+
+describe("SqlFileExecutionDialog new target database (#11322)", () => {
+  async function mountDialog() {
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(SqlFileExecutionDialog, { open: true, "onUpdate:open": vi.fn() });
+    app.mount(root);
+    await vi.waitFor(() => expect(mocks.fetchSqlFileTargetOptions).toHaveBeenCalled());
+    await nextTick();
+  }
+
+  it("creates the database on the target connection and selects it", async () => {
+    mocks.fetchSqlFileTargetOptions.mockResolvedValueOnce(["sales"]).mockResolvedValue(["restored", "sales"]);
+    await mountDialog();
+
+    root!.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
+    await nextTick();
+    const input = root!.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
+    input.value = "restored";
+    input.dispatchEvent(new Event("input"));
+    await nextTick();
+    findButton("sqlFile.newDatabaseCreate").click();
+
+    await vi.waitFor(() => expect(mocks.executeQuery).toHaveBeenCalledWith("mysql-1", "", "CREATE DATABASE restored"));
+    expect(mocks.buildCreateDatabaseSql).toHaveBeenCalledWith(expect.objectContaining({ databaseType: "mysql", target: "database", name: "restored" }));
+    expect(mocks.loadDatabases).toHaveBeenCalledWith("mysql-1", { force: true });
+    await vi.waitFor(() => expect(root!.querySelector("[data-select-value='restored']")).not.toBeNull());
+    expect(root!.querySelector("[data-sql-file-new-database-form]")).toBeNull();
+  });
+
+  it("keeps the form open and reports the error when the server refuses", async () => {
+    mocks.fetchSqlFileTargetOptions.mockResolvedValue(["sales"]);
+    mocks.executeQuery.mockRejectedValue(new Error("access denied"));
+    await mountDialog();
+
+    root!.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
+    await nextTick();
+    const input = root!.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
+    input.value = "restored";
+    input.dispatchEvent(new Event("input"));
+    await nextTick();
+    findButton("sqlFile.newDatabaseCreate").click();
+
+    await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledWith("sqlFile.newDatabaseFailed", { persistent: true }));
+    expect(mocks.loadDatabases).not.toHaveBeenCalled();
+    expect(root!.querySelector("[data-sql-file-new-database-form]")).not.toBeNull();
+  });
+
+  it("is not offered when the picker lists schemas", async () => {
+    mocks.connections = [{ id: "oracle-1", name: "Oracle", db_type: "oracle", driver_profile: "oracle", database: "" }];
+    mocks.queryStore.tabs = [{ id: "oracle-tab", connectionId: "oracle-1", database: "" }];
+    mocks.queryStore.activeTabId = "oracle-tab";
+    mocks.fetchSqlFileTargetOptions.mockResolvedValue(["APP"]);
+    await mountDialog();
+
+    expect(root!.querySelector("[data-sql-file-new-database]")).toBeNull();
   });
 });

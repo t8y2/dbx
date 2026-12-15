@@ -108,7 +108,11 @@ if (security) {
   return {
     root, binary, options, original,
     configure: (value) => writeFileSync(settings, JSON.stringify(value)),
-    commands: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+    commands: () => {
+      if (!existsSync(log)) return [];
+      // The polling test can read the log while the child is appending a record.
+      return readFileSync(log, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line));
+    },
     cleaned: () => {
       assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), original);
       assert.ok(!readdirSync(root).some((name) => name.startsWith("dbx-mcp-signing-")));

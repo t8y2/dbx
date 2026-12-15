@@ -149,6 +149,13 @@ const DATABASE_CAPABILITY_OVERRIDES: Partial<Record<DatabaseType, Partial<Databa
       transaction: false,
     },
   },
+  spark: {
+    tableData: {
+      ...DEFAULT_TABLE_DATA_CAPABILITY,
+      insert: true,
+      transaction: false,
+    },
+  },
   transwarp: {
     tableData: {
       insert: true,
@@ -250,6 +257,15 @@ const DATABASE_CAPABILITY_OVERRIDES: Partial<Record<DatabaseType, Partial<Databa
     },
   },
   tdengine: {
+    tableData: {
+      insert: true,
+      updateRequiresPrimaryKey: true,
+      deleteRequiresPrimaryKey: true,
+      requiresTransactionalTableForExistingRows: false,
+      transaction: false,
+    },
+  },
+  cnosdb: {
     tableData: {
       insert: true,
       updateRequiresPrimaryKey: true,

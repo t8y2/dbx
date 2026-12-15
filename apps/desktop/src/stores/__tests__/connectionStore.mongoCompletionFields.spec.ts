@@ -89,7 +89,7 @@ describe("connectionStore listMongoCompletionFields", () => {
 
     expect(api.mongoAggregateDocuments).toHaveBeenCalledOnce();
     expect(api.mongoFindDocuments).toHaveBeenCalledOnce();
-    expect(api.mongoFindDocuments).toHaveBeenCalledWith(config.id, "app", "users", 0, 100, "{}");
+    expect(api.mongoFindDocuments).toHaveBeenCalledWith(config.id, "app", "users", 0, 100, "{}", undefined, undefined, undefined, undefined, false);
 
     expect(fields).toEqual([
       { name: "_id", type: "string" },

@@ -146,4 +146,31 @@ describe("ExportProgressDialog queued states", () => {
     close?.click();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it("shows the custom running message while waiting for the first row and switches to fetching once rows stream", async () => {
+    i18n.global.locale.value = "en";
+    await mountDialog({
+      ...baseProps,
+      title: "Exporting Query Result",
+      status: "Running",
+      rowsExported: 0,
+      totalRows: null,
+      runningMessage: "Re-executing query and waiting for database results...",
+    });
+    expect(document.body.textContent).toContain("Exporting Query Result");
+    expect(document.body.textContent).toContain("Re-executing query and waiting for database results...");
+    expect(document.body.textContent).not.toContain("Fetching data from database...");
+
+    document.body.innerHTML = "";
+    await mountDialog({
+      ...baseProps,
+      title: "Exporting Query Result",
+      status: "Running",
+      rowsExported: 25,
+      totalRows: 917,
+      runningMessage: "Re-executing query and waiting for database results...",
+    });
+    expect(document.body.textContent).toContain("Fetching data from database...");
+    expect(document.body.textContent).not.toContain("Re-executing query and waiting for database results...");
+  });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it } from "vitest";
-import { floatingArrowOffset, floatingCursorPosition, floatingViewportShift, visibleTriggerRect } from "@/lib/common/floatingViewportPosition";
+import { flipFloatingSide, floatingArrowOffset, floatingCursorPosition, floatingSurfaceOverlapsTrigger, floatingViewportShift, visibleTriggerRect } from "@/lib/common/floatingViewportPosition";
 
 describe("floating viewport position", () => {
   it.each([
@@ -36,6 +36,43 @@ describe("floating viewport position", () => {
     expect(floatingArrowOffset(320, -48)).toBe(208);
     expect(floatingArrowOffset(40, 100)).toBe(8);
     expect(floatingArrowOffset(40, -100)).toBe(32);
+  });
+
+  it("flips a side to the opposite edge", () => {
+    expect(flipFloatingSide("top")).toBe("bottom");
+    expect(flipFloatingSide("bottom")).toBe("top");
+    expect(flipFloatingSide("left")).toBe("right");
+    expect(flipFloatingSide("right")).toBe("left");
+  });
+
+  it("detects a surface that covers its own trigger", () => {
+    const trigger = { left: 100, right: 200, top: 8, bottom: 32 };
+    // Clamped back down over the trigger (#15331).
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 8, bottom: 32 }, trigger)).toBe(true);
+    // A partial overlap still swallows the middle of the trigger.
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 20, bottom: 44 }, trigger)).toBe(true);
+    // Sitting exactly above or below the trigger is fine.
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: -16, bottom: 8 }, trigger)).toBe(false);
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 32, bottom: 56 }, trigger)).toBe(false);
+    // Horizontally clear also counts as no overlap.
+    expect(floatingSurfaceOverlapsTrigger({ left: 200, right: 320, top: 8, bottom: 32 }, trigger)).toBe(false);
+  });
+
+  it("accounts for trigger-facing arrow clearance when clamped against a viewport edge (#15645)", () => {
+    const trigger = { left: 100, right: 200, top: 36, bottom: 60 };
+    // Clamped flush against the trigger's top edge (e.g. under a 28px production strip):
+    // without clearance the surface touches at y=36, but with 6px arrow clearance it overlaps.
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 8, bottom: 36 }, trigger)).toBe(false);
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 8, bottom: 36 }, trigger, "top", 6)).toBe(true);
+    // Keeping a full 6px gap stays clear.
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 2, bottom: 30 }, trigger, "top", 6)).toBe(false);
+    // Symmetric checks for bottom, left, and right edges.
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 60, bottom: 88 }, trigger, "bottom", 6)).toBe(true);
+    expect(floatingSurfaceOverlapsTrigger({ left: 90, right: 210, top: 66, bottom: 94 }, trigger, "bottom", 6)).toBe(false);
+    expect(floatingSurfaceOverlapsTrigger({ left: 40, right: 100, top: 36, bottom: 60 }, trigger, "left", 6)).toBe(true);
+    expect(floatingSurfaceOverlapsTrigger({ left: 34, right: 94, top: 36, bottom: 60 }, trigger, "left", 6)).toBe(false);
+    expect(floatingSurfaceOverlapsTrigger({ left: 200, right: 260, top: 36, bottom: 60 }, trigger, "right", 6)).toBe(true);
+    expect(floatingSurfaceOverlapsTrigger({ left: 206, right: 266, top: 36, bottom: 60 }, trigger, "right", 6)).toBe(false);
   });
 });
 

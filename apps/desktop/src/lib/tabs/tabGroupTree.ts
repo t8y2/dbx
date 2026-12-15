@@ -48,7 +48,7 @@ function connectionGroupId(connectionId: string, pinned: boolean): string {
   return `${sectionPrefix(pinned)}${CONNECTION_GROUP_ID_PREFIX}${connectionId}`;
 }
 
-function databaseGroupKey(tab: QueryTab): string {
+export function databaseGroupKey(tab: QueryTab): string {
   return JSON.stringify([tab.connectionId, tab.catalog || "", tab.database || ""]);
 }
 

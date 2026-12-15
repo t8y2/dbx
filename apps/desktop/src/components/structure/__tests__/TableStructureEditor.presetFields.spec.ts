@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, reactive, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -61,35 +61,11 @@ vi.mock("vue-virtual-scroller", async () => {
   };
 });
 
-vi.mock("@lucide/vue", async () => {
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
-  return {
-    AlertTriangle: Icon,
-    Check: Icon,
-    ChevronDown: Icon,
-    ChevronUp: Icon,
-    ClipboardList: Icon,
-    Copy: Icon,
-    Database: Icon,
-    Info: Icon,
-    Keyboard: Icon,
-    KeyRound: Icon,
-    ListChevronsUpDown: Icon,
-    Loader2: Icon,
-    Maximize2: Icon,
-    Pencil: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    Rows3: Icon,
-    Save: Icon,
-    Search: Icon,
-    Settings: Icon,
-    SlidersHorizontal: Icon,
-    Trash2: Icon,
-    UserRound: Icon,
-    X: Icon,
-  };
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -246,7 +222,7 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRe
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    editorSettings: mocks.editorSettings,
+    editorSettings,
     updateEditorSettings: mocks.updateEditorSettings,
   }),
 }));
@@ -332,7 +308,12 @@ async function mountEditor(options: { tableName: string; draft: ReturnType<typeo
   return root;
 }
 
+const editorSettings = reactive({ ...mocks.editorSettings, hideCommonColumns: false, hiddenCommonColumnNames: null as string[] | null });
+
 beforeEach(() => {
+  editorSettings.hideCommonColumns = false;
+  editorSettings.hiddenCommonColumnNames = null;
+  mocks.updateEditorSettings.mockImplementation((patch) => Object.assign(editorSettings, patch));
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -378,5 +359,37 @@ describe("TableStructureEditor preset fields (#12297)", () => {
     await nextTick();
 
     expect(onOpenSettings).toHaveBeenCalledWith("data", "tableColumnTemplates");
+  });
+
+  it("filters common fields in the list without changing the table draft", async () => {
+    const draft = draftWithColumns(["id", "created_at", "name", "updated_at", "remark"]);
+    const root = await mountEditor({ tableName: "user", draft });
+
+    const columnNames = () => [...root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")].map((input) => input.value);
+    expect(columnNames()).toEqual(["id", "created_at", "name", "updated_at", "remark"]);
+
+    const filterToggle = root.ownerDocument.querySelector<HTMLButtonElement>("[data-common-column-filter-toggle]");
+    expect(filterToggle).not.toBeNull();
+    filterToggle!.click();
+    await nextTick();
+
+    expect(columnNames()).toEqual(["id", "name", "remark"]);
+    expect([...root.ownerDocument.querySelectorAll<HTMLElement>("[data-column-row-index]")].map((row) => row.dataset.columnRowIndex)).toEqual(["0", "2", "4"]);
+    expect(root.ownerDocument.querySelector("[data-common-column-filter-count]")?.textContent).toContain("2");
+
+    root.ownerDocument.querySelector<HTMLButtonElement>('[data-common-column-filter-column="created_at"]')!.click();
+    await nextTick();
+    expect(columnNames()).toEqual(["id", "created_at", "name", "remark"]);
+
+    root.ownerDocument.querySelector<HTMLButtonElement>('[data-common-column-filter-column="name"]')!.click();
+    await nextTick();
+    expect(columnNames()).toEqual(["id", "created_at", "remark"]);
+    const otherTable = await mountEditor({ tableName: "contacts", draft: draftWithColumns(["id", "updated_at", "name"]) });
+    expect([...otherTable.querySelectorAll<HTMLInputElement>("[data-column-name-input]")].map((input) => input.value)).toEqual(["id"]);
+
+    filterToggle!.click();
+    await nextTick();
+    expect(columnNames()).toEqual(["id", "created_at", "name", "updated_at", "remark"]);
+    expect(draft.columns).toHaveLength(5);
   });
 });

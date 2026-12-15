@@ -207,6 +207,24 @@ SELECT 3;`);
     expect(key(view, "Process", { code: "KeyJ", keyCode: 229 }).defaultPrevented).toBe(false);
   });
 
+  it("exits insert mode on Escape and Ctrl-[ even when CodeMirror composition is stuck active", () => {
+    const { view } = editor();
+    key(view, "i");
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+
+    // Simulate an IME dropping compositionend so EditorView stays composing.
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(view.compositionStarted).toBe(true);
+
+    expect(key(view, "Escape").defaultPrevented).toBe(true);
+    expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+
+    key(view, "i");
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+    expect(key(view, "[", { code: "BracketLeft", ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+  });
+
   it("does not block clipboard or programmatic changes in normal mode", () => {
     const { view } = editor();
     view.dispatch({ changes: { from: 0, insert: "-- pasted\n" }, userEvent: "input.paste" });

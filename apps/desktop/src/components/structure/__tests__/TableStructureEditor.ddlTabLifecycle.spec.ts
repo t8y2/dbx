@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 
 import { createApp, h, nextTick, reactive, ref, type App } from "vue";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { loadEditorTheme } from "@/lib/editor/editorThemes";
 import type { TableInfoTab, TableStructureEditorDraft } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
+  updateEditorSettings: vi.fn(),
   connection: {
     id: "ddl-tab-lifecycle",
     name: "PostgreSQL",
@@ -31,35 +33,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-vi.mock("@lucide/vue", async () => {
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
-  return {
-    AlertTriangle: Icon,
-    Check: Icon,
-    ChevronDown: Icon,
-    ChevronUp: Icon,
-    ClipboardList: Icon,
-    Copy: Icon,
-    Database: Icon,
-    Info: Icon,
-    Keyboard: Icon,
-    KeyRound: Icon,
-    ListChevronsUpDown: Icon,
-    Loader2: Icon,
-    Maximize2: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    RotateCcw: Icon,
-    Rows3: Icon,
-    Save: Icon,
-    Search: Icon,
-    Settings: Icon,
-    SlidersHorizontal: Icon,
-    Trash2: Icon,
-    UserRound: Icon,
-    X: Icon,
-  };
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -183,10 +161,16 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRe
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 const settings = reactive({ editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], theme: "default", fontSize: 13, fontFamily: "monospace", generateSqlQuoteIdentifiers: true, includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false } });
 vi.mock("@/stores/settingsStore", () => ({
-  useSettingsStore: () => ({ ...settings, updateEditorSettings: (patch: object) => Object.assign(settings.editorSettings, patch) }),
+  useSettingsStore: () => ({
+    ...settings,
+    updateEditorSettings: (patch: object) => {
+      mocks.updateEditorSettings(patch);
+      Object.assign(settings.editorSettings, patch);
+    },
+  }),
 }));
 vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: mocks.copyToClipboard }));
-vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: ref(false), themePalette: ref({}) }) }));
+vi.mock("@/composables/useTheme", () => ({ useTheme: () => ({ isDark: ref(true), themePalette: ref("custom"), activeCustomUiColors: ref({ background: "#ffffff" }) }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/sql/sqlHighlighter", () => ({ createShikiSqlHighlighter: vi.fn(async () => (sql: string) => sql) }));
 vi.mock("@/lib/editor/editorThemes", () => ({
@@ -293,6 +277,28 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     // The first mount cold-loads CodeMirror; CI shards can exceed waitFor's 1s default.
     await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
     expect(mocks.loadObjectDdl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tableName: "users" }), { force: true });
+  });
+
+  it("uses the selected light custom theme for the DDL editor", async () => {
+    const previousSettings = settings.editorSettings;
+    const selectedColors = { gutterBackground: "#fff8ec", activeLine: "#f4e8d5" };
+    const customSettings = {
+      ...previousSettings,
+      theme: "custom",
+      activeCustomThemeId: "daylight",
+      customThemes: [
+        { id: "night", name: "Night", colors: { gutterBackground: "#121212", activeLine: "#202020" } },
+        { id: "daylight", name: "Daylight", colors: selectedColors },
+      ],
+    };
+    settings.editorSettings = customSettings;
+    onTestFinished(() => {
+      settings.editorSettings = previousSettings;
+    });
+
+    const { root } = mountDdlNavigationEditor();
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain(DDL), { timeout: 5000 });
+    expect(loadEditorTheme).toHaveBeenCalledWith("custom", "light", selectedColors, "custom");
   });
 
   it("refreshes a reused clean DDL tab for a new navigation request", async () => {
@@ -412,6 +418,8 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(root.querySelector(".structure-ddl-editor")).toBeNull();
     expect(buttonWithText(root, "grid.copyDdl").disabled).toBe(true);
     expect(option().disabled).toBe(false);
+    // #16698: the swizzle belongs to this tab, not to the shared editor settings.
+    expect(mocks.updateEditorSettings).not.toHaveBeenCalled();
     option().click();
     await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).toContain('"ID"'));
     expect(root.querySelector('[role="alert"]')).toBeNull();
@@ -456,8 +464,11 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(root.querySelector<HTMLButtonElement>('[role="switch"][id$="-includeDdlStorage"]')?.disabled).toBe(true);
     expect(root.querySelector('[role="switch"][id$="-includeDdlStorage"]')?.getAttribute("aria-checked")).toBe("true");
     expect(root.querySelector('[role="switch"][id$="-compactDdlSql"]')?.getAttribute("aria-checked")).toBe("false");
+    // Reset drops the local edit and re-renders the source with the switches the
+    // user still has on -- it does not silently adopt the editor defaults.
     buttonWithText(root, "structureEditor.resetDdl").click();
-    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).not.toContain("PCTFREE"));
+    await vi.waitFor(() => expect(root.querySelector(".cm-content")?.textContent).not.toContain("-- draft"));
+    expect(root.querySelector(".cm-content")?.textContent).toContain("PCTFREE=0");
   });
 
   it("toggles OceanBase storage, copies the displayed DDL and protects an edited draft", async () => {
@@ -481,6 +492,7 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     toggle().click();
     await vi.waitFor(() => expect(content()).toContain("PCTFREE"), { timeout: 5000 });
+    expect(mocks.updateEditorSettings).not.toHaveBeenCalled();
     buttonWithText(root, "grid.copyDdl").click();
     await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenLastCalledWith(content()), { timeout: 5000 });
     const { EditorView } = await import("@codemirror/view");
@@ -493,8 +505,8 @@ describe("TableStructureEditor DDL tab lifecycle", () => {
     expect(content()).toContain("PCTFREE");
     expect(content()).toContain("-- local edit");
     buttonWithText(root, "structureEditor.resetDdl").click();
-    await vi.waitFor(() => expect(content()).not.toContain("PCTFREE"), { timeout: 5000 });
-    expect(content()).not.toContain("-- local edit");
+    await vi.waitFor(() => expect(content()).not.toContain("-- local edit"), { timeout: 5000 });
+    expect(content()).toContain("PCTFREE");
     expect(mocks.loadObjectDdl).toHaveBeenCalledTimes(1);
   });
   it("restores cached DDL after switching to columns and back", async () => {

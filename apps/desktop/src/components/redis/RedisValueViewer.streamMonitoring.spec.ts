@@ -3,6 +3,7 @@
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 
 const mocks = vi.hoisted(() => ({
   redisGetValue: vi.fn(),
@@ -78,6 +79,7 @@ afterEach(() => {
     unmount();
     host.remove();
   }
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
@@ -189,7 +191,7 @@ async function refreshValue(host: HTMLElement) {
 }
 
 describe("RedisValueViewer stream monitoring", () => {
-  it("loads more Stream entries from the returned cursor", async () => {
+  it("loads and exports Stream entries from the returned cursor", async () => {
     mocks.redisGetValue.mockResolvedValue(streamValue([streamEntry("1714470000000-0")], "1714470000000-0"));
     mocks.redisGetStreamEntries.mockResolvedValue({ entries: [streamEntry("1714470000001-0")] });
     const host = mountViewer();
@@ -202,6 +204,20 @@ describe("RedisValueViewer stream monitoring", () => {
     expect(mocks.redisGetStreamEntries).toHaveBeenCalledWith("redis-1", 2, "b3JkZXJz", "1714470000000-0");
     expect(host.querySelectorAll("[data-redis-stream-entry]")).toHaveLength(2);
     expect(host.querySelector("[data-redis-stream-entries-more]")).toBeNull();
+
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:redis-stream");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    host.querySelector<HTMLButtonElement>("[data-redis-export-open]")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>("[data-redis-export-apply]")!.click();
+    await settle();
+
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    const file = createUrl.mock.calls[0]![0] as Blob;
+    const exportedValue = JSON.parse(await file.text());
+    expect(exportedValue.data.entries).toEqual([streamEntry("1714470000000-0"), streamEntry("1714470000001-0")]);
+    expect(exportedValue.data).not.toHaveProperty("next_cursor");
   });
 
   it("renders large counter values transported as decimal strings", async () => {
@@ -231,7 +247,7 @@ describe("RedisValueViewer stream monitoring", () => {
     const host = mountViewer();
     await settle();
 
-    expect(mocks.redisGetValue).toHaveBeenCalledWith("redis-1", 2, "b3JkZXJz", 65536);
+    expect(mocks.redisGetValue).toHaveBeenCalledWith("redis-1", 2, "b3JkZXJz", redisValuePreviewLimitBytes(undefined));
     expect(mocks.redisGetStreamGroups).not.toHaveBeenCalled();
 
     openGroups(host);

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { sqlFileParentPath } from "@/lib/sqlFile/sqlFileOrder";
+import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 
 interface FileRow {
   root: string;
@@ -8,10 +9,10 @@ interface FileRow {
 }
 
 interface DropTarget extends FileRow {
-  position: "before" | "after";
+  position: "before" | "after" | "inside";
 }
 
-export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enabled: () => boolean; files: () => FileRow[]; drop: (source: FileRow, target: DropTarget) => void }) {
+export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enabled: () => boolean; files: () => FileRow[]; directories?: () => FileRow[]; drop: (source: FileRow, target: DropTarget) => void }) {
   const source = ref<FileRow | null>(null);
   const target = ref<DropTarget | null>(null);
   let pending: (FileRow & { x: number; y: number }) | null = null;
@@ -64,12 +65,16 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
     document.removeEventListener("mousemove", move, true);
     document.removeEventListener("mouseup", end, true);
     document.removeEventListener("keydown", keydown, true);
+    document.removeEventListener("pointercancel", cancel, true);
+    document.removeEventListener("contextmenu", cancel, true);
     window.removeEventListener("blur", cancel);
   }
 
   function resolveTarget(x: number, y: number): DropTarget | null {
     const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-sql-file-row]");
     if (!row || !options.tree.value?.contains(row) || !source.value) return null;
+    const directory = options.directories?.().find((item) => item.root === (row.dataset.sqlFileRoot ?? row.dataset.sqlFileDropRoot) && item.path === (row.dataset.sqlFilePath ?? row.dataset.sqlFileDropPath));
+    if (directory) return sqlFileParentPath(source.value.path) === sqlFileParentPath(`${directory.path}/_`) ? null : { ...directory, position: "inside" };
     const file = options.files().find((item) => item.root === row.dataset.sqlFileRoot && item.path === row.dataset.sqlFilePath);
     if (!file || file.root !== source.value.root || file.path === source.value.path || sqlFileParentPath(file.path) !== sqlFileParentPath(source.value.path)) return null;
     const rect = row.getBoundingClientRect();
@@ -77,12 +82,12 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
   }
 
   function move(event: MouseEvent) {
-    if (!pending || !options.enabled() || (event.buttons & 1) === 0) {
+    if (!pending || !options.enabled() || !isPrimaryDragButtonHeld(event)) {
       cancel();
       return;
     }
     if (!source.value) {
-      if (Math.abs(event.clientX - pending.x) < 5 && Math.abs(event.clientY - pending.y) < 5) return;
+      if (!hasExceededTreeNodeDragThreshold(pending.x, pending.y, event.clientX, event.clientY)) return;
       source.value = { root: pending.root, path: pending.path, name: pending.name };
       previousCursor = document.body.style.cursor;
       previousUserSelect = document.body.style.userSelect;
@@ -118,8 +123,9 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
   }
 
   function start(event: MouseEvent, root: string, path: string) {
-    if (!options.enabled() || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    if ((event.target as HTMLElement | null)?.closest("button, input, select, textarea, [contenteditable='true']")) return;
+    clearClickSuppression();
+    if (!options.enabled() || !isPrimaryDragStartEvent(event) || hasDragBlockingModifier(event)) return;
+    if (isInteractiveDragExclusionTarget(event.target)) return;
     const file = options.files().find((item) => item.root === root && item.path === path);
     if (!file) return;
     cancel();
@@ -127,6 +133,8 @@ export function useSqlFileReorder(options: { tree: Ref<HTMLElement | null>; enab
     document.addEventListener("mousemove", move, true);
     document.addEventListener("mouseup", end, true);
     document.addEventListener("keydown", keydown, true);
+    document.addEventListener("pointercancel", cancel, true);
+    document.addEventListener("contextmenu", cancel, true);
     document.addEventListener("click", suppressDragClick, true);
     document.addEventListener("dblclick", suppressDragClick, true);
     window.addEventListener("blur", cancel);

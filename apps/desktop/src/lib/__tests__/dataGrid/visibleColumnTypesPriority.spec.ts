@@ -167,4 +167,11 @@ describe("shortHeaderTypeName", () => {
     expect(shortHeaderTypeName("timestamp without time zone")).toBe("timestamp");
     expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50 })).toBe("varchar(50)");
   });
+
+  it("uses udt spellings for PostgreSQL metadata type labels", () => {
+    expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "postgres" })).toBe("varchar(50)");
+    expect(formatMetadataColumnTypeLabel({ dataType: "bigint", databaseType: "postgres" })).toBe("int8");
+    expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50, databaseType: "postgres" })).toBe("varchar(50)");
+    expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "mysql" })).toBe("character varying(50)");
+  });
 });

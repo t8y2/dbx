@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
+import { sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 
 function installLocalStorage() {
   const data = new Map<string, string>();
@@ -33,7 +34,7 @@ function findNode(nodes: TreeNode[], id: string): TreeNode | undefined {
   return undefined;
 }
 
-async function setup(dbType: ConnectionConfig["db_type"], overrides: Record<string, unknown> = {}) {
+async function setup(dbType: ConnectionConfig["db_type"], overrides: Record<string, unknown> = {}, configOverrides: Partial<ConnectionConfig> = {}) {
   const api = {
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
     deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
@@ -55,7 +56,7 @@ async function setup(dbType: ConnectionConfig["db_type"], overrides: Record<stri
 
   const { useConnectionStore } = await import("@/stores/connectionStore");
   const store = useConnectionStore();
-  const config = connection(dbType);
+  const config = { ...connection(dbType), ...configOverrides } as ConnectionConfig;
   const tableId = `${config.id}:SHOP_DEMO:SYSDBA:SHOP_ORDERS`;
   store.connections = [config];
   store.connectedIds.add(config.id);
@@ -86,7 +87,7 @@ async function setup(dbType: ConnectionConfig["db_type"], overrides: Record<stri
   return { api, config, store, tableId };
 }
 
-describe("connectionStore Xugu table child metadata", () => {
+describe("connectionStore table child metadata", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllGlobals();
@@ -131,6 +132,52 @@ describe("connectionStore Xugu table child metadata", () => {
     expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
     expect(partitions.children?.[0]).toMatchObject({ label: "P1 (RANGE: 100)", meta: partition });
     expect(subpartitions.children?.[0]).toMatchObject({ label: "P1_E (LIST: 'east')", meta: subpartition });
+  });
+
+  it("loads native MySQL partition boundaries and keeps zero estimates distinct from unknown", async () => {
+    const partition = { name: "pmax", position: 2, value: "MAXVALUE", partition_type: "RANGE COLUMNS", partition_key: "created_on" };
+    const listPartitions = vi.fn().mockResolvedValue([
+      { ...partition, estimated_rows: 0 },
+      { ...partition, name: "p2026", position: 1, value: "'2027-01-01'" },
+    ]);
+    const { api, config, store, tableId } = await setup("mysql", { listPartitions });
+    const partitions = findNode(store.treeNodes, `${tableId}:__table-partitions`)!;
+    expect(partitions).toBeDefined();
+    expect(findNode(store.treeNodes, `${tableId}:__table-subpartitions`)).toBeUndefined();
+    expect(api.listPartitions).not.toHaveBeenCalled();
+    await store.loadTreeNodeChildren(partitions);
+    expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
+    const children = partitions.children!;
+    expect(children.map((child) => child.label)).toEqual(["pmax (RANGE COLUMNS: MAXVALUE)", "p2026 (RANGE COLUMNS: '2027-01-01')"]);
+    const t = (key: string, params?: Record<string, number>) => `${key}:${params?.count}`;
+    expect(sidebarTreeSecondaryValue(children[0], t)).toBe("~grid.rowsCount:0");
+    expect(sidebarTreeSecondaryValue(children[1], t)).toBeUndefined();
+  });
+
+  it("shows and lazily loads table partitions for TDSQL connections", async () => {
+    const listPartitions = vi.fn().mockResolvedValue([
+      { name: "p202601", position: 1, value: "'2026-02-01'", partition_type: "RANGE COLUMNS", partition_key: "created_at", estimated_rows: 1280 },
+      { name: "pmax", position: 2, value: "MAXVALUE", partition_type: "RANGE COLUMNS", partition_key: "created_at", estimated_rows: 0 },
+    ]);
+    const { api, config, store, tableId } = await setup("mysql", { listPartitions }, { driver_profile: "tdsql", database_info: { productVersion: "8.0.30-TXSQL" } });
+    const partitions = findNode(store.treeNodes, `${tableId}:__table-partitions`)!;
+    expect(partitions).toBeDefined();
+    expect(findNode(store.treeNodes, `${tableId}:__table-subpartitions`)).toBeUndefined();
+    expect(api.listPartitions).not.toHaveBeenCalled();
+
+    await store.loadTreeNodeChildren(partitions);
+
+    expect(api.listPartitions).toHaveBeenCalledWith(config.id, "SHOP_DEMO", "SYSDBA", "SHOP_ORDERS", undefined);
+    expect(partitions.objectCount).toBe(2);
+    expect(partitions.children?.map((child) => child.label)).toEqual(["p202601 (RANGE COLUMNS: '2026-02-01')", "pmax (RANGE COLUMNS: MAXVALUE)"]);
+    const t = (key: string, params?: Record<string, number>) => `${key}:${params?.count}`;
+    expect(sidebarTreeSecondaryValue(partitions.children![0], t)).toBe("~grid.rowsCount:1280");
+    expect(sidebarTreeSecondaryValue(partitions.children![1], t)).toBe("~grid.rowsCount:0");
+  });
+
+  it("keeps table partitions hidden for other MySQL-compatible profiles such as TiDB", async () => {
+    const { store, tableId } = await setup("mysql", {}, { driver_profile: "tidb" });
+    expect(findNode(store.treeNodes, `${tableId}:__table-partitions`)).toBeUndefined();
   });
 
   it("routes Xugu child groups to their dedicated metadata calls, including empty results", async () => {

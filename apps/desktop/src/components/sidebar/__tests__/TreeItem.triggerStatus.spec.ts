@@ -36,7 +36,7 @@ const settingsStore = {
   editorSettings: {
     shortcuts: { openDataInNewTab: "" },
     sidebarActivation: "double",
-    sidebarTableClickNavigation: false,
+    sidebarTableDoubleClickAction: "default",
     sidebarAllowHorizontalScroll: false,
     sidebarHiddenTablePrefixes: [],
     sidebarObjectInfoMode: "none",
@@ -93,7 +93,7 @@ async function mountTreeItem(initialNode: TreeNode) {
 
 beforeEach(async () => {
   databaseType = "sqlserver";
-  settingsStore.editorSettings.sidebarTableClickNavigation = false;
+  settingsStore.editorSettings.sidebarTableDoubleClickAction = "default";
   settingsStore.editorSettings.shortcuts.openDataInNewTab = "";
   await setLocale("en");
 });
@@ -187,33 +187,38 @@ describe("TreeItem trigger status", () => {
   });
 
   it("does not dispatch modified double clicks for table click navigation", async () => {
-    settingsStore.editorSettings.sidebarTableClickNavigation = true;
-    const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
-    const { container, host } = await mountTreeItem(table);
-    const row = container.querySelector<HTMLElement>("[data-node-id]")!;
+    for (const action of ["new-tab", "structure"] as const) {
+      settingsStore.editorSettings.sidebarTableDoubleClickAction = action;
+      const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
+      const { container, host } = await mountTreeItem(table);
+      const row = container.querySelector<HTMLElement>("[data-node-id]")!;
 
-    for (const modifier of ["shiftKey", "ctrlKey", "metaKey"] as const) {
-      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, [modifier]: true }));
-      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2, [modifier]: true }));
-      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2, [modifier]: true }));
+      for (const modifier of ["shiftKey", "ctrlKey", "metaKey"] as const) {
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, [modifier]: true }));
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2, [modifier]: true }));
+        row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2, [modifier]: true }));
+      }
+
+      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+
+      expect(host.handleRowDoubleClick, action).toHaveBeenCalledTimes(1);
     }
-
-    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
-
-    expect(host.handleRowDoubleClick).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the configured modified click shortcut opening a new tab", async () => {
-    settingsStore.editorSettings.sidebarTableClickNavigation = true;
     settingsStore.editorSettings.shortcuts.openDataInNewTab = "Mod";
-    const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
-    const { container, host } = await mountTreeItem(table);
-    const row = container.querySelector<HTMLElement>("[data-node-id]")!;
+    for (const action of ["new-tab", "structure"] as const) {
+      settingsStore.editorSettings.sidebarTableDoubleClickAction = action;
+      const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
+      const { container, host } = await mountTreeItem(table);
+      const row = container.querySelector<HTMLElement>("[data-node-id]")!;
 
-    row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
 
-    expect(host.openDataInNewTab).toHaveBeenCalledWith(table);
-    expect(host.handleRowDoubleClick).not.toHaveBeenCalled();
+      expect(host.openDataInNewTab, action).toHaveBeenCalledWith(table);
+      expect(host.handleRowClick, action).not.toHaveBeenCalled();
+      expect(host.handleRowDoubleClick, action).not.toHaveBeenCalled();
+    }
   });
 
   it("localizes the badge tooltip and accessible name without disabling row activation", async () => {

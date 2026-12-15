@@ -39,8 +39,9 @@ import {
   type TableImportWizardStep,
   validateImportMappings,
 } from "@/lib/table/tableImport";
+import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
-import { getDataTypeOptions } from "@/lib/table/tableStructureEditorState";
+import { getDataTypeOptions, isDataTypeLengthDisabled, splitDataType, combineDataTypeForDatabase } from "@/lib/table/tableStructureEditorState";
 import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
@@ -102,6 +103,7 @@ interface BatchImportTask {
   tableName: string;
   preview: api.TableImportPreview;
   columnMapping: Record<string, string>;
+  skippedTargets?: Map<string, string>;
   columnGenerators: Record<string, string>;
   generatedColumns: GeneratedColumnItem[];
   columnDataTypes: Record<string, string>;
@@ -138,13 +140,14 @@ const targetColumns = ref<ColumnInfo[]>([]);
 const loadedTargetTableName = ref("");
 const existingTableNames = ref<string[]>([]);
 const selectedExistingTable = ref(props.prefillTable || "");
-const targetMode = ref<ImportTargetMode>(props.prefillTable ? "existing" : "create");
+const targetMode = ref<ImportTargetMode>("create");
 const newTableName = ref("");
 const selectedSource = ref<string | File | null>(null);
 const batchTasks = ref<BatchImportTask[]>([]);
 const activeTaskIndex = ref(0);
 const sourceFormat = ref<api.TableImportSourceFormat>("csv");
 const preview = shallowRef<api.TableImportPreview | null>(null);
+const skippedTargets = ref(new Map<string, string>());
 const columnMapping = ref<Record<string, string>>({});
 const columnGenerators = ref<Record<string, string>>({});
 const generatedColumns = ref<GeneratedColumnItem[]>([]);
@@ -197,7 +200,13 @@ let dataTypeOptionsRequestId = 0;
 let existingTablesRequestId = 0;
 let targetColumnsRequestId = 0;
 let previewRequestId = 0;
-let batchEncodingRequestId = 0;
+let batchPreviewRequestId = 0;
+// Triggers can ask for the same preview while the previous parse is still running (assigning a
+// source, editing an option, re-entering the options step). Request ids only discard the stale
+// result afterwards, so every duplicate used to start another full parse of the file on the
+// backend — the reported #15047 logs showed four concurrent parses of one 30 MB dump. Identical
+// in-flight previews now share one request; a changed option still parses again.
+let inFlightPreview: { source: string | File; key: string; promise: Promise<api.TableImportPreview> } | null = null;
 
 const formatOptions: Array<{ value: api.TableImportSourceFormat; icon: any; labelKey: string; descriptionKey: string }> = [
   { value: "csv", icon: FileText, labelKey: "tableImport.formatCsv", descriptionKey: "tableImport.formatCsvDescription" },
@@ -354,7 +363,7 @@ const canGoBack = computed(() => wizardStep.value !== "source" && wizardStep.val
 const canGoNext = computed(() => {
   if (wizardStep.value === "source") return !!selectedSource.value && !!sourceFormat.value;
   if (isBatchImport.value) {
-    if (wizardStep.value === "options") return batchTargetNamesValid.value;
+    if (wizardStep.value === "options") return !!preview.value && batchTargetNamesValid.value;
     if (wizardStep.value === "mapping") return canImport.value;
   }
   if (wizardStep.value === "options") return !!preview.value?.rows.length && !!targetTableName.value && existingTargetMetadataReady.value;
@@ -524,7 +533,7 @@ function resetState() {
   importStartedAt = 0;
   liveElapsedMs.value = 0;
   previewRequestId++;
-  batchEncodingRequestId++;
+  batchPreviewRequestId++;
   existingTablesRequestId++;
   targetColumnsRequestId++;
   schemaOptionsRequestId++;
@@ -539,7 +548,7 @@ function resetState() {
   loadedTargetTableName.value = "";
   existingTableNames.value = [];
   selectedExistingTable.value = props.prefillTable || "";
-  targetMode.value = props.prefillTable ? "existing" : "create";
+  targetMode.value = "create";
   newTableName.value = "";
   selectedSource.value = null;
   batchTasks.value = [];
@@ -638,18 +647,22 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
 
 function importParseOptions(format: api.TableImportSourceFormat, currentPreview: api.TableImportPreview, sheetName = ""): api.TableImportParseOptions {
   const options = taskParseOptions(format, sheetName);
-  // SQL 脚本与分隔文本一样依赖文本编码检测，导入时沿用预览阶段确定的编码避免二次检测结果不一致
-  if ((isDelimitedFormat(format) || format === "sql") && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
+  // SQL retains the preview options for cache validation. The backend reuses the validated encoding.
+  if (isDelimitedFormat(format) && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
     options.encoding = currentPreview.effectiveEncoding;
   }
   return options;
+}
+
+function importInferenceSample(currentPreview: api.TableImportPreview): unknown[][] {
+  return currentPreview.additionalInferenceRows?.length ? [...currentPreview.rows, ...currentPreview.additionalInferenceRows] : currentPreview.rows;
 }
 
 function preparedImportSource(currentPreview: api.TableImportPreview): api.TableImportPreparedSource {
   return {
     fingerprint: currentPreview.sourceFingerprint,
     columns: currentPreview.columns,
-    rows: currentPreview.rows,
+    rows: importInferenceSample(currentPreview),
     totalRows: currentPreview.totalRows,
     totalRowsExact: currentPreview.totalRowsExact !== false,
     effectiveEncoding: currentPreview.effectiveEncoding ?? null,
@@ -673,6 +686,7 @@ function mergeDataTypeOptions(...groups: readonly string[][]): string[] {
 }
 
 function applyAutoMapping() {
+  skippedTargets.value = new Map();
   const currentPreview = preview.value;
   if (!currentPreview) return;
   if (targetMode.value === "create") {
@@ -688,7 +702,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, currentPreview.rows, structureDatabaseType.value);
+  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value);
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -928,16 +942,27 @@ async function loadTargetColumns() {
   }
 }
 
-async function previewSelectedImportFile(fileOrPath: string | File) {
-  const input = importPreviewInput(uploadedImportSourceFromPreview(preview.value), fileOrPath);
-  return api.previewTableImportFile(input.fileOrPath, {
+async function previewSelectedImportFile(fileOrPath: ImportSource, format = sourceFormat.value, options = parseOptions.value, previous = preview.value) {
+  const input = importPreviewInput(uploadedImportSourceFromPreview(previous), fileOrPath);
+  const limit = Math.max(1, Number(previewLimit.value) || 50);
+  const key = JSON.stringify([input.sourceRef, props.prefillConnectionId, props.prefillDatabase, format, options, limit]);
+  // Distinct browser File objects can share a name, size and modification time.
+  if (inFlightPreview?.source === fileOrPath && inFlightPreview.key === key) return inFlightPreview.promise;
+  const promise = api.previewTableImportFile(input.fileOrPath, {
     connectionId: props.prefillConnectionId,
     database: props.prefillDatabase || "",
     sourceRef: input.sourceRef,
-    sourceFormat: sourceFormat.value,
-    parseOptions: parseOptions.value,
-    previewLimit: Math.max(1, Number(previewLimit.value) || 50),
+    sourceFormat: format,
+    parseOptions: options,
+    previewLimit: limit,
   });
+  const entry = { source: fileOrPath, key, promise };
+  inFlightPreview = entry;
+  try {
+    return await promise;
+  } finally {
+    if (inFlightPreview === entry) inFlightPreview = null;
+  }
 }
 
 async function loadPreview(fileOrPath = selectedSource.value) {
@@ -1009,6 +1034,7 @@ function activateBatchTask(index: number) {
   newTableName.value = task.tableName;
   preview.value = task.preview;
   columnMapping.value = { ...task.columnMapping };
+  skippedTargets.value = task.skippedTargets ?? new Map();
   columnGenerators.value = { ...task.columnGenerators };
   generatedColumns.value = (task.generatedColumns || []).map((col) => ({ ...col }));
   columnDataTypes.value = { ...task.columnDataTypes };
@@ -1020,6 +1046,7 @@ function saveActiveBatchTask() {
   if (!task) return;
   task.tableName = newTableName.value.trim();
   task.columnMapping = { ...columnMapping.value };
+  task.skippedTargets = skippedTargets.value;
   task.columnGenerators = { ...columnGenerators.value };
   task.generatedColumns = generatedColumns.value.map((col) => ({ ...col }));
   task.columnDataTypes = { ...columnDataTypes.value };
@@ -1044,13 +1071,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
     for (const [index, source] of sources.entries()) {
       previewingSource = source;
       const format = formats[index]!;
-      const initialPreview = await api.previewTableImportFile(source, {
-        connectionId: props.prefillConnectionId,
-        database: props.prefillDatabase || "",
-        sourceFormat: format,
-        parseOptions: taskParseOptions(format),
-        previewLimit: Math.max(1, Number(previewLimit.value) || 50),
-      });
+      const initialPreview = await previewSelectedImportFile(source, format, taskParseOptions(format), null);
       if (requestId !== previewRequestId) return;
       const sheets = format === "excel" && initialPreview.sheets?.length ? initialPreview.sheets : [""];
       for (const sheetName of sheets) {
@@ -1079,7 +1100,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, taskPreview.rows, structureDatabaseType.value),
+          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -1216,11 +1237,13 @@ async function openSqlFileExecutor(source: ImportSource, requestId = previewRequ
   open.value = false;
 }
 
-function updateMapping(sourceColumn: string, value: any) {
-  const target = String(value);
+function updateMapping(sourceColumn: string, value: string) {
+  const target = value === SKIP_VALUE ? "" : value;
+  const previous = columnMapping.value[sourceColumn];
+  if (!target && previous) skippedTargets.value.set(sourceColumn, previous);
   columnMapping.value = {
     ...columnMapping.value,
-    [sourceColumn]: target === SKIP_VALUE ? "" : target,
+    [sourceColumn]: target,
   };
 }
 
@@ -1237,19 +1260,95 @@ function isSourceColumnSkipped(sourceColumn: string | undefined): boolean {
 function mapByPosition() {
   const currentPreview = preview.value;
   if (!currentPreview) return;
+  skippedTargets.value.clear();
   columnMapping.value = autoMapImportColumns(currentPreview.columns, targetColumnNames.value, "position");
 }
 
 function mapByName() {
   const currentPreview = preview.value;
   if (!currentPreview) return;
+  skippedTargets.value.clear();
   columnMapping.value = autoMapImportColumns(currentPreview.columns, targetColumnNames.value, "name");
 }
 
-function skipAllColumns() {
+// Saved column mappings (existing-table mode): name the current mapping once, apply it to later files.
+const mappingTemplates = ref<ImportMappingTemplate[]>(readImportMappingTemplates());
+const savingMappingTemplate = ref(false);
+const mappingTemplateNameDraft = ref("");
+const appliedMappingTemplate = ref("");
+const hasMappedSourceColumn = computed(() => (preview.value?.columns ?? []).some((column) => (columnMapping.value[column] ?? "").trim()));
+
+function setMappingTemplates(next: ImportMappingTemplate[]) {
+  mappingTemplates.value = next;
+  writeImportMappingTemplates(next);
+}
+
+function openSaveMappingTemplate() {
+  mappingTemplateNameDraft.value = appliedMappingTemplate.value;
+  savingMappingTemplate.value = true;
+}
+
+function saveMappingTemplate() {
   const currentPreview = preview.value;
-  if (!currentPreview) return;
-  columnMapping.value = Object.fromEntries(currentPreview.columns.map((source) => [source, ""]));
+  const name = mappingTemplateNameDraft.value.trim();
+  if (!currentPreview || !name) return;
+  const mapping = Object.fromEntries(currentPreview.columns.map((column) => [column, columnMapping.value[column] ?? ""]));
+  setMappingTemplates(withImportMappingTemplate(mappingTemplates.value, name, mapping));
+  appliedMappingTemplate.value = name;
+  savingMappingTemplate.value = false;
+  toast(t("tableImport.templateSaved", { name }), 3000);
+}
+
+function applyMappingTemplate(name: string) {
+  const currentPreview = preview.value;
+  const template = mappingTemplates.value.find((item) => item.name === name);
+  if (!currentPreview || !template) return;
+  const { mapping, matched } = applyImportMappingTemplate(template, currentPreview.columns, targetColumnNames.value);
+  skippedTargets.value.clear();
+  columnMapping.value = mapping;
+  appliedMappingTemplate.value = template.name;
+  toast(t("tableImport.templateApplied", { name: template.name, matched, total: currentPreview.columns.length }), 3000);
+}
+
+function deleteMappingTemplate(name: string) {
+  setMappingTemplates(withoutImportMappingTemplate(mappingTemplates.value, name));
+  if (appliedMappingTemplate.value === name) appliedMappingTemplate.value = "";
+}
+
+const selectableTargets = computed(() => {
+  const columns = preview.value?.columns ?? [];
+  const defaults = targetMode.value === "create" ? Object.fromEntries(columns.map((name) => [name, name])) : autoMapImportColumns(columns, targetColumnNames.value, "name");
+  return Object.fromEntries(columns.map((name) => [name, columnMapping.value[name] || skippedTargets.value.get(name) || defaults[name]]));
+});
+const selectableColumns = computed(() => Object.keys(selectableTargets.value).filter((name) => selectableTargets.value[name]));
+const selectedColumnCount = computed(() => selectableColumns.value.filter((name) => !isSourceColumnSkipped(name)).length);
+const allColumnsSelected = computed(() => selectedColumnCount.value > 0 && selectedColumnCount.value === selectableColumns.value.length);
+
+function setColumnsSelected(selected: boolean, columns = selectableColumns.value) {
+  const mapping = { ...columnMapping.value };
+  for (const name of columns) {
+    if (!selected && mapping[name]) skippedTargets.value.set(name, mapping[name]);
+    mapping[name] = selected ? selectableTargets.value[name] : "";
+  }
+  columnMapping.value = mapping;
+}
+
+// Only edit scalar length/precision parameters. Keep custom types and nested expressions intact.
+function editableLength(type = "") {
+  const { baseType, params } = splitDataType(type);
+  if (!/^(?:n?varchar2?|n?char|character(?: varying)?|varbinary|binary|decimal|numeric|number|bit|varbit)$/i.test(baseType)) return undefined;
+  if (isDataTypeLengthDisabled(structureDatabaseType.value, baseType) || !/^[^()]+(?:\([^()]*\))?$/u.test(type.trim())) return undefined;
+  return params;
+}
+
+// Keep the complete type in mappings and requests. Only split it for editable scalar types.
+function displayedDataType(type = "") {
+  return editableLength(type) === undefined ? type : splitDataType(type).baseType;
+}
+
+function withLength(type: string, event: Event) {
+  const length = (event.target as HTMLInputElement).value;
+  return combineDataTypeForDatabase(structureDatabaseType.value, splitDataType(type).baseType, length);
 }
 
 function updateColumnDataType(sourceColumn: string, value: any) {
@@ -1526,8 +1625,10 @@ function goBack() {
 function canOpenStep(step: TableImportWizardStep) {
   if (running.value || step === "execution") return false;
   if (step === "source") return true;
+  if (loadingPreview.value) return false;
   if (step === "options") return !!selectedSource.value;
   if (isBatchImport.value) {
+    if (!preview.value) return false;
     if (step === "mapping") return selectedBatchTasks.value.length > 0;
     if (step === "review") return canImport.value;
   }
@@ -1569,7 +1670,7 @@ async function goNext() {
     await loadPreview();
     if (!preview.value) return;
   }
-  if (wizardStep.value === "options" && !preview.value) {
+  if (wizardStep.value === "options" && !preview.value && !isBatchImport.value) {
     await loadPreview();
     if (!preview.value) return;
   }
@@ -1875,7 +1976,7 @@ function schedulePreviewReload() {
 
 function schedulePreviewReloadForTextOptions() {
   if (isBatchImport.value) {
-    void reloadBatchTextPreviews();
+    void reloadBatchPreviews("text");
     return;
   }
   if (!selectedSource.value || running.value) return;
@@ -1886,15 +1987,15 @@ function schedulePreviewReloadForTextOptions() {
   }, 250);
 }
 
-async function reloadBatchTextPreviews() {
+async function reloadBatchPreviews(change: "text" | "rows") {
   if (!isBatchImport.value || running.value) return;
-  const requestId = ++batchEncodingRequestId;
+  const requestId = ++batchPreviewRequestId;
   loadingPreview.value = true;
   errorMessage.value = "";
   try {
     for (const task of batchTasks.value) {
       // SQL scripts also need a fresh preview after an encoding change.
-      if (!isDelimitedFormat(task.format) && task.format !== "sql") continue;
+      if (!isDelimitedFormat(task.format) && task.format !== (change === "rows" ? "excel" : "sql")) continue;
       const input = importPreviewInput(uploadedImportSourceFromPreview(task.preview), task.source);
       const nextPreview = await api.previewTableImportFile(input.fileOrPath, {
         connectionId: props.prefillConnectionId,
@@ -1904,19 +2005,20 @@ async function reloadBatchTextPreviews() {
         parseOptions: taskParseOptions(task.format, task.sheetName),
         previewLimit: Math.max(1, Number(previewLimit.value) || 50),
       });
-      if (requestId !== batchEncodingRequestId) return;
+      if (requestId !== batchPreviewRequestId) return;
       task.preview = nextPreview;
+      task.skippedTargets = undefined;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, nextPreview.rows, structureDatabaseType.value);
+      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value);
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {
-    if (requestId === batchEncodingRequestId) {
+    if (requestId === batchPreviewRequestId) {
       preview.value = null;
       errorMessage.value = String(e?.message || e);
     }
   } finally {
-    if (requestId === batchEncodingRequestId) loadingPreview.value = false;
+    if (requestId === batchPreviewRequestId) loadingPreview.value = false;
   }
 }
 
@@ -1956,7 +2058,19 @@ onBeforeUnmount(() => {
   }
 });
 
-watch([sourceFormat, titleRow, dataStartRow, lastDataRow, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
+watch(titleRow, (row, previous) => {
+  if (!Number.isInteger(row) || row < 0) return;
+  // Follow the header unless the user already chose a later valid start row.
+  if (dataStartRow.value === previous + 1 || dataStartRow.value <= row) dataStartRow.value = row + 1;
+});
+watch([titleRow, dataStartRow, lastDataRow], () => {
+  if (!isBatchImport.value) {
+    schedulePreviewReload();
+    return;
+  }
+  void reloadBatchPreviews("rows");
+});
+watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
 watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
@@ -2174,6 +2288,7 @@ watch(rawProgressPercent, (percent) => {
                 <span class="truncate">{{ targetSchema || props.prefillSchema || "-" }}</span>
               </div>
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-else
                 data-testid="target-schema-select"
                 :model-value="selectedSchema"
@@ -2200,6 +2315,7 @@ watch(rawProgressPercent, (percent) => {
                 <span class="truncate">{{ props.prefillTable }}</span>
               </div>
               <SearchableSelect
+                object-kind="TABLE"
                 v-else
                 data-testid="target-table-select"
                 :model-value="selectedExistingTable"
@@ -2393,7 +2509,7 @@ watch(rawProgressPercent, (percent) => {
             </div>
           </div>
 
-          <div v-if="preview" class="grid gap-3" :class="targetMode === 'create' ? 'grid-cols-[minmax(460px,580px)_1fr]' : 'grid-cols-[minmax(380px,480px)_1fr]'">
+          <div v-if="preview" class="grid gap-3" :class="targetMode === 'create' ? 'grid-cols-[minmax(500px,660px)_minmax(180px,1fr)]' : 'grid-cols-[minmax(380px,480px)_1fr]'">
             <div class="rounded-md border">
               <div class="flex items-center justify-between border-b px-3 py-1.5 text-xs font-medium">
                 <span>{{ t("tableImport.mapping") }}</span>
@@ -2412,20 +2528,72 @@ watch(rawProgressPercent, (percent) => {
                       {{ t("tableImport.mapByName") }}
                     </button>
                     <span class="text-muted-foreground/40">·</span>
-                    <button type="button" data-action="skip-all" class="text-xs text-muted-foreground hover:text-foreground hover:underline" @click="skipAllColumns">
+                    <button type="button" data-action="skip-all" class="text-xs text-muted-foreground hover:text-foreground hover:underline" @click="setColumnsSelected(false)">
                       {{ t("tableImport.skipAll") }}
                     </button>
+                    <span class="text-muted-foreground/40">·</span>
+                    <button type="button" data-action="save-template" class="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline" :disabled="!hasMappedSourceColumn" @click="openSaveMappingTemplate">
+                      {{ t("tableImport.saveTemplate") }}
+                    </button>
+                    <template v-if="mappingTemplates.length">
+                      <span class="text-muted-foreground/40">·</span>
+                      <select
+                        data-action="apply-template"
+                        class="h-6 max-w-32 rounded-md border bg-background px-1 text-xs text-muted-foreground"
+                        :value="''"
+                        :aria-label="t('tableImport.applyTemplate')"
+                        @change="
+                          (e) => {
+                            const select = e.target as HTMLSelectElement;
+                            if (select.value) applyMappingTemplate(select.value);
+                            select.value = '';
+                          }
+                        "
+                      >
+                        <option value="">{{ t("tableImport.applyTemplate") }}</option>
+                        <option v-for="template in mappingTemplates" :key="template.name" :value="template.name">{{ template.name }}</option>
+                      </select>
+                    </template>
                   </template>
                 </div>
               </div>
+              <div v-if="targetMode === 'existing' && savingMappingTemplate" class="flex items-center gap-1.5 border-b px-3 py-1.5" data-template-save-form>
+                <Input v-model="mappingTemplateNameDraft" class="h-7 min-w-0 flex-1 text-xs" :placeholder="t('tableImport.templateNamePlaceholder')" @keydown.enter.prevent="saveMappingTemplate" />
+                <Button size="sm" class="h-7 text-xs" :disabled="!mappingTemplateNameDraft.trim()" @click="saveMappingTemplate">{{ t("tableImport.templateSave") }}</Button>
+                <Button variant="outline" size="sm" class="h-7 text-xs" @click="savingMappingTemplate = false">{{ t("common.cancel") }}</Button>
+              </div>
+              <div v-if="targetMode === 'existing' && appliedMappingTemplate && mappingTemplates.some((template) => template.name === appliedMappingTemplate)" class="flex items-center justify-between gap-2 border-b px-3 py-1 text-[11px] text-muted-foreground" data-template-applied>
+                <span class="truncate">{{ t("tableImport.templateInUse", { name: appliedMappingTemplate }) }}</span>
+                <button type="button" data-action="delete-template" class="shrink-0 hover:text-destructive hover:underline" @click="deleteMappingTemplate(appliedMappingTemplate)">{{ t("tableImport.templateDelete") }}</button>
+              </div>
               <div class="max-h-[320px] overflow-auto p-2">
-                <div class="grid items-center gap-2 border-b px-1 pb-1 text-[11px] font-medium text-muted-foreground" :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)]'">
+                <div
+                  class="grid items-center gap-2 border-b pb-1 text-[11px] font-medium text-muted-foreground"
+                  :class="targetMode === 'create' ? 'grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_minmax(80px,105px)_minmax(92px,120px)_64px]' : 'grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_minmax(80px,105px)]'"
+                >
+                  <input
+                    type="checkbox"
+                    class="size-3.5 accent-primary"
+                    :checked="allColumnsSelected"
+                    :indeterminate="selectedColumnCount > 0 && !allColumnsSelected"
+                    :disabled="!selectableColumns.length"
+                    :aria-label="allColumnsSelected ? t('transfer.deselectAll') : t('transfer.selectAll')"
+                    :title="allColumnsSelected ? t('transfer.deselectAll') : t('transfer.selectAll')"
+                    @change="setColumnsSelected(($event.target as HTMLInputElement).checked)"
+                  />
                   <span>{{ t("tableImport.sourceColumn") }}</span>
                   <span>{{ t("tableImport.targetColumn") }}</span>
                   <span>{{ t("tableImport.generator") }}</span>
                   <span v-if="targetMode === 'create'">{{ t("tableImport.targetDataType") }}</span>
+                  <span v-if="targetMode === 'create'">{{ t("structureEditor.length") }}</span>
                 </div>
-                <div v-for="sourceColumn in preview.columns" :key="sourceColumn" class="grid items-center gap-2 py-1" :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)]'">
+                <div
+                  v-for="sourceColumn in preview.columns"
+                  :key="sourceColumn"
+                  class="grid items-center gap-2 py-1"
+                  :class="targetMode === 'create' ? 'grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_minmax(80px,105px)_minmax(92px,120px)_64px]' : 'grid-cols-[16px_minmax(0,1fr)_minmax(0,1fr)_minmax(80px,105px)]'"
+                >
+                  <input type="checkbox" class="size-3.5 accent-primary" :aria-label="sourceColumn" :checked="!isSourceColumnSkipped(sourceColumn)" :disabled="!selectableTargets[sourceColumn]" @change="setColumnsSelected(($event.target as HTMLInputElement).checked, [sourceColumn])" />
                   <div class="truncate font-mono text-xs" :title="sourceColumn">
                     {{ sourceColumn }}
                   </div>
@@ -2461,7 +2629,7 @@ watch(rawProgressPercent, (percent) => {
                   <div v-if="targetMode === 'create'" class="relative">
                     <input
                       data-dt-input
-                      :value="columnDataTypes[sourceColumn] || ''"
+                      :value="displayedDataType(columnDataTypes[sourceColumn])"
                       :placeholder="t('tableImport.targetDataType')"
                       role="combobox"
                       aria-autocomplete="list"
@@ -2474,6 +2642,15 @@ watch(rawProgressPercent, (percent) => {
                       @input="(e) => updateColumnDataType(sourceColumn, (e.target as HTMLInputElement).value)"
                     />
                   </div>
+                  <input
+                    v-if="targetMode === 'create'"
+                    :aria-label="t('structureEditor.length') + ' ' + sourceColumn"
+                    :value="editableLength(columnDataTypes[sourceColumn]) ?? ''"
+                    :disabled="editableLength(columnDataTypes[sourceColumn]) === undefined"
+                    class="h-7 w-full min-w-0 rounded-md border bg-background px-2 text-xs font-mono disabled:bg-muted disabled:opacity-50"
+                    @focus="closeDataTypePicker"
+                    @input="updateColumnDataType(sourceColumn, withLength(columnDataTypes[sourceColumn], $event))"
+                  />
                 </div>
 
                 <!-- 自定义生成列列表 -->
@@ -2485,7 +2662,7 @@ watch(rawProgressPercent, (percent) => {
                     v-for="genCol in generatedColumns"
                     :key="genCol.id"
                     class="grid items-center gap-2 py-1"
-                    :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)_28px]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_28px]'"
+                    :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)_64px_28px]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_28px]'"
                   >
                     <div class="truncate font-mono text-xs text-muted-foreground italic">({{ t("tableImport.generator") }})</div>
                     <input
@@ -2517,10 +2694,18 @@ watch(rawProgressPercent, (percent) => {
                     </button>
                     <input
                       v-if="targetMode === 'create'"
-                      :value="genCol.targetDataType || ''"
+                      :value="displayedDataType(genCol.targetDataType)"
                       :placeholder="t('tableImport.targetDataType')"
                       class="h-7 w-full min-w-0 rounded-md border bg-background px-2 text-xs font-mono shadow-none hover:bg-muted/30 focus-visible:ring-1 focus-visible:ring-ring/25"
                       @input="(e) => updateGeneratedColumn(genCol.id, { targetDataType: (e.target as HTMLInputElement).value })"
+                    />
+                    <input
+                      v-if="targetMode === 'create'"
+                      :aria-label="t('structureEditor.length') + ' ' + genCol.targetColumn"
+                      :value="editableLength(genCol.targetDataType || '') ?? ''"
+                      :disabled="editableLength(genCol.targetDataType || '') === undefined"
+                      class="h-7 w-full min-w-0 rounded-md border bg-background px-2 text-xs font-mono disabled:bg-muted disabled:opacity-50"
+                      @input="updateGeneratedColumn(genCol.id, { targetDataType: withLength(genCol.targetDataType || '', $event) })"
                     />
                     <button type="button" class="flex h-7 w-7 items-center justify-center rounded-md border text-muted-foreground hover:bg-destructive/10 hover:text-destructive" :title="t('tableImport.removeGeneratedColumn')" @click="removeGeneratedColumn(genCol.id)">
                       <Trash2 class="h-3.5 w-3.5" />

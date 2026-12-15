@@ -286,12 +286,15 @@ export function orderPinnedTreeNodes(nodes: TreeNode[], pinnedOrder: readonly st
   const fixed: TreeNode[] = [];
   const pinned: TreeNode[] = [];
   const unpinned: TreeNode[] = [];
+  const trailingUtilities: TreeNode[] = [];
   const orderByKey = new Map(normalizePinnedTreeNodeOrder(pinnedOrder).map((key, index) => [key, index] as const));
 
   for (const node of nodes) {
     if (node.type === "table-vgroup") virtualGroups.push(node);
     else if (isFixedPriority(node)) fixed.push(node);
     else if (node.pinned) pinned.push(node);
+    // Queries can be added before metadata loads, but belong after the objects when unpinned.
+    else if (node.type === "saved-sql-root") trailingUtilities.push(node);
     else unpinned.push(node);
   }
 
@@ -306,7 +309,7 @@ export function orderPinnedTreeNodes(nodes: TreeNode[], pinnedOrder: readonly st
     return naturalOrder(left, right);
   });
   unpinned.sort(naturalOrder);
-  return [...virtualGroups, ...fixed, ...pinned, ...unpinned];
+  return [...virtualGroups, ...fixed, ...pinned, ...unpinned, ...trailingUtilities];
 }
 
 function pinnedRankForNode(node: TreeNode, orderByKey: Map<string, number>): number | undefined {

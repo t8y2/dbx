@@ -62,14 +62,14 @@ ddl_capabilities:
   auto_increment: true
   templates:
     add_column: "ALTER TABLE {table} ADD COLUMN {column} {type}"
-    drop_column: "ALTER TABLE {table} DROP COLUMN {column}"
+    drop_column: "ALTER TABLE {table} SET UNUSED {column}"
     rename_column: "ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
     modify_column: "ALTER TABLE {table} MODIFY COLUMN {column} {type}"
     create_table: "CREATE TABLE IF NOT EXISTS {table} ({columns})"
     drop_table: "DROP TABLE IF EXISTS {table}"
 
 rollback_templates:
-  add_column: "ALTER TABLE {table} DROP COLUMN {column}"
+  add_column: "ALTER TABLE {table} SET UNUSED {column}"
   drop_column: "ALTER TABLE {table} ADD COLUMN {column} {original_type}"
   rename_column: "ALTER TABLE {table} RENAME COLUMN {new} TO {old}"
 
@@ -93,7 +93,7 @@ structural_capabilities:
   supports_json_type: true
 
 identifier_rules:
-  quote_char: "`"
+  quote_char: '"'
   case_sensitive: false
   max_length: 64
 

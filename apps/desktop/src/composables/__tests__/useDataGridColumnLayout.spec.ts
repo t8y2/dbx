@@ -533,6 +533,89 @@ describe("useDataGridColumnLayout", () => {
     scope.stop();
   });
 
+  it("shows a batch of columns in one commit without disturbing other hidden columns", () => {
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useDataGridColumnLayoutState({
+        columns: ref(["id", "name", "email", "phone"]),
+        sourceColumns: ref(undefined),
+        commentByColumn: ref(new Map()),
+        displayableColumnIndexes: ref([0, 1, 2, 3]),
+        allNullColumnIndexes: ref([]),
+        columnOrderKeys: ref(["id\0\0", "name\0\0", "email\0\0", "phone\0\0"]),
+        layoutScopeKey: ref("batch-show-layout"),
+        tableScopeKey: ref(""),
+      }),
+    )!;
+
+    state.hideColumns([1, 2, 3]);
+    state.showColumns([1, 2]);
+    expect(state.visibleColumnIndexes.value).toEqual([0, 1, 2]);
+
+    // 已可见 / 不可用索引 / 空批次均为 no-op
+    state.showColumns([0, 9]);
+    state.showColumns([]);
+    expect(state.visibleColumnIndexes.value).toEqual([0, 1, 2]);
+    scope.stop();
+
+    expect(loadDataGridColumnLayout("batch-show-layout")?.hiddenKeys).toEqual(["phone\0\0"]);
+  });
+
+  it("scoped inversion flips only the requested columns and keeps non-target state", () => {
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useDataGridColumnLayoutState({
+        columns: ref(["id", "name", "email", "phone"]),
+        sourceColumns: ref(undefined),
+        commentByColumn: ref(new Map()),
+        displayableColumnIndexes: ref([0, 1, 2, 3]),
+        allNullColumnIndexes: ref([]),
+        columnOrderKeys: ref(["id\0\0", "name\0\0", "email\0\0", "phone\0\0"]),
+        layoutScopeKey: ref("scoped-invert-layout"),
+        tableScopeKey: ref(""),
+      }),
+    )!;
+
+    state.invertColumnVisibility([1, 2]);
+    expect(state.visibleColumnIndexes.value).toEqual([0, 3]);
+
+    state.invertColumnVisibility([2, 3]);
+    expect(state.visibleColumnIndexes.value).toEqual([0, 2]);
+
+    // 无参数仍是全量反选，保持既有语义
+    state.invertColumnVisibility();
+    expect(state.visibleColumnIndexes.value).toEqual([1, 3]);
+    scope.stop();
+
+    expect(loadDataGridColumnLayout("scoped-invert-layout")?.hiddenKeys).toEqual(["id\0\0", "email\0\0"]);
+  });
+
+  it("scoped inversion clears auto-hidden flags only for the columns it reveals", () => {
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useDataGridColumnLayoutState({
+        columns: ref(["id", "name", "email"]),
+        sourceColumns: ref(undefined),
+        commentByColumn: ref(new Map()),
+        displayableColumnIndexes: ref([0, 1, 2]),
+        allNullColumnIndexes: ref([1, 2]),
+        columnOrderKeys: ref(["id\0\0", "name\0\0", "email\0\0"]),
+        layoutScopeKey: ref("scoped-invert-auto-hidden-layout"),
+        tableScopeKey: ref(""),
+        hideNullColumns: ref(true),
+        onHideNullColumnsChange: vi.fn(),
+      }),
+    )!;
+
+    expect(state.visibleColumnIndexes.value).toEqual([0]);
+    state.invertColumnVisibility([1]);
+    expect(state.visibleColumnIndexes.value).toEqual([0, 1]);
+    // email 仍是自动隐藏，不应被当成手动隐藏持久化
+    scope.stop();
+
+    expect(loadDataGridColumnLayout("scoped-invert-auto-hidden-layout")?.hiddenKeys).toEqual([]);
+  });
+
   it("returns ordered layout options with visibility state and reorders hidden fields", () => {
     const scope = effectScope();
     const state = scope.run(() =>

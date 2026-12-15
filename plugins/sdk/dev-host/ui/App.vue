@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Plus, Upload, Plug, Unplug, Pencil, Trash2, X, RefreshCw, Sun, Moon, Terminal, Settings2, Languages } from "lucide-vue-next";
+import { Plus, Upload, Plug, Unplug, Pencil, Trash2, X, RefreshCw, Sun, Moon, Terminal, Settings2, Languages } from "@lucide/vue";
 import { hostMessage, pluginInitMessage } from "./messages.js";
 import DebugPanel from "./DebugPanel.vue";
 import PluginIcon from "./PluginIcon.vue";
@@ -466,7 +466,7 @@ onBeforeUnmount(() => {
             :key="f.id"
             :ref="(el) => (el ? windows.set(f.id, el) : windows.delete(f.id))"
             :srcdoc="f.html"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             allow="clipboard-write"
             referrerpolicy="no-referrer"
             :title="frameName(f)"

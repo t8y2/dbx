@@ -2916,6 +2916,10 @@ export default withEnglishFallback({
     truncatedHint: "{count} satır yüklendikten sonra sonuçlar kısaltıldı. Yüklenen veriye göz atmak için alt bilgideki sayfalamayı kullanın; sonucun tamamını dışa aktarmak veritabanı sorgusunu yeniden çalıştırır.",
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",
+    postgresTablePrivileges: "Tablo ayrıcalıkları",
+    postgresTablePrivilegesChooseRole: "Rol seçin",
+    postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
+    postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

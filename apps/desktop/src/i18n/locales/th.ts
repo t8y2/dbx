@@ -4209,6 +4209,10 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "ใช้ REPLACE INTO (แทนที่ระเบียนเดิมเมื่อเกิดการขัดแย้งของคีย์)",
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
+    postgresTablePrivileges: "สิทธิ์ของตาราง",
+    postgresTablePrivilegesChooseRole: "เลือกบทบาท",
+    postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
+    postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

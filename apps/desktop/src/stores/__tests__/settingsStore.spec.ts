@@ -1,3 +1,4 @@
+import { applySharedLocale, currentLocale, previewLocale, restoreLocalePreview } from "@/i18n";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isProxy } from "vue";
@@ -810,6 +811,30 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "prompt" }).appCloseUnsavedTabsMode).toBe("prompt");
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "keep-drafts" }).appCloseUnsavedTabsMode).toBe("keep-drafts");
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "invalid" as any }).appCloseUnsavedTabsMode).toBe("keep-drafts");
+  });
+
+  it.each(["zh-CN", "zh-TW", "en", "ja"] as const)("uses the %s locale for missing and reset download sources only", async (locale) => {
+    const initial = currentLocale();
+    try {
+      await applySharedLocale(locale);
+      const expected = locale.startsWith("zh-") ? "cnb" : "official";
+      expect(DEFAULT_EDITOR_SETTINGS.updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({}).updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({ updateDownloadSource: "official" }).updateDownloadSource).toBe("official");
+      expect(normalizeEditorSettings({ updateDownloadSource: "cnb" }).updateDownloadSource).toBe("cnb");
+    } finally {
+      await applySharedLocale(initial);
+    }
+  });
+
+  it("keeps the saved language default during a temporary language preview", async () => {
+    const initial = DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
+    try {
+      await previewLocale(initial === "official" ? "zh-CN" : "en");
+      expect(normalizeEditorSettings({}).updateDownloadSource).toBe(initial);
+    } finally {
+      await restoreLocalePreview();
+    }
   });
 
   it("preserves CNB, migrates AtomGit to CNB, and rejects invalid values", () => {

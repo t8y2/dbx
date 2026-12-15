@@ -157,12 +157,17 @@ final class SchemaRegistryDecoder {
     String decode(byte[] value, Function<String, byte[]> header) {
         if (value == null || value.length == 0) return null;
         if (apicurioApi) {
+            boolean hasHeaderId = false;
             for (String kind : List.of(GLOBAL_IDS, CONTENT_IDS)) {
                 byte[] id = header.apply(kind.equals(GLOBAL_IDS) ? GLOBAL_ID_HEADER : CONTENT_ID_HEADER);
                 if (id != null && id.length == Long.BYTES) {
-                    return decode(kind, ByteBuffer.wrap(id).getLong(), ByteBuffer.wrap(value));
+                    hasHeaderId = true;
+                    String json = decode(kind, ByteBuffer.wrap(id).getLong(), ByteBuffer.wrap(value));
+                    if (json != null) return json;
                 }
             }
+            // With an ID header the value is plain Avro, so it must not be searched for an ID prefix.
+            if (hasHeaderId) return null;
         }
 
         ByteBuffer payload = ByteBuffer.wrap(value);

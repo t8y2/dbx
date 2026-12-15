@@ -88,6 +88,20 @@ class SchemaRegistryDecoderTest {
     }
 
     @Test
+    void triesTheContentIdHeaderWhenTheGlobalIdDoesNotFit() throws Exception {
+        apicurio("/apis/registry/v3/ids/contentIds/4", SPEC_SCHEMA);
+        apicurio("/apis/registry/v3/ids/contentIds/7", SPEC_SCHEMA);
+        byte[] missing = ByteBuffer.allocate(8).putLong(9).array();
+        Map<String, byte[]> both = Map.of(
+            "apicurio.value.globalId", missing, "apicurio.value.contentId", ByteBuffer.allocate(8).putLong(4).array());
+        SchemaRegistryDecoder decoder = decoder("/apis/registry/v3");
+
+        assertEquals(SPEC_JSON, decoder.decode(hex(SPEC_DATUM), both::get));
+        // With an ID header the value has no prefix, so its first bytes must not be read as an ID.
+        assertNull(decoder.decode(hex("0000000007" + SPEC_DATUM), Map.of("apicurio.value.globalId", missing)::get));
+    }
+
+    @Test
     void resolvesApicurioReferences() throws Exception {
         String base = "/apis/registry/v3/ids/contentIds/7";
         responses.put(base, "{\"type\":\"record\",\"name\":\"Order\",\"namespace\":\"shop\",\"fields\":[{\"name\":\"item\",\"type\":\"shop.Item\"}]}");

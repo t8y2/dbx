@@ -8643,6 +8643,8 @@ export default withEnglishFallback({
     templateApplied: "Se aplicó la plantilla «{name}»: {matched} de {total} columnas mapeadas",
     templateInUse: "Plantilla: {name}",
     templateDelete: "Eliminar plantilla",
+    previewCreateTableSql: "Previsualizar SQL de creación de tabla",
+    copyCreateTableSql: "Copiar SQL",
   },
   dataGenerate: {
     title: "Generación de datos",

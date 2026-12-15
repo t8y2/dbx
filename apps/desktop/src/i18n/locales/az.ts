@@ -6961,6 +6961,8 @@ export default withEnglishFallback({
     status_done: "İdxal tamamlandı",
     status_error: "İdxal uğursuz oldu",
     status_cancelled: "İdxal ləğv edildi",
+    previewCreateTableSql: "Cədvəl yaratma SQL-ni önizlə",
+    copyCreateTableSql: "SQL-i kopyala",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

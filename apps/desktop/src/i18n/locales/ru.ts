@@ -9887,6 +9887,8 @@ export default withEnglishFallback({
     templateApplied: "Применён шаблон «{name}»: сопоставлено {matched} из {total} столбцов",
     templateInUse: "Шаблон: {name}",
     templateDelete: "Удалить шаблон",
+    previewCreateTableSql: "Предпросмотр SQL создания таблицы",
+    copyCreateTableSql: "Копировать SQL",
   },
   dataGenerate: {
     title: "Генерация данных",

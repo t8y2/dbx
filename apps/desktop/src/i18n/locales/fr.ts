@@ -8922,6 +8922,8 @@ export default withEnglishFallback({
     templateSaved: "Modèle d'association « {name} » enregistré",
     titleDatabase: "Importer des données",
     valueSource: "Source de la valeur",
+    previewCreateTableSql: "Prévisualiser le SQL de création de table",
+    copyCreateTableSql: "Copier le SQL",
   },
   dataGenerate: {
     title: "Génération de données",

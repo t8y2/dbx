@@ -8442,6 +8442,8 @@ export default withEnglishFallback({
     templateApplied: "템플릿 「{name}」을(를) 적용했습니다: {total}개 열 중 {matched}개 열이 매핑되었습니다",
     templateInUse: "템플릿: {name}",
     templateDelete: "템플릿 삭제",
+    previewCreateTableSql: "테이블 생성 SQL 미리보기",
+    copyCreateTableSql: "SQL 복사",
   },
   dataGenerate: {
     title: "데이터 생성",

@@ -6847,6 +6847,8 @@ export default withEnglishFallback({
     status_done: "İçe aktarma tamamlandı",
     status_error: "İçe aktarma başarısız",
     status_cancelled: "İçe aktarma iptal edildi",
+    previewCreateTableSql: "Tablo oluşturma SQL'ini önizle",
+    copyCreateTableSql: "SQL'i kopyala",
   },
   dataGenerate: {
     title: "Veri Üretimi",

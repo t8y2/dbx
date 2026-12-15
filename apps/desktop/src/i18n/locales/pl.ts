@@ -7686,6 +7686,8 @@ export default withEnglishFallback({
     status_done: "Import zakończony",
     status_error: "Import nie powiódł się",
     status_cancelled: "Import anulowany",
+    previewCreateTableSql: "Podgląd SQL tworzenia tabeli",
+    copyCreateTableSql: "Kopiuj SQL",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

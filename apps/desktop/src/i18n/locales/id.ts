@@ -7651,6 +7651,8 @@ export default withEnglishFallback({
     status_done: "Impor selesai",
     status_error: "Impor gagal",
     status_cancelled: "Impor dibatalkan",
+    previewCreateTableSql: "Pratinjau SQL Pembuatan Tabel",
+    copyCreateTableSql: "Salin SQL",
   },
   dataGenerate: {
     title: "Pembuatan Data",

@@ -20,7 +20,7 @@ describe("oracleDictionaryErrorType", () => {
 
 describe("buildOracleCompileErrorsSql", () => {
   it("filters by type so a package body read does not return the spec's errors", () => {
-    const sql = buildOracleCompileErrorsSql({ schema: "APP", name: "PKG", objectType: "PACKAGE_BODY" });
+    const sql = buildOracleCompileErrorsSql({ schema: "APP", name: "PKG", dictionaryType: "PACKAGE BODY" });
     expect(sql).toContain("OWNER = 'APP'");
     expect(sql).toContain("NAME = 'PKG'");
     expect(sql).toContain("TYPE = 'PACKAGE BODY'");
@@ -31,7 +31,11 @@ describe("buildOracleCompileErrorsSql", () => {
     expect(sql).not.toContain("TYPE =");
   });
 
+  it("selects ATTRIBUTE so WARNING rows can be told apart from errors", () => {
+    expect(buildOracleCompileErrorsSql({ schema: "APP", name: "PKG", dictionaryType: "PACKAGE" })).toContain("SELECT ATTRIBUTE, LINE, POSITION, TEXT");
+  });
+
   it("doubles quotes in the literal", () => {
-    expect(buildOracleCompileErrorsSql({ schema: "APP", name: "O'HARA", objectType: "FUNCTION" })).toContain("NAME = 'O''HARA'");
+    expect(buildOracleCompileErrorsSql({ schema: "APP", name: "O'HARA", dictionaryType: "FUNCTION" })).toContain("NAME = 'O''HARA'");
   });
 });

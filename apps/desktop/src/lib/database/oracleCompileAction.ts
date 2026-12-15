@@ -1,24 +1,28 @@
-import { buildOracleCompileErrorsSql, buildOracleCompileSql, formatOracleCompileErrors } from "./oracleCompileSql";
+import type { DatabaseType } from "@/types/database";
+import type { OracleCompileOptions } from "./oracleInvalidObjects";
+import { buildOracleCompileErrorsSql, buildOracleCompileSql, buildOracleObjectStatusSql, formatOracleCompileErrors, oracleCompileStatusUnits } from "./oracleCompileSql";
 
 /**
  * The Oracle "Compile" action, as a driver-agnostic function.
  *
- * Oracle answers `ALTER <kind> <name> COMPILE` with success even when the object
- * is left INVALID: the diagnostics live in `ALL_ERRORS`, not in the DDL's own
- * result. A compile a user can trust is therefore two statements -- the compile,
- * then the read-back -- and this module decides between success and the error
- * report from the read-back.
+ * Oracle answers `ALTER <kind> <name> COMPILE` with success even when the object is left
+ * INVALID, so the DDL's own answer means nothing. What decides is `ALL_OBJECTS.STATUS`,
+ * and `ALL_ERRORS` is only read to explain an INVALID verdict:
  *
- * The statements themselves go through an injected `runQuery`, because the two
- * entry points (the object browser and the sidebar tree) execute SQL through
- * different channels: both wrap the DDL in the production-safety guard, while the
- * read-back is deliberately unguarded. Keeping that policy in the callers is what
- * makes this whole module a pure function that unit tests can drive with a fake
- * `runQuery` -- the same shape `oracleCompileSql.ts` already has for its builders.
+ *   - a VALID object may still carry WARNING rows, which are not failures;
+ *   - an object invalidated by a dependency change keeps INVALID with no rows at all;
+ *   - `ALTER PACKAGE … COMPILE` reaches both the spec and the body, so both statuses and
+ *     both diagnostic sets are needed.
+ *
+ * The statements themselves go through an injected `runQuery`, because the entry points
+ * (the object browser and the sidebar tree) execute SQL through different channels: both
+ * wrap the DDL in the production-safety guard, while the read-backs are deliberately
+ * unguarded. Keeping that policy in the callers is what makes this whole module a pure
+ * function that unit tests can drive with a fake `runQuery`.
  */
 
-/** Which of the two statements the action is asking the caller to run. */
-export type OracleCompileStage = "compile" | "errors";
+/** Which of the statements the action is asking the caller to run. */
+export type OracleCompileStage = "compile" | "status" | "errors";
 
 /** One statement handed to the caller's query channel. */
 export interface OracleCompileQueryRequest {
@@ -27,11 +31,11 @@ export interface OracleCompileQueryRequest {
   /** Execution schema of the statement (the object's owning schema). */
   schema: string | null;
   sql: string;
-  /** `compile` for the DDL, `errors` for the ALL_ERRORS read-back. */
+  /** `compile` for the DDL, `status`/`errors` for the unguarded read-backs. */
   stage: OracleCompileStage;
 }
 
-/** The only shape the action reads off a query result: the read-back's rows. */
+/** The only shapes the action reads off a query result. */
 export interface OracleCompileQueryResult {
   rows?: unknown;
 }
@@ -53,29 +57,34 @@ export interface OracleCompileActionInput {
   runQuery: OracleCompileRunQuery;
   connectionId: string;
   database: string;
-  /** Schema the compile statement targets; also the default ALL_ERRORS owner. */
+  /** Which dialect's compile syntax and engine gate to use. */
+  databaseType: DatabaseType;
+  /** Schema the compile statement targets; also the default dictionary owner. */
   schema?: string | null;
   /**
-   * Owner the ALL_ERRORS read-back filters by. Defaults to `schema`; a caller
-   * whose execution schema differs from the object's owner sets it explicitly.
+   * Owner the read-backs filter by. Defaults to `schema`; a caller whose execution
+   * schema differs from the object's owner sets it explicitly.
    */
   owner?: string | null;
   name: string;
   /** Object kind in the tree's spelling (`PROCEDURE`, `package-body`, …). */
   objectType: string;
+  /** Engine-specific compile options; a trigger needs its exact-identity profile. */
+  options?: OracleCompileOptions;
 }
 
 /**
  * Outcome of one Compile action.
  *
- *   - `unsupported`: the object kind is one Oracle cannot recompile -- the caller
+ *   - `unsupported`: the object kind is one this engine cannot recompile -- the caller
  *     only ever reaches this through a stale menu entry, so it shows nothing.
  *   - `blocked`: the caller's channel declined to run a statement (production guard).
  *     The caller has already explained itself, so it shows nothing either.
- *   - `success`: the object compiled and ALL_ERRORS is empty.
- *   - `invalid`: the object compiled but ALL_ERRORS still names diagnostics; the
- *     `message` is `formatOracleCompileErrors`' rendering.
- *   - `failed`: one of the two statements threw; `message` is the exception's.
+ *   - `success`: every compilation unit the statement reached is VALID. Warnings do not
+ *     change this.
+ *   - `invalid`: at least one unit is INVALID; `message` is `formatOracleCompileErrors`'
+ *     rendering of that unit's diagnostics (empty when the dictionary kept none).
+ *   - `failed`: one of the statements threw; `message` is the exception's.
  */
 export type OracleCompileOutcome =
   | { status: "unsupported" }
@@ -84,14 +93,25 @@ export type OracleCompileOutcome =
   | { status: "invalid"; sql: string; errorsSql: string | null; message: string }
   | { status: "failed"; sql: string; stage: OracleCompileStage; message: string };
 
+/** The object's status as the dictionary reports it, or null when it is not listed. */
+function readStatus(rows: unknown): "VALID" | "INVALID" | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const row = rows[0];
+  const value = Array.isArray(row) ? row[0] : row;
+  const status = String(value ?? "")
+    .trim()
+    .toUpperCase();
+  return status === "VALID" || status === "INVALID" ? status : null;
+}
+
 /**
- * Recompiles one Oracle object and reports what `ALL_ERRORS` says afterwards.
+ * Recompiles one Oracle object and reports the dictionary's verdict afterwards.
  *
  * Never throws: every failure becomes an outcome, so the caller decides between a
  * toast and its error dialog and stays in charge of refreshing its own view.
  */
 export async function runOracleCompileAction(input: OracleCompileActionInput): Promise<OracleCompileOutcome> {
-  const sql = buildOracleCompileSql({ objectType: input.objectType, schema: input.schema ?? undefined, name: input.name });
+  const sql = buildOracleCompileSql({ databaseType: input.databaseType, objectType: input.objectType, schema: input.schema ?? undefined, name: input.name, options: input.options });
   if (!sql) return { status: "unsupported" };
 
   const compileRequest: OracleCompileQueryRequest = {
@@ -110,34 +130,52 @@ export async function runOracleCompileAction(input: OracleCompileActionInput): P
   if (executed === undefined) return { status: "blocked", sql, stage: "compile" };
 
   const owner = input.owner ?? input.schema ?? undefined;
-  const errorsSql = buildOracleCompileErrorsSql({ schema: owner, name: input.name, objectType: input.objectType });
-  // A blank name cannot reach here (the compile builder already rejected it), so
-  // this is only defensive: without a read-back there is nothing to check, and the
-  // compile's own answer is all the caller gets.
-  if (!errorsSql) return { status: "success", sql };
+  const units = oracleCompileStatusUnits(input.objectType);
+  const statusSqls = units.flatMap((dictionaryType) => {
+    const statusSql = buildOracleObjectStatusSql({ schema: owner, name: input.name, dictionaryType });
+    return statusSql ? [{ dictionaryType, statusSql }] : [];
+  });
+  // Without a status read-back there is nothing to judge the compile by; the DDL's own
+  // answer is all the caller gets (a blank name cannot reach here).
+  if (statusSqls.length === 0) return { status: "success", sql };
 
-  const errorsRequest: OracleCompileQueryRequest = {
-    connectionId: input.connectionId,
-    database: input.database,
-    schema: input.schema ?? null,
-    sql: errorsSql,
-    stage: "errors",
-  };
-  let message: string;
-  try {
-    const errors = await input.runQuery(errorsRequest);
-    // The read-back is what decides, so a declined read-back is not "success":
-    // report it as blocked with the statement that was refused.
-    if (errors === undefined) return { status: "blocked", sql: errorsSql, stage: "errors" };
-    message = formatOracleCompileErrors(errors?.rows ?? []);
-  } catch (caught) {
-    return { status: "failed", sql: errorsSql, stage: "errors", message: describeError(caught) };
+  const invalidUnits: { dictionaryType: string; statusSql: string }[] = [];
+  for (const unit of statusSqls) {
+    let status: OracleCompileQueryResult | undefined | void;
+    try {
+      status = await input.runQuery({ connectionId: input.connectionId, database: input.database, schema: input.schema ?? null, sql: unit.statusSql, stage: "status" });
+    } catch (caught) {
+      return { status: "failed", sql: unit.statusSql, stage: "status", message: describeError(caught) };
+    }
+    // A declined read-back is not "success": report it as blocked with the statement
+    // that was refused.
+    if (status === undefined) return { status: "blocked", sql: unit.statusSql, stage: "status" };
+    if (readStatus(status?.rows) === "INVALID") invalidUnits.push(unit);
   }
-  if (message) return { status: "invalid", sql, errorsSql, message };
-  return { status: "success", sql };
+  if (invalidUnits.length === 0) return { status: "success", sql };
+
+  // Only now are the diagnostics worth reading, and only ERROR rows: ALL_ERRORS also
+  // holds WARNING rows, which do not make a compile fail.
+  const messages: string[] = [];
+  let lastErrorsSql: string | null = null;
+  for (const unit of invalidUnits) {
+    const errorsSql = buildOracleCompileErrorsSql({ schema: owner, name: input.name, dictionaryType: unit.dictionaryType });
+    if (!errorsSql) continue;
+    lastErrorsSql = errorsSql;
+    let errors: OracleCompileQueryResult | undefined | void;
+    try {
+      errors = await input.runQuery({ connectionId: input.connectionId, database: input.database, schema: input.schema ?? null, sql: errorsSql, stage: "errors" });
+    } catch (caught) {
+      return { status: "failed", sql: errorsSql, stage: "errors", message: describeError(caught) };
+    }
+    if (errors === undefined) return { status: "blocked", sql: errorsSql, stage: "errors" };
+    const rendered = formatOracleCompileErrors(errors?.rows ?? [], { errorsOnly: true });
+    if (rendered) messages.push(rendered);
+  }
+  return { status: "invalid", sql, errorsSql: lastErrorsSql, message: messages.join("\n") };
 }
 
-/** The message the two entry points already put into their error dialog. */
+/** The message the entry points put into their error dialog. */
 function describeError(caught: unknown): string {
   const message = (caught as { message?: unknown } | null)?.message;
   return typeof message === "string" && message.trim() !== "" ? message : String(caught);

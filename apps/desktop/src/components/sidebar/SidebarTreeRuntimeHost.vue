@@ -156,7 +156,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
-import { oracleCompileTarget } from "@/lib/database/oracleCompileSql";
+import { buildOracleCompileSql, oracleDictionaryObjectType } from "@/lib/database/oracleCompileSql";
 import { objectSourceTabMatches } from "@/lib/table/objectSourceTarget";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
@@ -3665,24 +3665,29 @@ async function compileDamengView() {
 
 /**
  * Oracle answers `ALTER … COMPILE` with success even when the object stays INVALID,
- * so the result is whatever `ALL_ERRORS` says afterwards -- the same action the
+ * so the result is whatever `ALL_OBJECTS.STATUS` says afterwards -- the same action the
  * object browser runs, only with the tree node as its SQL channel.
  */
 async function compileOracleObjectFromTree(node: TreeNode) {
   const databaseType = databaseTypeForNode(node);
   if ((databaseType !== "oracle" && databaseType !== "oceanbase-oracle") || !node.connectionId || !node.database) return;
   const owner = node.schema || node.database;
+  // A trigger compiles through its exact-identity profile; without one the engine gate
+  // would report it unsupported on OceanBase.
+  const profile = node.type === "trigger" ? exactOracleTriggerNodeMetadata(node) : undefined;
   await connectionStore.ensureConnected(node.connectionId);
   const outcome = await runOracleCompileAction({
     connectionId: node.connectionId,
     database: node.database,
+    databaseType,
     schema: owner,
     owner,
     name: node.objectName || node.label,
     objectType: node.type,
+    ...(profile ? { options: { triggerProfile: profile } } : {}),
     runQuery: async ({ sql, schema, stage }) => {
-      // The read-back is only a SELECT and must not be stopped by the production guard.
-      if (stage === "errors") return api.executeQuery(node.connectionId!, node.database!, sql, schema ?? undefined);
+      // The read-backs are only SELECTs and must not be stopped by the production guard.
+      if (stage !== "compile") return api.executeQuery(node.connectionId!, node.database!, sql, schema ?? undefined);
       return executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database!, schema: schema ?? node.schema });
     },
   });
@@ -3757,14 +3762,20 @@ function clearTreeObjectCompileErrors(node: TreeNode, owner: string) {
 }
 
 /**
- * 「重新编译」 on a tree node: `ALTER … COMPILE` plus the `ALL_ERRORS` read-back.
- * Available for every kind Oracle can recompile, INVALID or not -- confirming that
- * a restored dependency now compiles is the other half of the use.
+ * 「重新编译」 on a tree node: `ALTER … COMPILE`, then the dictionary verdict, then the
+ * diagnostics of whatever unit ended INVALID. Available for every kind this engine can
+ * recompile, INVALID or not -- confirming that a restored dependency now compiles is the
+ * other half of the use.
  */
 function oracleRecompileMenuItem(node: TreeNode): ContextMenuItem[] {
   const databaseType = databaseTypeForNode(node);
   if ((databaseType !== "oracle" && databaseType !== "oceanbase-oracle") || !node.connectionId || !node.database) return [];
-  if (!oracleCompileTarget(node.type)) return [];
+  const owner = node.schema || node.database;
+  // The same engine gate every other Oracle compile goes through: OceanBase supports only
+  // a subset, and a trigger additionally needs the exact-identity profile.
+  const profile = node.type === "trigger" ? exactOracleTriggerNodeMetadata(node) : undefined;
+  if (oracleCompileUnsupportedReason(databaseType, oracleDictionaryObjectType(node.type) ?? node.type, profile ? { triggerProfile: profile } : undefined)) return [];
+  if (!buildOracleCompileSql({ databaseType, objectType: node.type, schema: owner, name: node.objectName || node.label, options: profile ? { triggerProfile: profile } : undefined })) return [];
   return [{ label: t("contextMenu.recompileObject"), action: () => void compileOracleObjectFromTree(node), icon: Wrench }];
 }
 
@@ -9275,7 +9286,6 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     items.push(...triggerToggleMenuItems(node));
     if (!oracleCompileUnsupportedReason(exactTrigger.engine === "dm" ? "dameng" : exactTrigger.engine, "TRIGGER", { triggerProfile: exactTrigger })) items.push({ label: t("processList.oracleInvalidObjects.compile"), action: () => runExactTriggerNodeAction(node, "compile"), icon: Wrench });
-    items.push(...oracleRecompileMenuItem(node));
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     if (exactTrigger.parent)
       items.push({

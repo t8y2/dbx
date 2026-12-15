@@ -2,14 +2,17 @@
  * Oracle object compilation and the read-back of its result.
  *
  * Oracle's `ALTER <kind> <name> COMPILE` answers success even when the object ends up
- * INVALID: the diagnostics live in `ALL_ERRORS`, not in the DDL's own result. So a compile
- * that a user can trust is two statements -- the compile, then the error read-back -- and
- * the caller reports the read-back rather than the DDL's return value.
+ * INVALID: the verdict lives in `ALL_OBJECTS.STATUS`, not in the DDL's own result. So a
+ * compile a user can trust is three statements -- the compile, the status read-back and,
+ * only when that says INVALID, the `ALL_ERRORS` read-back for the diagnostics.
  *
  * The SQL builders are pure functions on purpose (the repo's Dameng/Xugu compile helpers
  * are the same shape) so the identifier and literal escaping is unit-testable without a
  * connection.
  */
+
+import type { DatabaseType } from "@/types/database";
+import { buildOracleCompileSql as buildDictionaryCompileSql, oracleCompileUnsupportedReason, type OracleCompileOptions } from "./oracleInvalidObjects";
 
 interface OracleCompileTarget {
   /** The keyword in `ALTER <keyword> <name> COMPILE`. */
@@ -54,6 +57,16 @@ export function oracleCompileTarget(objectType: string): OracleCompileTarget | n
 }
 
 /**
+ * The dictionary spelling of an object kind (`package-body` -> `PACKAGE BODY`).
+ *
+ * `ALL_OBJECTS.OBJECT_TYPE` and `ALL_ERRORS.TYPE` share this spelling, which is what the
+ * status and diagnostics read-backs filter on.
+ */
+export function oracleDictionaryObjectType(objectType: string): string | null {
+  return oracleDictionaryErrorType(objectType);
+}
+
+/**
  * `ALL_ERRORS.TYPE` for an object kind: the body kinds are a separate dictionary
  * entry (`PACKAGE BODY`, `TYPE BODY`), everything else keeps the compile keyword.
  */
@@ -65,16 +78,50 @@ export function oracleDictionaryErrorType(objectType: string): string | null {
 
 /**
  * `ALTER <kind> <schema>.<name> COMPILE[ BODY];`, or null for a kind Oracle cannot
- * recompile or a blank name. Identifiers are quoted with embedded quotes doubled, so a
- * mixed-case or oddly named object is addressed exactly as the dictionary spells it.
+ * recompile on this engine or a blank name.
+ *
+ * Delegates to the invalid-objects dialog's builder so both entry points compile
+ * identically: `REUSE SETTINGS` where Oracle accepts it, and `wholeObject` so that a
+ * package or type is compiled as a whole rather than only its specification -- the
+ * user asked to recompile the object, and a specification-only compile would leave a
+ * broken body INVALID while reporting success.
  */
-export function buildOracleCompileSql(input: OracleCompileSqlInput): string | null {
-  const target = oracleCompileTarget(input.objectType);
+export function buildOracleCompileSql(input: OracleCompileSqlInput & { databaseType: DatabaseType; options?: OracleCompileOptions }): string | null {
+  const dictionaryType = oracleDictionaryObjectType(input.objectType);
   const name = input.name.trim();
-  if (!target || !name) return null;
-  const schema = input.schema?.trim();
-  const qualified = schema ? `${quoteOracleIdentifier(schema)}.${quoteOracleIdentifier(name)}` : quoteOracleIdentifier(name);
-  return `ALTER ${target.keyword} ${qualified} COMPILE${target.body ? " BODY" : ""};`;
+  const owner = input.schema?.trim();
+  if (!dictionaryType || !name || !owner) return null;
+  if (oracleCompileUnsupportedReason(input.databaseType, dictionaryType, input.options)) return null;
+  return `${buildDictionaryCompileSql(input.databaseType, owner, { name, type: dictionaryType }, { ...input.options, wholeObject: true })};`;
+}
+
+/**
+ * The dictionary object types a compile verdict has to look at.
+ *
+ * `ALTER PACKAGE x COMPILE` / `ALTER TYPE x COMPILE` recompile both parts, so a spec
+ * that compiles while its body does not is still an INVALID object; both statuses
+ * decide the outcome. `COMPILE BODY` reaches the body alone.
+ */
+export function oracleCompileStatusUnits(objectType: string): string[] {
+  const dictionaryType = oracleDictionaryObjectType(objectType);
+  if (!dictionaryType) return [];
+  if (dictionaryType === "PACKAGE" || dictionaryType === "TYPE") return [dictionaryType, `${dictionaryType} BODY`];
+  return [dictionaryType];
+}
+
+/**
+ * `ALL_OBJECTS.STATUS` for one compilation unit, or null when the name is blank.
+ *
+ * The compile verdict comes from here rather than from `ALL_ERRORS`: a VALID object can
+ * still carry WARNING rows, and an object invalidated by a dependency change keeps
+ * INVALID with no rows at all.
+ */
+export function buildOracleObjectStatusSql(input: { schema?: string; name: string; dictionaryType: string }): string | null {
+  const name = input.name.trim();
+  if (!name) return null;
+  const owner = input.schema?.trim();
+  const ownerPredicate = owner ? `OWNER = ${oracleStringLiteral(owner)} AND ` : "";
+  return `SELECT STATUS FROM ALL_OBJECTS WHERE ${ownerPredicate}OBJECT_NAME = ${oracleStringLiteral(name)} AND OBJECT_TYPE = ${oracleStringLiteral(input.dictionaryType)}`;
 }
 
 /**
@@ -88,38 +135,40 @@ export function buildOracleCompileSql(input: OracleCompileSqlInput): string | nu
  * look-up also returns the specification's diagnostics, whose line numbers belong to a
  * different source text.
  */
-export function buildOracleCompileErrorsSql(input: { schema?: string; name: string; objectType?: string }): string | null {
+export function buildOracleCompileErrorsSql(input: { schema?: string; name: string; dictionaryType?: string }): string | null {
   const name = input.name.trim();
   if (!name) return null;
   const owner = input.schema?.trim();
   const ownerPredicate = owner ? `OWNER = ${oracleStringLiteral(owner)} AND ` : "";
-  const errorType = input.objectType ? oracleDictionaryErrorType(input.objectType) : null;
-  const typePredicate = errorType ? ` AND TYPE = ${oracleStringLiteral(errorType)}` : "";
-  return `SELECT LINE, POSITION, TEXT FROM ALL_ERRORS WHERE ${ownerPredicate}NAME = ${oracleStringLiteral(name)}${typePredicate} ORDER BY SEQUENCE`;
+  const typePredicate = input.dictionaryType ? ` AND TYPE = ${oracleStringLiteral(input.dictionaryType)}` : "";
+  return `SELECT ATTRIBUTE, LINE, POSITION, TEXT FROM ALL_ERRORS WHERE ${ownerPredicate}NAME = ${oracleStringLiteral(name)}${typePredicate} ORDER BY SEQUENCE`;
 }
 
 /**
- * Renders `[line, position, text]` rows as the dialog's message body, one diagnostic per
- * line. Anything that is not such a row is skipped rather than rendered as "undefined":
- * the read-back runs through the normal query path, so an unexpected shape must not turn
- * into a misleading compile error.
+ * Renders `[attribute, line, position, text]` rows as the dialog's message body, one
+ * diagnostic per line. Anything that is not such a row is skipped rather than rendered as
+ * "undefined": the read-back runs through the normal query path, so an unexpected shape
+ * must not turn into a misleading compile error.
+ *
+ * `errorsOnly` drops WARNING rows: `ALL_ERRORS` holds both, and a warning never makes a
+ * compile fail.
  */
-export function formatOracleCompileErrors(rows: unknown): string {
+export function formatOracleCompileErrors(rows: unknown, options: { errorsOnly?: boolean } = {}): string {
   if (!Array.isArray(rows)) return "";
   const lines: string[] = [];
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length < 3) continue;
-    const text = String(row[2] ?? "").trim();
+    if (!Array.isArray(row) || row.length < 4) continue;
+    const attribute = String(row[0] ?? "")
+      .trim()
+      .toUpperCase();
+    if (options.errorsOnly && attribute !== "ERROR") continue;
+    const text = String(row[3] ?? "").trim();
     if (!text) continue;
-    const line = row[0] === null || row[0] === undefined ? "?" : String(row[0]);
-    const position = row[1] === null || row[1] === undefined ? "?" : String(row[1]);
+    const line = row[1] === null || row[1] === undefined ? "?" : String(row[1]);
+    const position = row[2] === null || row[2] === undefined ? "?" : String(row[2]);
     lines.push(`LINE ${line}, COL ${position}: ${text}`);
   }
   return lines.join("\n");
-}
-
-function quoteOracleIdentifier(name: string): string {
-  return `"${name.replaceAll('"', '""')}"`;
 }
 
 function oracleStringLiteral(value: string): string {

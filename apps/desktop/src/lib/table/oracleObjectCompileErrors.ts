@@ -59,13 +59,25 @@ export function showsStoredOracleCompileErrors(objectType: ObjectSourceKind): bo
  *
  * Filtered by `TYPE` on purpose: `PACKAGE` and `PACKAGE BODY` share a name, and a
  * spec read must not report the body's errors.
+ *
+ * Two predicates decide what is a diagnostic worth showing:
+ *
+ *   - `ATTRIBUTE = 'ERROR'`: `ALL_ERRORS` also holds WARNING rows, and a warning
+ *     never makes a compile fail, so it must not be reported as one.
+ *   - the `ALL_OBJECTS` status check: only an object the dictionary flags INVALID
+ *     can have diagnostics that matter. Without it every Oracle source open paid a
+ *     dictionary read to show nothing, and a VALID object that kept stale rows from
+ *     an earlier failed compile looked broken.
  */
 export async function loadOracleObjectCompileErrors(input: { connectionId: string; database: string; schema?: string | null; name: string; objectType: ObjectSourceKind }): Promise<OracleObjectCompileMessage[]> {
   const type = oracleCompileErrorType(input.objectType);
   const owner = input.schema?.trim();
   if (!type || !owner || !input.name.trim()) return [];
 
-  const sql = `SELECT LINE, POSITION, TEXT, ATTRIBUTE FROM ALL_ERRORS WHERE OWNER = ${oracleStringLiteral(owner)} AND NAME = ${oracleStringLiteral(input.name)} AND TYPE = ${oracleStringLiteral(type)} ORDER BY SEQUENCE`;
+  const name = oracleStringLiteral(input.name);
+  const ownerLiteral = oracleStringLiteral(owner);
+  const typeLiteral = oracleStringLiteral(type);
+  const sql = `SELECT E.LINE, E.POSITION, E.TEXT, E.ATTRIBUTE FROM ALL_ERRORS E WHERE E.OWNER = ${ownerLiteral} AND E.NAME = ${name} AND E.TYPE = ${typeLiteral} AND E.ATTRIBUTE = 'ERROR' AND EXISTS (SELECT 1 FROM ALL_OBJECTS O WHERE O.OWNER = E.OWNER AND O.OBJECT_NAME = E.NAME AND O.OBJECT_TYPE = E.TYPE AND O.STATUS = 'INVALID') ORDER BY E.SEQUENCE`;
   const result = await api.executeQuery(input.connectionId, input.database, sql, owner);
   const rows = Array.isArray(result?.rows) ? result.rows : [];
   const messages: OracleObjectCompileMessage[] = [];

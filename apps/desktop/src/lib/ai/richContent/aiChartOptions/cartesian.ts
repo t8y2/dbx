@@ -7,7 +7,7 @@
  */
 
 import type { EChartsOption } from "echarts";
-import { axisLabelColor, chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
+import { axisLabelStyle, chartTextStyle, chartTitleOption, legendTextStyle } from "@/lib/ai/richContent/aiChartOptions/theme";
 import type { AiChartMark, AiChartTheme, LineBarAiChartSpec, PictorialBarAiChartSpec } from "@/lib/ai/richContent/aiChartShared";
 
 /** Category count above which the axis gets a scrollable dataZoom band. */
@@ -15,6 +15,7 @@ const DENSE_CATEGORY_THRESHOLD = 12;
 
 export function buildCartesianOption(spec: LineBarAiChartSpec | PictorialBarAiChartSpec, theme: AiChartTheme): EChartsOption {
   const denseCategories = spec.xAxis.values.length > DENSE_CATEGORY_THRESHOLD;
+  const fontSize = theme.fontSize ?? 13;
   const pictorial = spec.type === "pictorialBar";
   const marksName = spec.marks !== undefined ? marksSeriesName(spec.series.map((series) => series.name)) : undefined;
 
@@ -23,7 +24,8 @@ export function buildCartesianOption(spec: LineBarAiChartSpec | PictorialBarAiCh
   // slider and make both unreadable on dense axes.
   return {
     aria: { enabled: true },
-    tooltip: { trigger: "axis" },
+    textStyle: chartTextStyle(theme),
+    tooltip: { trigger: "axis", textStyle: chartTextStyle(theme, 14) },
     legend: {
       ...(denseCategories ? { bottom: 32 } : { bottom: 0 }),
       textStyle: legendTextStyle(theme),
@@ -38,24 +40,24 @@ export function buildCartesianOption(spec: LineBarAiChartSpec | PictorialBarAiCh
     // y=27, label y=29, overlapping x spans), so the plot starts one label-height
     // lower whenever marks exist. Without marks the geometry is unchanged.
     grid: {
-      left: 60,
+      left: Math.max(60, Math.ceil((60 * fontSize) / 13)),
       right: 20,
-      top: spec.title ? (spec.marks !== undefined ? 52 : 40) : 20,
-      bottom: denseCategories ? 76 : 40,
+      top: spec.title ? fontSize + (spec.marks !== undefined ? 39 : 27) : 20,
+      bottom: (denseCategories ? 63 : 27) + fontSize,
     },
     dataZoom: denseCategories ? [{ type: "inside" }, { type: "slider", bottom: 0, height: 16 }] : undefined,
     xAxis: {
       type: "category",
       name: spec.xAxis.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
       data: spec.xAxis.values,
-      axisLabel: denseCategories ? { color: axisLabelColor(theme), rotate: 35, overflow: "truncate", width: 88 } : { color: axisLabelColor(theme) },
+      axisLabel: denseCategories ? { ...axisLabelStyle(theme), rotate: 35, overflow: "truncate", width: 88 } : axisLabelStyle(theme),
     },
     yAxis: {
       type: "value",
       name: spec.yAxis?.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
-      axisLabel: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
+      axisLabel: axisLabelStyle(theme),
       // A reference line outside the data extent is silently dropped by ECharts
       // (its markLine filter discards lines whose value is outside the axis
       // range — verified against echarts 6.1.0), so a `marks` value above the

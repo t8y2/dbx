@@ -107,7 +107,7 @@ async function mountBrowser() {
   mounted.push({ app, host });
   app.mount(host);
   await vi.waitFor(() => expect(host.textContent).toContain("orders"));
-  const row = host.querySelector<HTMLElement>(".grid.h-\\[34px\\]")!;
+  const row = host.querySelector<HTMLElement>(".dbx-object-list-row")!;
   row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   return {
     database,

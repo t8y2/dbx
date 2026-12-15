@@ -1293,6 +1293,13 @@ describe("TableStructureEditor column index actions", () => {
     expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 
+  it("keeps index option labels in the data font role when operation fonts differ", async () => {
+    loadMetadata([{ name: "idx_region", columns: ["region"], is_unique: false, is_primary: false }]);
+    const { root } = await mountIndexSafetyEditor();
+    const option = indexRow(root).querySelector('[data-index-column="region"]');
+    expect(option?.closest("label")?.classList.contains("dbx-data-text")).toBe(true);
+  });
+
   it("moves a newly selected column to the front of a composite index while other keys are filtered out", async () => {
     loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
     const { root } = await mountIndexSafetyEditor();

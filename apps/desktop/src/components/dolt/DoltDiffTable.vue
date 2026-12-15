@@ -273,7 +273,7 @@ onUnmounted(() => {
   min-width: 100%;
   border-bottom: 1px solid var(--border);
   background: var(--background);
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 .dolt-diff-table-row {
@@ -300,7 +300,7 @@ onUnmounted(() => {
   align-items: center;
 }
 .dolt-diff-table-cell {
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   line-height: 16px;
   cursor: default;
   user-select: none;
@@ -330,7 +330,7 @@ onUnmounted(() => {
   width: min(100%, 480px);
   padding: 24px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   color: var(--muted-foreground);
 }
 </style>

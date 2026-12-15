@@ -214,7 +214,7 @@ onBeforeUnmount(() => detachScrollSync?.());
       <div v-else class="min-h-0 flex-1 bg-background px-5 py-4">
         <section class="flex h-full min-h-0 flex-col">
           <div class="mb-2 text-sm font-medium text-foreground">{{ t("nacos.inlineCompare") }}</div>
-          <div class="min-h-0 flex-1 overflow-auto rounded-sm border bg-background font-mono text-[13px] leading-6 text-foreground">
+          <div class="min-h-0 flex-1 overflow-auto rounded-sm border bg-background font-mono text-px-13 leading-6 text-foreground">
             <div v-for="row in inlineRows" :key="row.id" class="grid min-w-max grid-cols-[52px_22px_minmax(96rem,1fr)]" :class="inlineRowClass(row.type)">
               <span class="select-none border-r border-border pr-2 text-right" :class="inlineGutterClass(row.type)">{{ row.lineNumber ?? "" }}</span>
               <span class="select-none pl-2" :class="inlineGutterClass(row.type)">{{ inlinePrefix(row.type) }}</span>

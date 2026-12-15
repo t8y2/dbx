@@ -26,6 +26,7 @@ const props = withDefaults(
     loading?: boolean;
     disabled?: boolean;
     allowCustom?: boolean;
+    triggerId?: string;
     objectKind?: ObjectIconKind;
     triggerVariant?: ButtonVariants["variant"];
     triggerClass?: HTMLAttributes["class"];
@@ -379,7 +380,7 @@ defineExpose({
         which is also why the old in-trigger @pointerdown.stop never fired; @click.stop
         keeps Reka's bubble-phase trigger onClick (onOpenToggle) from opening the dropdown.
       -->
-      <Button ref="triggerButton" type="button" :variant="triggerVariant" :disabled="disabled" :title="selectedLabel" :class="cn('relative', triggerBaseClass, triggerClass)" @keydown="handleTriggerKeydown">
+      <Button :id="triggerId" ref="triggerButton" type="button" :variant="triggerVariant" :disabled="disabled" :title="selectedLabel" :class="cn('relative', triggerBaseClass, triggerClass)" @keydown="handleTriggerKeydown">
         <ObjectIcon v-if="objectKind" :kind="objectKind" />
         <slot name="trigger-label" :value="modelValue" :label="selectedLabel" :loading="loading">
           <span class="truncate" :class="{ 'flex-1 text-left': objectKind }">{{ loading ? loadingText : selectedLabel }}</span>

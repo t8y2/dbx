@@ -133,7 +133,7 @@ function deferred<T>() {
 }
 
 function rowFor(host: HTMLElement, name: string): HTMLElement {
-  const row = [...host.querySelectorAll<HTMLElement>(".grid.h-\\[34px\\]")].find((element) => element.textContent?.includes(name));
+  const row = [...host.querySelectorAll<HTMLElement>(".dbx-object-list-row")].find((element) => element.textContent?.includes(name));
   expect(row, name).toBeDefined();
   return row!;
 }
@@ -372,7 +372,7 @@ describe("ObjectBrowser table copy", () => {
     const searchInput = host.querySelector<HTMLInputElement>("[data-object-search-input]")!;
     searchInput.value = "missing";
     searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await vi.waitFor(() => expect(host.querySelectorAll(".grid.h-\\[34px\\]")).toHaveLength(0));
+    await vi.waitFor(() => expect(host.querySelectorAll(".dbx-object-list-row")).toHaveLength(0));
 
     const primaryCopy = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("objects.copyTableSelected"));
     expect(primaryCopy).toBeDefined();

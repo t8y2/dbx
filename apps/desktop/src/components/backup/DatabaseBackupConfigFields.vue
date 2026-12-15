@@ -312,7 +312,7 @@ watch(
       <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-2">
           <Label>{{ t("databaseBackup.databases") }}</Label>
-          <Badge v-if="!allDatabases && databaseOptionsReady" variant="secondary" data-backup-selected-databases-badge class="h-5 px-1.5 text-[11px] font-normal">
+          <Badge v-if="!allDatabases && databaseOptionsReady" variant="secondary" data-backup-selected-databases-badge class="h-5 px-1.5 text-px-11 font-normal">
             {{ t("databaseBackup.selectedDatabasesCount", { selected: selectedDatabases.length, total: databaseOptions.length }) }}
           </Badge>
         </div>
@@ -327,7 +327,7 @@ watch(
           <div class="flex items-center justify-between gap-2 text-xs">
             <div class="flex items-center gap-1.5 font-medium text-muted-foreground">
               <span>{{ t("databaseBackup.selectedDatabasesList") }}</span>
-              <span class="rounded-full bg-muted px-1.5 py-0.2 text-[10px] text-foreground">{{ selectedDatabases.length }}</span>
+              <span class="rounded-full bg-muted px-1.5 py-0.2 text-px-10 text-foreground">{{ selectedDatabases.length }}</span>
             </div>
             <button type="button" data-backup-clear-selected-databases class="text-xs text-muted-foreground transition-colors hover:text-destructive focus:outline-none" @click="clearAllSelectedDatabases">
               {{ t("databaseBackup.clearSelection") }}
@@ -367,7 +367,7 @@ watch(
           >
             <Filter class="h-3.5 w-3.5" />
             <span>{{ t("databaseBackup.showOnlySelected") }}</span>
-            <span v-if="selectedDatabases.length" class="ml-0.5 rounded-full bg-primary/20 px-1.5 py-0.2 text-[10px] font-medium leading-tight">{{ selectedDatabases.length }}</span>
+            <span v-if="selectedDatabases.length" class="ml-0.5 rounded-full bg-primary/20 px-1.5 py-0.2 text-px-10 font-medium leading-tight">{{ selectedDatabases.length }}</span>
           </Button>
         </div>
 

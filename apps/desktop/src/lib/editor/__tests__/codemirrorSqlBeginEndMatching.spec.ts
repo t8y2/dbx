@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import * as langSql from "@codemirror/lang-sql";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { forceParsing } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -15,10 +15,11 @@ function highlightedKeywords(sql: string, cursor: number, dialectName: "mysql" |
     selection: { anchor: cursor },
     extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName) }), sqlBeginEndMatching],
   });
-  ensureSyntaxTree(state, sql.length, 5_000);
   const parent = document.createElement("div");
   document.body.append(parent);
   const view = new EditorView({ state, parent });
+  // Publish the completed parse to the view plugin even when the initial parse ran out of time.
+  expect(forceParsing(view, sql.length, 5_000)).toBe(true);
   const keywords = [...view.dom.querySelectorAll(".cm-matchingBracket")].map((element) => element.textContent ?? "");
   view.destroy();
   parent.remove();

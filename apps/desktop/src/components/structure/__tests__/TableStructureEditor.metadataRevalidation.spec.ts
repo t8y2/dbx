@@ -640,12 +640,12 @@ async function settle() {
   }
 }
 
-async function mountStructureEditor(draft?: TableStructureEditorDraft, tableName = "users") {
+async function mountStructureEditor(draft?: TableStructureEditorDraft, tableName = "users", namespace = { database: "test", schema: undefined as string | undefined }) {
   const root = document.createElement("div");
   document.body.append(root);
   const app = createApp(TableStructureEditor, {
     connectionId: mocks.connection.id,
-    database: "test",
+    ...namespace,
     tableName,
     draft,
   });
@@ -693,6 +693,17 @@ describe("TableStructureEditor column index actions", () => {
   function loadMetadata(indexes: unknown[] = []) {
     mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({ value: facet === "columns" ? columnMetadata : facet === "indexes" ? indexes : facet === "comment" ? "" : [], cacheStatus: "remote" }));
   }
+
+  it("loads SUNDB default database columns and their comments in the structure editor", async () => {
+    mocks.connection.db_type = "sundb";
+    const field = { name: "PARAMID", data_type: "VARCHAR", is_nullable: true, is_primary_key: false, comment: "参数标识" };
+    mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({ value: facet === "columns" ? [field] : facet === "comment" ? "参数配置" : [], cacheStatus: "remote" }));
+
+    const root = await mountStructureEditor(undefined, "ALLOWANCE_PARAM", { database: "", schema: "VPNEW" });
+
+    expect(mocks.loadObjectMetadataFacet).toHaveBeenCalledWith(expect.objectContaining({ database: "", schema: "VPNEW", tableName: "ALLOWANCE_PARAM" }), "columns", expect.any(Function), expect.anything());
+    expect(fieldRow(root, "PARAMID")).toBeTruthy();
+  });
 
   function savedIndexDraft(index: EditableStructureIndex): TableStructureEditorDraft {
     return {
@@ -1262,6 +1273,68 @@ describe("TableStructureEditor column index actions", () => {
     expect(mocks.executeBatch).not.toHaveBeenCalled();
   });
 
+  it("previews a MySQL index column reorder and clears the draft change when the order is restored", async () => {
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root, drafts, applyButton } = await mountIndexSafetyEditor();
+    const sql = "ALTER TABLE `users` DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`);";
+    mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: [sql], warnings: [] });
+    expect(applyButton().disabled).toBe(true);
+
+    indexRow(root).querySelector<HTMLButtonElement>('[data-index-column-move-up="email"]')!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain(sql));
+    expect(latestDraft().indexes[0]).toMatchObject({ name: "idx_region_email", columns: ["email", "region"], original: { columns: ["region", "email"] } });
+    await vi.waitFor(() => expect(drafts.at(-1)?.dirty).toBe(true));
+    expect(applyButton().disabled).toBe(false);
+
+    indexRow(root).querySelector<HTMLButtonElement>('[data-index-column-move-down="email"]')!.click();
+    await vi.waitFor(() => expect(drafts.at(-1)).toMatchObject({ dirty: false, indexes: [{ columns: ["region", "email"] }] }));
+    await vi.waitFor(() => expect(root.textContent).not.toContain(sql));
+    expect(applyButton().disabled).toBe(true);
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+
+  it("moves a newly selected column to the front of a composite index while other keys are filtered out", async () => {
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root } = await mountIndexSafetyEditor();
+    const picker = indexRow(root).querySelector<HTMLElement>("[data-index-column-picker]")!;
+    picker.querySelector<HTMLInputElement>('[data-index-column="id"]')!.click();
+    const search = picker.querySelector<HTMLInputElement>("[data-index-column-search]")!;
+    search.value = "id";
+    search.dispatchEvent(new Event("input"));
+    await settle();
+    expect([...picker.querySelectorAll<HTMLInputElement>("[data-index-column]")].map((input) => input.dataset.indexColumn)).toEqual(["id"]);
+    const up = picker.querySelector<HTMLButtonElement>('[data-index-column-move-up="id"]')!;
+    const down = picker.querySelector<HTMLButtonElement>('[data-index-column-move-down="id"]')!;
+    expect(down.disabled).toBe(true);
+    up.focus();
+    up.click();
+    await settle();
+    expect(up.disabled).toBe(false);
+    expect(down.disabled).toBe(false);
+    expect(document.activeElement).toBe(up);
+    up.click();
+    await settle();
+    expect(up.disabled).toBe(true);
+    expect(down.disabled).toBe(false);
+    expect(document.activeElement).toBe(picker.querySelector('[data-index-column="id"]'));
+    expect(search.value).toBe("id");
+    await vi.waitFor(() => expect(latestDraft()?.indexes[0].columns).toEqual(["id", "region", "email"]));
+
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    await settle();
+    const selected = [...picker.querySelectorAll<HTMLInputElement>("[data-index-column]")].filter((input) => input.checked);
+    expect(selected.map((input) => input.dataset.indexColumn)).toEqual(["id", "region", "email"]);
+  });
+
+  it.each(["postgres", "sqlite", "sqlserver"])("keeps reorder controls scoped to MySQL on %s", async (databaseType) => {
+    mocks.connection.db_type = databaseType;
+    loadMetadata([{ name: "idx_region_email", columns: ["region", "email"], is_unique: false, is_primary: false }]);
+    const { root } = await mountIndexSafetyEditor();
+    expect(root.querySelector("[data-index-column-move-up]")).toBeNull();
+    expect(root.querySelector("[data-index-column-move-down]")).toBeNull();
+  });
+
   it("keeps untouched historical special indexes out of validation for unrelated edits", async () => {
     // Drivers may expose aliases that the newer frontend type whitelist does not recognize.
     const columnsWithAlias = columnMetadata.map((column) => (column.name === "email" ? { ...column, data_type: "character varying(255)" } : column));
@@ -1345,6 +1418,41 @@ describe("TableStructureEditor column index actions", () => {
     expect(fieldRow(root, "email").classList.contains("structure-column-unique-key")).toBe(true);
     expect(fieldRow(root, "location").classList.contains("structure-column-spatial-key")).toBe(true);
     expect(indexRow(root, 3).classList.contains("structure-index-spatial-key")).toBe(true);
+  });
+
+  it("explains field and index key icons on hover without duplicate native titles", async () => {
+    loadMetadata([
+      { name: "uk_email", columns: ["email"], is_unique: true, is_primary: false },
+      { name: "idx_email_region", columns: ["email", "region"], is_unique: false, is_primary: false },
+      { name: "ft_email", columns: ["email"], is_unique: false, is_primary: false, index_type: "FULLTEXT" },
+      { name: "sp_location", columns: ["location"], is_unique: false, is_primary: false, index_type: "SPATIAL" },
+    ]);
+    const root = await mountStructureEditor();
+    const emailIcons = [...fieldRow(root, "email").querySelectorAll<HTMLElement>("[data-index-kind]")];
+    expect(emailIcons.map((icon) => icon.getAttribute("aria-label")?.split("\n", 1)[0])).toEqual(["grid.columnUniqueIndexHint", "grid.columnRegularIndexHint", "grid.columnFulltextIndexHint"]);
+    expect(emailIcons.map((icon) => icon.getAttribute("aria-label"))).toEqual([expect.stringContaining("uk_email"), expect.stringContaining("idx_email_region"), expect.stringContaining("ft_email")]);
+    expect(emailIcons.every((icon) => !icon.hasAttribute("title"))).toBe(true);
+
+    const locationIcons = [...fieldRow(root, "location").querySelectorAll<HTMLElement>("[data-index-kind]")];
+    expect(locationIcons.map((icon) => icon.getAttribute("aria-label")?.split("\n", 1)[0])).toEqual(["grid.columnSpatialIndexHint"]);
+
+    const trigger = emailIcons[0]!.parentElement!;
+    const match = vi.spyOn(trigger, "matches").mockImplementation((selector) => selector === ":hover");
+    try {
+      trigger.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await vi.waitFor(() => {
+        const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]');
+        expect(tooltip?.textContent).toContain("grid.columnUniqueIndexHint");
+        expect(tooltip?.textContent).toContain("uk_email");
+      });
+    } finally {
+      match.mockRestore();
+    }
+
+    const spatialIndexIcon = indexRow(root, 3).querySelector<HTMLElement>("[data-index-row-kind]")!;
+    expect(spatialIndexIcon.dataset.indexRowKind).toBe("spatial");
+    expect(spatialIndexIcon.getAttribute("aria-label")).toBe("grid.columnSpatialIndexHint");
+    expect(spatialIndexIcon.hasAttribute("title")).toBe(false);
   });
 
   it("disables incompatible special indexes and adding another column to a spatial index", async () => {
@@ -1663,5 +1771,39 @@ describe("restored structure snapshots after external DDL", () => {
     resolveColumns({ value: rebuiltColumns, cacheStatus: "remote" });
     await settle();
     expect(root.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("local_edit");
+  });
+
+  it("loads Dameng table columns and DDL when opened with an empty database context (#16649)", async () => {
+    mocks.connection.db_type = "dameng";
+    mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({
+      value: facet === "columns" ? rebuiltColumns : facet === "comment" ? "" : [],
+      cacheStatus: "remote",
+    }));
+    mocks.loadObjectDdl.mockResolvedValue({ ddl: 'CREATE TABLE "SYSDBA"."SYS_USER" ("ID" BIGINT);', cacheStatus: "remote" });
+
+    const navigation = reactive({ initialTab: "ddl" as "ddl" | "columns", initialTabRequestId: 1 });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const app = createApp({
+      setup: () => () =>
+        h(TableStructureEditor, {
+          connectionId: mocks.connection.id,
+          database: "",
+          schema: "SYSDBA",
+          tableName: "SYS_USER",
+          ...navigation,
+        }),
+    });
+    mountedApps.push(app);
+    app.mount(root);
+    await vi.waitFor(() => expect(mocks.loadObjectDdl).toHaveBeenCalled());
+    expect(mocks.loadObjectDdl).toHaveBeenCalledWith(expect.objectContaining({ database: "", schema: "SYSDBA", tableName: "SYS_USER" }), expect.any(Object));
+
+    navigation.initialTab = "columns";
+    navigation.initialTabRequestId++;
+    await vi.waitFor(() => expect(columnsFacetCalls()).toHaveLength(1));
+    await settle();
+    expect(columnsFacetCalls()[0][0]).toMatchObject({ database: "", schema: "SYSDBA", tableName: "SYS_USER" });
+    expect(Array.from(root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")).map((input) => input.value)).toContain("email");
   });
 });

@@ -426,6 +426,50 @@ describe("DataGridPagination", () => {
     expect(resetPageInput.props.modelValue).toBe("3");
   });
 
+  it("navigates past page 100 via Next button and direct page input when maxPage exceeds 100 or is unknown (#16521)", async () => {
+    const nextPage = vi.fn();
+    const jumpPage = vi.fn();
+    const mounted = mountComponent(DataGridPagination, {
+      selectionSummary: null,
+      selectionSummarySumText: "",
+      selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
+      loading: false,
+      infiniteScrollEnabled: false,
+      infiniteScrollAllLoaded: false,
+      pageSize: 1000,
+      customPageSizeInput: "",
+      pageSizeMenuItems: [],
+      exportMenuItems: [],
+      currentPage: 100,
+      maxPage: 250,
+      canGoNextPage: true,
+      canJumpLastPage: true,
+      onNextPage: nextPage,
+      onJumpPage: jumpPage,
+    });
+
+    const navigation = findAll(mounted.root, (node) => node.props["data-stub"] === "Button" && node.props.class === "h-5 w-5 shrink-0" && node.props["aria-label"] !== "grid.loadAllAndGoToLastRow");
+    expect(navigation[2]!.props.disabled).toBe(false);
+    dispatch(navigation[2]!, "click");
+    expect(nextPage).toHaveBeenCalledOnce();
+
+    const pageInput = findOne(mounted.root, (node) => node.props["aria-label"] === "grid.jumpToPage");
+    expect(pageInput.props.max).toBe(250);
+    pageInput.props["onUpdate:modelValue"]("105");
+    await nextTick();
+    dispatch(pageInput, "keydown", { key: "Enter" });
+    expect(jumpPage).toHaveBeenLastCalledWith(105);
+
+    // Unknown total count still accepts page numbers above 100.
+    await mounted.setProps({ maxPage: undefined });
+    const unboundedInput = findOne(mounted.root, (node) => node.props["aria-label"] === "grid.jumpToPage");
+    unboundedInput.props["onUpdate:modelValue"]("180");
+    await nextTick();
+    dispatch(unboundedInput, "keydown", { key: "Enter" });
+    expect(jumpPage).toHaveBeenLastCalledWith(180);
+  });
+
   it("hides pagination controls when the data source does not support paging", () => {
     const mounted = mountComponent(DataGridPagination, {
       paginationEnabled: false,

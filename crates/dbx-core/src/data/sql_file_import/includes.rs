@@ -288,7 +288,7 @@ mod tests {
             "filePath": root, "continueOnError": false, "resolveIncludes": true
         }))
         .unwrap();
-        for (script, continues, expected) in [
+        for (index, (script, continues, expected)) in [
             (
                 "CREATE TABLE shared(v INTEGER);\nCREATE TEMP TABLE session_values(v INTEGER);\n-- @include child.sql\nINSERT INTO shared SELECT v FROM session_values;\nINSERT INTO shared VALUES(2);",
                 false,
@@ -297,11 +297,16 @@ mod tests {
             ("INSERT INTO shared VALUES(3);\n-- @include missing.sql", true, SqlFileStatus::Error),
             ("-- @include failure.sql\nINSERT INTO shared VALUES(4);", false, SqlFileStatus::Error),
             ("-- @include failure.sql\nINSERT INTO shared VALUES(5);", true, SqlFileStatus::Done),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            request.execution_id = format!("includes-run-{index}");
             std::fs::write(&root, script).unwrap();
             std::fs::write(dir.path().join("child.sql"), "INSERT INTO session_values VALUES(1);").unwrap();
             std::fs::write(dir.path().join("failure.sql"), "INSERT INTO missing_table VALUES(0);").unwrap();
-            let session_key = state.session_pool_key_for_test("include-conn", None, "sql-file-includes-run").await;
+            let client_session_id = format!("sql-file-{}", request.execution_id);
+            let session_key = state.session_pool_key_for_test("include-conn", None, &client_session_id).await;
             state
                 .update_connection_pools(|pools| {
                     pools.insert("include-conn".into(), PoolKind::Sqlite(pool.clone()));

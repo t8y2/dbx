@@ -597,12 +597,23 @@ jobs:
             fi
           done < <(node .github/scripts/stable-asset-aliases.mjs pairs "$BETA_TAG")
 
+  sync-cnb:
+    name: Sync CNB mirror
+    # Runs in parallel with the other post-promotion jobs so a slow
+    # cross-border transfer to CNB cannot hold back Docker promotes, stable
+    # aliases or the version bump.
+    needs: [validate-candidate, promote-release]
+    if: ${{ !cancelled() && needs.promote-release.result == 'success' && needs.validate-candidate.outputs.is_beta == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
       - name: Sync promoted release to CNB
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate-candidate.outputs.stable_tag }}
-        if: ${{ needs.validate-candidate.outputs.is_beta == 'true' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/github-release" "$RUNNER_TEMP/release-assets"

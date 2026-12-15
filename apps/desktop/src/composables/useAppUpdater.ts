@@ -6,6 +6,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { UpdateChannel as SettingsUpdateChannel, UpdateDownloadSource as SettingsUpdateDownloadSource } from "@/stores/settingsStore";
 import type { UpdateDownloadProgress, UpdateDownloadState } from "@/lib/backend/tauri";
 import { currentLocale } from "@/i18n";
+import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { shouldBlockAppUpdate } from "@/lib/app/appUpdateTaskGuard";
 import { isUpdatePreparationError, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { displayAppVersion, isPrereleaseBuild, isPromotedBuild, recordPromotedBuild } from "@/lib/app/promotedBuild";
@@ -29,8 +30,16 @@ interface UseAppUpdaterOptions {
   prepareForUpdate?: () => Promise<() => void>;
 }
 
-export function shouldOpenUpdateDialog(options: { silent?: boolean }) {
-  return options.silent !== true;
+export interface CheckUpdatesOptions {
+  /** Background/automatic check (startup, hourly, retry, watch); skipped when the toolbar update entry is hidden. */
+  silent?: boolean;
+  /** Whether to open the update center dialog when starting this check. Defaults to `!silent`. */
+  openDialog?: boolean;
+  downloadAutomatically?: boolean;
+}
+
+export function shouldOpenUpdateDialog(options: Pick<CheckUpdatesOptions, "silent" | "openDialog"> = {}) {
+  return options.openDialog ?? options.silent !== true;
 }
 
 export function canDownloadAndInstallUpdate(info: api.UpdateInfo | null, isDesktop: boolean) {
@@ -93,6 +102,35 @@ export function isUpdateIgnored(info: api.UpdateInfo | null, ignoredVersion: str
   return compareParsedUpdateVersions(parsedLatest, parsedIgnored) <= 0;
 }
 
+export type AppUpdateStatus = "available" | "ignored" | "upToDate" | "failed" | "unchecked";
+
+/**
+ * What the update surfaces may claim about the app itself.
+ *
+ * `upToDate` means a finished check compared versions and found nothing newer.
+ * "No result yet" and "the check failed" are not up to date: the settings tile
+ * rendered both as "已是最新" next to a changelog that already listed a newer
+ * release, which is what #16630 reported. An ignored release stays visible as
+ * ignored instead of disappearing behind the same false claim.
+ */
+export function deriveAppUpdateStatus(state: { updateAvailable: boolean; latestVersion?: string | null | undefined; ignoredVersion?: string | null | undefined; checkFailed: boolean; hasCheckResult: boolean }): AppUpdateStatus {
+  const latest = state.latestVersion?.trim();
+  // Only the version the user actually chose to ignore may be called ignored;
+  // a feed that moved past it is "available", one that lags it is still up to date.
+  const ignored = Boolean(latest && state.ignoredVersion && normalizeUpdateVersion(latest) === normalizeUpdateVersion(state.ignoredVersion));
+  if (state.updateAvailable) return ignored ? "ignored" : "available";
+  if (state.checkFailed) return "failed";
+  if (!state.hasCheckResult) return "unchecked";
+  return ignored ? "ignored" : "upToDate";
+}
+
+/**
+ * Message behind a failed check. The settings tile receives only booleans through
+ * App.vue's props, so it cannot render the reason on its own; App.vue is outside
+ * this change (concurrent PRs). Same singleton shape as `promotedBuild.ts`.
+ */
+export const appUpdateCheckError = ref("");
+
 /**
  * The update info as the UI should see it. An ignored version is hidden here
  * rather than in each consumer: the dialog renders from `updateInfo` directly
@@ -133,11 +171,7 @@ export function isPreparedUpdateObsolete(preparedVersion: string, currentVersion
   return !isNewerRemoteVersion(preparedVersion, currentVersion);
 }
 
-export function normalizeUpdateDownloadSource(value: unknown): SettingsUpdateDownloadSource {
-  // Old persisted AtomGit preferences should retain their mainland mirror behavior.
-  if (value === "atomgit") return "cnb";
-  return value === "cnb" ? "cnb" : "official";
-}
+export { normalizeUpdateDownloadSource };
 
 export function tagVersion(version: string): string {
   const trimmed = version.trim();
@@ -145,8 +179,6 @@ export function tagVersion(version: string): string {
 }
 
 export function resolveUpdateReleaseUrl(info: api.UpdateInfo | null, source: unknown, fallbackUrl: string): string {
-  // Beta releases are mirrored to CNB only after promotion to stable.
-  if (info?.channel === "beta") return info.release_url || fallbackUrl;
   const normalizedSource = normalizeUpdateDownloadSource(source);
   if (normalizedSource === "cnb" && (info?.release_tag || info?.latest_version)) {
     const tag = info.release_tag ?? tagVersion(info.latest_version);
@@ -190,6 +222,11 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const updateCheckFailed = ref(false);
   const showUpdateDialog = ref(false);
   const downloadProgress = ref<number | null>(null);
+  const downloadRoute = ref<UpdateDownloadProgress["route"]>();
+  function applyDownloadProgress(progress: UpdateDownloadProgress | null) {
+    downloadProgress.value = updateProgressPercent(progress);
+    downloadRoute.value = progress?.route;
+  }
   const observedDownload = ref<RunningUpdateDownload | null>(null);
   const downloadVersion = computed(() => observedDownload.value?.version ?? updateInfo.value?.latest_version);
   const isIgnoringUpdate = ref(false);
@@ -247,6 +284,16 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     updateCheckFailed.value = false;
     updateCheckMessage.value = "";
   }
+  // Publish the reason for surfaces that receive only props (see appUpdateCheckError).
+  // Watching instead of assigning in fail() also covers the UPDATE_BUSY and install
+  // error paths, which set the same two refs without going through fail().
+  const stopAppUpdateCheckErrorWatch = watch(
+    [updateCheckFailed, updateCheckMessage],
+    ([failed, message]) => {
+      appUpdateCheckError.value = failed ? message : "";
+    },
+    { immediate: true },
+  );
   function scheduleRetry(options: { downloadAutomatically?: boolean } = {}) {
     clearRetry();
     if (!initialized || disposed || retries >= 3) return;
@@ -272,6 +319,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       is_promoted: cache.is_promoted ?? cache.channel !== "beta",
     };
     phase.value = nextPhase;
+    downloadRoute.value = undefined;
     downloadProgress.value = 100;
     retries = 0;
     clearRetry();
@@ -318,13 +366,16 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       /* Promotion lookup is best-effort; the channel check already succeeded. */
     }
   }
-  async function checkUpdates(checkOptions: { silent?: boolean; downloadAutomatically?: boolean } = {}) {
+  async function checkUpdates(checkOptions: CheckUpdatesOptions = {}) {
     if (updaterDisabled || disposed || isIgnoringUpdate.value) return;
     if (checkOptions.silent && !updateEntryVisible.value) return;
-    if (!checkOptions.silent) showUpdateDialog.value = true;
+    if (shouldOpenUpdateDialog(checkOptions)) showUpdateDialog.value = true;
     // A downloaded-but-uninstalled update keeps the app in the ready phase; checks
     // continue so a newer release can replace the cached package.
-    if (phase.value !== "idle" && phase.value !== "ready") return;
+    if (phase.value !== "idle" && phase.value !== "ready") {
+      if (phase.value === "checking" && !checkOptions.silent) silentCheck = false;
+      return;
+    }
     clearRetry();
     const token = ++generation;
     silentCheck = checkOptions.silent === true;
@@ -350,7 +401,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if (token !== generation || disposed) return;
         // A shared download remains visible even when the release feed is unreachable.
         if (state?.state === "downloading") {
-          void observeNativeDownload(state, token);
+          void observeNativeDownload(state, token, checkOptions.silent === true);
           return;
         }
         if (state?.state === "ready") await adoptNativeDownload(state.update, token, "checking");
@@ -391,7 +442,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const nativeState = await api.getUpdateDownloadState().catch(() => null);
         if (token !== generation || disposed) return;
         if (nativeState?.state === "downloading") {
-          void observeNativeDownload(nativeState, token);
+          void observeNativeDownload(nativeState, token, checkOptions.silent === true);
           return;
         }
         if (nativeState?.state === "ready") {
@@ -415,7 +466,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       await api.discardDownloadedUpdate(cache.cache_id);
       if (downloaded.value?.cache_id === cache.cache_id) {
         downloaded.value = null;
-        downloadProgress.value = null;
+        applyDownloadProgress(null);
         if (phase.value === "ready" || phase.value === "checking") phase.value = "idle";
       }
       return true;
@@ -435,7 +486,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     return true;
   }
 
-  async function observeNativeDownload(initial: RunningUpdateDownload, token: number) {
+  async function observeNativeDownload(initial: RunningUpdateDownload, token: number, background = false) {
     let state: UpdateDownloadState = initial;
     clearError();
     clearRetry();
@@ -443,7 +494,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     try {
       while (state.state === "downloading") {
         observedDownload.value = state;
-        downloadProgress.value = updateProgressPercent(state.progress);
+        applyDownloadProgress(state.progress);
         await new Promise<void>((resolve) => setTimeout(resolve, UPDATE_DOWNLOAD_POLL_MS));
         if (token !== generation || disposed) return;
         state = await api.getUpdateDownloadState();
@@ -457,13 +508,13 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         observedDownload.value = null;
         if (phase.value === "downloading") {
           phase.value = "idle";
-          downloadProgress.value = null;
+          applyDownloadProgress(null);
         }
       }
     }
     if (token === generation && !disposed && (state.state === "idle" || state.state === "ready") && !updateInfo.value) {
       // Refresh after the shared attempt ends without a usable package or release offer.
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ silent: background, openDialog: false, downloadAutomatically: false });
     }
   }
 
@@ -477,7 +528,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     const attemptId = uuid();
     ownedDownloadAttemptId = attemptId;
     phase.value = "downloading";
-    downloadProgress.value = null;
+    applyDownloadProgress(null);
     clearError();
     clearRetry();
     const run = async () => {
@@ -488,7 +539,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const { listen } = await import("@tauri-apps/api/event");
         unlisten = await listen<UpdateDownloadProgress>("update-download-progress", ({ payload }) => {
           if (token !== generation || payload.attempt_id !== attemptId || payload.version !== version) return;
-          downloadProgress.value = updateProgressPercent(payload);
+          applyDownloadProgress(payload);
         });
         if (token !== generation || disposed) return;
         const source = normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource);
@@ -505,7 +556,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           const state = await api.getUpdateDownloadState().catch(() => null);
           if (token !== generation || disposed) return;
           if (state?.state === "downloading") {
-            await observeNativeDownload(state, token);
+            await observeNativeDownload(state, token, automatic);
             return;
           }
           if (state?.state === "ready" && (await adoptNativeDownload(state.update, token))) return;
@@ -519,6 +570,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           return;
         }
         phase.value = "idle";
+        applyDownloadProgress(null);
         if (isDownloadCancellationError(message)) {
           // Another window can cancel this attempt, so this window's generation
           // is unchanged. Treat the backend cancellation as terminal instead of
@@ -531,7 +583,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         if ((message.includes("VERSION_CHANGED") || message.toLowerCase().includes("version changed")) && !versionRecheckPending) {
           versionRecheckPending = true;
           setTimeout(() => {
-            void checkUpdates({ silent: true }).finally(() => {
+            void checkUpdates({ silent: automatic, openDialog: false }).finally(() => {
               versionRecheckPending = false;
             });
           });
@@ -578,11 +630,11 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       if (cancellation === pending) cancellation = undefined;
       if (token === generation && phase.value === "downloading") {
         phase.value = "idle";
-        downloadProgress.value = null;
+        applyDownloadProgress(null);
       }
     }
     if (cancelObserved && observed && token === generation && !disposed && !updateInfo.value) {
-      void checkUpdates({ silent: true, downloadAutomatically: false });
+      void checkUpdates({ openDialog: false, downloadAutomatically: false });
     }
   }
   async function changeUpdateDownloadSource(source: SettingsUpdateDownloadSource) {
@@ -797,6 +849,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     stopSettingsWatch();
     stopChannelWatch();
     stopUpdateEntryWatch();
+    stopAppUpdateCheckErrorWatch();
     updatePreparationRelease?.();
     updatePreparationRelease = undefined;
     void cancelDownload().catch(() => {});
@@ -812,6 +865,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     showUpdateDialog,
     isDownloadingUpdate,
     downloadProgress,
+    downloadRoute,
     downloadVersion,
     updateDownloaded,
     updateDownloadedVersion,

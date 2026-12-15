@@ -134,6 +134,11 @@ function matchesShortcutKey(event: ShortcutLikeEvent, key: string, platform = gl
     return true;
   }
 
+  // Physical Tab key fallback for Linux/X11 ISO_Left_Tab and non-composing IME Process/Unidentified events.
+  if (normalizedTarget === "Tab" && (event.code === "Tab" || event.key === "ISO_Left_Tab")) {
+    return true;
+  }
+
   // KeyboardEvent.code 回退：event.key 随布局/修饰键变形时按物理键位匹配
   // （macOS Option+字母 → 变形字符如 ⌥W="∑"；俄文等非拉丁布局 → "Ц"）。
   // 仅限 Alt 组合键场景
@@ -165,6 +170,9 @@ function shortcutKeyNameFromEvent(event: ShortcutLikeEvent, platform: string): s
   }
   const baseKey = baseKeyForEvent(event);
   if (baseKey) return shortcutKeyName(baseKey);
+  if (event.key === "ISO_Left_Tab" || ((event.key === "Process" || event.key === "Unidentified") && event.code === "Tab")) {
+    return "Tab";
+  }
   if ((event.key === "Process" || event.key === "Unidentified") && /^Key[A-Z]$/.test(event.code ?? "")) {
     return event.code!.slice(3).toUpperCase();
   }
@@ -571,6 +579,36 @@ export function isSwitchToNextTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
   return matchesShortcut(event, actionShortcut("switchToNextTab", shortcuts));
 }
 
+function withoutShift(event: ShortcutLikeEvent): ShortcutLikeEvent {
+  // Native KeyboardEvent properties live on KeyboardEvent.prototype as getters,
+  // so object spread (`{ ...event, shiftKey: false }`) drops `key`/`code`/`ctrlKey`/etc.
+  return {
+    key: event.key,
+    code: event.code,
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    shiftKey: false,
+    isComposing: event.isComposing,
+  };
+}
+
+/**
+ * Derives the reverse-direction tab switcher combo by adding Shift to a
+ * configured single-stroke shortcut that does not already include Shift
+ * (e.g. "Ctrl+Tab" -> "Ctrl+Shift+Tab"). Returns "" when unavailable.
+ */
+export function tabSwitcherReverseShortcut(shortcut: string): string {
+  const trimmed = shortcut.trim();
+  if (!trimmed || /\s/.test(trimmed)) return "";
+  const parts = parseShortcutParts(trimmed);
+  if (parts.length === 0) return "";
+  const modifiers = parts.slice(0, -1);
+  if (modifiers.includes("Shift")) return "";
+  const key = parts[parts.length - 1]!;
+  return [...modifiers, "Shift", key].join("+");
+}
+
 /**
  * JetBrains-style tab switcher: exact match advances forward; adding Shift to
  * the configured combo (Ctrl+Shift+Tab by default) moves backward. Returns
@@ -579,7 +617,7 @@ export function isSwitchToNextTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
 export function tabSwitcherDirectionFromShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): -1 | 1 | null {
   const shortcut = actionShortcut("tabSwitcher", shortcuts, platform);
   if (matchesShortcut(event, shortcut, platform)) return 1;
-  if (event.shiftKey && matchesShortcut({ ...event, shiftKey: false }, shortcut, platform)) return -1;
+  if (event.shiftKey && matchesShortcut(withoutShift(event), shortcut, platform)) return -1;
   return null;
 }
 

@@ -5,7 +5,8 @@ import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } 
 /** Read conditions from the generated table SELECT, including inside ROWNUM
  * wrappers. Never reconstruct an executed query from the editor's draft. */
 export function dataGridExecutedQueryConditions(sql: string, tableName: string, databaseType?: DatabaseType): { whereInput?: string; orderBy?: string } | null {
-  const tokens = tokenizeSqlSemantic(sql, sqlSemanticDialectFor({ databaseType }).id).filter((token) => token.kind !== "comment");
+  const dialectId = sqlSemanticDialectFor({ databaseType }).id;
+  const tokens = tokenizeSqlSemantic(sql, dialectId).filter((token) => token.kind !== "comment");
   // The shallowest matching physical FROM owns the executed table conditions;
   // a nested predicate can query the same table without owning this page.
   let fromIndex = -1;
@@ -52,8 +53,33 @@ export function dataGridExecutedQueryConditions(sql: string, tableName: string, 
     } else if (["limit", "offset", "fetch", "for"].includes(item.normalized)) finishClauses(item.span.start);
   }
   finishClauses(end);
+  const predicate = whereStart === undefined ? undefined : sql.slice(whereStart, whereEnd).trim();
   return {
-    whereInput: whereStart === undefined ? undefined : sql.slice(whereStart, whereEnd).trim() || undefined,
+    whereInput: predicate ? stripEnclosingParentheses(predicate, dialectId) || undefined : undefined,
     orderBy: orderStart === undefined ? undefined : sql.slice(orderStart, orderEnd).trim() || undefined,
   };
+}
+
+/**
+ * Drops parenthesis layers that enclose the whole predicate. The table builders wrap
+ * every predicate in one layer themselves, so a condition read back out of an
+ * already-built statement (`(api_param like '%x%')`) would otherwise be wrapped a
+ * second time when the footer SQL is rebuilt — `WHERE ((...))` (#16555). Only a group
+ * spanning the entire predicate is redundant; parentheses inside literals, quoted
+ * identifiers and comments never count towards the balance.
+ */
+function stripEnclosingParentheses(predicate: string, dialectId: string): string {
+  let current = predicate;
+  for (;;) {
+    const tokens = tokenizeSqlSemantic(current, dialectId);
+    const first = tokens[0];
+    if (!first || first.kind !== "punctuation" || first.text !== "(") return current;
+    // The first `)` back at the opening group's depth is its match; it has to be the
+    // last token for the group to span the whole predicate.
+    const closeIndex = tokens.findIndex((item, index) => index > 0 && item.kind === "punctuation" && item.text === ")" && item.depth === first.depth);
+    if (closeIndex !== tokens.length - 1) return current;
+    const inner = current.slice(first.span.end, tokens[closeIndex]!.span.start).trim();
+    if (!inner) return current;
+    current = inner;
+  }
 }

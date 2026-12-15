@@ -12051,6 +12051,9 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
+    syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
+    syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

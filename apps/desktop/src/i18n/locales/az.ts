@@ -9669,6 +9669,9 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Seçimin hərf registrini dəyiş",
     shortcutConvertNamingStyle: "Adlandırma üslubunu dəyiş",
     shortcutExPasteSqlInCondition: "ExPaste: IN şərti kimi yerləşdir",
+    syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
+    syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
+    syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

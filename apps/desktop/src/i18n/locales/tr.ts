@@ -9565,6 +9565,9 @@ export default withEnglishFallback({
     shortcutLowercaseSelection: "Seçimi küçük harfe dönüştür",
     shortcutToggleCaseSelection: "Seçimin büyük/küçük harf durumunu değiştir",
     shortcutExPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
+    syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
+    syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
+    syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

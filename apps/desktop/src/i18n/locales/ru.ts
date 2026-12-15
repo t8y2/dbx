@@ -12893,6 +12893,9 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Перейти к последнему месту редактирования",
     shortcutToggleLineCommentAndAdvance: "Переключить комментарий строки и перейти к следующей строке",
     mcpToolQuery: "Выполнить SQL-запрос только для чтения",
+    syncSnippetRememberTokenWeb: "Шифруется и хранится на текущем сервере DBX",
+    syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
+    syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

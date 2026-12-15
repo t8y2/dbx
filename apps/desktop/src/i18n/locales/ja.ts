@@ -11715,6 +11715,9 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "前回の編集位置に移動",
     shortcutToggleLineCommentAndAdvance: "行コメントを切り替えて次の行へ移動",
     mcpToolQuery: "読み取り専用のSQLクエリを実行",
+    syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
+    syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
+    syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

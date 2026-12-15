@@ -10564,6 +10564,9 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Przełącz wielkość liter zaznaczenia",
     shortcutConvertNamingStyle: "Zmień styl nazewnictwa",
     shortcutExPasteSqlInCondition: "ExPaste: wklej jako warunek IN",
+    syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
+    syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
+    syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

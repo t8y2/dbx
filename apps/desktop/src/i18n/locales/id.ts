@@ -10503,6 +10503,9 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Alihkan huruf besar/kecil seleksi",
     shortcutConvertNamingStyle: "Alihkan gaya penamaan",
     shortcutExPasteSqlInCondition: "ExPaste: tempel sebagai kondisi IN",
+    syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
+    syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
+    syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

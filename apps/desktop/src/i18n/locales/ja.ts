@@ -3519,6 +3519,7 @@ export default withEnglishFallback({
     showSelectedColumns: "選択項目を表示",
     showSelectedColumnsHint: "現在の検索に一致する列のみを表示します。",
     viewOptions: "表示オプション",
+    showQueryResultDdlButton: "DDL ボタンを表示",
     resultRunDisplayMode: "実行結果",
     resultRunDisplayList: "リスト",
     resultRunDisplayTabs: "タブ",
@@ -4692,7 +4693,7 @@ export default withEnglishFallback({
     catOther: "その他",
     unsupported: "このデータベースではまだ実行計画をサポートしていません",
     emptySql: "実行計画を表示するSQLがありません",
-    unsafe: "この最初のバージョンではSELECT / WITH / TABLE / VALUES文のみの実行計画を表示します",
+    unsafe: "対応する SQL 文を 1 つ選択してください。対応する文の種類はデータベースと実行計画のモードによって異なります。",
   },
   profile: {
     title: "プロファイラ",
@@ -6321,6 +6322,14 @@ export default withEnglishFallback({
     stepSkipped: "必要な前のステップが失敗したためスキップしました。",
     selectedObjectsCount: "選択済み {count} 個のオブジェクト",
     generatePassword: "パスワードを生成",
+    resourceLimits: "リソース制限",
+    max_user_connections: "最大同時接続数",
+    max_connections: "1時間あたりの最大接続回数",
+    max_questions: "1時間あたりの最大クエリ回数",
+    max_updates: "1時間あたりの最大更新回数",
+    limitHint: "0 に設定すると、同時接続数はグローバルの max_user_connections 設定に従い、1時間あたりの各項目には上限が設けられません。",
+    invalidLimit: "0 から 4294967295 までの整数を入力してください。",
+    limitsUnavailable: "このアカウントのリソース制限を読み取れません。",
   },
   nativeJobs: {
     readOnlyNotice: "このバージョンでは GaussDB ジョブは参照のみです。詳細は確認できますが、作成・編集・削除はまだできません。",
@@ -8572,6 +8581,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "シングルクォート文字列内のテンプレートプレースホルダーを保持する",
   },
   transfer: {
+    selectOrCreateDatabase: "データベースを選択または新しい名前を入力",
+    createDatabaseHint: "確認するとプレビュー前にデータベースを作成します。転送を中止しても残ります。",
     preparingReview: "転送計画を準備中",
     reviewBeforeStart: "「転送開始」で転送内容を確認できます。データの書き込みは確認後に始まります。",
     log: {

@@ -35,6 +35,8 @@ mod windows_appcompat;
 mod windows_appcompat;
 #[cfg(any(target_os = "windows", test))]
 mod windows_appcompat_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_maximize_bounds;
 mod workspace_session;
 
 use commands::connection::AppState;
@@ -880,12 +882,21 @@ fn main_window_probe_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Stri
     )
 }
 
-fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
     if let Some(decorations) = native_window_decorations_override(std::env::consts::OS) {
-        if let Some(window) = app.get_webview_window("main") {
+        if window.is_decorated().ok() != Some(decorations) {
             let _ = window.set_decorations(decorations);
         }
     }
+    #[cfg(target_os = "windows")]
+    windows_maximize_bounds::install_for_webview_window(&window, true);
+}
+
+fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    apply_main_window_decorations_and_maximize_guard(app);
     window_state_guard::enforce_main_window_bounds(app);
 }
 
@@ -2346,6 +2357,13 @@ pub fn run() {
         .manage(promoted_build::PromotedBuildState::new())
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
+                #[cfg(target_os = "windows")]
+                if let Some(window) = webview.app_handle().get_webview_window(webview.label()) {
+                    let force_undecorated = is_workspace_window_label(webview.label())
+                        || webview.label().starts_with("detached-tab-")
+                        || webview.label().starts_with("plugin-floating-");
+                    windows_maximize_bounds::install_for_webview_window(&window, force_undecorated);
+                }
                 // A renderer that loads a page again (including a WebView2 crash
                 // recovery reload) never runs the previous renderer's unmount
                 // cleanup, so its observation interest is released here before
@@ -2370,6 +2388,10 @@ pub fn run() {
             append_startup_probe(format!("setup entered after {:?}", startup_begin.elapsed()));
             #[cfg(not(target_os = "linux"))]
             {
+                // Apply undecorated style and install the Windows WM_GETMINMAXINFO
+                // work-area guard before restoring a previously maximized window so
+                // startup maximization never overflows onto the taskbar.
+                apply_main_window_decorations_and_maximize_guard(app.handle());
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2899,6 +2921,7 @@ pub fn run() {
             commands::salesforce_oauth::salesforce_oauth_password_login,
             commands::salesforce_oauth::salesforce_current_user,
             commands::connection::connect_db,
+            commands::connection::connect_db_with_info,
             commands::connection::connection_final_proxy_port,
             commands::connection::disconnect_db,
             commands::connection::close_database_connection,

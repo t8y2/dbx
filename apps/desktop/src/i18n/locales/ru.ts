@@ -3490,6 +3490,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Показать выбранные",
     showSelectedColumnsHint: "Показывать только поля, соответствующие текущему поиску.",
     viewOptions: "Параметры вида",
+    showQueryResultDdlButton: "Показывать кнопку DDL",
     resultRunDisplayMode: "Вкладки результатов",
     resultRunDisplayList: "Список",
     resultRunDisplayTabs: "Мозаика",
@@ -4464,7 +4465,7 @@ export default withEnglishFallback({
     catOther: "Прочее",
     unsupported: "План выполнения пока не поддерживается для этой базы данных",
     emptySql: "Нет SQL для анализа плана",
-    unsafe: "Эта первая версия анализирует только операторы SELECT / WITH / TABLE / VALUES",
+    unsafe: "Выберите одну поддерживаемую инструкцию SQL. Набор доступных инструкций зависит от базы данных и режима плана выполнения.",
   },
   profile: {
     title: "Профиль",
@@ -6668,6 +6669,14 @@ export default withEnglishFallback({
     stepSkipped: "Пропущено из-за сбоя необходимого предыдущего шага.",
     selectedObjectsCount: "Выбрано объектов: {count}",
     generatePassword: "Сгенерировать пароль",
+    resourceLimits: "Ограничения ресурсов",
+    max_user_connections: "Максимальное количество одновременных подключений",
+    max_connections: "Максимальное количество подключений в час",
+    max_questions: "Максимальное количество запросов в час",
+    max_updates: "Максимальное количество обновлений в час",
+    limitHint: "Если установить значение 0, количество одновременных подключений будет определяться глобальным параметром max_user_connections, а соответствующие hourly limits не будут ограничены.",
+    invalidLimit: "Введите целое число от 0 до 4294967295.",
+    limitsUnavailable: "Не удалось прочитать ограничения ресурсов этой учетной записи.",
   },
   nativeJobs: {
     readOnlyNotice: "В этой версии задания GaussDB доступны только для чтения: их можно просматривать, но создание, изменение и удаление пока недоступны.",
@@ -9687,6 +9696,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Сохранять шаблонные заполнители в строках в одинарных кавычках",
   },
   transfer: {
+    selectOrCreateDatabase: "Выберите базу или введите новое имя",
+    createDatabaseHint: "После подтверждения база будет создана до предпросмотра и сохранится при отмене переноса.",
     preparingReview: "Подготовка плана переноса",
     reviewBeforeStart: "Нажмите «Начать перенос», чтобы проверить план и подтвердить перенос перед записью данных.",
     log: {

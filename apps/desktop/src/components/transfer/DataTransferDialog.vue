@@ -73,7 +73,8 @@ import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableLis
 import { useTransferTaskStore, TransferTaskNameConflictError, nextTransferTaskCopyName } from "@/stores/transferTaskStore";
 import { useToast } from "@/composables/useToast";
 import type { CatalogInfo } from "@/types/database";
-import { ArrowRightLeft, ArrowLeftRight, Loader2, X } from "@lucide/vue";
+import { createTransferDatabaseSql } from "./transferDatabase";
+import { DatabasePlus, ArrowRightLeft, ArrowLeftRight, Loader2, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { tasks, startDataTransferTask } = useExportTracker();
@@ -250,6 +251,16 @@ const targetCatalog = ref("");
 const targetCatalogs = ref<CatalogInfo[]>([]);
 const targetDatabase = ref("");
 const targetDatabases = ref<string[]>([]);
+const supportsNewDatabase = computed(() => connectionType(targetConnectionId.value) === "mysql");
+const createTargetDatabase = ref(false);
+const pendingDatabase = computed(() => supportsNewDatabase.value && createTargetDatabase.value && !targetDatabases.value.includes(targetDatabase.value));
+const databaseReview = ref({ sql: "", message: "" });
+const showDatabaseReview = ref(false);
+
+function selectTargetDatabase(value: string) {
+  createTargetDatabase.value = supportsNewDatabase.value && !targetDatabases.value.includes(value);
+  targetDatabase.value = value;
+}
 const targetSchemas = ref<string[]>([]);
 const targetSchema = ref("");
 const pendingTargetSchemaPrefill = ref("");
@@ -310,7 +321,36 @@ const ownershipMissingOwners = ref<string[]>([]);
 const ownershipTargetOwner = ref("");
 let resolveOwnershipConfirmation: ((policy: api.TransferOwnershipPolicy | null) => void) | undefined;
 const transferSubmission = createTransferSubmission({
-  ensureWritable: (request) => ensureReadOnlyWriteAccess({ connection: store.getConfig(request.targetConnectionId), source: t("readOnlyUnlock.sourceTransfer"), treatAsMutation: true }),
+  async ensureWritable(request) {
+    const needsDatabase = pendingDatabase.value;
+    const connection = store.getConfig(request.targetConnectionId);
+    if (!(await ensureReadOnlyWriteAccess({ connection, source: t("readOnlyUnlock.sourceTransfer"), treatAsMutation: true }))) return false;
+    if (!needsDatabase) return true;
+    if (connection?.db_type !== "mysql" || pendingTransferId.value !== request.transferId) return false;
+    const source = connectionType(request.sourceConnectionId) === "mysql" ? (await api.listDatabaseMetadata(request.sourceConnectionId)).find((db) => db.name === request.sourceDatabase) : undefined;
+    if (pendingTransferId.value !== request.transferId) return false;
+    const sql = createTransferDatabaseSql(request.targetDatabase, source);
+    const message = connection.name + " · " + request.targetDatabase + "\n" + t("transfer.createDatabaseHint");
+    const accepted = await confirmTransferWithProductionSafety({
+      request,
+      connection,
+      reviewText: message + "\n" + sql,
+      source: t("transfer.title"),
+      confirm: () =>
+        new Promise((resolve) => {
+          databaseReview.value = { sql, message };
+          resolveTransferConfirmation = resolve;
+          showDatabaseReview.value = true;
+        }),
+    });
+    if (!accepted || pendingTransferId.value !== request.transferId) return false;
+    await api.executeQuery(request.targetConnectionId, "", sql);
+    await store.ensureVisibleDatabase(request.targetConnectionId, request.targetDatabase);
+    await store.loadDatabases(request.targetConnectionId, { force: true });
+    if (pendingTransferId.value !== request.transferId) return false;
+    if (targetConnectionId.value === request.targetConnectionId && !targetDatabases.value.includes(request.targetDatabase)) targetDatabases.value.push(request.targetDatabase);
+    return true;
+  },
   async preview(request) {
     isPreparingReview.value = true;
     try {
@@ -866,6 +906,7 @@ watch(targetConnectionId, async (id) => {
   }
   targetCatalog.value = "";
   targetCatalogs.value = [];
+  createTargetDatabase.value = false;
   targetDatabase.value = "";
   targetSchemas.value = [];
   targetSchema.value = "";
@@ -888,6 +929,7 @@ watch(targetCatalog, async (catalog) => {
     return;
   }
   if (!targetConnectionId.value) return;
+  createTargetDatabase.value = false;
   targetDatabase.value = "";
   targetSchemas.value = [];
   targetSchema.value = "";
@@ -1008,6 +1050,7 @@ function resetState(cancelTaskLoad = true) {
   targetConnectionId.value = "";
   targetCatalog.value = "";
   targetCatalogs.value = [];
+  createTargetDatabase.value = false;
   targetDatabase.value = "";
   targetDatabases.value = [];
   targetSchemas.value = [];
@@ -1043,6 +1086,7 @@ function resetState(cancelTaskLoad = true) {
  * 一次点击即可反转传输方向。对象树只属于源端，旧选择作废，按新源端重新加载。
  */
 function swapSourceAndTarget() {
+  createTargetDatabase.value = false;
   const sourceState = {
     connectionId: sourceConnectionId.value,
     catalog: sourceCatalog.value,
@@ -1259,6 +1303,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetConnectionId: targetConnectionId.value,
     targetCatalog: normalizeTransferCatalog(targetCatalog.value, targetCatalogs.value) || undefined,
     targetDatabase: targetDatabaseName.value,
+    ...(createTargetDatabase.value ? { createTargetDatabase: true } : {}),
     targetSchema: targetSchema.value || undefined,
     objects,
     content: transferContent.value,
@@ -1449,6 +1494,7 @@ async function loadSavedTaskTarget(config: TransferTaskConfig, isTaskLoadStale: 
     if (isTaskLoadStale()) return;
   }
   const targetConfig = store.getConfig(config.targetConnectionId);
+  createTargetDatabase.value = supportsNewDatabase.value && config.createTargetDatabase === true;
   const targetDatabaseOption = encodedDatabase(config.targetConnectionId, config.targetDatabase);
   if (targetDatabase.value !== targetDatabaseOption) {
     skipTargetDatabaseWatch.value = true;
@@ -1821,6 +1867,7 @@ function resolveStartDecision(confirmed: boolean) {
   rememberTransferPackageDrafts();
   const resolve = resolveTransferConfirmation;
   resolveTransferConfirmation = undefined;
+  showDatabaseReview.value = false;
   showStartConfirm.value = false;
   showSqlPreviewConfirm.value = false;
   resolve?.(confirmed);
@@ -1842,9 +1889,9 @@ function cancelPendingTransfer() {
 }
 
 watch(
-  showStartConfirm,
-  (isOpen) => {
-    if (!isOpen) resolveStartDecision(false);
+  [showStartConfirm, showDatabaseReview],
+  ([start, database]) => {
+    if (!start && !database) resolveStartDecision(false);
   },
   { flush: "sync" },
 );
@@ -1918,7 +1965,7 @@ watch(
         <div class="min-h-0 flex-1 overflow-y-auto pl-4 pr-1 scrollbar-thin">
           <div class="flex flex-col gap-5 py-3">
             <!-- Source / Target Side by Side -->
-            <div class="grid grid-cols-[1fr_auto_1fr] gap-4 items-start">
+            <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-4 items-start">
               <!-- Source Section -->
               <div class="space-y-3">
                 <div class="text-sm font-medium text-blue-500">
@@ -1943,6 +1990,7 @@ watch(
                 <div v-if="sourceCatalogs.length > 1" class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.sourceCatalog") }}</Label>
                   <SearchableSelect
+                    object-kind="CATALOG"
                     v-model="sourceCatalog"
                     :options="sourceCatalogs.map((c) => c.name)"
                     :placeholder="t('transfer.selectCatalog')"
@@ -1957,6 +2005,7 @@ watch(
                 <div class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
                   <SearchableSelect
+                    object-kind="DATABASE"
                     v-model="sourceDatabase"
                     :options="sourceDatabases"
                     :display-name="(option) => databaseOptionLabel(sourceConnectionId, option)"
@@ -1973,6 +2022,7 @@ watch(
                 <div v-if="sourceSchemas.length" class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.sourceSchema") }}</Label>
                   <SearchableSelect
+                    object-kind="SCHEMA"
                     v-model="sourceSchema"
                     :options="sourceSchemas"
                     :placeholder="t('transfer.selectSchema')"
@@ -1987,7 +2037,7 @@ watch(
 
               <!-- Swap source / target -->
               <div class="flex items-center pt-8">
-                <Button variant="ghost" size="icon" class="h-7 w-7" :title="t('transfer.swap')" :aria-label="t('transfer.swap')" @click="swapSourceAndTarget">
+                <Button variant="ghost" size="icon" class="h-7 w-7" :disabled="pendingDatabase" :title="t('transfer.swap')" :aria-label="t('transfer.swap')" @click="swapSourceAndTarget">
                   <ArrowLeftRight class="w-3.5 h-3.5" />
                 </Button>
               </div>
@@ -2016,6 +2066,7 @@ watch(
                 <div v-if="targetCatalogs.length > 1" class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.targetCatalog") }}</Label>
                   <SearchableSelect
+                    object-kind="CATALOG"
                     v-model="targetCatalog"
                     :options="targetCatalogs.map((c) => c.name)"
                     :placeholder="t('transfer.selectCatalog')"
@@ -2030,22 +2081,33 @@ watch(
                 <div class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.targetDatabase") }}</Label>
                   <SearchableSelect
-                    v-model="targetDatabase"
+                    :object-kind="pendingDatabase ? 'NEW_DATABASE' : 'DATABASE'"
+                    :model-value="targetDatabase"
+                    @update:model-value="selectTargetDatabase"
+                    :allow-custom="supportsNewDatabase"
                     :options="targetDatabases"
                     :display-name="(option) => databaseOptionLabel(targetConnectionId, option)"
-                    :placeholder="t('transfer.selectDatabase')"
-                    :search-placeholder="t('transfer.searchDatabase')"
+                    :placeholder="supportsNewDatabase ? t('transfer.selectOrCreateDatabase') : t('transfer.selectDatabase')"
+                    :search-placeholder="supportsNewDatabase ? t('transfer.selectOrCreateDatabase') : t('transfer.searchDatabase')"
                     :empty-text="t('common.noResults')"
-                    :disabled="!targetDatabases.length"
+                    :disabled="!targetDatabases.length && !supportsNewDatabase"
                     trigger-variant="outline"
                     trigger-class="h-8 w-full justify-between text-xs"
                     content-class="w-[var(--reka-popover-trigger-width)]"
-                  />
+                  >
+                    <template #custom-option-label="{ value }">
+                      <span class="flex items-center gap-1.5 text-primary"
+                        ><DatabasePlus class="size-3.5 shrink-0" />{{ t("sqlFile.newDatabase") }} <span class="truncate">{{ value }}</span></span
+                      >
+                    </template>
+                  </SearchableSelect>
+                  <p v-if="pendingDatabase" class="text-xs text-muted-foreground">{{ t("transfer.createDatabaseHint") }}</p>
                 </div>
 
                 <div v-if="targetSchemas.length" class="space-y-1.5">
                   <Label class="text-xs">{{ t("transfer.targetSchema") }}</Label>
                   <SearchableSelect
+                    object-kind="SCHEMA"
                     v-model="targetSchema"
                     :options="targetSchemas"
                     :placeholder="t('transfer.selectSchema')"
@@ -2215,7 +2277,7 @@ watch(
       </div>
 
       <DialogFooter class="shrink-0">
-        <p v-if="canStart && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <p v-if="canStart && !pendingDatabase && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
           {{ t("transfer.cancel") }}
@@ -2277,6 +2339,8 @@ watch(
       </DialogFooter>
     </DialogContent>
   </Dialog>
+
+  <DangerConfirmDialog v-model:open="showDatabaseReview" :title="t('sqlFile.newDatabase')" :sql="databaseReview.sql" :message="databaseReview.message" :close-on-confirm="false" @confirm="resolveStartDecision(true)" />
 
   <DangerConfirmDialog
     v-model:open="showSqlPreviewConfirm"

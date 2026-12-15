@@ -3360,6 +3360,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Mostrar selecionadas",
     showSelectedColumnsHint: "Mostrar apenas os campos correspondentes à pesquisa atual.",
     viewOptions: "Opções de visualização",
+    showQueryResultDdlButton: "Mostrar botão DDL",
     resultRunDisplayMode: "Abas de resultados",
     resultRunDisplayList: "Lista",
     resultRunDisplayTabs: "Abas",
@@ -4522,7 +4523,7 @@ export default withEnglishFallback({
     catOther: "Outro",
     unsupported: "O plano de execução ainda não é suportado para este banco de dados",
     emptySql: "Nenhum SQL para explicar",
-    unsafe: "Esta primeira versão explica apenas instruções SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecione uma única instrução SQL compatível. A compatibilidade depende do banco de dados e do modo do plano de execução.",
   },
   profile: {
     title: "Perfil",
@@ -6112,6 +6113,14 @@ export default withEnglishFallback({
     stepSkipped: "Ignorado porque uma etapa anterior obrigatória falhou.",
     selectedObjectsCount: "{count} objetos selecionados",
     generatePassword: "Gerar senha",
+    resourceLimits: "Limites de recursos",
+    max_user_connections: "Máximo de conexões simultâneas",
+    max_connections: "Máximo de conexões por hora",
+    max_questions: "Máximo de consultas por hora",
+    max_updates: "Máximo de atualizações por hora",
+    limitHint: "Quando definido como 0, as conexões simultâneas seguem a configuração global max_user_connections e os itens correspondentes por hora não têm limite.",
+    invalidLimit: "Digite um número inteiro entre 0 e 4294967295.",
+    limitsUnavailable: "Não foi possível ler os limites de recursos desta conta.",
   },
   xuguUserPermissions: {
     title: "Usuários e privilégios do Xugu",
@@ -8514,6 +8523,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Preservar os placeholders de modelo em strings entre aspas simples",
   },
   transfer: {
+    selectOrCreateDatabase: "Selecione um banco ou digite um novo nome",
+    createDatabaseHint: "Ao confirmar, o banco será criado antes da prévia e mantido se você cancelar a transferência.",
     preparingReview: "Preparando o plano de transferência",
     reviewBeforeStart: "Selecione Iniciar transferência para revisar o plano e confirmar antes de gravar dados.",
     log: {

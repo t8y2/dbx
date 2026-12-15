@@ -2457,6 +2457,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Seçilənləri göstər",
     showSelectedColumnsHint: "Yalnız cari axtarışa uyğun sahələri göstər.",
     viewOptions: "Görünüş seçimləri",
+    showQueryResultDdlButton: "DDL düyməsini göstər",
     resultRunDisplayMode: "Nəticə vərəqləri",
     resultRunDisplayList: "Siyahı",
     resultRunDisplayTabs: "Yan-yana",
@@ -3335,7 +3336,7 @@ export default withEnglishFallback({
     catOther: "Digər",
     unsupported: "Bu verilənlər bazası üçün icra planı hələ dəstəklənmir",
     emptySql: "İzah ediləcək SQL yoxdur",
-    unsafe: "Bu ilk versiya yalnız SELECT / WITH / TABLE / VALUES əmrlərini izah edir",
+    unsafe: "Dəstəklənən bir SQL əmri seçin. Hansı əmrlərin dəstəkləndiyi verilənlər bazasından və icra planı rejimindən asılıdır.",
   },
   profile: {
     title: "Profil",
@@ -4932,6 +4933,14 @@ export default withEnglishFallback({
     scopeSequences: "ardıcıllıqlar",
     scopeFunctions: "funksiyalar",
     stepSkipped: "Tələb olunan əvvəlki addım uğursuz olduğu üçün ötürüldü.",
+    resourceLimits: "Resurs məhdudiyyətləri",
+    max_user_connections: "Maksimum eyni vaxtlı bağlantı sayı",
+    max_connections: "Saatda maksimum bağlantı sayı",
+    max_questions: "Saatda maksimum sorğu sayı",
+    max_updates: "Saatda maksimum yeniləmə sayı",
+    limitHint: "0 olaraq təyin edildikdə, eyni vaxtlı bağlantı sayı qlobal max_user_connections parametrindən istifadə edir, saatlıq uyğun göstəricilərə yuxarı hədd qoyulmur.",
+    invalidLimit: "Zəhmət olmasa 0 ilə 4294967295 arasında tam ədəd daxil edin.",
+    limitsUnavailable: "Bu hesabın resurs məhdudiyyətlərini oxumaq mümkün deyil.",
   },
   damengJobAdmin: {
     title: "Dameng agent tapşırıqları",
@@ -6830,6 +6839,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Verilənlər bazası seçin və ya yeni ad yazın",
+    createDatabaseHint: "Təsdiqdən sonra baza önizləmədən əvvəl yaradılır və köçürmə ləğv edilsə də saxlanılır.",
     preparingReview: "Köçürmə planı hazırlanır",
     log: {
       title: "İcra jurnalı",

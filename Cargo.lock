@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.80"
+version = "0.6.81"
 dependencies = [
  "anyhow",
  "axum",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.151"
+version = "0.4.152"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.151"
+version = "0.4.152"
 dependencies = [
  "async-trait",
  "axum",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.80"
+version = "0.6.81"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",

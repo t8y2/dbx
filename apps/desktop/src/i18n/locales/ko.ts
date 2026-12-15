@@ -3366,6 +3366,7 @@ export default withEnglishFallback({
     showSelectedColumns: "선택 항목 표시",
     showSelectedColumnsHint: "현재 검색과 일치하는 필드만 표시합니다.",
     viewOptions: "보기 옵션",
+    showQueryResultDdlButton: "DDL 버튼 표시",
     resultRunDisplayMode: "결과 탭",
     resultRunDisplayList: "목록",
     resultRunDisplayTabs: "바둑판",
@@ -4318,7 +4319,7 @@ export default withEnglishFallback({
     catOther: "기타",
     unsupported: "이 데이터베이스에서는 아직 실행 계획을 지원하지 않습니다",
     emptySql: "실행 계획을 볼 SQL이 없습니다",
-    unsafe: "이 첫 번째 버전은 SELECT / WITH / TABLE / VALUES 구문만 지원합니다",
+    unsafe: "지원되는 SQL 문을 하나만 선택하세요. 지원 범위는 데이터베이스와 실행 계획 모드에 따라 다릅니다.",
   },
   profile: {
     title: "프로파일러",
@@ -6210,6 +6211,14 @@ export default withEnglishFallback({
     stepSkipped: "필요한 이전 단계가 실패하여 건너뜁니다.",
     selectedObjectsCount: "{count}개 개체 선택됨",
     generatePassword: "비밀번호 생성",
+    resourceLimits: "리소스 제한",
+    max_user_connections: "최대 동시 연결 수",
+    max_connections: "시간당 최대 연결 횟수",
+    max_questions: "시간당 최대 쿼리 수",
+    max_updates: "시간당 최대 업데이트 수",
+    limitHint: "0으로 설정하면 동시 연결 수는 전역 max_user_connections 설정을 따르며, 시간당 해당 항목에는 상한이 없습니다.",
+    invalidLimit: "0에서 4294967295 사이의 정수를 입력하세요.",
+    limitsUnavailable: "이 계정의 리소스 제한을 읽을 수 없습니다.",
   },
   nativeJobs: {
     readOnlyNotice: "이 버전에서는 GaussDB 작업을 읽기 전용으로 볼 수 있습니다. 세부 정보는 확인할 수 있지만 생성, 편집, 삭제는 아직 지원하지 않습니다.",
@@ -8248,6 +8257,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "작은따옴표 문자열의 템플릿 자리 표시자 유지",
   },
   transfer: {
+    selectOrCreateDatabase: "데이터베이스 선택 또는 새 이름 입력",
+    createDatabaseHint: "확인하면 미리 보기 전에 데이터베이스가 생성됩니다. 전송을 취소해도 유지됩니다.",
     preparingReview: "전송 계획 준비 중",
     reviewBeforeStart: "전송 시작을 선택하면 전송 계획을 검토하고 확인한 후에 데이터가 기록됩니다.",
     log: {

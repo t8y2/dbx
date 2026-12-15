@@ -2451,6 +2451,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Seçilenleri göster",
     showSelectedColumnsHint: "Yalnızca mevcut aramayla eşleşen alanları göster.",
     viewOptions: "Görünüm seçenekleri",
+    showQueryResultDdlButton: "DDL düğmesini göster",
     resultRunDisplayMode: "Sonuç sekmeleri",
     resultRunDisplayList: "Liste",
     resultRunDisplayTabs: "Döşeli",
@@ -3312,7 +3313,7 @@ export default withEnglishFallback({
     catOther: "Diğer",
     unsupported: "Yürütme planı bu veritabanı için henüz desteklenmiyor",
     emptySql: "Açıklanacak SQL yok",
-    unsafe: "Bu ilk sürüm yalnızca SELECT / WITH / TABLE / VALUES ifadelerini açıklar",
+    unsafe: "Desteklenen tek bir SQL ifadesi seçin. Desteklenen ifadeler veritabanına ve yürütme planı moduna göre değişir.",
   },
   profile: {
     title: "Profil",
@@ -4837,6 +4838,14 @@ export default withEnglishFallback({
     scopeSequences: "diziler",
     scopeFunctions: "işlevler",
     stepSkipped: "Gerekli bir önceki adım başarısız olduğu için atlandı.",
+    resourceLimits: "Kaynak sınırları",
+    max_user_connections: "Maksimum eşzamanlı bağlantı sayısı",
+    max_connections: "Saatlik maksimum bağlantı sayısı",
+    max_questions: "Saatlik maksimum sorgu sayısı",
+    max_updates: "Saatlik maksimum güncelleme sayısı",
+    limitHint: "0 olarak ayarlandığında, eşzamanlı bağlantı sayısı genel max_user_connections ayarını izler; saatlik ilgili öğeler için üst sınır uygulanmaz.",
+    invalidLimit: "Lütfen 0 ile 4294967295 arasında bir tam sayı girin.",
+    limitsUnavailable: "Bu hesabın kaynak sınırları okunamadı.",
   },
   damengJobAdmin: {
     title: "Dameng Agent İşleri",
@@ -6726,6 +6735,8 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    selectOrCreateDatabase: "Veritabanı seçin veya yeni ad girin",
+    createDatabaseHint: "Onayla birlikte önizlemeden önce veritabanı oluşturulur. Aktarım iptal edilse de korunur.",
     preparingReview: "Aktarım planı hazırlanıyor",
     reviewBeforeStart: "Aktarımı Başlat'ı seçerek veriler yazılmadan önce aktarım planını inceleyip onaylayın.",
     log: {

@@ -3180,6 +3180,98 @@ fn oracle_compatible_databases_keep_comment_on_sql() {
     }
 }
 
+fn commented_existing_column(original_comment: Option<&str>, comment: &str) -> EditableStructureColumn {
+    let mut col = existing_pk_column("NAME", "VARCHAR2(100)", false, false);
+    col.comment = comment.to_string();
+    col.original.as_mut().unwrap().comment = original_comment.map(str::to_string);
+    col
+}
+
+#[test]
+fn oracle_clearing_column_comment_uses_empty_string_literal() {
+    let options_for = |comment: &str, original_comment: Option<&str>| {
+        structure_change_options(
+            DatabaseType::Oracle,
+            Some("APP"),
+            "USERS",
+            vec![commented_existing_column(original_comment, comment)],
+        )
+    };
+
+    for cleared in ["", "   ", "\t\n"] {
+        let result = build_table_structure_change_sql(options_for(cleared, Some("old comment")));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(
+            result.statements,
+            vec!["COMMENT ON COLUMN \"APP\".\"USERS\".\"NAME\" IS '';"],
+            "cleared comment: {cleared:?}"
+        );
+    }
+
+    let result = build_table_structure_change_sql(options_for("新注释", Some("old comment")));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["COMMENT ON COLUMN \"APP\".\"USERS\".\"NAME\" IS '新注释';"]);
+
+    let result = build_table_structure_change_sql(options_for("user's name", Some("old comment")));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["COMMENT ON COLUMN \"APP\".\"USERS\".\"NAME\" IS 'user''s name';"]);
+
+    // Unchanged comment and an originally-empty comment both emit no statement.
+    let result = build_table_structure_change_sql(options_for("old comment", Some("old comment")));
+    assert!(result.statements.is_empty(), "{:?}", result.statements);
+    let result = build_table_structure_change_sql(options_for("", None));
+    assert!(result.statements.is_empty(), "{:?}", result.statements);
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Oracle),
+        driver_profile: None,
+        identifier_quote: None,
+        schema: Some("APP".to_string()),
+        table_name: "USERS".to_string(),
+        column: commented_existing_column(Some("old comment"), ""),
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, vec!["COMMENT ON COLUMN \"APP\".\"USERS\".\"NAME\" IS '';"]);
+}
+
+#[test]
+fn oracle_clearing_table_comment_uses_empty_string_literal() {
+    let mut options = structure_change_options(DatabaseType::Oracle, Some("APP"), "USERS", Vec::new());
+    options.table_comment = Some("   ".to_string());
+    options.original_table_comment = Some("old table comment".to_string());
+
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["COMMENT ON TABLE \"APP\".\"USERS\" IS '';"]);
+}
+
+#[test]
+fn non_oracle_clearing_column_comment_keeps_is_null() {
+    for database_type in [DatabaseType::OceanbaseOracle, DatabaseType::Dameng] {
+        let result = build_table_structure_change_sql(structure_change_options(
+            database_type,
+            Some("APP"),
+            "USERS",
+            vec![commented_existing_column(Some("old comment"), "")],
+        ));
+        assert!(result.warnings.is_empty(), "{database_type:?}: {:?}", result.warnings);
+        assert_eq!(
+            result.statements,
+            vec!["COMMENT ON COLUMN \"APP\".\"USERS\".\"NAME\" IS NULL;"],
+            "{database_type:?}"
+        );
+    }
+
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Postgres,
+        Some("public"),
+        "users",
+        vec![commented_existing_column(Some("old comment"), "")],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["COMMENT ON COLUMN \"public\".\"users\".\"NAME\" IS NULL;"]);
+}
+
 #[test]
 fn mysql_create_index_with_comment() {
     let mut col = column("name");

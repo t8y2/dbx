@@ -414,6 +414,23 @@ function buttonWithText(root: HTMLElement, text: string): HTMLButtonElement {
   return button;
 }
 
+async function mountWideCharColumnEditor() {
+  const draftOverride = draft();
+  const firstColumn = draftOverride.columns[0];
+  if (!firstColumn) throw new Error("Missing draft column");
+  firstColumn.dataType = "VARCHAR2(100)";
+  firstColumn.original.data_type = "VARCHAR2(100)";
+  return mountEditor("dameng", false, { draftOverride });
+}
+
+function lengthColumnWidthPx(root: HTMLElement): string {
+  const headerCells = Array.from(root.querySelectorAll<HTMLElement>(".structure-column-virtual-header-table th"));
+  const lengthCellIndex = headerCells.findIndex((cell) => cell.textContent?.includes("structureEditor.length"));
+  if (lengthCellIndex < 0) throw new Error("Missing length column header");
+  const cols = root.querySelectorAll<HTMLElement>(".structure-column-virtual-header-table colgroup col");
+  return cols[lengthCellIndex]?.style.width ?? "";
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.connectionIdentifierQuote.mockReturnValue(undefined);
@@ -932,12 +949,22 @@ describe("TableStructureEditor action column", () => {
     expect(root.querySelector("[data-field-shortcut-hints]")).toBeNull();
 
     const addTooltip = root.querySelector<HTMLElement>("[data-add-column-shortcut-tooltip]");
+    const addButton = root.querySelector<HTMLElement>('button[aria-label="structureEditor.addColumn"]');
+    const copyColumnsButton = root.querySelector<HTMLElement>('button[aria-label="structureEditor.copyColumns"]');
     const copyButton = root.querySelector<HTMLElement>("[data-copy-column-shortcut-button]");
     const deleteButton = root.querySelector<HTMLElement>("[data-delete-column-shortcut-button]");
     expect(addTooltip?.getAttribute("delay-duration")).toBe("500");
-    expect(root.querySelector("[data-add-column-shortcut-content]")?.textContent).toBe("Shift+Enter");
-    // The add control already renders its label, so that hint stays a bare shortcut.
-    expect(root.querySelector("[data-add-column-shortcut-content]")?.textContent).not.toContain("structureEditor.addColumn");
+    const addShortcutContent = root.querySelector("[data-add-column-shortcut-content]");
+    expect(addShortcutContent?.textContent).toContain("structureEditor.addColumn");
+    expect(addShortcutContent?.textContent).toContain("Shift + ↵");
+    // No native title beside the custom tooltip, otherwise both render at once (#17001).
+    expect(addButton?.getAttribute("title")).toBeNull();
+    expect(addButton?.getAttribute("aria-label")).toBe("structureEditor.addColumn");
+    expect(copyColumnsButton?.getAttribute("title")).toBeNull();
+    expect(copyColumnsButton?.getAttribute("aria-label")).toBe("structureEditor.copyColumns");
+    const copyColumnsShortcutContent = root.querySelector("[data-copy-columns-shortcut-content]");
+    expect(copyColumnsShortcutContent?.textContent).toContain("structureEditor.copyColumns");
+    expect(copyColumnsShortcutContent?.textContent).toContain("Ctrl + Shift + C");
     // The icon-only copy/delete controls name the action next to the shortcut in native titles (#9870).
     expect(root.querySelector("[data-copy-column-shortcut-tooltip]")).toBeNull();
     expect(root.querySelector("[data-delete-column-shortcut-tooltip]")).toBeNull();
@@ -974,6 +1001,92 @@ describe("TableStructureEditor action column", () => {
     const addedInput = root.querySelector<HTMLInputElement>('[data-column-row-index="1"] [data-column-name-input]');
     expect(addedInput?.value).toBe("");
     expect(document.activeElement).toBe(addedInput);
+  });
+
+  it("adds a field on Shift+Enter from the column grid surface", async () => {
+    const root = await mountEditor("dameng");
+    const scroller = root.querySelector<HTMLElement>(".structure-column-virtual-scroller");
+    if (!scroller) throw new Error("Missing column grid scroller");
+
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true, repeat: true }));
+    await nextTick();
+    expect(root.querySelector('[data-column-row-index="1"]')).toBeNull();
+
+    scroller.focus();
+    scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true }));
+
+    await vi.waitFor(() => expect(root.querySelector('[data-column-row-index="1"]')).not.toBeNull());
+    expect(document.activeElement).toBe(root.querySelector('[data-column-row-index="1"] [data-column-name-input]'));
+  });
+
+  it("adds a field on Shift+Enter while the add-column toolbar button has focus", async () => {
+    const root = await mountEditor("dameng");
+    const addButton = root.querySelector<HTMLButtonElement>('button[aria-label="structureEditor.addColumn"]');
+    if (!addButton) throw new Error("Missing add column button");
+
+    addButton.focus();
+    addButton.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true }));
+
+    await vi.waitFor(() => expect(root.querySelector('[data-column-row-index="1"]')).not.toBeNull());
+  });
+
+  it("does not add a field on Shift+Enter inside the column search input", async () => {
+    const root = await mountEditor("dameng");
+    const searchInput = root.querySelector<HTMLInputElement>('input[placeholder="structureEditor.searchColumns"]');
+    if (!searchInput) throw new Error("Missing column search input");
+
+    searchInput.focus();
+    searchInput.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true }));
+
+    await nextTick();
+    expect(root.querySelector('[data-column-row-index="1"]')).toBeNull();
+  });
+
+  it("leaves Shift+Enter to focused row controls such as the column type picker", async () => {
+    const root = await mountEditor("dameng");
+    const typePicker = root.querySelector<HTMLButtonElement>('[data-searchable-select="true"]');
+    if (!typePicker) throw new Error("Missing column type picker");
+
+    typePicker.focus();
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", shiftKey: true });
+    typePicker.dispatchEvent(event);
+
+    await nextTick();
+    expect(event.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-column-row-index="1"]')).toBeNull();
+  });
+
+  it.each([
+    { density: "compact", expected: "160px" },
+    { density: "standard", expected: "176px" },
+    { density: "comfortable", expected: "192px" },
+  ] as const)("keeps the length unit selector wide enough for CHAR/BYTE in $density density", async ({ density, expected }) => {
+    const previousDensity = mocks.editorSettings.structureEditorDensity;
+    mocks.editorSettings.structureEditorDensity = density;
+    try {
+      const root = await mountWideCharColumnEditor();
+      const unitTrigger = root.querySelector<HTMLElement>('[aria-label="structureEditor.lengthUnit"]');
+      if (!unitTrigger) throw new Error("Missing length unit selector");
+      expect(unitTrigger.className).toContain("w-auto");
+      expect(unitTrigger.className).toContain("min-w-20");
+      expect(unitTrigger.className).not.toContain("w-16");
+      expect(lengthColumnWidthPx(root)).toBe(expected);
+    } finally {
+      mocks.editorSettings.structureEditorDensity = previousDensity;
+    }
+  });
+
+  it.each([
+    { savedWidth: 100, expected: "160px" },
+    { savedWidth: 240, expected: "240px" },
+  ])("keeps saved column widths compatible with the compact length floor ($savedWidth -> $expected)", async ({ savedWidth, expected }) => {
+    window.localStorage.setItem("dbx-structure-editor-column-widths", JSON.stringify({ compact: [28, 168, 136, savedWidth, 60, 52, 108, 220, 80, 120, 144, 108] }));
+    try {
+      const root = await mountWideCharColumnEditor();
+      expect(lengthColumnWidthPx(root)).toBe(expected);
+    } finally {
+      window.localStorage.removeItem("dbx-structure-editor-column-widths");
+    }
   });
 
   it("copies the field below the focused input on Mod+D", async () => {

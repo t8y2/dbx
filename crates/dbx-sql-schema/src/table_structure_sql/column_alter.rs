@@ -853,9 +853,17 @@ pub(super) fn build_oracle_like_existing_column_sql(
         }
         statements.push(format!("ALTER TABLE {table} MODIFY ({});", parts.join(" ")));
     }
-    if clean(&column.comment) != original_comment(column) {
+    let comment = clean(&column.comment);
+    if comment != original_comment(column) {
+        // Oracle's `COMMENT ON COLUMN ... IS` requires a string literal; `IS NULL` fails
+        // with ORA-01780, so clearing a comment must emit an empty literal. Other Oracle-
+        // compatible dialects keep the existing `IS NULL` form until verified on live servers.
         let comment_value =
-            if clean(&column.comment).is_empty() { "NULL".to_string() } else { quote_string(&clean(&column.comment)) };
+            if comment.is_empty() && database_type != Some(crate::models::connection::DatabaseType::Oracle) {
+                "NULL".to_string()
+            } else {
+                quote_string(&comment)
+            };
         statements
             .push(format!("COMMENT ON COLUMN {table}.{} IS {comment_value};", quote_ident(dialect, &current_name)));
     }

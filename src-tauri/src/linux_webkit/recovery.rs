@@ -4,7 +4,9 @@ use gtk::{glib, prelude::*};
 use object::Object;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::fs::{self, File};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +67,30 @@ pub(super) fn marker_path(
     data_dir.join(format!(".linux-webkit-{:x}.pending", hash.finalize()))
 }
 
+// An X11 re-exec can fail before WebKit starts. Scope that failure to
+// the display connection, so a restored Wayland socket gets a fresh try
+// even when the compositor reuses the same name.
+pub(super) fn gdk_failure_path(data_dir: &Path, get: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let socket =
+        PathBuf::from(get("XDG_RUNTIME_DIR").unwrap_or_default()).join(get("WAYLAND_DISPLAY").unwrap_or_default());
+    let identity = fs::metadata(&socket).ok().map(|m| (m.dev(), m.ino()));
+    let display = (socket, identity, get("WAYLAND_SOCKET"), get("DISPLAY"), get("GDK_BACKEND"));
+    let hash = Sha256::digest(format!("{display:?}"));
+    data_dir.join(format!(".linux-gdk-{hash:x}.failed"))
+}
+
+pub(super) fn record_gdk_failure(path: &Path) -> std::io::Result<()> {
+    // The normal data directory preparation runs after GTK initialization.
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match File::create_new(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 // The existence of this file is enough to roll back on the next launch.
 // A second instance, a manual renderer override and a compatibility-mode
 // launch must never acknowledge or replace a previous attempt.
@@ -74,15 +100,6 @@ pub(crate) struct Trial {
 }
 
 impl Trial {
-    /// Record a failure that happens before `begin` can arm the marker.
-    pub(crate) fn record_failure(&self) {
-        if !self.retrying_failure {
-            if let Err(error) = File::create_new(&self.path) {
-                eprintln!("[GPU] cannot record WebKit startup: {error}");
-            }
-        }
-    }
-
     pub(crate) fn plan(path: PathBuf, retry: bool) -> Option<Self> {
         let retrying_failure = path.exists();
         if retrying_failure && !retry {
@@ -120,10 +137,29 @@ enum Outcome {
 #[derive(Default)]
 struct Stability {
     first_frame: Cell<Option<(Instant, i64)>>,
+    awaiting_reload: Cell<bool>,
 }
 
 impl Stability {
+    fn web_process_terminated(&self, reason: WebProcessTerminationReason) -> Option<Outcome> {
+        if reason != WebProcessTerminationReason::TerminatedByApi {
+            return Some(Outcome::WebProcessTerminated);
+        }
+        // The dead page can keep reporting ready and responsive. Only a new
+        // load can qualify again; a clean shutdown still cancels the attempt.
+        self.awaiting_reload.set(true);
+        None
+    }
+
+    fn load_started(&self) {
+        self.first_frame.set(None);
+        self.awaiting_reload.set(false);
+    }
+
     fn observe(&self, now: Instant, frame: Option<i64>) -> bool {
+        if self.awaiting_reload.get() {
+            return false;
+        }
         let Some(frame) = frame else {
             self.first_frame.set(None);
             return false;
@@ -134,11 +170,6 @@ impl Stability {
         self.first_frame.set(Some((now, frame)));
         false
     }
-}
-
-/// `TerminatedByApi` is a deliberate teardown, not a failed graphics trial.
-fn termination_outcome(reason: WebProcessTerminationReason) -> Option<Outcome> {
-    (reason != WebProcessTerminationReason::TerminatedByApi).then_some(Outcome::WebProcessTerminated)
 }
 
 impl Attempt {
@@ -161,19 +192,20 @@ impl Attempt {
         if let Err(error) = window.with_webview(move |webview| {
             let view = webview.inner();
             let attempt = self.clone();
+            let stability = Rc::new(Stability::default());
+            let on_termination = stability.clone();
             view.connect_web_process_terminated(move |_, reason| {
-                if let Some(outcome) = termination_outcome(reason) {
+                if let Some(outcome) = on_termination.web_process_terminated(reason) {
                     attempt.finish(outcome);
                 }
             });
 
             // A Wayland protocol error can kill the UI process even after JS
             // reports ready. Wait for a subsequent frame and a stable main loop.
-            let stability = Rc::new(Stability::default());
             let on_load = stability.clone();
             view.connect_load_changed(move |_, event| {
                 if event == LoadEvent::Started {
-                    on_load.first_frame.set(None);
+                    on_load.load_started();
                 }
             });
             let view = view.downgrade();
@@ -190,7 +222,7 @@ impl Attempt {
                     && view.is_web_process_responsive()
                     && app.state::<WorkspaceSessionState>().is_ready("main");
                 let frame = view.frame_clock().filter(|_| healthy).map(|clock| clock.frame_counter());
-                if frame.is_some() && stability.first_frame.get().is_none() {
+                if frame.is_some() && !stability.awaiting_reload.get() && stability.first_frame.get().is_none() {
                     view.queue_draw();
                 }
                 if stability.observe(Instant::now(), frame) {
@@ -229,18 +261,43 @@ mod tests {
     }
 
     #[test]
-    fn api_termination_does_not_look_like_a_graphics_crash() {
-        assert_eq!(termination_outcome(WebProcessTerminationReason::TerminatedByApi), None);
-        assert_eq!(termination_outcome(WebProcessTerminationReason::Crashed), Some(Outcome::WebProcessTerminated));
+    fn api_termination_requires_a_fresh_load_and_stability_interval() {
+        let ready = Stability::default();
+        let start = Instant::now();
+        assert!(!ready.observe(start, Some(1)));
+        assert_eq!(ready.web_process_terminated(WebProcessTerminationReason::TerminatedByApi), None);
+
+        // GTK can still report a responsive view and advance the frame clock.
+        assert!(!ready.observe(start + STABLE_FOR, Some(2)));
+        assert!(!ready.observe(start + STABLE_FOR * 2, Some(3)));
+        ready.load_started();
+        let reload = start + STABLE_FOR * 3;
+        assert!(!ready.observe(reload, Some(4)));
+        assert!(!ready.observe(reload + Duration::from_secs(1), Some(5)));
+        assert!(ready.observe(reload + STABLE_FOR, Some(6)));
     }
 
     #[test]
-    fn fallback_exec_failure_records_the_pending_marker() {
+    fn failed_gdk_restart_is_scoped_to_the_display_even_on_first_launch() {
+        use std::os::unix::net::UnixListener;
+
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("attempt");
-        Trial::plan(path.clone(), false).unwrap().record_failure();
-        assert!(path.exists());
-        assert!(Trial::plan(path, false).is_none());
+        let data = dir.path().join("new/profile");
+        let failure = |display: &str| {
+            gdk_failure_path(&data, |key| match key {
+                "XDG_RUNTIME_DIR" => Some(dir.path().into()),
+                "WAYLAND_DISPLAY" => Some(display.into()),
+                _ => None,
+            })
+        };
+        let missing = failure("wayland-0");
+        assert!(!data.exists());
+        record_gdk_failure(&missing).unwrap();
+        assert!(failure("wayland-0").exists());
+        assert!(!failure("wayland-1").exists());
+        let _socket = UnixListener::bind(dir.path().join("wayland-0")).unwrap();
+        assert!(!failure("wayland-0").exists());
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
     }
 
     #[test]
@@ -266,13 +323,15 @@ mod tests {
 
     #[test]
     fn closing_after_web_process_failure_does_not_erase_the_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("attempt");
-        let attempt = Trial::plan(path.clone(), false).unwrap().begin().unwrap();
-        attempt.finish(Outcome::WebProcessTerminated);
-        attempt.finish(Outcome::Cancelled);
-        attempt.finish(Outcome::Stable);
-        assert!(Trial::plan(path, false).is_none());
+        for reason in [WebProcessTerminationReason::Crashed, WebProcessTerminationReason::ExceededMemoryLimit] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("attempt");
+            let attempt = Trial::plan(path.clone(), false).unwrap().begin().unwrap();
+            attempt.finish(Stability::default().web_process_terminated(reason).unwrap());
+            attempt.finish(Outcome::Cancelled);
+            attempt.finish(Outcome::Stable);
+            assert!(Trial::plan(path, false).is_none());
+        }
     }
 
     #[test]

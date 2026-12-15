@@ -48,11 +48,11 @@ On native Wayland, DBX tries GPU acceleration with a usable NVIDIA render device
 
 On hybrid laptops, NVIDIA can drive the display while Intel or AMD renders the page. DBX handles NVIDIA explicit sync separately. WebKitGTK normally chooses between DMA-BUF and shared memory (SHM) for buffer transport. GPU rendering can work with SHM, though forcing SHM can change which GPU renders the page.
 
-If GTK falls back to X11 during an automatic NVIDIA acceleration attempt, DBX uses compatibility mode for that launch. DBX can still try acceleration the next time it starts on Wayland.
+If GTK falls back to X11 during an automatic NVIDIA acceleration attempt, DBX restarts in compatibility mode. If that restart fails, DBX starts directly in compatibility mode the next time it uses the same display connection. DBX reassesses acceleration when the Wayland connection returns.
 
 On Wayland, an automatic acceleration attempt can fail if DBX exits abnormally before the main window stabilizes. DBX then uses compatibility mode on the next launch with the same configuration. DBX reassesses the setup when the render device, GPU driving the display, desktop environment, driver or WebKitGTK build changes. Switching ports on the same GPU alone does not trigger a retry.
 
-Quit DBX completely, including its tray process, then choose one of these commands.
+Quit DBX completely, including its tray process, then choose one of these commands. A retry applies only to this launch. If GTK falls back to X11, DBX keeps any previous crash record. Run the retry command again on Wayland.
 
 | Goal | Command |
 | --- | --- |

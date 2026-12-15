@@ -11,6 +11,7 @@ use super::{
 };
 use gtk::gdk::{prelude::DisplayExtManual, Display};
 use semver::Version;
+use std::cell::LazyCell;
 use std::env::{self, var_os};
 use std::ffi::OsString;
 use std::fs;
@@ -196,41 +197,51 @@ fn wayland_hint(get: impl Fn(&str) -> Option<OsString>) -> bool {
         )
 }
 
-fn confirm_wayland(trial: Option<&Trial>) {
-    // Tao reuses this GTK initialization and its default display. GDK may
-    // have tried Wayland first but connected to X11 instead.
-    gtk::init().expect("Failed to initialize GTK");
-    if uses_wayland() {
-        return;
-    }
-    // GTK may have started worker threads, so it is too late to modify
-    // the process environment. exec keeps the PID and precedes all app setup.
-    eprintln!("[GPU] GDK fell back from Wayland, using compatibility mode");
+fn fallback_command(retry: bool) -> Command {
     let mut args = env::args_os();
     let mut command = Command::new("/proc/self/exe");
     if let Some(arg0) = args.next() {
         command.arg0(arg0);
     }
-    let error = command.args(args).env(GDK_FALLBACK, "1").exec();
+    command.args(args).env(GDK_FALLBACK, "1");
+    if retry {
+        command.env(RETRY, "1");
+    }
+    command
+}
+
+fn confirm_wayland(gdk_failure: &Path, retry: bool) {
+    // Tao reuses this GTK initialization and its default display. GDK may
+    // have tried Wayland first but connected to X11 instead.
+    gtk::init().expect("Failed to initialize GTK");
+    if uses_wayland() {
+        if retry && gdk_failure.exists() {
+            if let Err(error) = fs::remove_file(gdk_failure) {
+                eprintln!("[GPU] cannot clear GDK restart failure: {error}");
+            }
+        }
+        return;
+    }
+    // GTK may have started worker threads, so it is too late to modify
+    // the process environment. exec keeps the PID and precedes all app setup.
+    eprintln!("[GPU] GDK fell back from Wayland, using compatibility mode");
+    let error = fallback_command(retry).exec();
     eprintln!("[GPU] cannot restart in compatibility mode: {error}");
-    // The marker is normally armed in `Trial::begin` after GTK starts. This
-    // exit happens earlier, so record the failure now or the next launch would
-    // repeat the same falling-back path instead of entering compatibility mode.
-    if let Some(trial) = trial {
-        trial.record_failure();
+    if let Err(error) = recovery::record_gdk_failure(gdk_failure) {
+        eprintln!("[GPU] cannot record GDK restart failure: {error}");
     }
     std::process::exit(1);
 }
 
 pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
     reset_inherited_workarounds();
+    // Only the internal GDK re-exec continues this launch. Workers and
+    // subsequent in-app restarts must not inherit a one-shot retry.
     let retry = var_os(RETRY).is_some_and(|v| v == "1");
-    // A GDK fallback re-exec is still the same user-requested retry. Keep the
-    // one-shot flag for the next genuine Wayland launch and consume it only
-    // when a trial is actually planned.
-    let gdk_fallback = var_os(GDK_FALLBACK).is_some();
+    env::remove_var(RETRY);
     let wayland = wayland_hint(|key| var_os(key));
     env::remove_var(GDK_FALLBACK);
+    let gdk_failure = LazyCell::new(|| recovery::gdk_failure_path(data_dir, |key| var_os(key)));
     let devices = linux_drm_render_devices();
     let displays = active_displays(Path::new("/sys/class/drm"));
     let explicit = var_os("WEBKIT_WEB_RENDER_DEVICE_FILE")
@@ -245,8 +256,9 @@ pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
         &gpu,
         |key| var_os(key),
         || {
-            if !gdk_fallback {
-                env::remove_var(RETRY);
+            if !retry && gdk_failure.exists() {
+                eprintln!("[GPU] previous GDK restart failed on this display, using compatibility mode");
+                return None;
             }
             let version = nvidia_version().unwrap_or_default();
             let webkit =
@@ -279,7 +291,7 @@ pub(super) fn configure(data_dir: &Path) -> Option<Trial> {
         env::set_var(APPLIED, applied.join(","));
     }
     if launch.trial.is_some() {
-        confirm_wayland(launch.trial.as_ref());
+        confirm_wayland(&gdk_failure, retry);
     }
     eprintln!(
         "[GPU] renderer_hint={driver:?} prime={prime} wayland_hint={wayland} displays={:?} {DISABLE_RENDERER}={:?} {DISABLE_SYNC}={:?} {FORCE_SHM}={:?}",
@@ -304,7 +316,13 @@ mod tests {
     }
 
     #[test]
-    fn gdk_fallback_cannot_repeat_the_trial_or_consume_a_wayland_retry() {
+    fn gdk_reexec_forwards_the_requested_retry_but_never_starts_an_x11_trial() {
+        for retry in [false, true] {
+            let command = fallback_command(retry);
+            let enabled = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_some_and(|v| v == "1"));
+            assert!(enabled(GDK_FALLBACK));
+            assert_eq!(enabled(RETRY), retry);
+        }
         let devices = [device("renderD128", "nvidia", true)];
         let session = |key: &str| match key {
             "WAYLAND_DISPLAY" => Some(OsString::from("missing-socket")),

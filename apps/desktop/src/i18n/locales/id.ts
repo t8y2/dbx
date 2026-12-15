@@ -10648,6 +10648,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Pada halaman data tabel dan hasil kueri dengan metadata kolom yang telah diurai, warnai seluruh kolom sesuai definisi kolom. Jika dua aturan terpenuhi sekaligus, warna kunci utama yang berlaku.",
     dataGridPrimaryKeyColumnColor: "Kolom kunci utama",
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
+    shortcutGoToObjectDefinition: "Lompat ke definisi objek",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

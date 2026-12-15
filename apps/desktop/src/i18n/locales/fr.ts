@@ -12198,6 +12198,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Dans la page de données de table et les résultats de requête dont les métadonnées de colonne sont résolues, colorer toute la colonne selon sa définition. Lorsque deux règles s'appliquent en même temps, la couleur de clé primaire prévaut.",
     dataGridPrimaryKeyColumnColor: "Colonne de clé primaire",
     dataGridNotNullColumnColor: "Colonne non nulle (NOT NULL)",
+    shortcutGoToObjectDefinition: "Aller à la définition de l'objet",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

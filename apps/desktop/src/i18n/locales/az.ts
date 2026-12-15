@@ -9814,6 +9814,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Cədvəl məlumatları səhifəsində və təhlil edilmiş sütun metaməlumatları olan sorğu nəticələrində bütün sütunu sütun tərifinə uyğun olaraq rəngləndirin. Eyni anda hər iki qayda təmin edildikdə, əsas açarın rəngi əsas götürülür.",
     dataGridPrimaryKeyColumnColor: "Əsas açar sütunu",
     dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
+    shortcutGoToObjectDefinition: "Obyekt tərifinə keç",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

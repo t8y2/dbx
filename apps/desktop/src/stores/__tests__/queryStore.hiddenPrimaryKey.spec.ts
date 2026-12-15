@@ -3258,6 +3258,55 @@ describe("queryStore hidden primary key editing", () => {
     expect(executeMulti.mock.calls[3]?.[2]).toContain("tableoid");
   }, 10_000);
 
+  it("disables the locator connection-wide when Hologres rejects tableoid in query translation (#15066)", async () => {
+    const { resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    resetRowIdLocatorStateForTests();
+    // Hologres frequently reports a plain PG-11 version without the product name.
+    getConnectionConfig.mockReturnValue({ id: "holo-1", name: "Hologres", db_type: "postgres", database: "app", query_timeout_secs: 30, database_info: { productName: "PostgreSQL", productVersion: "PostgreSQL 11.12" } });
+    getColumns.mockResolvedValue([
+      { name: "a", data_type: "integer", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "b", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ]);
+    listIndexes.mockResolvedValue([]);
+    lookupLocalCompletionTables.mockReturnValue([
+      { name: "holo_events", type: "table", schema: "public" },
+      { name: "holo_metrics", type: "table", schema: "public" },
+    ]);
+    const { analyzeEditableQueryEditability: analyzeSqlEditability } = await import("@/lib/sql/sqlAnalysis");
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSqlEditability(sql));
+    executeMulti.mockImplementation(async (_connectionId: string, _database: string, sql: string) => {
+      if (sql.includes("tableoid")) {
+        throw new Error("ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation");
+      }
+      return [{ columns: ["a", "b"], rows: [[1, "ok"]], affected_rows: 0, execution_time_ms: 1 }];
+    });
+
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("holo-1", "app", "Query");
+    store.setAutoCommit(tabId, true);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    // Even when resultBaseSql differs from the executed statement, the rewrite
+    // must still match its own pre-rewrite SQL and recover transparently.
+    await store.executeTabSql(tabId, "SELECT * FROM holo_events", { resultBaseSql: "SELECT * FROM holo_events;" });
+
+    expect(executeMulti.mock.calls[0]?.[2]).toContain("tableoid");
+    await vi.waitFor(() => expect(executeMulti.mock.calls[1]?.[2]).toBe("SELECT * FROM holo_events"));
+    await vi.waitFor(() => expect(tab.result?.columns).toEqual(["a", "b"]));
+    expect(tab.result?.execution_error).toBeUndefined();
+    expect(rowIdLocatorUnsupported("holo-1")).toBe(true);
+
+    // Every other keyless table on the same Hologres connection skips tableoid
+    // up front, including in manual transactions.
+    store.setAutoCommit(tabId, false);
+    executeInManualTransaction.mockResolvedValueOnce([{ columns: ["a", "b"], rows: [[2, "next"]], affected_rows: 0, execution_time_ms: 1 }]);
+    await store.executeTabSql(tabId, "SELECT * FROM holo_metrics");
+    expect(executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(executeInManualTransaction.mock.calls[0]?.[1]).toBe("SELECT * FROM holo_metrics");
+    resetRowIdLocatorStateForTests();
+  }, 10_000);
+
   it("does not replay the locator rewrite when the user cancelled the execution", async () => {
     const { resetRowIdLocatorStateForTests } = await import("@/lib/table/tableRowIdSupport");
     resetRowIdLocatorStateForTests();

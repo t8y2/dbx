@@ -153,6 +153,16 @@ describe("durable TYPE recovery through the real query store", () => {
     expect(store.isTabDirty(store.tabs[0])).toBe(true);
   });
 
+  it("continues batch close after discarding an unfinished type draft", async () => {
+    const { store, tabId, plan } = await setup();
+    await store.persistTypeManagementDraft(tabId, plan);
+    store.closeAllTabs();
+    expect(store.showCloseConfirm).toBe(true);
+    store.forceCloseAllPendingTabs();
+    expect(store.showCloseConfirm).toBe(false);
+    expect(store.tabs.some((tab) => tab.id === tabId)).toBe(false);
+  });
+
   it("rejects failed saving and a stale readback instead of reporting an empty success", async () => {
     const { store, tabId, plan } = await setup();
     mocks.save.mockRejectedValueOnce(new Error("disk full"));

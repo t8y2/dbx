@@ -131,4 +131,26 @@ describe("a debug session that has finished", () => {
     expect(store.target).toBeNull();
     expect(store.history.some((entry) => entry.level === "WARN" && entry.message.includes("close failed"))).toBe(false);
   });
+
+  it("rejects a result page when its debug generation changes before the response", async () => {
+    const store = await finishedSession();
+    const reference = { ...store.sessionRef! };
+    const fetchMock = vi.mocked(fetch);
+    let respond!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+    );
+    const request = { generation: "results:version", resultId: "cursor", offset: 0, limit: 1 };
+    const pending = store.readResultPage(reference, 1, request);
+    await vi.waitFor(() => expect(respond).toBeTypeOf("function"));
+    store.publicSnapshot = { ...store.publicSnapshot!, generation: 2 };
+    respond(new Response(JSON.stringify({ resultId: "cursor" }), { status: 200 }));
+    await expect(pending).rejects.toThrow("result owner changed");
+    const issued = fetchMock.mock.calls.length;
+    await expect(store.readResultPage(reference, 1, request)).rejects.toThrow("result owner is no longer current");
+    expect(fetchMock.mock.calls).toHaveLength(issued);
+  });
 });

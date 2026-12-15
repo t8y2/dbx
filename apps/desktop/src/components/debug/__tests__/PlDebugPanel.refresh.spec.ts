@@ -14,13 +14,6 @@ vi.mock("splitpanes", () => ({
 }));
 vi.mock("splitpanes/dist/splitpanes.css", () => ({}));
 
-vi.mock("@/components/ui/tabs", () => ({
-  Tabs: { template: "<div><slot /></div>" },
-  TabsList: { template: "<div><slot /></div>" },
-  TabsTrigger: { template: "<div><slot /></div>" },
-  TabsContent: { template: "<div><slot /></div>" },
-}));
-
 // The panel's own children are stubbed: this spec drives the panel's refresh wiring,
 // not the editors and tables (they have their own coverage).
 vi.mock("@/components/debug/DebugToolbar.vue", () => ({ default: { template: "<div />" } }));
@@ -33,6 +26,7 @@ vi.mock("@/components/debug/DebugTracePanel.vue", () => ({ default: { template: 
 vi.mock("@/components/debug/DebugLogPanel.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/debug/DebugOutputPanel.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/debug/PlDebugOutcomePanel.vue", () => ({ default: { template: "<div />" } }));
+vi.mock("@/components/debug/PlDebugPreparation.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/debug/plDebugLaunch", () => ({ launchPlDebug: vi.fn(), resolvePlDebugProbe: vi.fn() }));
 
 vi.mock("@/stores/connectionStore", () => ({
@@ -88,7 +82,11 @@ async function mountPanel(waitForReads = true) {
   const app = createApp(PlDebugPanel);
   mountedApps.push(app);
   app.mount(root);
+  const variables = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent?.trim() === "plDebug.panel.variables");
+  if (!variables) throw new Error("Missing Variables tab");
+  variables.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
   await flush();
+  expect(variables.getAttribute("data-state")).toBe("active");
   if (waitForReads) {
     await vi.waitFor(() => expect(reads.at(-1)).toBe("log"));
     await flush(60);

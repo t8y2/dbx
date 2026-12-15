@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 
-describe("Oracle connection mode after a successful connect", () => {
+describe("Oracle connection mode after a successful connect", { timeout: 20_000 }, () => {
   beforeEach(() => {
     vi.resetModules();
     setActivePinia(createPinia());

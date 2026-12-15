@@ -9639,6 +9639,8 @@ export default withEnglishFallback({
     exportDiffKind: "差分タイプ",
     exportChangedFields: "変更列",
     exportDiffSuccess: "差分のエクスポートが完了しました: {path}",
+    sideBySideDiff: "左右比較",
+    noRowOnSide: "レコードなし",
   },
   settings: {
     snippetsImport: "インポート",

@@ -9368,6 +9368,8 @@ export default withEnglishFallback({
     exportDiffKind: "차이 유형",
     exportChangedFields: "변경 필드",
     exportDiffSuccess: "차이 내보내기 완료: {path}",
+    sideBySideDiff: "좌우 비교",
+    noRowOnSide: "레코드 없음",
   },
   settings: {
     snippetsImport: "가져오기",

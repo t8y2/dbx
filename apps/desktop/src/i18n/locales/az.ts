@@ -7783,6 +7783,8 @@ export default withEnglishFallback({
     exportDiffKind: "Fərq növü",
     exportChangedFields: "Dəyişən sahələr",
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
+    sideBySideDiff: "Yan-yana müqayisə",
+    noRowOnSide: "Qeyd yoxdur",
   },
   settings: {
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",

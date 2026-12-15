@@ -13297,6 +13297,7 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "ไปยังตำแหน่งที่แก้ไขล่าสุด",
     shortcutToggleLineCommentAndAdvance: "สลับคอมเมนต์บรรทัดและย้ายไปยังบรรทัดถัดไป",
     mcpToolQuery: "ดำเนินการคิวรี SQL แบบอ่านอย่างเดียว",
+    showQueryTabDatabaseIcon: "แสดงไอคอนฐานข้อมูลบนแท็บคิวรี",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

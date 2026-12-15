@@ -9608,6 +9608,7 @@ export default withEnglishFallback({
     shortcutLowercaseSelection: "Seçimi küçük harfe dönüştür",
     shortcutToggleCaseSelection: "Seçimin büyük/küçük harf durumunu değiştir",
     shortcutExPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
+    showQueryTabDatabaseIcon: "Sorgu sekmesinde veritabanı simgesini göster",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

@@ -12937,6 +12937,7 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Перейти к последнему месту редактирования",
     shortcutToggleLineCommentAndAdvance: "Переключить комментарий строки и перейти к следующей строке",
     mcpToolQuery: "Выполнить SQL-запрос только для чтения",
+    showQueryTabDatabaseIcon: "Показывать значок базы данных на вкладке запроса",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

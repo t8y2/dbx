@@ -11758,6 +11758,7 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "前回の編集位置に移動",
     shortcutToggleLineCommentAndAdvance: "行コメントを切り替えて次の行へ移動",
     mcpToolQuery: "読み取り専用のSQLクエリを実行",
+    showQueryTabDatabaseIcon: "クエリタブにデータベースアイコンを表示",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

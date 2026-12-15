@@ -2335,6 +2335,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls 0.26.4",
  "tokio-util",
  "uuid",
  "webpki-roots 0.26.11",

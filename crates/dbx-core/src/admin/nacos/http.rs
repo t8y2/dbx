@@ -206,6 +206,14 @@ impl NacosOpenApiAdmin {
                 .parse::<std::net::IpAddr>()
                 .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
             builder = builder.resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
+            // URL 端口是本地转发端口，TCP 因此连到转发端点；`Host` 头保持用户配置的逻辑地址。
+            if let Some(authority) = over.logical_authority.as_deref() {
+                let host_value = reqwest::header::HeaderValue::from_str(authority)
+                    .map_err(|e| format!("Nacos server address is invalid: {e}"))?;
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert(reqwest::header::HOST, host_value);
+                builder = builder.default_headers(headers);
+            }
         }
         let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
@@ -4771,6 +4779,75 @@ mod tests {
             page_size: 100,
             connect_override: None,
         }
+    }
+
+    // 仅用于本地 HTTPS 网关用例的自签测试证书（CN/SAN = nacos.example.com），不保护任何真实服务。
+    const GATEWAY_TEST_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBjDCCATKgAwIBAgIUDvID2xSs+AWZz03zWVL3PsEAcMAwCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRbmFjb3MuZXhhbXBsZS5jb20wIBcNMjYxMjE1MDcxNzIxWhgP\nMjEyNjExMjEwNzE3MjFaMBwxGjAYBgNVBAMMEW5hY29zLmV4YW1wbGUuY29tMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERmMqjVj4aZS+3gv7DD7iHFDDBEbJvGIT\nwATWlnl5N4xADMYukfeUZ/V9RTJ8N4Mcf11b0Wi9XgIvI94kWd4S4aNQME4wHQYD\nVR0OBBYEFAj7kFj0AFVJ7EQrOiprGMUeXYa7MA8GA1UdEwEB/wQFMAMBAf8wHAYD\nVR0RBBUwE4IRbmFjb3MuZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSAAwRQIhAI+B\nyxKKcjsux5g8mOyKw/xm9J4qRIMDTH6psZWoj0WJAiBFcdwh18HBZHiWUFtlJlYc\niCCSDPH2/Dy+LvkBh+refA==\n-----END CERTIFICATE-----\n";
+    const GATEWAY_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQghQuDrZrsdrdIgJ7c\nBVcXYDDcLjL8J4JbsJAE3yo8nSKhRANCAARGYyqNWPhplL7eC/sMPuIcUMMERsm8\nYhPABNaWeXk3jEAMxi6R95Rn9X1FMnw3gxx/XVvRaL1eAi8j3iRZ3hLh\n-----END PRIVATE KEY-----\n";
+
+    /// 本地 HTTPS 网关：接受一条连接，返回 TLS 握手里的 SNI 与 HTTP 请求的 `Host` 头。
+    async fn serve_one_https_request(listener: tokio::net::TcpListener) -> (Option<String>, Option<String>) {
+        let certs = rustls_pemfile::certs(&mut GATEWAY_TEST_CERT.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+        let key = rustls_pemfile::private_key(&mut GATEWAY_TEST_KEY.as_bytes()).unwrap().unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let sni = tls.get_ref().1.server_name().map(str::to_string);
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = tls.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = String::from_utf8_lossy(&request).to_string();
+        let host = head
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        tls.write_all(response.as_bytes()).await.unwrap();
+        tls.shutdown().await.ok();
+        (sni, host)
+    }
+
+    /// 走传输层转发时：TCP 连到本地转发端口，TLS 仍使用原域名（SNI），HTTP `Host` 保持配置的逻辑地址。
+    async fn assert_forwarded_https_keeps_logical_host(server_addr: &str, expected_host: &str) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let forwarded_port = listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(serve_one_https_request(listener));
+
+        let mut config = test_admin_config(server_addr.to_string());
+        config.version_mode = Some(NacosVersionMode::V2);
+        // 测试证书是自签的，客户端无法按 CA 校验；SNI 由网关侧断言。
+        config.tls_skip_verify = true;
+        let config = config.with_forwarded_endpoint("127.0.0.1", forwarded_port).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap();
+
+        let (sni, host) = gateway.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("nacos.example.com"), "TLS must use the original domain as SNI");
+        assert_eq!(host.as_deref(), Some(expected_host), "HTTP authority must stay the configured logical address");
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_sees_original_sni_and_logical_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com", "nacos.example.com").await;
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_keeps_explicit_logical_port_in_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com:8443", "nacos.example.com:8443").await;
     }
 
     #[tokio::test]

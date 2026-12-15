@@ -423,14 +423,14 @@ describe("UpdateDialog download progress", () => {
     route.retry = null;
     await flushDialog();
     expect(status()).toContain("Downloading from CNB");
-    Object.assign(route, { source: "dl.dbxio.com", fallback_from: "cnb.cool", rate_limited: true });
+    Object.assign(route, { source: "github.com", fallback_from: "cnb.cool", rate_limited: true });
     state.downloadProgress = 7;
     await flushDialog();
-    expect(status()).toContain("CNB rate limit reached. Switched to Official source.");
+    expect(status()).toContain("CNB rate limit reached. Switched to GitHub.");
     expect(document.body.querySelector('[role="combobox"]')?.textContent).toContain("CNB");
-    route.rate_limited = false;
+    Object.assign(route, { source: "dl.dbxio.com", fallback_from: "github.com", rate_limited: false });
     await flushDialog();
-    expect(status()).toContain("Download from CNB failed. Switched to Official source.");
+    expect(status()).toContain("Download from GitHub failed. Switched to Official source.");
     cancelDownloadButton()?.click();
     expect(cancelDownload).toHaveBeenCalledOnce();
     state.isDownloadingUpdate = false;

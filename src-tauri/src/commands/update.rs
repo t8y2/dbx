@@ -525,8 +525,8 @@ impl UpdateDownloadSource {
             }
             Self::Cnb => vec![
                 format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"),
-                format!("{r2_prefix}{filename}"),
                 format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"),
+                format!("{r2_prefix}{filename}"),
             ],
         };
         Ok(archive_urls
@@ -583,6 +583,13 @@ impl UpdateDownloadSource {
                     urls.push(rewritten);
                 } else if !tag.is_empty() && !filename.is_empty() {
                     urls.push(format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"));
+                }
+                // Beta manifests normally point at R2. Build the GitHub fallback from
+                // the release tag so a slow R2 alias never precedes GitHub.
+                if download_url.starts_with(GITHUB_RELEASE_DOWNLOAD_PREFIX) {
+                    urls.push(download_url.to_string());
+                } else if !tag.is_empty() && !filename.is_empty() {
+                    urls.push(format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}{tag}/{filename}"));
                 }
                 if !filename.is_empty() {
                     urls.push(format!("{r2_prefix}{filename}"));
@@ -1585,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_cnb_portable_asset_candidate_with_r2_fallback() {
+    fn cnb_portable_tries_github_before_r2() {
         let candidates = UpdateDownloadSource::Cnb
             .portable_asset_candidates("v0.5.64", "aarch64", UpdateChannel::Stable, None)
             .unwrap();
@@ -1596,11 +1603,11 @@ mod tests {
         );
         assert_eq!(
             candidates[1].archive_url,
-            format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_arm64-portable.zip")
+            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.5.64/DBX_0.5.64_arm64-portable.zip")
         );
         assert_eq!(
             candidates[2].archive_url,
-            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.5.64/DBX_0.5.64_arm64-portable.zip")
+            format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_arm64-portable.zip")
         );
     }
 
@@ -1614,8 +1621,8 @@ mod tests {
         );
         assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0], "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
-        assert_eq!(candidates[1], format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_aarch64.dmg"));
-        assert_eq!(candidates[2], "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
+        assert_eq!(candidates[1], "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
+        assert_eq!(candidates[2], format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_aarch64.dmg"));
     }
 
     #[test]
@@ -1644,9 +1651,13 @@ mod tests {
             candidates[0],
             "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe"
         );
-        assert_eq!(candidates[1], format!("{R2_BETA_RELEASE_DOWNLOAD_PREFIX}DBX_0.6.60_x64-setup.exe"));
         assert_eq!(
-            candidates[2],
+            candidates[1],
+            format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe")
+        );
+        assert_eq!(candidates[2], format!("{R2_BETA_RELEASE_DOWNLOAD_PREFIX}DBX_0.6.60_x64-setup.exe"));
+        assert_eq!(
+            candidates[3],
             "https://dl.dbxio.com/releases/beta/v0.6.60-beta.20261028.1/DBX_0.6.60_x64-setup.exe?v=v0.6.60-beta.20261028.1"
         );
         assert!(!candidates.iter().any(|url| url.contains("releases/download/v0.6.60/")));
@@ -1673,7 +1684,7 @@ mod tests {
             format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.6.60-beta.20261028.1/DBX_0.6.60_x64-portable.zip")
         );
         assert_eq!(
-            candidates[2].archive_url,
+            candidates[1].archive_url,
             format!("{GITHUB_RELEASE_DOWNLOAD_PREFIX}v0.6.60-beta.20261028.1/DBX_0.6.60_x64-portable.zip")
         );
     }
@@ -1871,15 +1882,19 @@ mod tests {
         use super::{download_with_retries, AssetError, DownloadRoute};
         let cancellation = DownloadCancellation::default();
         let cnb = DownloadRoute::new(CNB_RELEASE_DOWNLOAD_PREFIX, None);
-        let official = DownloadRoute::new(R2_BETA_RELEASE_DOWNLOAD_PREFIX, Some((cnb.clone(), true)));
+        let github = DownloadRoute::new(GITHUB_RELEASE_DOWNLOAD_PREFIX, Some((cnb.clone(), true)));
+        assert_eq!(github.source, "github.com");
+        assert_eq!(github.fallback_from.as_deref(), Some("cnb.cool"));
+        assert!(github.rate_limited);
+        let official = DownloadRoute::new(R2_BETA_RELEASE_DOWNLOAD_PREFIX, Some((github.clone(), false)));
         assert_eq!(official.source, "dl.dbxio.com");
-        assert_eq!(official.fallback_from.as_deref(), Some("cnb.cool"));
-        assert!(official.rate_limited);
+        assert_eq!(official.fallback_from.as_deref(), Some("github.com"));
+        assert!(!official.rate_limited);
         let pinned = DownloadRoute::new("https://dl.dbxio.com/releases/beta/v1/pkg", Some((official.clone(), false)));
         assert_eq!(pinned.fallback_from, official.fallback_from);
-        assert!(pinned.rate_limited);
+        assert!(!pinned.rate_limited);
         for (route, limit, expected) in
-            [(&cnb, Some(1), 3), (&official, Some(1), 1), (&cnb, Some(61), 1), (&cnb, None, 1)]
+            [(&cnb, Some(1), 3), (&github, Some(1), 1), (&official, Some(1), 1), (&cnb, Some(61), 1), (&cnb, None, 1)]
         {
             let mut attempts = 0;
             let result = download_with_retries(

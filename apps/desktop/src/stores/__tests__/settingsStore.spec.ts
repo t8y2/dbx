@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isProxy } from "vue";
@@ -810,6 +811,20 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "prompt" }).appCloseUnsavedTabsMode).toBe("prompt");
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "keep-drafts" }).appCloseUnsavedTabsMode).toBe("keep-drafts");
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "invalid" as any }).appCloseUnsavedTabsMode).toBe("keep-drafts");
+  });
+
+  it.each(["zh-CN", "zh-TW", "en", "ja"] as const)("uses the %s locale for missing and reset download sources only", (locale) => {
+    const initial = i18n.global.locale.value;
+    try {
+      i18n.global.locale.value = locale;
+      const expected = locale.startsWith("zh-") ? "cnb" : "official";
+      expect(DEFAULT_EDITOR_SETTINGS.updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({}).updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({ updateDownloadSource: "official" }).updateDownloadSource).toBe("official");
+      expect(normalizeEditorSettings({ updateDownloadSource: "cnb" }).updateDownloadSource).toBe("cnb");
+    } finally {
+      i18n.global.locale.value = initial;
+    }
   });
 
   it("preserves CNB, migrates AtomGit to CNB, and rejects invalid values", () => {

@@ -6,6 +6,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { UpdateChannel as SettingsUpdateChannel, UpdateDownloadSource as SettingsUpdateDownloadSource } from "@/stores/settingsStore";
 import type { UpdateDownloadProgress, UpdateDownloadState } from "@/lib/backend/tauri";
 import { currentLocale } from "@/i18n";
+import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { shouldBlockAppUpdate } from "@/lib/app/appUpdateTaskGuard";
 import { isUpdatePreparationError, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { displayAppVersion, isPrereleaseBuild, isPromotedBuild, recordPromotedBuild } from "@/lib/app/promotedBuild";
@@ -170,11 +171,7 @@ export function isPreparedUpdateObsolete(preparedVersion: string, currentVersion
   return !isNewerRemoteVersion(preparedVersion, currentVersion);
 }
 
-export function normalizeUpdateDownloadSource(value: unknown): SettingsUpdateDownloadSource {
-  // Old persisted AtomGit preferences should retain their mainland mirror behavior.
-  if (value === "atomgit") return "cnb";
-  return value === "cnb" ? "cnb" : "official";
-}
+export { normalizeUpdateDownloadSource };
 
 export function tagVersion(version: string): string {
   const trimmed = version.trim();
@@ -182,8 +179,6 @@ export function tagVersion(version: string): string {
 }
 
 export function resolveUpdateReleaseUrl(info: api.UpdateInfo | null, source: unknown, fallbackUrl: string): string {
-  // Beta releases are mirrored to CNB only after promotion to stable.
-  if (info?.channel === "beta") return info.release_url || fallbackUrl;
   const normalizedSource = normalizeUpdateDownloadSource(source);
   if (normalizedSource === "cnb" && (info?.release_tag || info?.latest_version)) {
     const tag = info.release_tag ?? tagVersion(info.latest_version);

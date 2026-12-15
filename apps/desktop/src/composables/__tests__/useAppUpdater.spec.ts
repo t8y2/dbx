@@ -91,9 +91,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("older version release pages", () => {
-  it("opens the GitHub beta release before it has been mirrored to CNB", () => {
+  it("opens the selected mirror for beta releases using the full release tag", () => {
     const releaseUrl = "https://github.com/t8y2/dbx/releases/tag/v1.1.0-beta.20261028.1";
-    expect(resolveUpdateReleaseUrl({ ...info, channel: "beta", release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl }, "cnb", "fallback")).toBe(releaseUrl);
+    const beta = { ...info, channel: "beta" as const, release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl };
+    expect(resolveUpdateReleaseUrl(beta, "cnb", "fallback")).toBe("https://cnb.cool/dbxio.com/dbx/-/releases/tag/v1.1.0-beta.20261028.1");
+    expect(resolveUpdateReleaseUrl(beta, "official", "fallback")).toBe(releaseUrl);
   });
 
   it("uses the original beta tag on CNB after promotion to stable", () => {

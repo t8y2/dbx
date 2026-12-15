@@ -326,6 +326,58 @@ describe("DataGrid transpose sorting", () => {
     expect(transposeFieldNames(host)).toEqual(["alpha", "zeta"]);
   });
 
+  it("shows the explanatory index hint on transposed field icons without opening the field popover", async () => {
+    const { host } = mountGrid("results");
+    await settle();
+    await openTranspose(host);
+    const icon = host.querySelector<SVGElement>('[data-grid-transpose-index-indicator][data-index-kind="primary"]')!;
+    expect(icon).toBeTruthy();
+    const hint = i18n.global.t("grid.columnPrimaryIndexHint");
+    expect(icon.getAttribute("aria-label")).toBe(hint);
+    expect(icon.hasAttribute("title")).toBe(false);
+
+    const trigger = icon.parentElement!;
+    const fieldHeader = trigger.closest<HTMLElement>("[data-grid-transpose-column-index]")!;
+    const triggerHover = vi.spyOn(trigger, "matches").mockImplementation((selector) => selector === ":hover");
+    const fieldHeaderHover = vi.spyOn(fieldHeader, "matches").mockImplementation((selector) => selector === ":hover");
+    try {
+      trigger.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await vi.waitFor(() => {
+        expect([...document.querySelectorAll<HTMLElement>('[role="tooltip"]')].some((tooltip) => tooltip.textContent?.includes(hint))).toBe(true);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const tooltips = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')];
+      expect(tooltips.some((tooltip) => tooltip.textContent?.includes(hint))).toBe(true);
+      expect(tooltips.some((tooltip) => tooltip.querySelector("[data-grid-transpose-field-tooltip]"))).toBe(false);
+    } finally {
+      triggerHover.mockRestore();
+      fieldHeaderHover.mockRestore();
+    }
+  });
+
+  it("suppresses transposed index icon hints when header tooltips are disabled", async () => {
+    const { host, settingsStore } = mountGrid("results");
+    settingsStore.updateEditorSettings({ showColumnHeaderTooltips: false });
+    await settle();
+    await openTranspose(host);
+    const icon = host.querySelector<SVGElement>('[data-grid-transpose-index-indicator][data-index-kind="primary"]')!;
+    const trigger = icon.parentElement!;
+    const fieldHeader = trigger.closest<HTMLElement>("[data-grid-transpose-column-index]")!;
+    const triggerHover = vi.spyOn(trigger, "matches").mockImplementation((selector) => selector === ":hover");
+    const fieldHeaderHover = vi.spyOn(fieldHeader, "matches").mockImplementation((selector) => selector === ":hover");
+    try {
+      trigger.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const hint = i18n.global.t("grid.columnPrimaryIndexHint");
+      const tooltips = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')];
+      expect(tooltips.some((tooltip) => tooltip.textContent?.includes(hint))).toBe(false);
+      expect(tooltips.some((tooltip) => tooltip.querySelector("[data-grid-transpose-field-tooltip]"))).toBe(false);
+    } finally {
+      triggerHover.mockRestore();
+      fieldHeaderHover.mockRestore();
+    }
+  });
+
   it("toggles descending field-name order from the same header button", async () => {
     const { host } = mountGrid();
     await settle();

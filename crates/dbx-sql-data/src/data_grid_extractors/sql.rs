@@ -624,7 +624,7 @@ fn sql_selected_data(context: &ExtractContext<'_>, for_update: bool) -> Result<S
         .map(|column| column.source_name.as_deref().unwrap_or(&column.display_name).to_string())
         .collect();
     let table_meta = context.request.table_meta.as_ref();
-    let primary_keys = table_meta.map(|meta| meta.primary_keys.as_slice()).unwrap_or_default();
+    let primary_keys = table_meta.map(|meta| meta.base_primary_keys()).unwrap_or_default();
     let column_info = table_meta.and_then(|meta| meta.columns.as_deref()).unwrap_or_default();
     for (index, column) in context.selected_columns.iter().enumerate() {
         let source_name = column.source_name.as_deref().unwrap_or(&column.display_name);

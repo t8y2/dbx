@@ -206,6 +206,55 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.queryEditabilityReason).toBeUndefined();
   }, 10_000);
 
+  it("appends missing virtual unique-key columns after an existing primary key in the hidden projection", async () => {
+    const columns = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "name", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    getColumns.mockResolvedValue(columns);
+    expect(saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["email"], columns)).toBe(true);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => ({
+      editable: true,
+      analysis: {
+        tableName: "users",
+        selectStar: false,
+        columns: [
+          { sourceName: "name", resultName: "name", expression: "name" },
+          ...(sql.includes("`id` AS `__DBX_PK_0`") ? [{ sourceName: "id", resultName: "__DBX_PK_0", expression: "`id`" }] : []),
+          ...(sql.includes("`email` AS `__DBX_PK_1`") ? [{ sourceName: "email", resultName: "__DBX_PK_1", expression: "`email`" }] : []),
+        ],
+      },
+    }));
+    executeMulti.mockResolvedValue([
+      {
+        columns: ["name", "__DBX_PK_0", "__DBX_PK_1"],
+        rows: [["Alice", 7, "alice@example.com"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+
+    await store.executeTabSql(tabId, "SELECT name FROM users");
+
+    expect(executeMulti.mock.calls[0]?.[2]).toContain("`id` AS `__DBX_PK_0`");
+    expect(executeMulti.mock.calls[0]?.[2]).toContain("`email` AS `__DBX_PK_1`");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.hidden_column_indexes).toEqual([1, 2]);
+    await vi.waitFor(() => expect(tab.querySourceColumns).toEqual(["name", "id", "email"]));
+    await vi.waitFor(() =>
+      expect(tab.tableMeta).toMatchObject({
+        primaryKeys: ["id", "email"],
+        automaticRowIdentifier: ["id"],
+        virtualPrimaryKeys: ["email"],
+      }),
+    );
+    expect(tab.queryEditabilityReason).toBeUndefined();
+  }, 10_000);
+
   it("falls back to the original SQL for non-Oracle databases when editability metadata exceeds the preflight budget", async () => {
     // 慢元数据：列/索引加载永不在预算内返回，触发对所有数据库统一施加的 1s preflight 预算超时。
     // 泛化前仅 Oracle/Xugu 有此预算，MySQL 等会被慢元数据阻塞到结果显示。

@@ -3700,6 +3700,7 @@ export default withEnglishFallback({
     rollback: "Rollback",
     transactionSaveHint: "Applica {count} modifica/he in sospeso in una transazione.",
     nonTransactionalSaveHint: "Salva {count} modifica/he in sospeso una ad una. In caso di errore, le modifiche salvate in precedenza non saranno annullate.",
+    virtualRowIdentifierStale: "La configurazione della chiave univoca virtuale è cambiata. Ricarica la griglia prima di salvare.",
     keylessEditWarning: "Nessuna chiave primaria",
     keylessEditWarningHint: "Questa tabella non ha chiavi primarie. Gli aggiornamenti e le eliminazioni utilizzano tutti i valori originali delle righe nella clausola WHERE; le righe duplicate esatte potrebbero essere influenzate contemporaneamente.",
     queryEditReadOnly: "Risultato in sola lettura",

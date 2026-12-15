@@ -3824,6 +3824,7 @@ export default withEnglishFallback({
     rollback: "롤백",
     transactionSaveHint: "보류 중인 {count}개 변경을 트랜잭션으로 커밋합니다.",
     nonTransactionalSaveHint: "보류 중인 {count}개 변경을 하나씩 저장합니다. 하나가 실패해도 앞선 성공한 변경은 롤백되지 않습니다.",
+    virtualRowIdentifierStale: "가상 고유 키 구성이 변경되었습니다. 저장하기 전에 그리드를 다시 로드하세요.",
     keylessEditWarning: "기본 키 없음",
     keylessEditWarningHint: "이 테이블에는 기본 키가 없습니다. 수정과 삭제는 WHERE 절에 모든 원래 행 값을 사용하며, 정확히 중복된 행이 함께 영향을 받을 수 있습니다.",
     queryEditReadOnly: "읽기 전용 결과",

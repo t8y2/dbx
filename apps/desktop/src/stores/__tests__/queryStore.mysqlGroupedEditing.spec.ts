@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+let saveVirtualRowIdentifier: typeof import("@/lib/table/virtualRowIdentifier").saveVirtualRowIdentifier;
+
 const executeMulti = vi.fn();
 const executeQuery = vi.fn();
 const analyzeEditableQueryEditability = vi.fn();
@@ -69,6 +71,21 @@ function columnsFor(table: string) {
 describe("queryStore MySQL grouped-result editing", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    const storage = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, String(value)),
+        removeItem: (key: string) => storage.delete(key),
+        clear: () => storage.clear(),
+        key: (index: number) => [...storage.keys()][index] ?? null,
+        get length() {
+          return storage.size;
+        },
+      },
+    });
+    saveVirtualRowIdentifier = (await import("@/lib/table/virtualRowIdentifier")).saveVirtualRowIdentifier;
     const { clearTableMetadataCache } = await import("@/lib/metadata/tableMetadataCache");
     clearTableMetadataCache();
     setActivePinia(createPinia());
@@ -104,6 +121,52 @@ describe("queryStore MySQL grouped-result editing", () => {
     expect(tab.resultColumnComments).toEqual(["user id", "department", undefined]);
     expect(tab.queryDisplaySourceColumns).toEqual([{ sourceKey: "u:0", sourceColumn: "id", database: "app", schema: "app", tableName: "users" }, { sourceKey: "u:0", sourceColumn: "department", database: "app", schema: "app", tableName: "users" }, undefined]);
     expect(listIndexes).not.toHaveBeenCalled();
+  });
+
+  it("enables grouped editing with an additional virtual key when the automatic key is grouped and the virtual column is projected", async () => {
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["department"], usersColumns);
+    const tab = await executeGrouped("SELECT u.id, u.department, COUNT(*) AS row_count FROM users u GROUP BY u.id", ["id", "department", "row_count"]);
+
+    expect(tab.queryEditabilityReason).toBeUndefined();
+    expect(tab.querySourceColumns).toEqual(["id", "department", undefined]);
+    expect(tab.tableMeta).toMatchObject({
+      tableName: "users",
+      primaryKeys: ["id", "department"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["department"],
+    });
+  });
+
+  it("keeps grouped editing read-only when the virtual key column is not projected", async () => {
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["department"], usersColumns);
+    const tab = await executeGrouped("SELECT u.id, COUNT(*) AS row_count FROM users u GROUP BY u.id", ["id", "row_count"]);
+
+    expect(tab.queryEditabilityReason).toBe("aggregation");
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.querySourceColumns).toBeUndefined();
+    expect(tab.tableMeta).toBeUndefined();
+  });
+
+  it("keeps grouped editing read-only for a keyless table grouped by a virtual key", async () => {
+    const keylessColumns = [column("id"), column("department")];
+    getColumns.mockResolvedValue(keylessColumns);
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["department"], keylessColumns);
+    const tab = await executeGrouped("SELECT u.id, u.department, COUNT(*) AS row_count FROM users u GROUP BY u.department", ["id", "department", "row_count"]);
+
+    expect(tab.queryEditabilityReason).toBe("aggregation");
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.querySourceColumns).toBeUndefined();
+    expect(tab.tableMeta).toBeUndefined();
+  });
+
+  it("keeps grouped editing read-only when GROUP BY only covers an additional virtual key", async () => {
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["department"], usersColumns);
+    const tab = await executeGrouped("SELECT u.id, u.department, COUNT(*) AS row_count FROM users u GROUP BY u.department", ["id", "department", "row_count"]);
+
+    expect(tab.queryEditabilityReason).toBe("aggregation");
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.querySourceColumns).toBeUndefined();
+    expect(tab.tableMeta).toBeUndefined();
   });
 
   it("strips the MySQL CLI vertical-output suffix only from the submitted SQL", async () => {

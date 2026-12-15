@@ -10,6 +10,8 @@ export interface DataGridTableMeta {
   schema?: string;
   tableName: string;
   primaryKeys: string[];
+  /** Database-discovered row identifier; excludes appended virtual-key predicates. */
+  automaticRowIdentifier?: string[];
   columns?: DataGridColumnInfo[];
 }
 

@@ -1725,6 +1725,7 @@ describe("useDataGridEditor saveChanges reload", () => {
       partitionComment?: string;
       onExecuteSql?: (sql: string) => Promise<void>;
       prepareSaveBaseline?: import("@/composables/useDataGridEditor").UseDataGridEditorOptions["prepareSaveBaseline"];
+      staleRowIdentifierError?: () => string | undefined;
     } = {},
   ) {
     const emit = vi.fn();
@@ -1754,6 +1755,7 @@ describe("useDataGridEditor saveChanges reload", () => {
       })),
       sourceColumns: computed(() => undefined),
       joinedWriteTargets: computed(() => options.joinedWriteTargets),
+      checkStaleVirtualRowIdentifier: computed(() => options.staleRowIdentifierError),
       onExecuteSql: computed(() => options.onExecuteSql),
       customSaveHandler: computed(() => options.customSaveHandler),
       confirmSaveRequest: computed(() => options.confirmSaveRequest),
@@ -1825,6 +1827,62 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(editor.newRows.value).toEqual([]);
     expect(editor.hasPendingChanges.value).toBe(false);
     expect(editor.transactionActive.value).toBe(false);
+  });
+
+  it("refuses to save when the virtual unique key configuration changed in another tab", async () => {
+    const { editor } = createSaveTestEditor({ staleRowIdentifierError: () => "virtual key configuration changed" });
+    editor.addRows(1);
+    editor.applyCellValue(-1, 0, "3");
+
+    await editor.saveChanges();
+
+    expect(mocks.prepareDataGridSave).not.toHaveBeenCalled();
+    expect(mocks.executeInTransaction).not.toHaveBeenCalled();
+    expect(editor.saveError.value).toBe("virtual key configuration changed");
+    expect(editor.hasPendingChanges.value).toBe(true);
+  });
+
+  it("re-checks the virtual unique key configuration after SQL preparation before dispatch", async () => {
+    let staleError = "";
+    mocks.prepareDataGridSave.mockImplementation(async () => {
+      staleError = "virtual key configuration changed";
+      return { statements: ["UPDATE orders_test SET status='shipped' WHERE id=1"], rollbackStatements: [] };
+    });
+    const { editor } = createSaveTestEditor({ staleRowIdentifierError: () => staleError || undefined });
+    editor.dirtyRows.value.set(0, new Map([[1, "shipped"]]));
+
+    await editor.saveChanges();
+
+    expect(mocks.prepareDataGridSave).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.executeInTransaction).not.toHaveBeenCalled();
+    expect(editor.saveError.value).toBe("virtual key configuration changed");
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("shipped");
+    expect(editor.isSaving.value).toBe(false);
+  });
+
+  it("re-checks the virtual unique key configuration after a custom save preview before saving", async () => {
+    let staleError = "";
+    const preview = vi.fn(async () => {
+      staleError = "virtual key configuration changed";
+      return ["insert filled"];
+    });
+    const save = vi.fn().mockResolvedValue(undefined);
+    const { editor } = createSaveTestEditor({
+      customSaveHandler: { save, preview, canInsert: true },
+      confirmSaveRequest: vi.fn().mockResolvedValue(true),
+      staleRowIdentifierError: () => staleError || undefined,
+    });
+    editor.addRows(1);
+    editor.applyCellValue(-1, 0, "3");
+
+    await editor.saveChanges();
+
+    expect(preview).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(editor.saveError.value).toBe("virtual key configuration changed");
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(editor.isSaving.value).toBe(false);
   });
 
   it("does not treat preview validation as a save error while a row is incomplete", async () => {
@@ -2483,6 +2541,25 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(JSON.parse(mocks.addHistory.mock.calls[0][0].details_json)).toMatchObject({ conditional_update: true, statement_count: 1 });
     expect(prepareFullReload).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith("reload", undefined, "", undefined, undefined, 100, 0);
+  });
+
+  it("re-checks the virtual unique key configuration before dispatching a conditional update", async () => {
+    mocks.getConfig.mockReturnValue({ id: "connection-1", name: "Local MySQL", db_type: "mysql" });
+    let checks = 0;
+    const { editor } = createSaveTestEditor({
+      staleRowIdentifierError: () => {
+        checks++;
+        return checks === 1 ? undefined : "virtual key configuration changed";
+      },
+    });
+    const statement = "UPDATE `app`.`orders_test` SET `status` = 'shipped' WHERE (`status` = 'pending');";
+
+    await expect(editor.executeConditionalUpdate(statement)).resolves.toBeNull();
+
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(mocks.executeConditionalUpdate).not.toHaveBeenCalled();
+    expect(editor.saveError.value).toBe("virtual key configuration changed");
+    expect(editor.isSaving.value).toBe(false);
   });
 
   it("unlocks, records, and reloads after a terminal conditional update failure", async () => {

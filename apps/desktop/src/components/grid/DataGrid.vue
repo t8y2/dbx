@@ -162,6 +162,16 @@ import {
   showsKeylessEditWarning,
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
+import {
+  declaredRowIdentifierColumns,
+  isStaleVirtualRowIdentifier,
+  removeVirtualRowIdentifier,
+  saveVirtualRowIdentifier,
+  supportsAdditionalVirtualRowIdentifier,
+  tableDataVirtualRowIdentifierScope,
+  virtualRowIdentifierScopeKey,
+  type VirtualRowIdentifierScope,
+} from "@/lib/table/virtualRowIdentifier";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
@@ -391,7 +401,6 @@ import {
   splitForeignKeyDisplayValues,
   type ForeignKeyDisplayConfig,
 } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
-import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
 
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
@@ -705,6 +714,7 @@ interface DataGridProps {
     columns: ColumnInfo[];
     primaryKeys: string[];
     accessMethod?: string;
+    automaticRowIdentifier?: string[];
     virtualPrimaryKeys?: string[];
   };
   tableInfoTab?: TableInfoTab;
@@ -1047,7 +1057,7 @@ const indexesLoaded = ref(false);
 const indexesLoading = ref(false);
 const indexesError = ref("");
 const primaryKeyColumnNames = computed(() => {
-  const names = new Set(props.tableMeta?.primaryKeys ?? []);
+  const names = new Set(declaredRowIdentifierColumns(props.tableMeta ?? {}));
   for (const column of props.tableMeta?.columns ?? []) {
     if (column.is_primary_key) names.add(column.name);
   }
@@ -5496,6 +5506,7 @@ const editor = useDataGridEditor({
   connectionId: computed(() => props.connectionId),
   database: computed(() => props.executionDatabase ?? props.database),
   tableMeta: computed(() => props.tableMeta),
+  checkStaleVirtualRowIdentifier: computed(() => staleVirtualRowIdentifierError),
   sourceColumns: computed(() => props.sourceColumns),
   joinedWriteTargets: computed(() => props.joinedWriteTargets),
   readonlyColumnIndexes: computed(() => mergeOpaqueReadonlyColumnIndexes(props.readonlyColumnIndexes, allColumnTypes.value)),
@@ -5748,23 +5759,43 @@ const saveToolbarState = computed(() =>
 const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
-const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
-  if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
+function virtualRowIdentifierScopeForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): VirtualRowIdentifierScope | undefined {
+  if (!props.connectionId || !props.database || !tableMeta.tableName) return undefined;
   const scope = {
     connectionId: props.connectionId,
-    database: props.tableMeta.database ?? props.database,
-    catalog: props.tableMeta.catalog,
-    schema: props.tableMeta.schema,
-    tableName: props.tableMeta.tableName,
+    database: tableMeta.database ?? props.database,
+    catalog: tableMeta.catalog,
+    schema: tableMeta.schema,
+    tableName: tableMeta.tableName,
   };
   return props.context === "table-data" ? tableDataVirtualRowIdentifierScope(connectionStore.getConfig(props.connectionId), scope) : scope;
-});
+}
+const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => (props.tableMeta ? virtualRowIdentifierScopeForTable(props.tableMeta) : undefined));
 const virtualRowIdentifierColumns = computed(() => props.tableMeta?.virtualPrimaryKeys ?? []);
+const automaticRowIdentifierColumns = computed(() => props.tableMeta?.automaticRowIdentifier ?? props.tableMeta?.primaryKeys ?? []);
 const showVirtualRowIdentifierControl = computed(() => {
-  if (!virtualRowIdentifierScope.value || !props.tableMeta?.columns.length || props.customSaveHandler) return false;
-  return virtualRowIdentifierColumns.value.length > 0 || props.tableMeta.primaryKeys.length === 0;
+  const tableMeta = props.tableMeta;
+  if (!virtualRowIdentifierScope.value || !tableMeta?.columns.length || props.customSaveHandler) return false;
+  if (virtualRowIdentifierColumns.value.length > 0 || automaticRowIdentifierColumns.value.length === 0) return true;
+  return supportsAdditionalVirtualRowIdentifier(resolvedDatabaseType.value, automaticRowIdentifierColumns.value, tableMeta.tableType);
 });
 const virtualRowIdentifierDisabled = computed(() => props.loading === true || isSaving.value || hasPendingChanges.value);
+
+function staleVirtualRowIdentifierError(): string | undefined {
+  const targets = new Map<string, { scope: VirtualRowIdentifierScope; meta: NonNullable<DataGridProps["tableMeta"]> }>();
+  const addTarget = (meta: NonNullable<DataGridProps["tableMeta"]> | undefined) => {
+    if (!meta) return;
+    const scope = virtualRowIdentifierScopeForTable(meta);
+    if (!scope) return;
+    targets.set(virtualRowIdentifierScopeKey(scope), { scope, meta });
+  };
+  addTarget(props.tableMeta);
+  for (const target of props.joinedWriteTargets ?? []) addTarget(target.tableMeta);
+  for (const { scope, meta } of targets.values()) {
+    if (isStaleVirtualRowIdentifier(scope, meta, resolvedDatabaseType.value)) return t("grid.virtualRowIdentifierStale");
+  }
+  return undefined;
+}
 
 function applyVirtualRowIdentifier(columns: string[]) {
   const scope = virtualRowIdentifierScope.value;
@@ -5826,10 +5857,10 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
     // A new Salesforce record cannot carry non-createable fields (Id, CreatedDate, …).
     if (isSalesforceNewRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.columns ?? [])) return false;
   } else {
-    if (props.databaseType === "spark" && props.tableMeta?.primaryKeys.some((key) => key.toLowerCase() === sourceColumn.toLowerCase())) return false;
-    if (isClickHouseExistingRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.primaryKeys ?? [], props.tableMeta?.columns ?? [])) return false;
+    if (props.databaseType === "spark" && declaredRowIdentifierColumns(props.tableMeta ?? {}).some((key) => key.toLowerCase() === sourceColumn.toLowerCase())) return false;
+    if (isClickHouseExistingRowReadonlyColumn(props.databaseType, sourceColumn, declaredRowIdentifierColumns(props.tableMeta ?? {}), props.tableMeta?.columns ?? [])) return false;
     if (isTdengineExistingRowReadonlyColumn(props.databaseType, column, props.tableMeta?.columns ?? [])) return false;
-    if (isSalesforceExistingRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.primaryKeys ?? [], props.tableMeta?.columns ?? [])) return false;
+    if (isSalesforceExistingRowReadonlyColumn(props.databaseType, sourceColumn, declaredRowIdentifierColumns(props.tableMeta ?? {}), props.tableMeta?.columns ?? [])) return false;
   }
   return true;
 }
@@ -6584,6 +6615,7 @@ async function patchOpenDataTabsAfterColumnDrop(target: DropColumnTarget, names:
       ...meta,
       columns: meta.columns.filter((column) => keep(column.name)),
       primaryKeys: meta.primaryKeys.filter(keep),
+      ...(meta.automaticRowIdentifier ? { automaticRowIdentifier: meta.automaticRowIdentifier.filter(keep) } : {}),
       ...(meta.virtualPrimaryKeys ? { virtualPrimaryKeys: meta.virtualPrimaryKeys.filter(keep) } : {}),
     });
     // Pending state appearing since the confirm would be lost on refresh; leave that page for the user to reload.
@@ -12366,7 +12398,7 @@ const conditionalBulkEditTarget = computed<ConditionalBulkEditTarget | null>(() 
   if (!sourceColumn) return null;
   const columnInfo = props.tableMeta.columns.find((column) => column.name.toLowerCase() === sourceColumn.toLowerCase());
   if (!columnInfo) return null;
-  if (columnInfo.is_primary_key || props.tableMeta.primaryKeys.some((primaryKey) => primaryKey.toLowerCase() === columnInfo.name.toLowerCase())) return null;
+  if (columnInfo.is_primary_key || declaredRowIdentifierColumns(props.tableMeta).some((primaryKey) => primaryKey.toLowerCase() === columnInfo.name.toLowerCase())) return null;
   const extra = columnInfo.extra?.toLowerCase() ?? "";
   if (extra.includes("generated always as") && !extra.includes("identity")) return null;
   if (!selectionHasEditableCells()) return null;

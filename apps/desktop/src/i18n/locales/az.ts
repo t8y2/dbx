@@ -2918,6 +2918,7 @@ export default withEnglishFallback({
     rollback: "Geri qaytar",
     transactionSaveHint: "Gözləyən {count} dəyişikliyi tranzaksiya daxilində təsdiqləyin.",
     nonTransactionalSaveHint: "Gözləyən {count} dəyişikliyi bir-bir yadda saxlayın. Biri uğursuz olarsa, əvvəlki uğurlu dəyişikliklər geri qaytarılmayacaq.",
+    virtualRowIdentifierStale: "Virtual unikal açar konfiqurasiyası dəyişdi. Yadda saxlamazdan əvvəl cədvəli yenidən yükləyin.",
     keylessEditWarning: "Əsas açar yoxdur",
     keylessEditWarningHint: "Bu cədvəlin əsas açarı yoxdur. Yeniləmə və silmə əməliyyatları WHERE şərtində sətrin bütün ilkin dəyərlərindən istifadə edir; tam eyni olan sətirlər birlikdə təsirlənə bilər.",
     queryEditReadOnly: "Yalnız oxunan nəticə",

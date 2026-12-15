@@ -2912,6 +2912,7 @@ export default withEnglishFallback({
     rollback: "Rollback",
     transactionSaveHint: "Bekleyen {count} değişikliği bir işlem içinde uygula.",
     nonTransactionalSaveHint: "Bekleyen {count} değişikliği tek tek kaydet. Biri başarısız olursa daha önce başarılı olanlar geri alınmaz.",
+    virtualRowIdentifierStale: "Sanal benzersiz anahtar yapılandırması değişti. Kaydetmeden önce tabloyu yeniden yükleyin.",
     keylessEditWarning: "Birincil anahtar yok",
     keylessEditWarningHint: "Bu tablonun birincil anahtarı yok. Güncelleme ve silme işlemleri WHERE yan tümcesinde satırın tüm özgün değerlerini kullanır; birebir aynı satırlar birlikte etkilenebilir.",
     queryEditReadOnly: "Salt okunur sonuç",

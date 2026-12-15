@@ -2,6 +2,7 @@ import { computed, reactive } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useDataGridActions } from "@/composables/useDataGridActions";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
+import { removeVirtualRowIdentifier, saveVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { resetRowIdLocatorStateForTests } from "@/lib/table/tableRowIdSupport";
 import { MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
@@ -140,6 +141,20 @@ function tableDataTab(patch: Partial<QueryTab> = {}): QueryTab {
 
 describe("useDataGridActions", () => {
   beforeEach(() => {
+    const storage = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, String(value)),
+        removeItem: (key: string) => storage.delete(key),
+        clear: () => storage.clear(),
+        key: (index: number) => [...storage.keys()][index] ?? null,
+        get length() {
+          return storage.size;
+        },
+      },
+    });
     clearTableMetadataCache();
     resetRowIdLocatorStateForTests();
     vi.clearAllMocks();
@@ -256,6 +271,221 @@ describe("useDataGridActions", () => {
     await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
     // 旧 PK 不在新列中：等待段不得把失效 PK 写回 tab 元数据
     expect(tab.tableMeta?.primaryKeys).toEqual(["id2"]);
+  });
+
+  it("merges the refreshed virtual key with the automatic identifier without accumulating stale columns", async () => {
+    const columns = [
+      { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "email", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+      { name: "code", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      tableMeta: { schema: "public", tableName: "users", tableType: "TABLE", columns, primaryKeys: ["id"], automaticRowIdentifier: ["id"] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+    const scope = { connectionId: "postgres-1", database: "app", schema: "public", tableName: "users" };
+    saveVirtualRowIdentifier(scope, ["email"], columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email"] });
+
+    saveVirtualRowIdentifier(scope, ["email", "code"], columns);
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email", "code"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email", "code"] });
+
+    removeVirtualRowIdentifier(scope);
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMeta?.primaryKeys).toEqual(["id"]);
+    expect(tab.tableMeta?.automaticRowIdentifier).toEqual(["id"]);
+    expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
+  });
+
+  it("preserves MySQL automatic keys when merging a virtual key during refresh", async () => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const columns = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      connectionId: "mysql-1",
+      tableMeta: { schema: undefined, tableName: "events", tableType: "TABLE", columns, primaryKeys: ["id"], automaticRowIdentifier: ["id"] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([]);
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "events" }, ["email"], columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email"] });
+  });
+
+  it("keeps MySQL automatic and virtual keys when index discovery fails after refresh", async () => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const columns = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      connectionId: "mysql-1",
+      tableMeta: { schema: undefined, tableName: "events", tableType: "TABLE", columns, primaryKeys: ["id"], automaticRowIdentifier: ["id"] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockRejectedValue(new Error("index catalog unavailable"));
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "events" }, ["email"], columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    await vi.waitFor(() => expect(mocks.listIndexes).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.setTableMeta).toHaveBeenCalledTimes(2));
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email"] });
+    expect(tab.tableMetaPending).toBe(false);
+  });
+
+  it("does not turn a stored virtual key into the complete identifier when MySQL index discovery fails without prior keys", async () => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const columns = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      connectionId: "mysql-1",
+      tableMeta: { schema: undefined, tableName: "events", tableType: "TABLE", columns, primaryKeys: [] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockRejectedValue(new Error("index catalog unavailable"));
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "events" }, ["email"], columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    await vi.waitFor(() => expect(mocks.listIndexes).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mocks.setTableMeta).toHaveBeenCalledTimes(2));
+    expect(tab.tableMeta?.primaryKeys).toEqual([]);
+    expect(tab.tableMeta?.automaticRowIdentifier).toEqual([]);
+    expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
+    expect(tab.tableMetaPending).toBe(true);
+  });
+
+  it.each(["unique", "empty", "error"] as const)("keeps an unresolved MySQL identity pending during refresh until index discovery settles (%s)", async (outcome) => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const columns = [
+      { name: "order_no", data_type: "varchar", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "tenant_id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "status", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      connectionId: "mysql-1",
+      tableMetaPending: true,
+      tableMeta: { schema: undefined, tableName: "orders", tableType: "TABLE", columns, primaryKeys: [], automaticRowIdentifier: [] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "orders" }, ["tenant_id"], columns);
+    let resolveIndexes!: (indexes: IndexInfo[]) => void;
+    let rejectIndexes!: (error: Error) => void;
+    mocks.listIndexes.mockReturnValueOnce(
+      new Promise<IndexInfo[]>((resolve, reject) => {
+        resolveIndexes = resolve;
+        rejectIndexes = reject;
+      }),
+    );
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(mocks.executeTabSql).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(mocks.listIndexes).toHaveBeenCalledTimes(1));
+    expect(tab.tableMetaPending).toBe(true);
+    expect(tab.tableMeta?.primaryKeys).toEqual([]);
+    expect(tab.tableMeta?.automaticRowIdentifier).toEqual([]);
+    expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
+
+    if (outcome === "unique") {
+      resolveIndexes([{ name: "orders_order_no_key", columns: ["order_no"], is_unique: true, is_primary: false }]);
+      await vi.waitFor(() => expect(tab.tableMetaPending).toBe(false));
+      expect(tab.tableMeta).toMatchObject({ primaryKeys: ["order_no", "tenant_id"], automaticRowIdentifier: ["order_no"], virtualPrimaryKeys: ["tenant_id"] });
+    } else if (outcome === "empty") {
+      resolveIndexes([]);
+      await vi.waitFor(() => expect(tab.tableMetaPending).toBe(false));
+      expect(tab.tableMeta).toMatchObject({ primaryKeys: ["tenant_id"], automaticRowIdentifier: [], virtualPrimaryKeys: ["tenant_id"] });
+    } else {
+      rejectIndexes(new Error("index catalog unavailable"));
+      await vi.waitFor(() => expect(mocks.setTableMeta).toHaveBeenCalledTimes(2));
+      expect(tab.tableMetaPending).toBe(true);
+      expect(tab.tableMeta?.primaryKeys).toEqual([]);
+      expect(tab.tableMeta?.automaticRowIdentifier).toEqual([]);
+      expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
+    }
+  });
+
+  it("keeps a non-MySQL table pending during refresh until index discovery restores automatic and virtual keys", async () => {
+    const columns = [
+      { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      tableMeta: { schema: "public", tableName: "users", tableType: "TABLE", columns, primaryKeys: ["id"], automaticRowIdentifier: ["id"] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    saveVirtualRowIdentifier({ connectionId: "postgres-1", database: "app", schema: "public", tableName: "users" }, ["email"], columns);
+    let resolveIndexes!: (indexes: IndexInfo[]) => void;
+    mocks.listIndexes.mockReturnValueOnce(
+      new Promise<IndexInfo[]>((resolve) => {
+        resolveIndexes = resolve;
+      }),
+    );
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMetaPending).toBe(true);
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: [], automaticRowIdentifier: [] });
+    expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
+    resolveIndexes([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+    await vi.waitFor(() => expect(tab.tableMetaPending).toBe(false));
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email"] });
+  });
+
+  it("keeps keyless virtual keys after a confirmed keyless refresh", async () => {
+    const columns = [
+      { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "email", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const tab = tableDataTab({
+      tableMeta: { schema: "public", tableName: "users", tableType: "TABLE", columns, primaryKeys: [] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    saveVirtualRowIdentifier({ connectionId: "postgres-1", database: "app", schema: "public", tableName: "users" }, ["email"], columns);
+    let resolveIndexes!: (indexes: IndexInfo[]) => void;
+    mocks.listIndexes.mockReturnValueOnce(
+      new Promise<IndexInfo[]>((resolve) => {
+        resolveIndexes = resolve;
+      }),
+    );
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    // The awaited columns-only pass already knows the keyless virtual identity;
+    // the background full metadata pass only holds tableMetaPending until its
+    // index discovery confirms there is no automatic key.
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["email"], automaticRowIdentifier: [], virtualPrimaryKeys: ["email"] });
+    resolveIndexes([]);
+    await vi.waitFor(() => expect(tab.tableMetaPending).toBe(false));
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["email"], automaticRowIdentifier: [], virtualPrimaryKeys: ["email"] });
   });
 
   it("keeps Kingbase table editable after manual refresh when primary keys are populated (#13128)", async () => {

@@ -57,6 +57,7 @@ fn mysql_cross_database_query_flow_preserves_target_database() {
         identifier_quote: None,
         server_version: None,
         table_meta: DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: Some("db_9".to_string()),

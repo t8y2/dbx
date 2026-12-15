@@ -8,7 +8,7 @@ import type { QueryTab, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataHasUnresolvedRowIdentity, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -174,7 +174,7 @@ export function useSidebarDataOpenRuntime() {
           return;
         }
         const nextTableMeta = tableMetadataToDataTabMeta(loadedMetadata.metadata, { schema: tableSchema });
-        queryStore.setTableMeta(targetTabId, nextTableMeta);
+        queryStore.setTableMeta(targetTabId, nextTableMeta, { rowIdentityPending: tableMetadataHasUnresolvedRowIdentity(loadedMetadata.metadata) });
         openDataLog("info", "metadata:done", {
           traceId,
           tabId: targetTabId,
@@ -335,6 +335,9 @@ export function useSidebarDataOpenRuntime() {
         tableType,
         columns: [],
         primaryKeys: [],
+      },
+      {
+        rowIdentityPending: cachedTableMetaSource === "shared" && sharedCachedTableMeta ? tableMetadataHasUnresolvedRowIdentity(sharedCachedTableMeta.metadata) : cachedTableMetaSource === "tab" && tab?.tableMetaPending === true,
       },
     );
     if (!cachedTableMeta) {

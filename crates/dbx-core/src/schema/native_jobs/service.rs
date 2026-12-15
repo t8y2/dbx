@@ -10,10 +10,40 @@ use dbx_types::native_jobs::{
     NativeJobScope, NativeJobSummary,
 };
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Weak};
+use tokio_util::sync::CancellationToken;
 
 const MAX_CONTEXTS: usize = 256;
 const MAX_BASELINES: usize = 512;
+
+#[derive(Clone)]
+enum VerifiedPoolHandle {
+    Agent(Weak<crate::db::agent_driver::PooledAgentClient>),
+    ExternalDriver(Weak<crate::plugins::PluginDriverSession>),
+}
+
+impl VerifiedPoolHandle {
+    fn from_pool(pool: &PoolKind) -> Option<Self> {
+        match pool {
+            PoolKind::Agent(client) => Some(Self::Agent(Arc::downgrade(client))),
+            PoolKind::ExternalDriver { session, .. } => Some(Self::ExternalDriver(Arc::downgrade(session))),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, pool: &PoolKind) -> bool {
+        match (self, pool) {
+            (Self::Agent(weak), PoolKind::Agent(client)) => {
+                weak.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, client))
+            }
+            (Self::ExternalDriver(weak), PoolKind::ExternalDriver { session, .. }) => {
+                weak.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, session))
+            }
+            _ => false,
+        }
+    }
+}
 
 // Authentication owners can be session tokens. Neither these records nor definitions are Debug.
 #[derive(Clone)]
@@ -21,6 +51,16 @@ pub(super) struct BoundContext {
     pub(super) context: NativeJobContext,
     actor: Option<String>,
     pub(super) lifecycle: ConnectionLifecycleSnapshot,
+    verified_pool: Option<(String, VerifiedPoolHandle)>,
+    unavailable_sources: HashSet<&'static str>,
+}
+
+impl BoundContext {
+    fn is_pool_verified(&self, pool_key: &str, pool: &PoolKind) -> bool {
+        self.verified_pool
+            .as_ref()
+            .is_some_and(|(verified_key, handle)| verified_key == pool_key && handle.matches(pool))
+    }
 }
 
 #[derive(Clone)]
@@ -36,6 +76,21 @@ struct Baseline {
 struct Registry {
     contexts: VecDeque<BoundContext>,
     baselines: VecDeque<Baseline>,
+    active_ui_reads: HashMap<String, (u64, CancellationToken)>,
+    next_read_id: u64,
+}
+
+struct InteractiveReadGuard<'a> {
+    registry: &'a NativeJobRegistry,
+    context_id: String,
+    read_id: u64,
+    token: CancellationToken,
+}
+
+impl Drop for InteractiveReadGuard<'_> {
+    fn drop(&mut self) {
+        self.registry.finish_interactive_read(&self.context_id, self.read_id);
+    }
 }
 
 #[derive(Default)]
@@ -58,7 +113,7 @@ impl NativeJobRegistry {
     ) -> NativeJobContext {
         let actor = current_credential_owner();
         let mut registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(existing) = registry.contexts.iter().find(|bound| {
+        if let Some(existing) = registry.contexts.iter_mut().find(|bound| {
             bound.actor == actor
                 && bound.context.scope.connection_id == context.scope.connection_id
                 && bound.context.scope.database == context.scope.database
@@ -68,6 +123,9 @@ impl NativeJobRegistry {
                 && bound.context.product_version == context.product_version
                 && state.connection_lifecycle_is_current(&context.scope.connection_id, &bound.lifecycle)
         }) {
+            // Explicit context open/refresh re-probes catalog visibility and pool verification.
+            existing.unavailable_sources.clear();
+            existing.verified_pool = None;
             return existing.context.clone();
         }
         registry.contexts.retain(|bound| {
@@ -75,11 +133,72 @@ impl NativeJobRegistry {
                 && bound.context.scope.connection_id == context.scope.connection_id
                 && bound.context.scope.database == context.scope.database)
         });
-        registry.contexts.push_back(BoundContext { context: context.clone(), actor, lifecycle });
+        registry.contexts.push_back(BoundContext {
+            context: context.clone(),
+            actor,
+            lifecycle,
+            verified_pool: None,
+            unavailable_sources: HashSet::new(),
+        });
         if registry.contexts.len() > MAX_CONTEXTS {
             registry.contexts.pop_front();
         }
         context
+    }
+
+    pub(super) fn mark_pool_verified(&self, scope: &NativeJobScope, pool_key: &str, pool: &PoolKind) {
+        let Some(handle) = VerifiedPoolHandle::from_pool(pool) else {
+            return;
+        };
+        let actor = current_credential_owner();
+        let mut registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(bound) =
+            registry.contexts.iter_mut().find(|bound| &bound.context.scope == scope && bound.actor == actor)
+        {
+            bound.verified_pool = Some((pool_key.to_string(), handle));
+        }
+    }
+
+    pub(super) fn unavailable_sources(&self, scope: &NativeJobScope) -> HashSet<&'static str> {
+        let actor = current_credential_owner();
+        let registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        registry
+            .contexts
+            .iter()
+            .find(|bound| &bound.context.scope == scope && bound.actor == actor)
+            .map(|bound| bound.unavailable_sources.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn record_unavailable_sources(&self, scope: &NativeJobScope, sources: &HashSet<&'static str>) {
+        if sources.is_empty() {
+            return;
+        }
+        let actor = current_credential_owner();
+        let mut registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(bound) =
+            registry.contexts.iter_mut().find(|bound| &bound.context.scope == scope && bound.actor == actor)
+        {
+            bound.unavailable_sources.extend(sources.iter().copied());
+        }
+    }
+
+    fn begin_interactive_read<'a>(&'a self, context_id: &str) -> InteractiveReadGuard<'a> {
+        let mut registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        registry.next_read_id = registry.next_read_id.wrapping_add(1).max(1);
+        let read_id = registry.next_read_id;
+        let token = CancellationToken::new();
+        if let Some((_, previous)) = registry.active_ui_reads.insert(context_id.to_string(), (read_id, token.clone())) {
+            previous.cancel();
+        }
+        InteractiveReadGuard { registry: self, context_id: context_id.to_string(), read_id, token }
+    }
+
+    fn finish_interactive_read(&self, context_id: &str, read_id: u64) {
+        let mut registry = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if registry.active_ui_reads.get(context_id).is_some_and(|(active_id, _)| *active_id == read_id) {
+            registry.active_ui_reads.remove(context_id);
+        }
     }
 
     pub(super) fn context(&self, state: &AppState, scope: &NativeJobScope) -> Result<BoundContext, &'static str> {
@@ -373,6 +492,33 @@ where
     Ok(state.native_jobs.bind(state, context, lifecycle))
 }
 
+pub(super) async fn open_shared_read_pool(
+    state: &AppState,
+    scope: &NativeJobScope,
+) -> Result<(String, PoolKind), &'static str> {
+    let database = (!scope.database.is_empty()).then_some(scope.database.as_str());
+    let key = state
+        .get_or_create_metadata_pool_for_session(&scope.connection_id, database, None)
+        .await
+        .map_err(|_| "native_job_connection_failed")?;
+    let pool = state.pool_handle(&key).await.ok_or("native_job_connection_failed")?;
+    Ok((key, pool))
+}
+
+pub(super) async fn ensure_verified_read_pool(
+    state: &AppState,
+    bound: &BoundContext,
+    pool_key: &str,
+    pool: &PoolKind,
+) -> Result<(), &'static str> {
+    if bound.is_pool_verified(pool_key, pool) {
+        return Ok(());
+    }
+    validate_runtime_context(state, bound, pool).await?;
+    state.native_jobs.mark_pool_verified(&bound.context.scope, pool_key, pool);
+    Ok(())
+}
+
 pub(super) async fn open_pool(
     state: &AppState,
     scope: &NativeJobScope,
@@ -537,14 +683,27 @@ pub async fn native_job_open_context_core(
 ) -> Result<NativeJobContext, String> {
     let scope =
         NativeJobScope { connection_id: connection_id.into(), database: database.into(), context_id: "opening".into() };
-    native_job_open_context_with(state, connection_id, database, |config| async move {
-        let (session, pool) = open_pool(state, &scope).await?;
-        let result = runtime_identity(&config, &pool, database).await;
-        session.finish(state, connection_id, (!database.is_empty()).then_some(database)).await;
-        result
+    let verified = Arc::new(std::sync::Mutex::new(None));
+    let verified_capture = Arc::clone(&verified);
+    let context = native_job_open_context_with(state, connection_id, database, |config| {
+        let scope = scope.clone();
+        let verified = verified_capture;
+        async move {
+            let (pool_key, pool) = open_shared_read_pool(state, &scope).await?;
+            let result = runtime_identity(&config, &pool, database).await;
+            if result.is_ok() {
+                *verified.lock().unwrap_or_else(|error| error.into_inner()) = Some((pool_key, pool));
+            }
+            result
+        }
     })
     .await
-    .map_err(str::to_string)
+    .map_err(str::to_string)?;
+    let verified = verified.lock().unwrap_or_else(|error| error.into_inner()).take();
+    if let Some((pool_key, pool)) = verified {
+        state.native_jobs.mark_pool_verified(&context.scope, &pool_key, &pool);
+    }
+    Ok(context)
 }
 
 pub async fn native_job_list_with<Q, F>(
@@ -560,10 +719,11 @@ where
     let bound = state.native_jobs.context(state, scope)?;
     let candidates =
         native_job_list_queries(bound.context.engine, kind, request.schema.as_deref(), &request.filter, offset, limit)?;
+    let mut unavailable_sources = state.native_jobs.unavailable_sources(scope);
     let section = tokio::select! {
         biased;
         _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
-        read = read_catalog_candidates_with(candidates, |raw, limit| {
+        read = read_catalog_candidates_with_hints(candidates, &mut unavailable_sources, |raw, limit| {
             rows_from_result(decode_query_result(bound.context.engine, raw)?, limit, |row| {
                 if kind != NativeJobKind::Scheduler && row.get("DBX_JOB_ID").and_then(Value::as_str).is_none() {
                     return Err(NativeJobCatalogFailure::IdentityMismatch);
@@ -573,6 +733,7 @@ where
         }, &mut query) => read?,
     };
     state.native_jobs.context(state, scope)?;
+    state.native_jobs.record_unavailable_sources(scope, &unavailable_sources);
     let jobs = summaries(scope, bound.context.engine, kind, section.data);
     Ok(NativeJobList {
         jobs,
@@ -678,45 +839,54 @@ pub async fn native_job_list_core(state: &AppState, request: &NativeJobListReque
     let scope = &request.scope;
     let bound = state.native_jobs.context(state, scope).map_err(str::to_string)?;
     let timeout = super::super::agent_metadata_timeout(state.configs.read().await.get(&scope.connection_id));
-    let (session, pool) = open_pool(state, scope).await.map_err(str::to_string)?;
-    let result = async {
-        validate_runtime_context(state, &bound, &pool).await?;
-        native_job_list_with(state, request, |query| {
-            execute_catalog_query(bound.context.engine, &pool, &scope.database, query, timeout)
-        })
-        .await
-    }
+    let (pool_key, pool) = open_shared_read_pool(state, scope).await.map_err(str::to_string)?;
+    ensure_verified_read_pool(state, &bound, &pool_key, &pool).await.map_err(str::to_string)?;
+    native_job_list_with(state, request, |query| {
+        execute_catalog_query(bound.context.engine, &pool, &scope.database, query, timeout)
+    })
     .await
-    .map_err(str::to_string);
-    session.finish(state, &scope.connection_id, (!scope.database.is_empty()).then_some(scope.database.as_str())).await;
-    result
+    .map_err(str::to_string)
 }
 
 pub async fn native_job_read_core(
     state: &AppState,
     target: &NativeJobRef,
 ) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
+    native_job_read_core_inner(state, target, true).await
+}
+
+pub(super) async fn native_job_read_internal_core(
+    state: &AppState,
+    target: &NativeJobRef,
+) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
+    native_job_read_core_inner(state, target, false).await
+}
+
+async fn native_job_read_core_inner(
+    state: &AppState,
+    target: &NativeJobRef,
+    interactive: bool,
+) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
     target.validate().map_err(str::to_string)?;
     let bound = state.native_jobs.context(state, target.scope()).map_err(str::to_string)?;
+    let interactive_guard = interactive.then(|| state.native_jobs.begin_interactive_read(&target.scope().context_id));
+    let cancel = interactive_guard.as_ref().map(|guard| guard.token.clone());
     let timeout = super::super::agent_metadata_timeout(state.configs.read().await.get(&target.scope().connection_id));
-    let (session, pool) = open_pool(state, target.scope()).await.map_err(str::to_string)?;
-    let result = async {
-        validate_runtime_context(state, &bound, &pool).await?;
-        native_job_read_with(state, target, |query| {
-            execute_catalog_query(bound.context.engine, &pool, &target.scope().database, query, timeout)
-        })
-        .await
+    let (pool_key, pool) = open_shared_read_pool(state, target.scope()).await.map_err(str::to_string)?;
+    if let Some(cancel) = &cancel {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("native_job_read_canceled".into()),
+            verified = ensure_verified_read_pool(state, &bound, &pool_key, &pool) => verified.map_err(str::to_string)?,
+        }
+    } else {
+        ensure_verified_read_pool(state, &bound, &pool_key, &pool).await.map_err(str::to_string)?;
     }
+    native_job_read_with_cancel(state, target, cancel.as_ref(), |query| {
+        execute_catalog_query(bound.context.engine, &pool, &target.scope().database, query, timeout)
+    })
     .await
-    .map_err(str::to_string);
-    session
-        .finish(
-            state,
-            &target.scope().connection_id,
-            (!target.scope().database.is_empty()).then_some(target.scope().database.as_str()),
-        )
-        .await;
-    result
+    .map_err(str::to_string)
 }
 
 pub(super) async fn validate_runtime_context(
@@ -764,14 +934,63 @@ where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
+    native_job_read_with_cancel(state, target, None, query).await
+}
+
+async fn native_job_read_with_cancel<Q, F>(
+    state: &AppState,
+    target: &NativeJobRef,
+    cancel: Option<&CancellationToken>,
+    query: Q,
+) -> Result<dbx_types::native_jobs::NativeJobDetails, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+{
     target.validate()?;
     let bound = state.native_jobs.context(state, target.scope())?;
-    let mut result = tokio::select! {
-        biased;
-        _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
-        result = super::details::read_native_job_details_with(bound.context.engine, target, query) => result?,
+    let mut unavailable_sources = state.native_jobs.unavailable_sources(target.scope());
+    let mut result = match cancel {
+        Some(cancel) => tokio::select! {
+            biased;
+            _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
+            _ = cancel.cancelled() => return Err("native_job_read_canceled"),
+            result = super::details::read_native_job_details_with_hints(bound.context.engine, target, &mut unavailable_sources, query) => result?,
+        },
+        None => tokio::select! {
+            biased;
+            _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
+            result = super::details::read_native_job_details_with_hints(bound.context.engine, target, &mut unavailable_sources, query) => result?,
+        },
     };
     state.native_jobs.context(state, target.scope())?;
+    state.native_jobs.record_unavailable_sources(target.scope(), &unavailable_sources);
     state.native_jobs.remember(bound.context.engine, &mut result);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativeJobRegistry;
+
+    #[test]
+    fn interactive_read_cancels_previous_read_for_same_context_without_affecting_others() {
+        let registry = NativeJobRegistry::default();
+        let first = registry.begin_interactive_read("ctx-1");
+        let other = registry.begin_interactive_read("ctx-2");
+        assert!(!first.token.is_cancelled());
+        assert!(!other.token.is_cancelled());
+
+        let second = registry.begin_interactive_read("ctx-1");
+        assert!(first.token.is_cancelled());
+        assert!(!second.token.is_cancelled());
+        assert!(!other.token.is_cancelled());
+
+        // Dropping the superseded guard must not evict the newer active read entry.
+        drop(first);
+        let third = registry.begin_interactive_read("ctx-1");
+        assert!(second.token.is_cancelled());
+        assert!(!third.token.is_cancelled());
+        assert!(!other.token.is_cancelled());
+    }
 }

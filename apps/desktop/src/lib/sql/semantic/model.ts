@@ -70,6 +70,8 @@ const TABLE_FUNCTION_INTRODUCERS = new Set(["from", "join", "straight_join", "ap
 const TOP_LEVEL_STATEMENT_WORDS = new Set(["select", "insert", "delete", "merge", "create", "alter", "drop", "truncate", "call", "exec", "execute", "grant", "revoke"]);
 const SQLSERVER_DEFAULT_SCHEMA = "dbo";
 const SQLSERVER_UPDATE_STATISTICS_SCOPES = new Set(["all", "index", "table"]);
+const UPDATE_LEADING_MODIFIERS = new Set(["low_priority", "ignore", "only"]);
+const SQLITE_UPDATE_CONFLICT_ACTIONS = new Set(["abort", "fail", "ignore", "replace", "rollback"]);
 // CTE navigation enrichment (body projection origins + body row sources) is best-effort; on very
 // large statements it is skipped entirely so click/hover parsing stays cheap.
 const CTE_ENRICHMENT_STATEMENT_TOKEN_LIMIT = 20_000;
@@ -176,6 +178,40 @@ function sqlServerMaintenanceTableTarget(tokens: readonly SqlSemanticToken[], ta
   return target;
 }
 
+function skipUpdateTargetModifiers(tokens: readonly SqlSemanticToken[], target: number, introducer: string, dialect: SqlSemanticDialectAdapter): number {
+  let cursor = sqlServerMaintenanceTableTarget(tokens, target, introducer, dialect);
+  if (introducer !== "update" || cursor !== target) return cursor;
+  while (cursor < tokens.length) {
+    const token = tokens[cursor];
+    if (!token || token.kind !== "word") break;
+    const next = tokens[cursor + 1];
+    if (UPDATE_LEADING_MODIFIERS.has(token.normalized) && next && !(next.kind === "word" && CLAUSE_BOUNDARIES.has(next.normalized))) {
+      cursor += 1;
+      continue;
+    }
+    if (token.normalized === "or" && next?.kind === "word" && SQLITE_UPDATE_CONFLICT_ACTIONS.has(next.normalized) && tokens[cursor + 2] && !(tokens[cursor + 2]?.kind === "word" && CLAUSE_BOUNDARIES.has(tokens[cursor + 2]!.normalized))) {
+      cursor += 2;
+      continue;
+    }
+    if (dialect.id === "sqlserver" && token.normalized === "top") {
+      let afterTop = cursor;
+      if (next?.text === "(") {
+        const close = findMatchingParenToken(tokens, cursor + 1);
+        if (close > cursor + 1) afterTop = close + 1;
+      } else if (next?.kind === "number") {
+        afterTop = cursor + 2;
+      }
+      if (afterTop > cursor) {
+        if (tokens[afterTop]?.kind === "word" && tokens[afterTop]?.normalized === "percent") afterTop += 1;
+        cursor = afterTop;
+        continue;
+      }
+    }
+    break;
+  }
+  return cursor;
+}
+
 function updateIntroducesMutationTarget(tokens: readonly SqlSemanticToken[], updateIndex: number): boolean {
   const update = tokens[updateIndex];
   if (update?.kind !== "word" || update.normalized !== "update") return false;
@@ -220,16 +256,17 @@ function collectTableAndSchemaSpans(tokens: readonly SqlSemanticToken[], dialect
       continue;
     }
     const commaContinuesTableList = item.text === "," && commaContinuesTableListByDepth.get(item.depth) === true;
+    const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(tokens, index);
     if (item.kind === "word") {
-      if (item.normalized === "from") commaContinuesTableListByDepth.set(item.depth, true);
+      if (item.normalized === "from" || isUpdateMutation) commaContinuesTableListByDepth.set(item.depth, true);
       else if (item.normalized === "select" || item.normalized === "join" || TABLE_INTRODUCERS.has(item.normalized) || CLAUSE_BOUNDARIES.has(item.normalized)) commaContinuesTableListByDepth.set(item.depth, false);
     }
-    const introduced = item?.kind === "word" && TABLE_INTRODUCERS.has(item.normalized) && (item.normalized !== "update" || updateIntroducesMutationTarget(tokens, index));
+    const introduced = item?.kind === "word" && TABLE_INTRODUCERS.has(item.normalized) && (item.normalized !== "update" || isUpdateMutation);
     if (!introduced && !commaContinuesTableList) continue;
 
     let target = index + 1;
     while (TABLE_TARGET_MODIFIERS.has(tokens[target]?.normalized ?? "")) target += 1;
-    target = sqlServerMaintenanceTableTarget(tokens, target, item?.normalized ?? "", dialect);
+    target = skipUpdateTargetModifiers(tokens, target, item?.normalized ?? "", dialect);
     if (tokens[target]?.text === "(" || isBracedPlaceholderStart(tokens, target)) continue;
 
     const qualified = readQualifiedName(tokens, target, dialect);
@@ -1018,16 +1055,20 @@ function parseDorisLateralView(state: ParseState, index: number, sourceIndex: nu
 
 function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIndexOffset = 0): SqlSemanticRowSource[] {
   const sources: SqlSemanticRowSource[] = [];
-  let inSelectFromClause = false;
+  let inCommaTableClause = false;
   for (let index = 0; index < state.tokens.length; index += 1) {
     const item = state.tokens[index];
     if (!item) continue;
     if (item.depth !== sourceDepth) continue;
+    const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(state.tokens, index);
     if (item.kind === "word") {
-      if (state.statement.kind === "select" && item.normalized === "from") inSelectFromClause = true;
-      else if (inSelectFromClause && FROM_CLAUSE_BOUNDARIES.has(item.normalized)) inSelectFromClause = false;
+      if (((state.statement.kind === "select" || state.statement.kind === "update" || state.statement.kind === "delete") && item.normalized === "from") || isUpdateMutation) {
+        inCommaTableClause = true;
+      } else if (inCommaTableClause && FROM_CLAUSE_BOUNDARIES.has(item.normalized)) {
+        inCommaTableClause = false;
+      }
     }
-    if (inSelectFromClause && item.text === ",") {
+    if (inCommaTableClause && item.text === ",") {
       const parsed = parseRowSourceList(state, index + 1, "from", sourceIndexOffset + sources.length);
       if (parsed) {
         sources.push(...parsed.sources);
@@ -1038,13 +1079,16 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
     if (item.kind !== "word") continue;
     const normalized = item.normalized;
     if (!TABLE_INTRODUCERS.has(normalized)) continue;
-    if (normalized === "update" && !updateIntroducesMutationTarget(state.tokens, index)) continue;
+    if (normalized === "update" && !isUpdateMutation) continue;
     if (JOIN_MODIFIERS.has(normalized)) continue;
     let target = index + 1;
     while (JOIN_MODIFIERS.has(state.tokens[target]?.normalized ?? "")) target += 1;
-    target = sqlServerMaintenanceTableTarget(state.tokens, target, normalized, state.dialect);
+    target = skipUpdateTargetModifiers(state.tokens, target, normalized, state.dialect);
+    // Only the first table directly after UPDATE is the mutation target; subsequent
+    // comma-joined tables in MySQL multi-table UPDATE behave as aliasable joined sources.
+    let sourceIntroducer = normalized;
     for (;;) {
-      const parsed = parseRowSourceList(state, target, normalized, sourceIndexOffset + sources.length);
+      const parsed = parseRowSourceList(state, target, sourceIntroducer, sourceIndexOffset + sources.length);
       if (!parsed) break;
       sources.push(...parsed.sources);
       index = parsed.nextIndex - 1;
@@ -1062,6 +1106,7 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
 
       const separator = state.tokens[afterSources];
       if ((normalized !== "from" && normalized !== "update" && normalized !== "using") || separator?.text !== "," || separator.depth !== sourceDepth) break;
+      if (sourceIntroducer === "update") sourceIntroducer = "from";
       target = afterSources + 1;
     }
   }

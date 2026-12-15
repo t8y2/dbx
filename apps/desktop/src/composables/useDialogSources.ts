@@ -504,9 +504,14 @@ export function useDialogSources() {
     if (source === "datagrip" && (connectionStore.lastDataGripFallbackUsernamesCount ?? 0) > 0) {
       toast(t("configExport.importDatagripUsernamesFallbackWarning"), 5000);
     }
-    const sqlarkSkipped = source === "sqlark" ? (connectionStore.lastSqlarkImportStats?.skipped ?? 0) : 0;
+    const sqlarkSkipped = connectionStore.lastSqlarkImportStats?.skipped ?? 0;
     if (sqlarkSkipped > 0) {
-      toast(t("configExport.importSqlarkSkipped", { count: sqlarkSkipped }), 5000);
+      toast(t("configExport.importSqlarkSkipped", { count: sqlarkSkipped }), { persistent: true });
+    }
+    const sqlarkSkippedSsh = connectionStore.lastSqlarkImportStats?.skippedSsh ?? [];
+    if (sqlarkSkippedSsh.length > 0) {
+      const details = sqlarkSkippedSsh.map((item) => `${item.name} (${t(`configExport.importSqlarkSshReason_${item.reason}`)})`).join(", ");
+      toast(t("configExport.importSqlarkSkippedSsh", { count: sqlarkSkippedSsh.length, connections: details }), { persistent: true });
     }
     if (hasSidebarLayoutEntries(layout)) {
       pendingImportLayout.value = layout;

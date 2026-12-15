@@ -1634,6 +1634,20 @@ fn greenplum_servers_do_not_receive_the_system_column_locator() {
     });
     assert_eq!(cloudberry, "SELECT * FROM \"public\".\"ao_table\" LIMIT 20;");
 
+    // Hologres rejects `tableoid` in query translation (#15066), whether
+    // identified from `version()` or an explicit driver profile.
+    let hologres_version = build_table_data_select_sql(TableDataSelectSqlOptions {
+        server_version: Some("PostgreSQL 11.12 (Hologres 2.1.18)".to_string()),
+        ..base.clone()
+    });
+    assert_eq!(hologres_version, "SELECT * FROM \"public\".\"ao_table\" LIMIT 20;");
+
+    let hologres_profile = build_table_data_select_sql(TableDataSelectSqlOptions {
+        driver_profile: Some("hologres".to_string()),
+        ..base.clone()
+    });
+    assert_eq!(hologres_profile, "SELECT * FROM \"public\".\"ao_table\" LIMIT 20;");
+
     // Plain PostgreSQL and unknown versions keep the locator.
     assert!(build_table_data_select_sql(base.clone()).contains("\"__DBX_ROWID\""));
     assert!(build_table_data_select_sql(TableDataSelectSqlOptions {

@@ -459,6 +459,10 @@ const sourceError = ref("");
 const sourceRow = ref<ObjectBrowserRow | null>(null);
 const sourceEditing = ref(false);
 const sourceCanEdit = ref(true);
+// Owner reported by the backend for the source currently on screen. Oracle family reads can
+// settle on a different dictionary spelling than the requested one (quoted "app" vs APP); the
+// editable DDL and the save/export target must follow the object that was actually read.
+const sourceResolvedSchema = ref("");
 const showCompileErrorDialog = ref(false);
 const compilingDamengViews = ref(false);
 const compileErrorTitle = ref("");
@@ -2852,6 +2856,7 @@ async function loadSourcePanel(row: ObjectBrowserRow, options?: { preserveEditin
       : api.getObjectSource(connectionId, database, schema, row.name, row.type as ObjectSourceKind, row.signature ?? undefined);
     const result = await sidePanelGuard.wait(epoch, sourceRequest, metadataLoadBudgetMs(props.connection.query_timeout_secs));
     if (sidePanelGuard.isStale(epoch)) return;
+    const resolvedSourceSchema = result.schema?.trim() || schema;
     sourceCanEdit.value = result.editable !== false && (!["TRIGGER", "TYPE", "TYPE_BODY"].includes(row.type) || isOracleFamilyTypeSource(effectiveDatabaseType.value, row.type)) && (row.type !== "SEQUENCE" || effectiveDatabaseType.value === "oceanbase-oracle");
     const editable = sourceCanEdit.value
       ? await sidePanelGuard.wait(
@@ -2859,7 +2864,7 @@ async function loadSourcePanel(row: ObjectBrowserRow, options?: { preserveEditin
           api.buildEditableObjectSource({
             databaseType: effectiveDatabaseType.value,
             objectType: row.type as ObjectSourceKind,
-            schema,
+            schema: resolvedSourceSchema,
             name: row.name,
             source: result.source,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
@@ -2868,6 +2873,7 @@ async function loadSourcePanel(row: ObjectBrowserRow, options?: { preserveEditin
         )
       : result.source;
     if (sidePanelGuard.isStale(epoch)) return;
+    sourceResolvedSchema.value = resolvedSourceSchema;
     // Viewing database source must preserve its original whitespace and comments;
     // formatting remains an explicit editor action instead of altering it on open.
     sourceIdentity = renewSourceIdentity(identity);
@@ -5833,7 +5839,7 @@ function buildSourcePanelExportPayload(): ObjectSourceSavePayload | undefined {
     connectionId: props.connection.id,
     database: props.database,
     catalog: props.catalog,
-    schema: row.schema || selectedSchema.value || props.database,
+    schema: sourceResolvedSchema.value || row.schema || selectedSchema.value || props.database,
     name: row.name,
     objectType: row.type as ObjectSourceKind,
     signature: row.signature ?? undefined,
@@ -5909,7 +5915,7 @@ async function saveSource() {
   const epoch = sidePanelGuard.capture();
   const connectionId = props.connection.id;
   const database = props.database;
-  const schema = row.schema || selectedSchema.value || database;
+  const schema = sourceResolvedSchema.value || row.schema || selectedSchema.value || database;
   const connection = props.connection;
   const databaseType = effectiveDatabaseType.value;
   sourceSaving.value = true;

@@ -13,6 +13,7 @@ import {
   type CustomThemeColors,
   EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
   SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
+  aiConfigRequiresApiKey,
   enforceRightSidebarPanelExclusivity,
   getAiProviderPreset,
   getAiProviderPresetDefaultEndpoint,
@@ -1871,6 +1872,20 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("zhipu", "https://open.bigmodel.cn/api/paas/v4")).toBe("zhipu");
     expect(getAiProviderPreset("zhipu", "https://api.z.ai/api/paas/v4")).toBe(AI_PROVIDER_PRESETS.zhipu);
     expect(normalizeAiConfig({ endpoint: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3" }).provider).toBe("zhipu");
+  });
+
+  it("requires an API key only for official cloud and partner hosts, allowing keyless custom endpoints (#17136)", () => {
+    expect(aiConfigRequiresApiKey("openai", "https://api.openai.com/v1/chat/completions")).toBe(true);
+    expect(aiConfigRequiresApiKey("openai", "https://API.OPENAI.COM/v1")).toBe(true);
+    expect(aiConfigRequiresApiKey("openai", "")).toBe(true);
+    expect(aiConfigRequiresApiKey("openai", "http://localhost:8080/v1/chat/completions")).toBe(false);
+    expect(aiConfigRequiresApiKey("openai", "http://127.0.0.1:18090/v1/chat/completions")).toBe(false);
+    expect(aiConfigRequiresApiKey("claude", "https://api.anthropic.com/v1/messages")).toBe(true);
+    expect(aiConfigRequiresApiKey("claude", "http://127.0.0.1:8080/v1/messages")).toBe(false);
+    expect(aiConfigRequiresApiKey("zhipu", "https://api.z.ai/api/coding/paas/v4")).toBe(true);
+    expect(aiConfigRequiresApiKey("minimax", "https://api.minimaxi.com/v1")).toBe(true);
+    expect(aiConfigRequiresApiKey("openai-compatible", "https://www.packyapi.ai/v1")).toBe(true);
+    expect(aiConfigRequiresApiKey("openai-compatible", "http://localhost:8080/v1")).toBe(false);
   });
 
   it("keeps the CC-SWITCH provider entry UI-only", () => {

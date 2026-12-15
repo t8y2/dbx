@@ -726,6 +726,40 @@ export function getAiProviderPresetId(provider: AiProvider, endpoint = ""): stri
   return "id" in preset ? preset.id : provider;
 }
 
+const OFFICIAL_AI_PROVIDER_HOSTS: Partial<Record<AiProvider, readonly string[]>> = {
+  claude: ["api.anthropic.com"],
+  openai: ["api.openai.com"],
+  gemini: ["generativelanguage.googleapis.com"],
+  deepseek: ["api.deepseek.com"],
+  kimi: ["api.moonshot.cn", "api.moonshot.ai"],
+  qwen: ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
+  zhipu: ["open.bigmodel.cn", "api.z.ai"],
+  minimax: ["api.minimax.io", "api.minimaxi.com"],
+};
+
+/**
+ * Mirrors `config_requires_api_key` in `crates/dbx-ai-provider/src/ai.rs`.
+ * Built-in cloud providers require an API key only when pointing at their
+ * official hosts; custom / self-hosted endpoints can be tested and selected
+ * without an API key (#17136).
+ */
+export function aiConfigRequiresApiKey(provider: AiProvider, endpoint = ""): boolean {
+  const preset = getAiProviderPreset(provider, endpoint);
+  if (!preset.requiresApiKey) return false;
+  if (isAiPartnerProviderPreset(preset)) return true;
+  const trimmed = endpoint.trim();
+  if (!trimmed) return true;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    if (!host) return true;
+    const officialHosts = OFFICIAL_AI_PROVIDER_HOSTS[provider];
+    if (!officialHosts?.length) return true;
+    return officialHosts.includes(host);
+  } catch {
+    return true;
+  }
+}
+
 export function isAiPartnerProviderPreset(preset: AiProviderPreset | AiPartnerProviderPreset): preset is AiPartnerProviderPreset {
   return preset.group === "partner";
 }
@@ -3446,7 +3480,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (!activeModel.value) return false;
     const config = aiConfigs.value.find((c) => c.id === activeModel.value!.configId);
     if (!config) return false;
-    const preset = getAiProviderPreset(config.provider, config.endpoint);
+    const requiresApiKey = aiConfigRequiresApiKey(config.provider, config.endpoint);
     if (
       config.provider === "codex-cli" ||
       config.provider === "claude-code-cli" ||
@@ -3458,7 +3492,7 @@ export const useSettingsStore = defineStore("settings", () => {
       config.provider === "qoder-cli"
     )
       return true;
-    return !!config.endpoint && !!activeModel.value!.modelId && (!preset.requiresApiKey || !!config.apiKey);
+    return !!config.endpoint && !!activeModel.value!.modelId && (!requiresApiKey || !!config.apiKey);
   });
 
   function applyEditorSettingsPatch(partial: Partial<EditorSettings>) {

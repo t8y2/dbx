@@ -122,7 +122,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useTheme } from "@/composables/useTheme";
 import CodeSnapshotDialog from "@/components/codeSnapshot/CodeSnapshotDialog.vue";
 import type { CodeSnapshotSource } from "@/lib/codeSnapshot/codeSnapshot";
-import { useSettingsStore, AI_PROVIDER_PRESETS, aiProviderLabel, getAiProviderPreset, normalizeAiConfig } from "@/stores/settingsStore";
+import { useSettingsStore, AI_PROVIDER_PRESETS, aiConfigRequiresApiKey, aiProviderLabel, getAiProviderPreset, normalizeAiConfig } from "@/stores/settingsStore";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
@@ -1926,7 +1926,7 @@ const activeFullConfig = computed(() => {
 });
 
 function isModelCandidate(config: AiConfigItem): boolean {
-  return isAiConfigModelCandidate(config, getAiProviderPreset(config.provider, config.endpoint).requiresApiKey, supportsCliProviders);
+  return isAiConfigModelCandidate(config, aiConfigRequiresApiKey(config.provider, config.endpoint), supportsCliProviders);
 }
 
 // Skill capability belongs to DBX's built-in AI alone (prd 09-30 Req 15a): a CLI

@@ -15,6 +15,8 @@ import type { AiConfigItem } from "@/types/ai";
 const backend = vi.hoisted(() => ({
   configs: [] as AiConfigItem[],
   testError: null as Error | null,
+  testCalls: 0,
+  saveCalls: 0,
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
@@ -28,6 +30,10 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     loadMcpGlobalPolicy: async () => null,
     loadDesktopSettings: async () => null,
     loadAiConfigs: async () => backend.configs,
+    saveAiConfigs: async (configs: AiConfigItem[]) => {
+      backend.saveCalls += 1;
+      backend.configs = configs;
+    },
     loadAiConfig: async () => null,
     loadAiProviderConfigs: async () => ({}),
     loadAiChatSelection: async () => null,
@@ -36,8 +42,9 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     loadMaxAgentTurns: async () => 20,
     loadMaxRetries: async () => 3,
     aiTestConnection: async () => {
+      backend.testCalls += 1;
       if (backend.testError) throw backend.testError;
-      return { success: true, message: "ok", latencyMs: 42, modelUsed: "test-model" };
+      return { success: true, message: "OK — 42ms", latencyMs: 42, modelUsed: "test-model" };
     },
     webdavSyncSecretsStatus: async () => ({}),
     snippetSavedTokenStatus: async () => ({}),
@@ -69,6 +76,8 @@ async function settle() {
 beforeEach(async () => {
   backend.configs = [{ ...fixtureConfig }];
   backend.testError = null;
+  backend.testCalls = 0;
+  backend.saveCalls = 0;
   localStorage.clear();
   await setLocale("zh-CN");
 });
@@ -140,5 +149,47 @@ describe("AI config edit-mode connection test error diagnostics (#15393)", () =>
     const text = host.textContent ?? "";
     expect(text).toContain("401");
     expect(text).toContain("API Key");
+  });
+
+  it("allows testing a keyless custom endpoint directly under the built-in OpenAI provider (#17136)", async () => {
+    backend.configs = [
+      {
+        ...fixtureConfig,
+        id: "cfg-17136-custom",
+        name: "Local OpenAI",
+        provider: "openai",
+        apiKey: "",
+        endpoint: "http://127.0.0.1:18090/v1/chat/completions",
+        model: "qwen-local",
+      },
+    ];
+    await openEditorAndTest();
+
+    expect(backend.testCalls).toBe(1);
+    const text = host.textContent ?? "";
+    expect(text).toContain("连接成功");
+    expect(text).toContain("42ms");
+  });
+
+  it("reports missing API key on test and blocks silently saving an official OpenAI config without a key (#17136)", async () => {
+    backend.configs = [
+      {
+        ...fixtureConfig,
+        id: "cfg-17136-official",
+        name: "Official OpenAI",
+        provider: "openai",
+        apiKey: "",
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        model: "gpt-4o-mini",
+      },
+    ];
+    await openEditorAndTest();
+
+    expect(backend.testCalls).toBe(0);
+    expect(host.textContent ?? "").toContain("API Key");
+
+    buttonWithText("应用")?.click();
+    await settle();
+    expect(backend.saveCalls).toBe(0);
   });
 });

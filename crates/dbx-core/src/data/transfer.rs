@@ -35,6 +35,7 @@ use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
+mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -125,6 +126,7 @@ pub async fn validate_transfer_target_foreign_key_checks(
     }
     let configs = state.configs.read().await;
     if request.content == TransferContent::StructureOnly
+        || request.transaction_per_table
         || request.mode == TransferMode::SkipDuplicates
         || request.tables.is_empty()
         || request.drop_target_before_create
@@ -438,6 +440,8 @@ pub struct TransferRequest {
     /// like Oracle can be inserted. Same-dialect transfers keep native DDL reuse unchanged.
     #[serde(default)]
     pub strip_not_null: bool,
+    #[serde(default)]
+    pub transaction_per_table: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
     /// 0 selects a batch size automatically. A positive value is an explicit row count.
@@ -1284,6 +1288,16 @@ pub fn validate_transfer_database_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
 ) -> Result<(), String> {
+    if request.transaction_per_table
+        && (*target_db_type != DatabaseType::Mysql
+            || request.mode != TransferMode::Append
+            || !should_copy_data(&request.content)
+            || request.drop_target_before_create
+            || request.target_schema != request.target_database
+            || request.target_catalog.is_some())
+    {
+        return Err("Per-table transactions require MySQL append mode without rebuilding tables".into());
+    }
     if request.mode == TransferMode::SkipDuplicates
         && (*target_db_type != DatabaseType::Mysql
             || request.drop_target_before_create
@@ -14771,7 +14785,8 @@ where
     };
     let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
     if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
-        if expected_rows >= 40_000
+        if !request.transaction_per_table
+            && expected_rows >= 40_000
             && source.binary_utf8()
             && request.source_connection_id != request.target_connection_id
             && request.create_table
@@ -14830,7 +14845,8 @@ where
             }
         }
     }
-    let mut compressed_writer = if request.batch_size == 0
+    let mut compressed_writer = if !request.transaction_per_table
+        && request.batch_size == 0
         && request.source_connection_id != request.target_connection_id
         && matches!(effective_mode, TransferMode::Append | TransferMode::Overwrite)
         && !target_table_preexisting
@@ -14917,6 +14933,22 @@ where
             return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
         }
     }
+    let mut target_conn;
+    let mut transaction = if request.transaction_per_table {
+        use mysql_table_transaction::TableTransaction;
+        target_conn = mysql_table_transaction::checkout(state, target_pool_key, request).await?;
+        let (_, _, _, seconds) = transfer_pool_context(state, target_pool_key).await;
+        let limit = query_timeout_duration(seconds);
+        let begin = TableTransaction::begin(&mut target_conn, &request.target_schema, &target_table, limit);
+        Some(Box::new(match limit {
+            Some(duration) => tokio::time::timeout(duration, begin)
+                .await
+                .map_err(|_| "MySQL transaction setup timed out".to_string())??,
+            None => begin.await?,
+        }))
+    } else {
+        None
+    };
     let transfer_result: Result<(), String> = async {
         if copy_rows.is_some() {
             // The COPY fast path already streamed the whole table.
@@ -15084,6 +15116,7 @@ where
             let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
                 (&write_col_names, &col_types, &target_table, &pk_columns, &effective_mode);
             let mut writer = compressed_writer.as_mut();
+            let mut tx = transaction.as_mut();
             let write_page = async move {
                 let encode_started = measure_phases.then(std::time::Instant::now);
                 let write_statements = if mysql_to_xugu || oracle_to_xugu {
@@ -15138,21 +15171,25 @@ where
                     .await;
                 }
                 for (statement_index, batch_sql) in write_statements.iter().enumerate() {
-                    let result = match writer.as_deref_mut() {
-                        Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
-                            writer.write(state, target_pool_key, batch_sql).await
-                        }
-                        _ => {
-                            execute_transfer_write_statement(
-                                state,
-                                target_pool_key,
-                                batch_sql,
-                                target_db_type,
-                                target_table,
-                                &request.target_schema,
-                                writes_identity_insert_columns,
-                            )
-                            .await
+                    let result = if let Some(tx) = tx.as_mut() {
+                        tx.write(state, target_pool_key, &request.transfer_id, batch_sql).await
+                    } else {
+                        match writer.as_deref_mut() {
+                            Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                                writer.write(state, target_pool_key, batch_sql).await
+                            }
+                            _ => {
+                                execute_transfer_write_statement(
+                                    state,
+                                    target_pool_key,
+                                    batch_sql,
+                                    target_db_type,
+                                    target_table,
+                                    &request.target_schema,
+                                    writes_identity_insert_columns,
+                                )
+                                .await
+                            }
                         }
                     };
                     result.map_err(|e| {
@@ -15262,7 +15299,11 @@ where
             elapsed_write.as_millis()
         );
     }
-    transfer_result?;
+    if let Some(tx) = transaction {
+        tx.finish(&request.transfer_id, transfer_result).await?;
+    } else {
+        transfer_result?;
+    }
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {
         sync_xugu_identity_sequences(
@@ -15693,6 +15734,9 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    if request.transaction_per_table && source_pool_key == target_pool_key {
+        return Err("Per-table transactions require separate source and target pools".into());
+    }
     let state = state.clone();
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let mut table_request = request.clone();
@@ -17517,6 +17561,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -17635,6 +17680,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 table_filters: std::collections::HashMap::new(),
@@ -17817,6 +17863,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::DataOnly,
@@ -17862,6 +17909,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::StructureAndData,
@@ -19194,6 +19242,23 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
     }
     #[test]
+    fn table_transaction_rejects_incompatible_requests() {
+        let mut request = test_transfer_request(vec!["items"]);
+        request.target_schema.clone_from(&request.target_database);
+        request.transaction_per_table = true;
+        let valid = |r: &TransferRequest| {
+            validate_transfer_database_pair(r, &DatabaseType::Mysql, &DatabaseType::Mysql).is_ok()
+        };
+        assert!(valid(&request));
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Postgres).is_err());
+        assert!(!valid(&TransferRequest { mode: TransferMode::Overwrite, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::Upsert, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::SkipDuplicates, ..request.clone() }));
+        assert!(!valid(&TransferRequest { content: TransferContent::StructureOnly, ..request.clone() }));
+        assert!(!valid(&TransferRequest { drop_target_before_create: true, ..request }));
+    }
+
+    #[test]
     fn transfer_skip_duplicates_is_mysql_only_and_generates_single_row_inserts() {
         let mut request = test_transfer_request(vec!["items"]);
         request.mode = TransferMode::SkipDuplicates;
@@ -19269,6 +19334,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,

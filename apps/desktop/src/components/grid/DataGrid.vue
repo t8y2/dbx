@@ -163,14 +163,19 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import {
+  canonicalVirtualRowIdentifierScope,
   declaredRowIdentifierColumns,
+  hasVirtualRowIdentifierCanonicalCandidate,
+  inspectVirtualRowIdentifier,
   isStaleVirtualRowIdentifier,
-  removeVirtualRowIdentifier,
+  markVirtualRowIdentifierCleared,
   saveVirtualRowIdentifier,
   supportsAdditionalVirtualRowIdentifier,
-  tableDataVirtualRowIdentifierScope,
+  supportsVirtualRowIdentifierConfiguration,
   virtualRowIdentifierScopeKey,
+  virtualRowIdentifierScopeResolutionForColumns,
   type VirtualRowIdentifierScope,
+  type VirtualRowIdentifierScopeResolution,
 } from "@/lib/table/virtualRowIdentifier";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
@@ -996,7 +1001,17 @@ const columnTypeMap = computed(() => {
 });
 const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.connectionId ?? ""));
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
-const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
+const virtualRowIdentifierRevision = ref(0);
+const virtualRowIdentifierBlocksEditing = computed(() => {
+  // Any legacy key waiting for schema confirmation blocks editing so the user
+  // cannot enter a dirty state that the save guard then rejects. The key
+  // control stays enabled to confirm or clear the pending target.
+  void virtualRowIdentifierRevision.value;
+  if (props.customSaveHandler) return false;
+  const metas = [props.tableMeta, ...(props.joinedWriteTargets ?? []).map((target) => target.tableMeta)];
+  return metas.some((meta) => !!meta && virtualRowIdentifierBlocksEditingForTable(meta));
+});
+const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value && !virtualRowIdentifierBlocksEditing.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
@@ -5759,7 +5774,7 @@ const saveToolbarState = computed(() =>
 const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
-function virtualRowIdentifierScopeForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): VirtualRowIdentifierScope | undefined {
+function virtualRowIdentifierScopeResolutionForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): VirtualRowIdentifierScopeResolution | undefined {
   if (!props.connectionId || !props.database || !tableMeta.tableName) return undefined;
   const scope = {
     connectionId: props.connectionId,
@@ -5768,50 +5783,171 @@ function virtualRowIdentifierScopeForTable(tableMeta: NonNullable<DataGridProps[
     schema: tableMeta.schema,
     tableName: tableMeta.tableName,
   };
-  return props.context === "table-data" ? tableDataVirtualRowIdentifierScope(connectionStore.getConfig(props.connectionId), scope) : scope;
+  // Every surface (table data, query results, joined write targets) must resolve
+  // the same storage scope: a query-result request sends an unqualified schema,
+  // so the relation's column-reported schema supplies the key the table-data tab
+  // saved under. Reading the raw scope there silently dropped the extra predicates.
+  return virtualRowIdentifierScopeResolutionForColumns(connectionStore.getConfig(props.connectionId), scope, tableMeta.columns);
 }
-const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => (props.tableMeta ? virtualRowIdentifierScopeForTable(props.tableMeta) : undefined));
+function virtualRowIdentifierScopeForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): VirtualRowIdentifierScope | undefined {
+  return virtualRowIdentifierScopeResolutionForTable(tableMeta)?.scope;
+}
+// Pre-canonical storage keys for old configs: table-data tabs normalized the
+// schema without column-reported resolution; query results used the raw scope.
+// Both shared an empty-schema key for unqualified requests, so every surface
+// checks that ambiguous scope for pending confirmation as well.
+function virtualRowIdentifierLegacyScopesForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): VirtualRowIdentifierScope[] {
+  if (!props.connectionId || !props.database || !tableMeta.tableName) return [];
+  const scope = {
+    connectionId: props.connectionId,
+    database: tableMeta.database ?? props.database,
+    catalog: tableMeta.catalog,
+    schema: tableMeta.schema,
+    tableName: tableMeta.tableName,
+  };
+  const legacyScopes = [props.context === "table-data" ? canonicalVirtualRowIdentifierScope(connectionStore.getConfig(props.connectionId), scope) : scope];
+  const emptySchemaScope = { ...scope, schema: "" };
+  if (!legacyScopes.some((candidate) => virtualRowIdentifierScopeKey(candidate) === virtualRowIdentifierScopeKey(emptySchemaScope))) {
+    legacyScopes.push(emptySchemaScope);
+  }
+  return legacyScopes;
+}
+function inspectVirtualRowIdentifierForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>, resolution = virtualRowIdentifierScopeResolutionForTable(tableMeta)) {
+  if (!resolution) return undefined;
+  return inspectVirtualRowIdentifier(resolution.scope, tableMeta.columns ?? [], virtualRowIdentifierLegacyScopesForTable(tableMeta), { canonicalConfirmed: resolution.confirmed });
+}
+function virtualRowIdentifierHasUnresolvedCandidate(tableMeta: NonNullable<DataGridProps["tableMeta"]>, resolution = virtualRowIdentifierScopeResolutionForTable(tableMeta)): boolean {
+  return !!resolution && !resolution.confirmed && hasVirtualRowIdentifierCanonicalCandidate(resolution.scope);
+}
+function virtualRowIdentifierBlocksEditingForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): boolean {
+  const resolution = virtualRowIdentifierScopeResolutionForTable(tableMeta);
+  if (!resolution) return false;
+  if (inspectVirtualRowIdentifierForTable(tableMeta, resolution)?.legacyPending) return true;
+  return virtualRowIdentifierHasUnresolvedCandidate(tableMeta, resolution);
+}
+type VirtualRowIdentifierTargetView = {
+  key: string;
+  label: string;
+  meta: NonNullable<DataGridProps["tableMeta"]>;
+  columns: NonNullable<DataGridProps["tableMeta"]>["columns"];
+  selectedColumns: string[];
+  legacyPending: boolean;
+  pendingColumns: string[];
+  schemaUnresolved: boolean;
+  unresolvedCandidate: boolean;
+  applySupported: boolean;
+  resolution: VirtualRowIdentifierScopeResolution;
+};
+function buildVirtualRowIdentifierTargetViews(): VirtualRowIdentifierTargetView[] {
+  const targets = new Map<string, VirtualRowIdentifierTargetView>();
+  const addTarget = (meta: NonNullable<DataGridProps["tableMeta"]> | undefined) => {
+    if (!meta) return;
+    const resolution = virtualRowIdentifierScopeResolutionForTable(meta);
+    if (!resolution) return;
+    const key = virtualRowIdentifierScopeKey(resolution.scope);
+    if (targets.has(key)) return;
+    const lookup = inspectVirtualRowIdentifierForTable(meta, resolution);
+    const columns = meta.columns ?? [];
+    const automaticKeys = meta.automaticRowIdentifier ?? meta.primaryKeys ?? [];
+    targets.set(key, {
+      key,
+      label: [meta.schema, meta.tableName].filter(Boolean).join(".") || meta.tableName,
+      meta,
+      columns,
+      selectedColumns: meta.virtualPrimaryKeys ?? [],
+      legacyPending: lookup?.legacyPending ?? false,
+      pendingColumns: lookup?.legacyColumns ?? [],
+      schemaUnresolved: !resolution.confirmed,
+      unresolvedCandidate: virtualRowIdentifierHasUnresolvedCandidate(meta, resolution),
+      applySupported: supportsVirtualRowIdentifierConfiguration(resolvedDatabaseType.value, automaticKeys, meta.tableType),
+      resolution,
+    });
+  };
+  addTarget(props.tableMeta);
+  for (const target of props.joinedWriteTargets ?? []) addTarget(target.tableMeta);
+  return [...targets.values()];
+}
+const virtualRowIdentifierTargets = computed(() => {
+  // Storage is not reactive; bump on apply/clear so save guards refresh even
+  // before a background metadata reload replaces tableMeta.
+  void virtualRowIdentifierRevision.value;
+  return buildVirtualRowIdentifierTargetViews();
+});
+const virtualRowIdentifierRootTarget = computed(() => {
+  const rootMeta = props.tableMeta;
+  if (!rootMeta) return undefined;
+  const rootScope = virtualRowIdentifierScopeForTable(rootMeta);
+  if (!rootScope) return undefined;
+  const rootKey = virtualRowIdentifierScopeKey(rootScope);
+  return virtualRowIdentifierTargets.value.find((target) => target.key === rootKey);
+});
+const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => virtualRowIdentifierRootTarget.value?.resolution.scope);
+const virtualRowIdentifierBlockingTarget = computed(() => virtualRowIdentifierTargets.value.find((target) => target.legacyPending || target.unresolvedCandidate));
+const showVirtualRowIdentifierEditBlockedWarning = computed(() => !!props.editable && !compatibilityReadOnly.value && !!virtualRowIdentifierBlockingTarget.value);
+const virtualRowIdentifierBlockedMessage = computed(() => {
+  const target = virtualRowIdentifierBlockingTarget.value;
+  if (!target) return "";
+  const message = t(target.schemaUnresolved ? "grid.virtualRowIdentifierSchemaUnresolved" : "grid.virtualRowIdentifierLegacyPending");
+  return target.label ? `${target.label}: ${message}` : message;
+});
 const virtualRowIdentifierColumns = computed(() => props.tableMeta?.virtualPrimaryKeys ?? []);
 const automaticRowIdentifierColumns = computed(() => props.tableMeta?.automaticRowIdentifier ?? props.tableMeta?.primaryKeys ?? []);
 const showVirtualRowIdentifierControl = computed(() => {
   const tableMeta = props.tableMeta;
   if (!virtualRowIdentifierScope.value || !tableMeta?.columns.length || props.customSaveHandler) return false;
+  if (virtualRowIdentifierRootTarget.value?.legacyPending || virtualRowIdentifierRootTarget.value?.unresolvedCandidate) return true;
   if (virtualRowIdentifierColumns.value.length > 0 || automaticRowIdentifierColumns.value.length === 0) return true;
   return supportsAdditionalVirtualRowIdentifier(resolvedDatabaseType.value, automaticRowIdentifierColumns.value, tableMeta.tableType);
 });
 const virtualRowIdentifierDisabled = computed(() => props.loading === true || isSaving.value || hasPendingChanges.value);
 
 function staleVirtualRowIdentifierError(): string | undefined {
-  const targets = new Map<string, { scope: VirtualRowIdentifierScope; meta: NonNullable<DataGridProps["tableMeta"]> }>();
-  const addTarget = (meta: NonNullable<DataGridProps["tableMeta"]> | undefined) => {
-    if (!meta) return;
-    const scope = virtualRowIdentifierScopeForTable(meta);
-    if (!scope) return;
-    targets.set(virtualRowIdentifierScopeKey(scope), { scope, meta });
-  };
-  addTarget(props.tableMeta);
-  for (const target of props.joinedWriteTargets ?? []) addTarget(target.tableMeta);
-  for (const { scope, meta } of targets.values()) {
-    if (isStaleVirtualRowIdentifier(scope, meta, resolvedDatabaseType.value)) return t("grid.virtualRowIdentifierStale");
+  // Rebuild from storage on every check: another tab may have written a
+  // canonical candidate or legacy entry while this grid was already editing.
+  for (const target of buildVirtualRowIdentifierTargetViews()) {
+    if (target.legacyPending) return t(target.schemaUnresolved ? "grid.virtualRowIdentifierSchemaUnresolved" : "grid.virtualRowIdentifierLegacyPending");
+    if (target.unresolvedCandidate) return t("grid.virtualRowIdentifierSchemaUnresolved");
+    if (isStaleVirtualRowIdentifier(target.resolution.scope, target.meta, resolvedDatabaseType.value)) return t("grid.virtualRowIdentifierStale");
   }
   return undefined;
 }
 
-function applyVirtualRowIdentifier(columns: string[]) {
-  const scope = virtualRowIdentifierScope.value;
-  const tableColumns = props.tableMeta?.columns;
-  if (!scope || !tableColumns || !saveVirtualRowIdentifier(scope, columns, tableColumns)) {
+function virtualRowIdentifierTargetFor(targetKey?: string): VirtualRowIdentifierTargetView | undefined {
+  const targets = virtualRowIdentifierTargets.value;
+  if (targetKey) return targets.find((target) => target.key === targetKey);
+  return virtualRowIdentifierRootTarget.value ?? targets[0];
+}
+
+function applyVirtualRowIdentifier(columns: string[], targetKey?: string) {
+  const target = virtualRowIdentifierTargetFor(targetKey);
+  if (!target || !target.resolution.confirmed) {
+    toast(t("grid.virtualRowIdentifierSchemaUnresolved"), 5000);
+    return;
+  }
+  if (!target.applySupported) {
+    toast(t("grid.virtualRowIdentifierUnsupported"), 5000);
+    return;
+  }
+  if (!saveVirtualRowIdentifier(target.resolution.scope, columns, target.columns)) {
     toast(t("grid.virtualRowIdentifierSaveFailed"), 5000);
     return;
   }
+  virtualRowIdentifierRevision.value++;
   toast(t("grid.virtualRowIdentifierApplied"));
   void reloadTableData("row-identifier-change");
 }
 
-function clearVirtualRowIdentifier() {
-  const scope = virtualRowIdentifierScope.value;
-  if (!scope) return;
-  removeVirtualRowIdentifier(scope);
+function clearVirtualRowIdentifier(targetKey?: string) {
+  const target = virtualRowIdentifierTargetFor(targetKey);
+  if (!target || !target.resolution.confirmed) {
+    toast(t("grid.virtualRowIdentifierSchemaUnresolved"), 5000);
+    return;
+  }
+  if (!markVirtualRowIdentifierCleared(target.resolution.scope)) {
+    toast(t("grid.virtualRowIdentifierSaveFailed"), 5000);
+    return;
+  }
+  virtualRowIdentifierRevision.value++;
   toast(t("grid.virtualRowIdentifierCleared"));
   void reloadTableData("row-identifier-change");
 }
@@ -17514,15 +17650,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 </TooltipContent>
               </Tooltip>
               <slot v-if="hasResultToolbarActionsSlot" name="result-toolbar-actions" :compact="compactDataGridToolbarActions" />
-              <DataGridVirtualRowIdentifier
-                v-if="showVirtualRowIdentifierControl"
-                :columns="props.tableMeta!.columns"
-                :selected-columns="virtualRowIdentifierColumns"
-                :compact="compactDataGridToolbarActions"
-                :disabled="virtualRowIdentifierDisabled"
-                @apply="applyVirtualRowIdentifier"
-                @clear="clearVirtualRowIdentifier"
-              />
+              <DataGridVirtualRowIdentifier v-if="showVirtualRowIdentifierControl" :targets="virtualRowIdentifierTargets" :compact="compactDataGridToolbarActions" :disabled="virtualRowIdentifierDisabled" @apply="applyVirtualRowIdentifier" @clear="clearVirtualRowIdentifier" />
               <Tooltip v-if="showQueryEditReadOnlyBadge">
                 <TooltipTrigger as-child>
                   <div class="flex h-5 items-center gap-1 rounded border border-muted-foreground/30 bg-muted/60 px-1.5 text-xs font-medium text-muted-foreground">
@@ -17542,6 +17670,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 </TooltipTrigger>
                 <TooltipContent side="bottom" class="max-w-sm">
                   {{ t("grid.keylessEditWarningHint") }}
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip v-if="showVirtualRowIdentifierEditBlockedWarning">
+                <TooltipTrigger as-child>
+                  <div class="flex h-5 items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                    <KeyRound class="h-3 w-3" />
+                    {{ t("grid.virtualRowIdentifier") }}
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" class="max-w-sm">
+                  {{ virtualRowIdentifierBlockedMessage }}
                 </TooltipContent>
               </Tooltip>
               <Tooltip v-if="canShowMongoJsonPreview">

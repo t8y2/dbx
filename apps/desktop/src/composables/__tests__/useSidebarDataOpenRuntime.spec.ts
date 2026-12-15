@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reactive } from "vue";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
+import { saveVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { markRowIdLocatorUnsupported, resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import type { DataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
 import type { QueryTab, TreeNode } from "@/types/database";
@@ -149,6 +150,7 @@ vi.mock("@/lib/database/jdbcDialect", () => ({
   connectionObjectTreeNodeSchema: (_config: unknown, _database: string, schema?: string) => schema,
   connectionObjectTreeQuerySchema: (_config: unknown, database: string, schema?: string) => schema ?? database,
   connectionTableSqlSchema: (_config: unknown, schema?: string) => schema,
+  metadataSchemaForConnection: (_config: unknown, database: string, schema?: string) => (mocks.databaseType === "sqlserver" ? (schema ?? "dbo") : (schema ?? database)),
 }));
 
 vi.mock("@/lib/metadata/tableMetadataCache", async (importOriginal) => {
@@ -167,6 +169,8 @@ vi.mock("@/lib/sidebar/treeNodeContext", () => ({ hasTreeNodeDatabaseContext: ()
 vi.mock("@/lib/table/tableSelectSql", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/table/tableSelectSql")>()), buildTableSelectSql: mocks.buildTableSelectSql }));
 vi.mock("@/lib/table/tableEditing", () => ({
   DBX_ROWID_COLUMN: "__DBX_ROWID",
+  DBX_NEO4J_ELEMENT_ID_COLUMN: "__DBX_ELEMENT_ID",
+  DBX_TDENGINE_TBNAME_COLUMN: "tbname",
   physicalTablePrimaryKeys: (columns: Array<{ name: string; is_primary_key: boolean }>, indexes: Array<{ columns: string[]; is_primary: boolean }> = []) => {
     const columnPrimaryKeys = columns.filter((column) => column.is_primary_key).map((column) => column.name);
     return columnPrimaryKeys.length > 0 ? columnPrimaryKeys : (indexes.find((index) => index.is_primary && index.columns.length > 0)?.columns ?? []);
@@ -875,6 +879,94 @@ describe("useSidebarDataOpenRuntime", () => {
     expect(mocks.loadTableMetadata).toHaveBeenCalledWith(expect.objectContaining({ database: "yf_db", schema: "yf_db" }));
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ database: "yf_db", schema: undefined, tableName: "zcyy_write_off_record" }));
     expect(mocks.tabs[0]?.tableMeta).toMatchObject({ database: "yf_db", schema: undefined, tableName: "zcyy_write_off_record" });
+  });
+
+  it("includes configured MySQL virtual keys in the cold first-page preview metadata", async () => {
+    mocks.databaseType = "mysql";
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    const columns = [
+      { name: "id", data_type: "bigint", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const scope = { connectionId: "connection-1", database: "yf_db", schema: "yf_db", tableName: "zcyy_write_off_record" };
+    expect(saveVirtualRowIdentifier(scope, ["email"], columns)).toBe(true);
+    mocks.loadTableMetadata.mockImplementation(async (request: { onColumnsReady?: (value: typeof columns) => void }) => {
+      request.onColumnsReady?.(columns);
+      // Keep the full metadata load pending so the first page must come from the
+      // columns callback rather than the completed metadata refresh.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return {
+        metadata: {
+          schema: "yf_db",
+          tableName: "zcyy_write_off_record",
+          tableType: "TABLE",
+          database: "yf_db",
+          columns,
+          indexes: [],
+          primaryKeys: ["id"],
+          cachedAt: Date.now(),
+        },
+        cacheStatus: "miss",
+        ageMs: 0,
+      };
+    });
+
+    await useSidebarDataOpenRuntime().openData(mysqlTableNode);
+
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ columns: ["id", "email"], primaryKeys: ["id", "email"] }));
+    expect(mocks.executeTabSql).toHaveBeenCalledWith("tab-1", expect.any(String), expect.objectContaining({ tablePreviewMetadata: { columns, primaryKeys: ["id", "email"] } }));
+  });
+
+  it("does not release cold MySQL first-page metadata before automatic keys are discovered", async () => {
+    mocks.databaseType = "mysql";
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+      clear: () => storage.clear(),
+    });
+    const columns = [
+      { name: "order_no", data_type: "varchar", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "tenant_id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: false, extra: null },
+      { name: "payload", data_type: "longtext", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    const scope = { connectionId: "connection-1", database: "yf_db", schema: "yf_db", tableName: "zcyy_write_off_record" };
+    expect(saveVirtualRowIdentifier(scope, ["tenant_id"], columns)).toBe(true);
+    mocks.loadTableMetadata.mockImplementation(async (request: { onColumnsReady?: (value: typeof columns) => void }) => {
+      request.onColumnsReady?.(columns);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return {
+        metadata: {
+          schema: "yf_db",
+          tableName: "zcyy_write_off_record",
+          tableType: "TABLE",
+          database: "yf_db",
+          columns,
+          indexes: [],
+          primaryKeys: ["order_no", "tenant_id"],
+          automaticRowIdentifier: ["order_no"],
+          virtualPrimaryKeys: ["tenant_id"],
+          cachedAt: Date.now(),
+        },
+        cacheStatus: "miss",
+        ageMs: 0,
+      };
+    });
+
+    await useSidebarDataOpenRuntime().openData(mysqlTableNode);
+
+    // Without a declared physical key the cold path must wait for full metadata
+    // (unique-index discovery), then use the complete identifier for the first page.
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ columns: ["order_no", "tenant_id", "payload"], primaryKeys: ["order_no", "tenant_id"] }));
+    const executeOptions = mocks.executeTabSql.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(executeOptions).not.toHaveProperty("tablePreviewMetadata");
   });
 
   it("keeps cached MySQL table metadata unqualified", async () => {

@@ -1,7 +1,18 @@
 import type { ColumnInfo, DatabaseType, IndexInfo, QueryTab } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { editableRowIdentifierColumns, physicalTablePrimaryKeys, uniqueKeyModelColumns } from "@/lib/table/tableEditing";
-import { applyVirtualRowIdentifier, effectiveVirtualRowIdentifierColumns, pruneUnresolvableVirtualRowIdentifier, readVirtualRowIdentifier, resolveRowIdentifierColumns, snapshotStoredVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
+import {
+  applyVirtualRowIdentifier,
+  effectiveVirtualRowIdentifierColumns,
+  pruneUnresolvableVirtualRowIdentifier,
+  readVirtualRowIdentifier,
+  resolveRowIdentifierColumns,
+  snapshotStoredVirtualRowIdentifier,
+  snapshotStoredVirtualRowIdentifierFrom,
+  snapshotVirtualRowIdentifierStorage,
+  virtualRowIdentifierScopeResolutionForColumns,
+  type VirtualRowIdentifierStorageSnapshot,
+} from "@/lib/table/virtualRowIdentifier";
 import { createMetadataLoadTrace, logMetadataLoadTrace, MetadataLoadCoordinator, type MetadataLoadCacheStatus, type MetadataLoadTraceLogger } from "./metadataLoadCoordinator";
 import { metadataScopeKey, metadataScopeParts, type MetadataScopeInput } from "./metadataLoadScope";
 import { metadataCacheInvalidationMatcher, MetadataResultCache, type MetadataCacheInvalidation } from "./metadataResultCache";
@@ -83,11 +94,14 @@ export interface TableColumnsLoadResult {
    * configuration from data that is not authoritative (R3-B1).
    */
   virtualRowIdentifierSnapshot?: string | null;
+  /** Whole-store snapshot captured by the same authoritative fetch (see above). */
+  virtualRowIdentifierStorageSnapshot?: VirtualRowIdentifierStorageSnapshot;
 }
 
 /** One real fetch of the columns facet, carrying the snapshot of the request that issued it. */
 interface FetchedTableColumnsMetadata extends TableColumnsMetadata {
   virtualRowIdentifierSnapshot: string | null;
+  virtualRowIdentifierStorageSnapshot: VirtualRowIdentifierStorageSnapshot;
 }
 
 const tableMetadataCache = new MetadataResultCache<TableMetadata>({
@@ -192,13 +206,22 @@ export function tableMetadataScope(request: Pick<TableMetadataRequest, "connecti
   };
 }
 
-function withVirtualRowIdentifier(metadata: TableMetadata, request: Pick<TableMetadataRequest, "connectionId" | "database" | "schema" | "tableName" | "catalog">): TableMetadata {
+function withVirtualRowIdentifier(metadata: TableMetadata, request: Pick<TableMetadataRequest, "connectionId" | "database" | "schema" | "tableName" | "catalog" | "databaseType" | "driverProfile">): TableMetadata {
   const automaticRowIdentifier = metadata.automaticRowIdentifier ?? metadata.primaryKeys;
   // Failed index discovery with no column-declared key cannot prove the table
   // is keyless: an automatic unique index may exist, so configuring a virtual
   // key must not promote it to the complete row identifier.
   if (metadata.rowIdentityResolved === false && automaticRowIdentifier.length === 0) return metadata;
-  const storedVirtualPrimaryKeys = readVirtualRowIdentifier(request, metadata.columns);
+  // The raw request scope of a query-result/joined-target load deliberately
+  // omits the schema (PostgreSQL/KWDB search_path, SQL Server login default), so
+  // the stored key must be looked up through the canonical scope that the
+  // table-data tab saved under, resolved from the response's column metadata.
+  const connection = { db_type: (metadata.databaseType ?? request.databaseType) as DatabaseType, driver_profile: request.driverProfile };
+  // Legacy empty-schema entries stay pending until the user confirms them in
+  // the grid (see inspectVirtualRowIdentifier); only a confirmed canonical
+  // entry applies, never an unresolved schema-aware empty key.
+  const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(connection, request, metadata.columns);
+  const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(scopeResolution.scope, metadata.columns) : [];
   const virtualPrimaryKeys = effectiveVirtualRowIdentifierColumns(automaticRowIdentifier, storedVirtualPrimaryKeys, metadata.databaseType, metadata.tableType);
   if (virtualPrimaryKeys.length === 0) return metadata;
   const primaryKeys = applyVirtualRowIdentifier(automaticRowIdentifier, virtualPrimaryKeys, metadata.columns, metadata.databaseType, metadata.tableType);
@@ -284,9 +307,11 @@ export async function loadTableColumns(request: TableMetadataRequest): Promise<T
   // runs the loader below, so it inherits the joined request's snapshot instead
   // of comparing the fetched columns with a key saved later (R3-B1).
   const virtualRowIdentifierSnapshotAtStart = snapshotStoredVirtualRowIdentifier(request);
+  const virtualRowIdentifierStorageSnapshotAtStart = snapshotVirtualRowIdentifierStorage();
   registerInFlightTableColumnsScope(scopeKey, scope);
   let metadata: TableColumnsMetadata;
   let virtualRowIdentifierSnapshot: string | null | undefined;
+  let virtualRowIdentifierStorageSnapshot: VirtualRowIdentifierStorageSnapshot | undefined;
   try {
     const fetched = await tableColumnsCoordinator.run<FetchedTableColumnsMetadata>(
       scope,
@@ -308,19 +333,23 @@ export async function loadTableColumns(request: TableMetadataRequest): Promise<T
           columns,
           cachedAt: Date.now(),
           virtualRowIdentifierSnapshot: virtualRowIdentifierSnapshotAtStart,
+          virtualRowIdentifierStorageSnapshot: virtualRowIdentifierStorageSnapshotAtStart,
         };
       },
       { force: request.force, kind: scope.kind },
     );
 
-    const { virtualRowIdentifierSnapshot: snapshot, ...cacheable } = fetched;
+    const { virtualRowIdentifierSnapshot: snapshot, virtualRowIdentifierStorageSnapshot: storageSnapshot, ...cacheable } = fetched;
     metadata = cacheable;
     // A request that crossed an invalidation boundary may return stale columns;
     // such a result is neither written to the cache nor authoritative for
     // virtual-key cleanup. An empty column list likewise proves nothing.
     if (invalidationStampAtStart === (tableColumnsInvalidationStamps.get(scopeKey) ?? 0)) {
       tableColumnsCache.set(scope, cacheable);
-      if (cacheable.columns.length > 0) virtualRowIdentifierSnapshot = snapshot;
+      if (cacheable.columns.length > 0) {
+        virtualRowIdentifierSnapshot = snapshot;
+        virtualRowIdentifierStorageSnapshot = storageSnapshot;
+      }
     }
   } finally {
     unregisterInFlightTableColumnsScope(scopeKey);
@@ -338,6 +367,7 @@ export async function loadTableColumns(request: TableMetadataRequest): Promise<T
     ageMs: 0,
     cachedAt: metadata.cachedAt,
     ...(virtualRowIdentifierSnapshot !== undefined ? { virtualRowIdentifierSnapshot } : {}),
+    ...(virtualRowIdentifierStorageSnapshot !== undefined ? { virtualRowIdentifierStorageSnapshot } : {}),
   };
 }
 
@@ -524,8 +554,14 @@ export async function loadTableMetadata(request: TableMetadataRequest): Promise<
         // joined an in-flight request cannot prune with a newer snapshot, and a
         // request invalidated while indexes/access-method discovery was still
         // running returns pre-invalidation columns that must not prune (R4-B1).
-        if (columnsResult.virtualRowIdentifierSnapshot !== undefined && invalidationStampAtStart === (tableMetadataInvalidationStamps.get(scopeKey) ?? 0)) {
-          pruneUnresolvableVirtualRowIdentifier(request, metadata.columns, columnsResult.virtualRowIdentifierSnapshot);
+        if (columnsResult.virtualRowIdentifierStorageSnapshot !== undefined && invalidationStampAtStart === (tableMetadataInvalidationStamps.get(scopeKey) ?? 0)) {
+          const scopeResolution = virtualRowIdentifierScopeResolutionForColumns({ db_type: (metadata.databaseType ?? request.databaseType) as DatabaseType, driver_profile: request.driverProfile }, request, metadata.columns);
+          // Prune only a confirmed canonical scope: an unresolved namespace and
+          // the legacy empty schema share the same ambiguous storage key.
+          if (scopeResolution.confirmed) {
+            const expectedSnapshot = snapshotStoredVirtualRowIdentifierFrom(columnsResult.virtualRowIdentifierStorageSnapshot, scopeResolution.scope);
+            pruneUnresolvableVirtualRowIdentifier(scopeResolution.scope, metadata.columns, expectedSnapshot);
+          }
         }
         return metadata;
       },

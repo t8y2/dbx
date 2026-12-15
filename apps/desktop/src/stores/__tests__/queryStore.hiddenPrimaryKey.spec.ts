@@ -255,6 +255,50 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.queryEditabilityReason).toBeUndefined();
   }, 10_000);
 
+  it("injects the hidden automatic primary key when only a virtual key column is projected", async () => {
+    const columns = [
+      { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      { name: "email", data_type: "varchar", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+    ];
+    getColumns.mockResolvedValue(columns);
+    expect(saveVirtualRowIdentifier({ connectionId: "mysql-1", database: "app", schema: "app", tableName: "users" }, ["email"], columns)).toBe(true);
+    analyzeEditableQueryEditability.mockImplementation(async (sql: string) => ({
+      editable: true,
+      analysis: {
+        tableName: "users",
+        selectStar: false,
+        columns: [{ sourceName: "email", resultName: "email", expression: "email" }, ...(sql.includes("`id` AS `__DBX_PK_0`") ? [{ sourceName: "id", resultName: "__DBX_PK_0", expression: "`id`" }] : [])],
+      },
+    }));
+    executeMulti.mockResolvedValue([
+      {
+        columns: ["email", "__DBX_PK_0"],
+        rows: [["alice@example.com", 7]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+
+    await store.executeTabSql(tabId, "SELECT email FROM users");
+
+    expect(executeMulti.mock.calls[0]?.[2]).toBe("SELECT email, `id` AS `__DBX_PK_0` FROM users");
+    expect(executeMulti.mock.calls[0]?.[2]).not.toContain("`email` AS");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.hidden_column_indexes).toEqual([1]);
+    await vi.waitFor(() => expect(tab.querySourceColumns).toEqual(["email", "id"]));
+    await vi.waitFor(() =>
+      expect(tab.tableMeta).toMatchObject({
+        primaryKeys: ["id", "email"],
+        automaticRowIdentifier: ["id"],
+        virtualPrimaryKeys: ["email"],
+      }),
+    );
+    expect(tab.queryEditabilityReason).toBeUndefined();
+  }, 10_000);
+
   it("falls back to the original SQL for non-Oracle databases when editability metadata exceeds the preflight budget", async () => {
     // 慢元数据：列/索引加载永不在预算内返回，触发对所有数据库统一施加的 1s preflight 预算超时。
     // 泛化前仅 Oracle/Xugu 有此预算，MySQL 等会被慢元数据阻塞到结果显示。

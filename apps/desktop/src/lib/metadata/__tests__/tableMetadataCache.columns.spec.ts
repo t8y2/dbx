@@ -334,6 +334,234 @@ describe("tableMetadataCache columns facet request counts", () => {
     expect(mocks.listIndexes).toHaveBeenCalledTimes(1);
   });
 
+  it("applies stored virtual keys saved under the resolved schema for unqualified query results", async () => {
+    const columns = [
+      { ...column("id"), resolved_schema: "public" },
+      { ...column("email", false), resolved_schema: "public" },
+    ];
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    saveVirtualRowIdentifier({ ...request, schema: "public" }, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const first = await loadTableMetadata(request);
+    expect(first.metadata).toMatchObject({
+      primaryKeys: ["id", "email"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["email"],
+    });
+
+    const cached = await loadTableMetadata(request);
+    expect(cached.cacheStatus).toBe("hit");
+    expect(cached.metadata).toMatchObject({
+      primaryKeys: ["id", "email"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["email"],
+    });
+
+    removeVirtualRowIdentifier({ ...request, schema: "public" });
+    const cleared = await loadTableMetadata(request);
+    expect(cleared.cacheStatus).toBe("hit");
+    expect(cleared.metadata.primaryKeys).toEqual(["id"]);
+    expect(cleared.metadata.virtualPrimaryKeys).toBeUndefined();
+  });
+
+  it("does not apply or prune an empty-schema legacy key while a schema-aware schema remains unresolved", async () => {
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    const columns = [column("id"), column("email", false)];
+    saveVirtualRowIdentifier(request, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    expect(result.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+  });
+
+  it("does not prune an unresolved empty-schema legacy key when the configured column is missing", async () => {
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    saveVirtualRowIdentifier(request, ["email"], [column("id"), column("email", false)]);
+    mocks.getColumns.mockResolvedValue([column("id")]);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+  });
+
+  it("enters explicit confirmation once an unresolved schema resolves to its real namespace", async () => {
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    const columns = [
+      { ...column("id"), resolved_schema: "sales" },
+      { ...column("email", false), resolved_schema: "sales" },
+      { ...column("status", false), resolved_schema: "sales" },
+    ];
+    saveVirtualRowIdentifier(request, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const pending = await loadTableMetadata(request);
+    expect(pending.metadata.primaryKeys).toEqual(["id"]);
+    expect(pending.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+
+    saveVirtualRowIdentifier({ ...request, schema: "sales" }, ["status"], columns);
+    const confirmed = await loadTableMetadata(request);
+    expect(confirmed.metadata).toMatchObject({
+      primaryKeys: ["id", "status"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["status"],
+    });
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+  });
+
+  it("keeps legitimate empty-schema virtual keys for Spanner", async () => {
+    const request = { connectionId: "c1", database: "projects/p/databases/db", schema: "", tableName: "users", databaseType: "spanner" } as const;
+    const columns = [column("id"), column("email", false)];
+    saveVirtualRowIdentifier(request, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata).toMatchObject({
+      primaryKeys: ["id", "email"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["email"],
+    });
+  });
+
+  it("keeps a legacy empty-schema key pending instead of applying it automatically", async () => {
+    const columns = [
+      { ...column("id"), resolved_schema: "public" },
+      { ...column("email", false), resolved_schema: "public" },
+      { ...column("status", false), resolved_schema: "public" },
+    ];
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    saveVirtualRowIdentifier(request, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const legacy = await loadTableMetadata(request);
+    expect(legacy.metadata).toMatchObject({
+      primaryKeys: ["id"],
+      automaticRowIdentifier: ["id"],
+    });
+    expect(legacy.metadata.virtualPrimaryKeys).toBeUndefined();
+    // The legacy entry survives metadata loading for explicit confirmation in
+    // the grid, even when another schema resolves from the same request.
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+
+    saveVirtualRowIdentifier({ ...request, schema: "public" }, ["status"], columns);
+    const canonical = await loadTableMetadata(request);
+    expect(canonical.metadata).toMatchObject({
+      primaryKeys: ["id", "status"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["status"],
+    });
+  });
+
+  it("prunes an unresolvable canonical key for unqualified query results", async () => {
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    const canonicalRequest = { ...request, schema: "public" };
+    const previousColumns = [
+      { ...column("id"), resolved_schema: "public" },
+      { ...column("email", false), resolved_schema: "public" },
+    ];
+    saveVirtualRowIdentifier(canonicalRequest, ["email"], previousColumns);
+    const refreshedColumns = [{ ...column("id"), resolved_schema: "public" }];
+    mocks.getColumns.mockResolvedValue(refreshedColumns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    expect(result.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier(canonicalRequest)).toEqual([]);
+  });
+
+  it("does not apply a canonical key from another schema while the relation's schema is unresolved", async () => {
+    const columns = [column("id"), column("tenant_id", false)];
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    saveVirtualRowIdentifier({ ...request, schema: "sales" }, ["tenant_id"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    expect(result.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier({ ...request, schema: "sales" })).toEqual(["tenant_id"]);
+  });
+
+  it("does not prune a legacy empty-schema key when fresh columns come from another schema", async () => {
+    const legacyRequest = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "postgres" } as const;
+    const legacyColumns = [
+      { ...column("id"), resolved_schema: "public" },
+      { ...column("email", false), resolved_schema: "public" },
+    ];
+    saveVirtualRowIdentifier(legacyRequest, ["email"], legacyColumns);
+    const otherSchemaColumns = [
+      { ...column("id"), resolved_schema: "other" },
+      { ...column("status", false), resolved_schema: "other" },
+    ];
+    mocks.getColumns.mockResolvedValue(otherSchemaColumns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(legacyRequest);
+
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    // The ambiguous key may belong to public.users, so other.users must not delete it.
+    expect(readStoredVirtualRowIdentifier(legacyRequest)).toEqual(["email"]);
+  });
+
+  it("applies stored virtual keys saved under SQL Server's default dbo schema", async () => {
+    const columns = [column("id"), column("email", false)];
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "sqlserver" } as const;
+    saveVirtualRowIdentifier({ ...request, schema: "dbo" }, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const result = await loadTableMetadata(request);
+
+    expect(result.metadata).toMatchObject({
+      primaryKeys: ["id", "email"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["email"],
+    });
+  });
+
+  it("uses the SQL Server relation's resolved schema and keeps legacy empty-schema keys pending", async () => {
+    const columns = [
+      { ...column("id"), resolved_schema: "sales" },
+      { ...column("email", false), resolved_schema: "sales" },
+      { ...column("status", false), resolved_schema: "sales" },
+    ];
+    const request = { connectionId: "c1", database: "db", schema: "", tableName: "orders", databaseType: "sqlserver" } as const;
+    saveVirtualRowIdentifier(request, ["email"], columns);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "ORDERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+
+    const legacy = await loadTableMetadata(request);
+    expect(legacy.metadata).toMatchObject({
+      primaryKeys: ["id"],
+      automaticRowIdentifier: ["id"],
+    });
+    expect(legacy.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier(request)).toEqual(["email"]);
+
+    saveVirtualRowIdentifier({ ...request, schema: "sales" }, ["status"], columns);
+    const canonical = await loadTableMetadata(request);
+    expect(canonical.metadata).toMatchObject({
+      primaryKeys: ["id", "status"],
+      automaticRowIdentifier: ["id"],
+      virtualPrimaryKeys: ["status"],
+    });
+  });
+
   it("merges captured virtual keys with the automatic identifier during export metadata loading", async () => {
     mocks.getColumns.mockResolvedValue([column("id"), column("email", false)]);
     mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);

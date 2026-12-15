@@ -306,6 +306,25 @@ describe("useDataGridActions", () => {
     expect(tab.tableMeta?.virtualPrimaryKeys).toBeUndefined();
   });
 
+  it("reads virtual keys saved under the resolved schema for unqualified PostgreSQL data tabs", async () => {
+    const columns = [
+      { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null, resolved_schema: "public" },
+      { name: "email", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null, resolved_schema: "public" },
+    ];
+    const tab = tableDataTab({
+      tableMeta: { schema: undefined, tableName: "users", tableType: "TABLE", columns, primaryKeys: ["id"], automaticRowIdentifier: ["id"] },
+    });
+    mocks.tabs.push(tab);
+    mocks.getColumns.mockResolvedValue(columns);
+    mocks.listIndexes.mockResolvedValue([{ name: "USERS_PK", columns: ["id"], is_primary: true, is_unique: true }]);
+    saveVirtualRowIdentifier({ connectionId: "postgres-1", database: "app", schema: "public", tableName: "users" }, ["email"], columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", 100, 0, "refresh");
+
+    expect(tab.tableMeta).toMatchObject({ primaryKeys: ["id", "email"], automaticRowIdentifier: ["id"], virtualPrimaryKeys: ["email"] });
+  });
+
   it("preserves MySQL automatic keys when merging a virtual key during refresh", async () => {
     mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
     const columns = [

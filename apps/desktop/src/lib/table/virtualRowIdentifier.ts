@@ -1,9 +1,11 @@
-import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
-import { metadataSchemaForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { safeLocalStorageGet, safeLocalStorageKeys, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { effectiveDatabaseTypeForConnection, metadataSchemaForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import { DBX_NEO4J_ELEMENT_ID_COLUMN, DBX_ROWID_COLUMN, DBX_TDENGINE_TBNAME_COLUMN, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 
 const STORAGE_PREFIX = "dbx-table-virtual-row-identifier:";
+const CLEARED_PREFIX = `${STORAGE_PREFIX}cleared:`;
 const STORAGE_VERSION = 1;
 
 // Engines with custom save/locator paths that build predicates from a single
@@ -31,12 +33,67 @@ export function virtualRowIdentifierScopeKey(scope: VirtualRowIdentifierScope): 
 }
 
 /**
+ * Canonical storage scope shared by every surface that reads or writes a
+ * virtual key (table-data tabs, query results, joined write targets).
+ *
+ * Stored keys are addressed by the schema the metadata request actually uses:
+ * database-only engines (MySQL) fall back to the database name, SQL Server to
+ * dbo, and PostgreSQL-family unqualified requests resolve the relation's real
+ * namespace (`resolvedSchema`). Query-result metadata requests deliberately send
+ * an empty schema, so reading with the raw request scope would miss a key saved
+ * by the table-data tab for the same table.
+ *
+ * A caller with neither a connection config nor a schema (unit tests, pseudo
+ * scopes) keeps the plain scope untouched.
+ */
+export interface VirtualRowIdentifierScopeResolution {
+  scope: VirtualRowIdentifierScope;
+  /**
+   * False when an unqualified relation from a schema-aware engine (for example
+   * PostgreSQL search_path) has no resolved_schema yet. Its canonical scope is
+   * the ambiguous empty schema older versions stored legacy keys under, so it
+   * must not be read, applied, saved or pruned as a confirmed key.
+   */
+  confirmed: boolean;
+}
+
+export function resolveVirtualRowIdentifierScope(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, resolvedSchema?: string): VirtualRowIdentifierScopeResolution {
+  const schema = scope.schema || resolvedSchema || undefined;
+  if (!connection && !schema) return { scope: { ...scope }, confirmed: true };
+  const canonical = { ...scope, schema: metadataSchemaForConnection(connection, scope.database, schema) };
+  if (!connection || canonical.schema) return { scope: canonical, confirmed: true };
+  // Cloud Spanner's default GoogleSQL schema is legitimately empty; other
+  // schema-aware engines with an empty canonical schema have not resolved one.
+  const type = effectiveDatabaseTypeForConnection(connection);
+  return { scope: canonical, confirmed: !isSchemaAware(type) || type === "spanner" };
+}
+
+export function canonicalVirtualRowIdentifierScope(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, resolvedSchema?: string): VirtualRowIdentifierScope {
+  return resolveVirtualRowIdentifierScope(connection, scope, resolvedSchema).scope;
+}
+
+export function virtualRowIdentifierScopeResolutionForColumns(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, columns?: readonly Pick<ColumnInfo, "resolved_schema">[]): VirtualRowIdentifierScopeResolution {
+  return resolveVirtualRowIdentifierScope(connection, scope, columns?.find((column) => column.resolved_schema)?.resolved_schema);
+}
+
+/** Canonical scope for a metadata response, using the column-reported schema. */
+export function virtualRowIdentifierScopeForColumns(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, columns?: readonly Pick<ColumnInfo, "resolved_schema">[]): VirtualRowIdentifierScope {
+  return virtualRowIdentifierScopeResolutionForColumns(connection, scope, columns).scope;
+}
+
+/** Canonical scope only when the relation's schema is actually resolved. */
+export function confirmedVirtualRowIdentifierScopeForColumns(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, columns?: readonly Pick<ColumnInfo, "resolved_schema">[]): VirtualRowIdentifierScope | undefined {
+  const resolution = virtualRowIdentifierScopeResolutionForColumns(connection, scope, columns);
+  return resolution.confirmed ? resolution.scope : undefined;
+}
+
+/**
  * Table data tabs load the key with the schema they send to the metadata
  * request, which for database-only engines such as MySQL is the database name
  * rather than the tab's empty schema. Saving and clearing must use that scope.
  */
-export function tableDataVirtualRowIdentifierScope(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope): VirtualRowIdentifierScope {
-  return { ...scope, schema: metadataSchemaForConnection(connection, scope.database, scope.schema) };
+export function tableDataVirtualRowIdentifierScope(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, resolvedSchema?: string): VirtualRowIdentifierScope {
+  return canonicalVirtualRowIdentifierScope(connection, scope, resolvedSchema);
 }
 
 export function resolveRowIdentifierColumns(requestedColumns: readonly string[], availableColumns: readonly Pick<ColumnInfo, "name">[]): string[] | null {
@@ -104,6 +161,15 @@ export function effectiveVirtualRowIdentifierColumns(automaticKeys: readonly str
   if (virtualKeys.length === 0) return [];
   if (automaticKeys.length === 0) return [...virtualKeys];
   return supportsAdditionalVirtualRowIdentifier(databaseType, automaticKeys, tableType) ? [...virtualKeys] : [];
+}
+
+/**
+ * Whether the user may confirm/apply a virtual key for this table. Keyless
+ * tables use the virtual key as their complete identifier; tables with an
+ * automatic locator only accept it when additional predicates are supported.
+ */
+export function supportsVirtualRowIdentifierConfiguration(databaseType: DatabaseType | undefined, automaticKeys: readonly string[], tableType?: string): boolean {
+  return automaticKeys.length === 0 || supportsAdditionalVirtualRowIdentifier(databaseType, automaticKeys, tableType);
 }
 
 /**
@@ -177,6 +243,46 @@ export function inspectStoredVirtualRowIdentifier(scope: VirtualRowIdentifierSco
   }
 }
 
+export interface VirtualRowIdentifierLookup {
+  state: StoredVirtualRowIdentifierState;
+  /** A pre-canonical entry exists, but belongs to no confirmed schema yet. */
+  legacyPending: boolean;
+  legacyColumns: string[];
+  legacyResolvable: boolean;
+}
+
+/**
+ * Resolve the canonical entry plus any legacy entry that still needs explicit
+ * confirmation. Legacy scopes (for example the empty-schema scope older
+ * query-result tabs saved under) are never applied automatically: empty-schema
+ * ownership is ambiguous across schemas with same-named tables. A canonical
+ * entry or an explicit clear tombstone always wins over legacy data.
+ */
+export function inspectVirtualRowIdentifier(scope: VirtualRowIdentifierScope, availableColumns: readonly Pick<ColumnInfo, "name">[], legacyScopes: readonly (VirtualRowIdentifierScope | undefined)[] = [], options: { canonicalConfirmed?: boolean } = {}): VirtualRowIdentifierLookup {
+  if (options.canonicalConfirmed === false) {
+    const emptyState: StoredVirtualRowIdentifierState = { present: false, columns: [], resolvable: true };
+    if (isVirtualRowIdentifierCleared(scope)) return { state: emptyState, legacyPending: false, legacyColumns: [], legacyResolvable: false };
+    // An unresolved schema-aware relation shares its empty schema key with
+    // legacy data; never promote that entry to a confirmed canonical config.
+    const unresolved = inspectStoredVirtualRowIdentifier(scope, availableColumns);
+    if (unresolved.present) return { state: emptyState, legacyPending: true, legacyColumns: unresolved.columns, legacyResolvable: unresolved.resolvable };
+  } else {
+    const current = inspectStoredVirtualRowIdentifier(scope, availableColumns);
+    if (current.present || isVirtualRowIdentifierCleared(scope)) {
+      return { state: current, legacyPending: false, legacyColumns: [], legacyResolvable: false };
+    }
+  }
+  const emptyState: StoredVirtualRowIdentifierState = { present: false, columns: [], resolvable: true };
+  const scopeKey = virtualRowIdentifierScopeKey(scope);
+  for (const legacyScope of legacyScopes) {
+    if (!legacyScope || virtualRowIdentifierScopeKey(legacyScope) === scopeKey) continue;
+    const legacy = inspectStoredVirtualRowIdentifier(legacyScope, availableColumns);
+    if (!legacy.present) continue;
+    return { state: emptyState, legacyPending: true, legacyColumns: legacy.columns, legacyResolvable: legacy.resolvable };
+  }
+  return { state: emptyState, legacyPending: false, legacyColumns: [], legacyResolvable: false };
+}
+
 /**
  * Whether the stored configuration has diverged from the metadata this grid
  * rendered. An unresolvable stored configuration is stale until the grid
@@ -197,8 +303,70 @@ function virtualRowIdentifierStorageKey(scope: VirtualRowIdentifierScope): strin
   return `${STORAGE_PREFIX}${virtualRowIdentifierScopeKey(scope)}`;
 }
 
+function virtualRowIdentifierClearedStorageKey(scope: VirtualRowIdentifierScope): string {
+  return `${CLEARED_PREFIX}${virtualRowIdentifierScopeKey(scope)}`;
+}
+
+export function isVirtualRowIdentifierCleared(scope: VirtualRowIdentifierScope): boolean {
+  return safeLocalStorageGet(virtualRowIdentifierClearedStorageKey(scope)) !== null;
+}
+
 export function snapshotStoredVirtualRowIdentifier(scope: VirtualRowIdentifierScope): string | null {
   return safeLocalStorageGet(virtualRowIdentifierStorageKey(scope));
+}
+
+export type VirtualRowIdentifierStorageSnapshot = ReadonlyMap<string, string>;
+
+/**
+ * Capture every configured virtual key synchronously. Unqualified metadata
+ * requests only learn their canonical schema after columns arrive, so the raw
+ * request scope cannot identify the entry that may be pruned later.
+ */
+export function snapshotVirtualRowIdentifierStorage(): VirtualRowIdentifierStorageSnapshot {
+  const snapshot = new Map<string, string>();
+  for (const key of safeLocalStorageKeys()) {
+    if (!key.startsWith(STORAGE_PREFIX) || key.startsWith(CLEARED_PREFIX)) continue;
+    const value = safeLocalStorageGet(key);
+    if (value !== null) snapshot.set(key, value);
+  }
+  return snapshot;
+}
+
+export function snapshotStoredVirtualRowIdentifierFrom(snapshot: VirtualRowIdentifierStorageSnapshot, scope: VirtualRowIdentifierScope): string | null {
+  return snapshot.get(virtualRowIdentifierStorageKey(scope)) ?? null;
+}
+
+/**
+ * Whether any confirmed canonical configuration exists for the same relation
+ * under another schema. Used when a schema-aware unqualified relation cannot
+ * resolve its namespace: the candidate must not be applied across schemas, but
+ * editing/saving without it could silently drop confirmed extra predicates.
+ */
+export function hasVirtualRowIdentifierCanonicalCandidate(scope: VirtualRowIdentifierScope): boolean {
+  const scopeCatalog = scope.catalog ?? "";
+  const scopeSchema = scope.schema ?? "";
+  for (const storageKey of safeLocalStorageKeys()) {
+    if (!storageKey.startsWith(STORAGE_PREFIX) || storageKey.startsWith(CLEARED_PREFIX)) continue;
+    let parts: unknown;
+    try {
+      parts = JSON.parse(storageKey.slice(STORAGE_PREFIX.length));
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parts) || parts.length !== 5) continue;
+    const [connectionId, database, catalog, schema, tableName] = parts as unknown[];
+    if (connectionId !== scope.connectionId || database !== scope.database || (catalog ?? "") !== scopeCatalog || tableName !== scope.tableName) continue;
+    if (typeof schema !== "string" || schema === "" || schema === scopeSchema) continue;
+    const raw = safeLocalStorageGet(storageKey);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredVirtualRowIdentifier>;
+      if (parsed.version === STORAGE_VERSION && Array.isArray(parsed.columns) && parsed.columns.length > 0 && parsed.columns.every((column) => typeof column === "string")) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 /**
@@ -267,9 +435,21 @@ export function loadVirtualRowIdentifier(scope: VirtualRowIdentifierScope, avail
 export function saveVirtualRowIdentifier(scope: VirtualRowIdentifierScope, selectedColumns: readonly string[], availableColumns: readonly Pick<ColumnInfo, "name">[]): boolean {
   const columns = resolveRowIdentifierColumns(selectedColumns, availableColumns);
   if (!columns) return false;
-  return safeLocalStorageSet(virtualRowIdentifierStorageKey(scope), JSON.stringify({ version: STORAGE_VERSION, columns } satisfies StoredVirtualRowIdentifier));
+  if (!safeLocalStorageSet(virtualRowIdentifierStorageKey(scope), JSON.stringify({ version: STORAGE_VERSION, columns } satisfies StoredVirtualRowIdentifier))) return false;
+  safeLocalStorageRemove(virtualRowIdentifierClearedStorageKey(scope));
+  return true;
 }
 
 export function removeVirtualRowIdentifier(scope: VirtualRowIdentifierScope): void {
   safeLocalStorageRemove(virtualRowIdentifierStorageKey(scope));
+}
+
+/**
+ * Explicit user clear. Keep ambiguous legacy entries untouched (another schema
+ * may own them) and record a tombstone on the canonical scope so the legacy
+ * entry cannot resurrect this table's configuration later.
+ */
+export function markVirtualRowIdentifierCleared(scope: VirtualRowIdentifierScope): boolean {
+  removeVirtualRowIdentifier(scope);
+  return safeLocalStorageSet(virtualRowIdentifierClearedStorageKey(scope), "1");
 }

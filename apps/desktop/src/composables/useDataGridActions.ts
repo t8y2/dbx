@@ -11,7 +11,7 @@ import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGrid
 import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
-import { applyVirtualRowIdentifier, effectiveVirtualRowIdentifierColumns, pruneUnresolvableVirtualRowIdentifier, readVirtualRowIdentifier, resolveRowIdentifierColumns } from "@/lib/table/virtualRowIdentifier";
+import { applyVirtualRowIdentifier, effectiveVirtualRowIdentifierColumns, pruneUnresolvableVirtualRowIdentifier, readVirtualRowIdentifier, resolveRowIdentifierColumns, snapshotStoredVirtualRowIdentifierFrom, virtualRowIdentifierScopeResolutionForColumns } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
 import type { ColumnInfo, QueryTab } from "@/types/database";
 import { useToast } from "@/composables/useToast";
@@ -249,7 +249,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const virtualScope = { connectionId: target.connectionId, database: target.database, catalog: target.catalog, schema: querySchema, tableName: target.tableName };
     const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; automaticRowIdentifier: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = columnsOnly
       ? await (async () => {
-          const { columns, virtualRowIdentifierSnapshot } = await loadTableColumns({
+          const { columns, virtualRowIdentifierStorageSnapshot } = await loadTableColumns({
             connectionId: target.connectionId,
             database: target.database,
             schema: querySchema,
@@ -260,13 +260,18 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             catalog: target.catalog,
             force: options.force === true,
           });
+          const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(config, virtualScope, columns);
+          const canonicalVirtualScope = scopeResolution.scope;
           // The snapshot belongs to the actual fetch, so a shared in-flight load
           // started before another tab saved a new key cannot prune it (R3-B1).
-          if (virtualRowIdentifierSnapshot !== undefined) {
-            pruneUnresolvableVirtualRowIdentifier(virtualScope, columns, virtualRowIdentifierSnapshot);
+          // Prune only the confirmed canonical scope; the raw unqualified scope
+          // may be a legacy key shared by same-named tables in other schemas.
+          if (virtualRowIdentifierStorageSnapshot !== undefined && scopeResolution.confirmed) {
+            const expectedSnapshot = snapshotStoredVirtualRowIdentifierFrom(virtualRowIdentifierStorageSnapshot, canonicalVirtualScope);
+            pruneUnresolvableVirtualRowIdentifier(canonicalVirtualScope, columns, expectedSnapshot);
           }
           const declaredPrimaryKeys = editablePrimaryKeys(effectiveDatabaseTypeForConnection(config), columns, target.tableType);
-          const storedVirtualPrimaryKeys = readVirtualRowIdentifier(virtualScope, columns);
+          const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(canonicalVirtualScope, columns) : [];
           const survivingPreviousAutomaticKeys = resolveRowIdentifierColumns(previousAutomaticKeys, columns) ?? [];
           const previousAutomaticKeysLost = previousAutomaticKeys.length > 0 && survivingPreviousAutomaticKeys.length === 0;
           // MySQL columns can miss the unique-index identity; keep the previous
@@ -311,7 +316,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           const preservedAutomaticKeys = preserveMysqlRowIdentity && metadata.rowIdentityResolved === false && metadataAutomaticKeys.length === 0 ? survivingPreviousAutomaticKeys : [];
           const automaticRowIdentifier = metadataAutomaticKeys.length > 0 ? metadataAutomaticKeys : preservedAutomaticKeys;
           const identityUnresolved = metadata.rowIdentityResolved === false && automaticRowIdentifier.length === 0;
-          const storedVirtualPrimaryKeys = readVirtualRowIdentifier(virtualScope, metadata.columns);
+          const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(config, virtualScope, metadata.columns);
+          const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(scopeResolution.scope, metadata.columns) : [];
           const effectiveVirtualPrimaryKeys = identityUnresolved ? [] : effectiveVirtualRowIdentifierColumns(automaticRowIdentifier, storedVirtualPrimaryKeys, effectiveDbType, target.tableType);
           const primaryKeys = identityUnresolved ? [] : applyVirtualRowIdentifier(automaticRowIdentifier, effectiveVirtualPrimaryKeys, metadata.columns, effectiveDbType, target.tableType);
           return {

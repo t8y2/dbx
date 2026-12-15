@@ -7334,8 +7334,21 @@ WHERE u.id = picked.id;
             "SELECT TO_CHAR(WMSYS.WM_CONCAT(label)) AS items FROM details",
             "SELECT s.items FROM (SELECT TO_CHAR(Wm_Concat(label)) AS items FROM details) s",
         ] {
-            for (limit, offset) in [(100, 0), (100, 100), (100_000, 0), (10_000, 0)] {
-                let plan = oracle_plan(sql, limit, offset, true);
+            // The grid sends the server version. The export planner omits it
+            // and asks to preserve the actual SQL on the first page.
+            for (limit, offset, export) in [(100, 0, false), (100, 100, false), (100_000, 0, false), (10_000, 0, true)]
+            {
+                let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                    sql: sql.into(),
+                    query_base_sql: sql.into(),
+                    database_type: Some(DatabaseType::Oracle),
+                    pagination: QueryPagination { limit, offset, session_id: None },
+                    use_agent_cursor: true,
+                    first_page_uses_actual_sql: export,
+                    execution_hint: None,
+                    server_version: (!export).then(|| "11.2.0.4".into()),
+                    server_comment: None,
+                });
                 assert_eq!(plan.sql_to_execute, sql);
                 assert!(plan.use_agent_result_session);
                 assert!(plan.page_sql.is_none());

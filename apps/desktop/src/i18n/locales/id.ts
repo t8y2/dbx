@@ -1853,6 +1853,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

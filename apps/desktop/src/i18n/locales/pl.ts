@@ -1884,6 +1884,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    agentStartupTrustDirHint: "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

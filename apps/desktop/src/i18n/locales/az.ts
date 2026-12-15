@@ -1592,6 +1592,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    agentStartupTrustDirHint: "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

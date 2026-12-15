@@ -2488,6 +2488,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Las contraseñas introducidas no coinciden.",
     expiredPasswordSubmit: "Actualizar contraseña y conectar",
     expiredPasswordSubmitting: "Actualizando la contraseña...",
+    agentStartupTrustDirHint: "El inicio del Agent falló, posiblemente porque el software de seguridad está escaneando o bloqueando los archivos del Agent de DBX. Añada el siguiente directorio a la zona de confianza (lista blanca) del software de seguridad y vuelva a intentarlo: {dir}",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

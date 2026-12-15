@@ -34,8 +34,8 @@ test("recognizes quoted table names and table aliases", () => {
   assert.equal(result.analysis.tableName, "user table");
   assert.equal(result.analysis.tableAlias, "u");
   assert.deepEqual(result.analysis.columns, [
-    { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "id", expression: 'u."id"' },
-    { sourceName: "full name", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "full name", expression: 'u."full name"' },
+    { sourceName: "id", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "id", resultNameQuoted: true, expression: 'u."id"' },
+    { sourceName: "full name", sourceNameQuoted: true, sourceQualifier: "u", sourceKey: "u:0", resultName: "full name", resultNameQuoted: true, expression: 'u."full name"' },
   ]);
 });
 
@@ -295,7 +295,7 @@ test("accepts MySQL string-quoted column aliases", () => {
     assert.equal(result.editable, true, sql);
     assert.deepEqual(result.analysis.columns, [
       { sourceName: "id", sourceNameQuoted: false, resultName: "id", expression: "id" },
-      { sourceName: "report_type", sourceNameQuoted: false, resultName, expression: "report_type" },
+      { sourceName: "report_type", sourceNameQuoted: false, resultName, resultNameQuoted: true, expression: "report_type" },
     ]);
     assert.deepEqual(sourceColumnsForResult(result.analysis, ["id", resultName]), ["id", "report_type"], sql);
     assert.equal(allPrimaryKeysPresent(["id"], ["id", resultName], result.analysis), true, sql);
@@ -315,6 +315,7 @@ test("keeps string literals computed and rejects malformed string aliases", () =
       sourceName: undefined,
       sourceNameQuoted: false,
       resultName: "固定值",
+      resultNameQuoted: true,
       expression: "'constant'",
     });
   }
@@ -501,4 +502,21 @@ test("scans grouping keywords with dialect-aware comments and quotes", () => {
   assert.equal(hasTopLevelKeyword("SELECT name FROM users WHERE amount = 1--1 GROUP BY name", keywords, "mysql"), true);
   assert.equal(hasTopLevelKeyword("SELECT name FROM users /* ignored */ GROUP BY name", keywords, "oracle"), true);
   assert.equal(hasTopLevelKeyword("SELECT name FROM users HAVING COUNT(*) > 1", keywords, "oracle"), true);
+});
+
+test("matches unquoted dialect-folded duplicate labels while keeping quoted labels exact (#16690)", () => {
+  const duplicateLower = analyzeEditableQuery("select column1, column1 from table_name");
+  assert.ok(duplicateLower);
+  for (const dbType of ["oracle", "oceanbase-oracle", "dameng", "db2", "saphana"] as const) {
+    assert.equal(allEditableColumnsWriteable(duplicateLower, ["COLUMN1", "COLUMN1"], undefined, dbType), true, dbType);
+    assert.deepEqual(sourceColumnsForResult(duplicateLower, ["COLUMN1", "COLUMN1"], undefined, dbType), ["column1", "column1"], dbType);
+  }
+
+  const mixedQuoted = analyzeEditableQuery('select column1, "column1" from table_name');
+  assert.ok(mixedQuoted);
+  assert.equal(mixedQuoted.columns[0]?.resultNameQuoted, undefined);
+  assert.equal(mixedQuoted.columns[1]?.resultNameQuoted, true);
+  assert.equal(allEditableColumnsWriteable(mixedQuoted, ["COLUMN1", "column1"], undefined, "oracle"), true);
+  assert.equal(allEditableColumnsWriteable(mixedQuoted, ["COLUMN1", "COLUMN1"], undefined, "oracle"), false);
+  assert.equal(sourceColumnsForResult(mixedQuoted, ["COLUMN1", "COLUMN1"], undefined, "oracle"), undefined);
 });

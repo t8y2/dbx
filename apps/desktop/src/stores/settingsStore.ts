@@ -58,6 +58,7 @@ import { normalizeSqlVariableSyntaxOverrides, type SqlVariableSyntaxOverrides } 
 import { DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS, normalizeHiddenCommonColumnNames, normalizeTableColumnTemplateFields } from "@/lib/table/tableColumnTemplates";
 import { type DataTabReuseMode, DEFAULT_DATA_TAB_REUSE_MODE, normalizeDataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
 import { normalizeTableHoverLookupMode, type TableHoverLookupMode } from "@/lib/editor/hoverTableLookup";
+import { DEFAULT_DDL_DISPLAY_MODE, normalizeDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { normalizeCompletionTriggerMode, type SqlCompletionTriggerMode } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { DEFAULT_SQL_COMPLETION_MATCH_MODE, normalizeCompletionMatchMode, type SqlCompletionMatchMode } from "@/lib/sql/sqlCompletionMatchMode";
@@ -85,6 +86,7 @@ export type {
   CsvQuoteMode,
   CsvNullMode,
   DataTabReuseMode,
+  DdlDisplayMode,
   QueryResultExportFileNameSource,
   SavedSqlOpenTargetMode,
   AiSqlApplyTargetMode,
@@ -571,6 +573,22 @@ export function aiProviderLabel(provider: AiProvider, t: (key: string) => string
 
 export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
   {
+    id: "apinebula",
+    label: "APINebula",
+    iconPath: "/icons/ai/apinebula.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://apinebula.ai/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    apiKeyUrl: "https://apinebula.ai/ref/8b5a4897ead99fda",
+    descriptionKey: "ai.apinebulaDescription",
+    badgeKey: "ai.apinebulaSponsored",
+  },
+  {
     id: "hualong-ai",
     label: "HuaLongAI",
     iconPath: "/icons/ai/hualong-ai.png",
@@ -634,6 +652,22 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     apiKeyUrl: "https://www.packyapi.ai/register?aff=wyDA",
     descriptionKey: "ai.packyapiDescription",
     badgeKey: "ai.packyapiSponsored",
+  },
+  {
+    id: "shengsuanyun",
+    label: "胜算云",
+    iconPath: "/icons/ai/shengsuanyun.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://router.shengsuanyun.com/api/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+    apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+    descriptionKey: "ai.shengsuanyunDescription",
+    badgeKey: "ai.shengsuanyunSponsored",
   },
 ];
 
@@ -918,6 +952,16 @@ export type DeepLinkConnectionConfirmMode = (typeof DEEP_LINK_CONNECTION_CONFIRM
 const DUPLICATE_TAB_TITLE_MODES = ["ordinal", "connection"] as const;
 export type DuplicateTabTitleMode = (typeof DUPLICATE_TAB_TITLE_MODES)[number];
 
+/**
+ * 数据库连接页签标题中连接标识的显示格式。
+ *
+ * - `connection`：仅显示连接名（默认，保持历史行为）
+ * - `user-at-connection`：显示为 `用户名@连接名`（如 `dev@order-db`）；
+ *   无用户名的连接（如 SQLite、未配置用户名的 Redis 等）自动回退为连接名。
+ */
+const CONNECTION_TAB_TITLE_FORMATS = ["connection", "user-at-connection"] as const;
+export type ConnectionTabTitleFormat = (typeof CONNECTION_TAB_TITLE_FORMATS)[number];
+
 export interface CustomThemeColors {
   keyword: string;
   field: string;
@@ -926,6 +970,8 @@ export interface CustomThemeColors {
   number: string;
   comment: string;
   table: string;
+  schema?: string;
+  alias?: string;
   operator: string;
   type: string;
   builtin: string;
@@ -1064,6 +1110,8 @@ export interface EditorSettings {
   batchColumnSelectionEnabled: boolean;
   tableCompletionSchemaQualification: SqlTableCompletionSchemaQualification;
   insertSpaceAfterCompletion: boolean;
+  /** Insert built-in snippet bodies on one line instead of their authored multi-line template. */
+  snippetCompletionSingleLine: boolean;
   sqlServerSpaceConfirmsCompletion: boolean;
   functionCompletionIncludeParams: boolean;
   sequenceCompletionEnabled: boolean;
@@ -1076,6 +1124,7 @@ export interface EditorSettings {
   showWhitespace: boolean;
   tableDdlWordWrap: boolean;
   ddlOpenMode: "dialog" | "tab";
+  ddlDisplayMode: DdlDisplayMode;
   refreshDdlOnOpen: boolean;
   includeDdlStorage: boolean;
   compactDdlSql: boolean;
@@ -1091,6 +1140,7 @@ export interface EditorSettings {
   sqlSemanticDiagnosticsMode: SqlSemanticDiagnosticsMode;
   sqlSemanticDiagnosticsEnabled: boolean;
   confirmDangerousSqlExecution: boolean;
+  blockDdlExecution: boolean;
   confirmUnsavedSqlClose: boolean;
   appCloseUnsavedTabsMode: AppCloseUnsavedTabsMode;
   savedSqlOpenTargetMode: SavedSqlOpenTargetMode;
@@ -1103,6 +1153,8 @@ export interface EditorSettings {
   crossWindowTabDragPreviewEnabled: boolean;
   /** 重名标签页的区分方式：序号或连接名。见 {@link DuplicateTabTitleMode}。 */
   duplicateTabTitleMode: DuplicateTabTitleMode;
+  /** 数据库连接标签页中连接名称的显示格式：连接名或 `用户名@连接名`。见 {@link ConnectionTabTitleFormat}。 */
+  connectionTabTitleFormat: ConnectionTabTitleFormat;
   tabLayout: TabLayoutMode;
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
@@ -1209,6 +1261,7 @@ export interface EditorSettings {
   dataGridVisibleCopyExtractorsMigrationVersion: number;
   dataGridExtractorOptionsMigrationVersion: number;
   resultRunDisplayMode: ResultRunDisplayMode;
+  showQueryResultDdlButton: boolean;
   defaultAutoKeepResults: boolean;
   pinResultTabOnClick: boolean;
   multiStatementDefaultView: MultiStatementDefaultView;
@@ -1219,6 +1272,11 @@ export interface EditorSettings {
   dataGridCrosshairHighlight: boolean;
   dataGridCrosshairRowBg: string;
   dataGridCrosshairColBg: string;
+  /** Structural column colors (Settings → Grid): tint primary-key / NOT NULL columns. Colors are palette ids or hex; empty = default. */
+  dataGridPrimaryKeyColumnColorEnabled: boolean;
+  dataGridPrimaryKeyColumnColor: string;
+  dataGridNotNullColumnColorEnabled: boolean;
+  dataGridNotNullColumnColor: string;
   dataGridStripedRows: boolean;
   dataGridZebraRowBg: string;
   dataGridResultBackground: string;
@@ -1546,6 +1604,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   batchColumnSelectionEnabled: true,
   tableCompletionSchemaQualification: DEFAULT_SQL_TABLE_COMPLETION_SCHEMA_QUALIFICATION,
   insertSpaceAfterCompletion: true,
+  snippetCompletionSingleLine: false,
   sqlServerSpaceConfirmsCompletion: false,
   functionCompletionIncludeParams: true,
   sequenceCompletionEnabled: true,
@@ -1558,6 +1617,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showWhitespace: false,
   tableDdlWordWrap: true,
   ddlOpenMode: "dialog",
+  ddlDisplayMode: DEFAULT_DDL_DISPLAY_MODE,
   refreshDdlOnOpen: false,
   includeDdlStorage: false,
   compactDdlSql: true,
@@ -1570,6 +1630,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sqlSemanticDiagnosticsMode: "auto",
   sqlSemanticDiagnosticsEnabled: SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED,
   confirmDangerousSqlExecution: true,
+  blockDdlExecution: false,
   confirmUnsavedSqlClose: true,
   appCloseUnsavedTabsMode: "keep-drafts",
   savedSqlOpenTargetMode: "saved",
@@ -1581,6 +1642,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION,
   crossWindowTabDragPreviewEnabled: true,
   duplicateTabTitleMode: "ordinal",
+  connectionTabTitleFormat: "connection",
   tabLayout: "scroll",
   tabWrapMaxRows: 0,
   tabPlacement: "top",
@@ -1656,6 +1718,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
   dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
   resultRunDisplayMode: "tabs",
+  showQueryResultDdlButton: true,
   defaultAutoKeepResults: false,
   pinResultTabOnClick: true,
   multiStatementDefaultView: "result",
@@ -1666,6 +1729,10 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridCrosshairHighlight: false,
   dataGridCrosshairRowBg: "",
   dataGridCrosshairColBg: "",
+  dataGridPrimaryKeyColumnColorEnabled: false,
+  dataGridPrimaryKeyColumnColor: "",
+  dataGridNotNullColumnColorEnabled: false,
+  dataGridNotNullColumnColor: "",
   dataGridStripedRows: true,
   dataGridZebraRowBg: "",
   dataGridResultBackground: "",
@@ -2092,6 +2159,11 @@ function normalizeDuplicateTabTitleMode(value: unknown): DuplicateTabTitleMode {
   return DUPLICATE_TAB_TITLE_MODES.includes(value as DuplicateTabTitleMode) ? (value as DuplicateTabTitleMode) : DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
 }
 
+/** 数据库连接页签标题格式：只接受白名单取值，其余一律回落默认（仅连接名）。 */
+export function normalizeConnectionTabTitleFormat(value: unknown): ConnectionTabTitleFormat {
+  return CONNECTION_TAB_TITLE_FORMATS.includes(value as ConnectionTabTitleFormat) ? (value as ConnectionTabTitleFormat) : DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
+}
+
 /** 记住的连接名 → 数据库映射：只保留合法条目，并限制条目数量避免无限增长。 */
 const REMEMBERED_CONNECTION_DATABASES_LIMIT = 200;
 
@@ -2394,6 +2466,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     batchColumnSelectionEnabled: typeof settings.batchColumnSelectionEnabled === "boolean" ? settings.batchColumnSelectionEnabled : DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled,
     tableCompletionSchemaQualification: normalizeSqlTableCompletionSchemaQualification(settings.tableCompletionSchemaQualification),
     insertSpaceAfterCompletion: typeof settings.insertSpaceAfterCompletion === "boolean" ? settings.insertSpaceAfterCompletion : DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion,
+    snippetCompletionSingleLine: typeof settings.snippetCompletionSingleLine === "boolean" ? settings.snippetCompletionSingleLine : DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine,
     sqlServerSpaceConfirmsCompletion: typeof settings.sqlServerSpaceConfirmsCompletion === "boolean" ? settings.sqlServerSpaceConfirmsCompletion : DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion,
     functionCompletionIncludeParams: typeof settings.functionCompletionIncludeParams === "boolean" ? settings.functionCompletionIncludeParams : DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams,
     sequenceCompletionEnabled: typeof settings.sequenceCompletionEnabled === "boolean" ? settings.sequenceCompletionEnabled : DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled,
@@ -2410,6 +2483,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     compactDdlSql: typeof settings.compactDdlSql === "boolean" ? settings.compactDdlSql : DEFAULT_EDITOR_SETTINGS.compactDdlSql,
     separateDdlIndexes: typeof settings.separateDdlIndexes === "boolean" ? settings.separateDdlIndexes : DEFAULT_EDITOR_SETTINGS.separateDdlIndexes,
     ddlOpenMode: settings.ddlOpenMode === "tab" ? "tab" : DEFAULT_EDITOR_SETTINGS.ddlOpenMode,
+    ddlDisplayMode: normalizeDdlDisplayMode(settings.ddlDisplayMode),
     refreshDdlOnOpen: typeof settings.refreshDdlOnOpen === "boolean" ? settings.refreshDdlOnOpen : DEFAULT_EDITOR_SETTINGS.refreshDdlOnOpen,
     vimModeEnabled: typeof settings.vimModeEnabled === "boolean" ? settings.vimModeEnabled : DEFAULT_EDITOR_SETTINGS.vimModeEnabled,
     caretBrowsingEnabled: typeof settings.caretBrowsingEnabled === "boolean" ? settings.caretBrowsingEnabled : DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled,
@@ -2419,6 +2493,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sqlSemanticDiagnosticsMode,
     sqlSemanticDiagnosticsEnabled: sqlSemanticDiagnosticsEnabledForMode(sqlSemanticDiagnosticsMode),
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
+    blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
     appCloseUnsavedTabsMode: normalizeAppCloseUnsavedTabsMode(settings.appCloseUnsavedTabsMode),
     savedSqlOpenTargetMode: settings.savedSqlOpenTargetMode === "current" ? "current" : DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode,
@@ -2504,6 +2579,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
     dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
     resultRunDisplayMode: normalizeResultRunDisplayMode(settings.resultRunDisplayMode),
+    showQueryResultDdlButton: settings.showQueryResultDdlButton !== false,
     defaultAutoKeepResults: settings.defaultAutoKeepResults === true,
     pinResultTabOnClick: settings.pinResultTabOnClick !== false,
     multiStatementDefaultView: normalizeMultiStatementDefaultView(settings.multiStatementDefaultView),
@@ -2514,6 +2590,10 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridCrosshairHighlight: typeof settings.dataGridCrosshairHighlight === "boolean" ? settings.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight,
     dataGridCrosshairRowBg: typeof settings.dataGridCrosshairRowBg === "string" ? settings.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg,
     dataGridCrosshairColBg: typeof settings.dataGridCrosshairColBg === "string" ? settings.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg,
+    dataGridPrimaryKeyColumnColorEnabled: typeof settings.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? settings.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled,
+    dataGridPrimaryKeyColumnColor: typeof settings.dataGridPrimaryKeyColumnColor === "string" ? settings.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor,
+    dataGridNotNullColumnColorEnabled: typeof settings.dataGridNotNullColumnColorEnabled === "boolean" ? settings.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled,
+    dataGridNotNullColumnColor: typeof settings.dataGridNotNullColumnColor === "string" ? settings.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor,
     dataGridStripedRows: typeof settings.dataGridStripedRows === "boolean" ? settings.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows,
     dataGridZebraRowBg: typeof settings.dataGridZebraRowBg === "string" ? settings.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg,
     dataGridResultBackground: normalizeDataGridResultBackground(settings.dataGridResultBackground),
@@ -2597,6 +2677,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       (settings as { deepLinkConnectionAutoCreate?: unknown }).deepLinkConnectionAutoCreate,
     ),
     duplicateTabTitleMode: normalizeDuplicateTabTitleMode(settings.duplicateTabTitleMode),
+    connectionTabTitleFormat: normalizeConnectionTabTitleFormat(settings.connectionTabTitleFormat),
     dataTabReuseMode: normalizeDataTabReuseMode(
       settings.dataTabReuseMode,
       (
@@ -3453,6 +3534,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.batchColumnSelectionEnabled !== undefined) editorSettings.value.batchColumnSelectionEnabled = partial.batchColumnSelectionEnabled === true;
     if (partial.tableCompletionSchemaQualification !== undefined) editorSettings.value.tableCompletionSchemaQualification = normalizeSqlTableCompletionSchemaQualification(partial.tableCompletionSchemaQualification);
     if (partial.insertSpaceAfterCompletion !== undefined) editorSettings.value.insertSpaceAfterCompletion = partial.insertSpaceAfterCompletion === true;
+    if (partial.snippetCompletionSingleLine !== undefined) editorSettings.value.snippetCompletionSingleLine = partial.snippetCompletionSingleLine === true;
     if (partial.sqlServerSpaceConfirmsCompletion !== undefined) editorSettings.value.sqlServerSpaceConfirmsCompletion = partial.sqlServerSpaceConfirmsCompletion === true;
     if (partial.functionCompletionIncludeParams !== undefined) editorSettings.value.functionCompletionIncludeParams = partial.functionCompletionIncludeParams === true;
     if (partial.sequenceCompletionEnabled !== undefined) editorSettings.value.sequenceCompletionEnabled = partial.sequenceCompletionEnabled === true;
@@ -3472,6 +3554,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.compactDdlSql !== undefined) editorSettings.value.compactDdlSql = partial.compactDdlSql === true;
     if (partial.separateDdlIndexes !== undefined) editorSettings.value.separateDdlIndexes = partial.separateDdlIndexes === true;
     if (partial.ddlOpenMode !== undefined) editorSettings.value.ddlOpenMode = partial.ddlOpenMode === "tab" ? "tab" : "dialog";
+    if (partial.ddlDisplayMode !== undefined) editorSettings.value.ddlDisplayMode = normalizeDdlDisplayMode(partial.ddlDisplayMode);
     if (partial.refreshDdlOnOpen !== undefined) editorSettings.value.refreshDdlOnOpen = partial.refreshDdlOnOpen === true;
     if (partial.vimModeEnabled !== undefined) editorSettings.value.vimModeEnabled = partial.vimModeEnabled === true;
     if (partial.caretBrowsingEnabled !== undefined) editorSettings.value.caretBrowsingEnabled = partial.caretBrowsingEnabled === true;
@@ -3483,7 +3566,15 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.sqlSemanticDiagnosticsMode = nextMode;
       editorSettings.value.sqlSemanticDiagnosticsEnabled = sqlSemanticDiagnosticsEnabledForMode(nextMode);
     }
-    if (partial.confirmDangerousSqlExecution !== undefined) editorSettings.value.confirmDangerousSqlExecution = partial.confirmDangerousSqlExecution;
+    if (partial.confirmDangerousSqlExecution !== undefined) {
+      editorSettings.value.confirmDangerousSqlExecution = partial.confirmDangerousSqlExecution;
+      if (!partial.confirmDangerousSqlExecution) {
+        editorSettings.value.blockDdlExecution = false;
+      }
+    }
+    if (partial.blockDdlExecution !== undefined) {
+      editorSettings.value.blockDdlExecution = editorSettings.value.confirmDangerousSqlExecution && partial.blockDdlExecution === true;
+    }
     if (partial.confirmUnsavedSqlClose !== undefined) editorSettings.value.confirmUnsavedSqlClose = partial.confirmUnsavedSqlClose;
     if (partial.appCloseUnsavedTabsMode !== undefined) editorSettings.value.appCloseUnsavedTabsMode = normalizeAppCloseUnsavedTabsMode(partial.appCloseUnsavedTabsMode);
     if (partial.savedSqlOpenTargetMode !== undefined) editorSettings.value.savedSqlOpenTargetMode = partial.savedSqlOpenTargetMode === "current" ? "current" : "saved";
@@ -3580,6 +3671,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridVisibleCopyExtractorsMigrationVersion !== undefined) editorSettings.value.dataGridVisibleCopyExtractorsMigrationVersion = DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION;
     if (partial.dataGridExtractorOptionsMigrationVersion !== undefined) editorSettings.value.dataGridExtractorOptionsMigrationVersion = DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION;
     if (partial.resultRunDisplayMode !== undefined) editorSettings.value.resultRunDisplayMode = normalizeResultRunDisplayMode(partial.resultRunDisplayMode);
+    if (partial.showQueryResultDdlButton !== undefined) editorSettings.value.showQueryResultDdlButton = partial.showQueryResultDdlButton !== false;
     if (partial.defaultAutoKeepResults !== undefined) editorSettings.value.defaultAutoKeepResults = partial.defaultAutoKeepResults === true;
     if (partial.pinResultTabOnClick !== undefined) editorSettings.value.pinResultTabOnClick = partial.pinResultTabOnClick !== false;
     if (partial.multiStatementDefaultView !== undefined) editorSettings.value.multiStatementDefaultView = normalizeMultiStatementDefaultView(partial.multiStatementDefaultView);
@@ -3590,6 +3682,11 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridCrosshairHighlight !== undefined) editorSettings.value.dataGridCrosshairHighlight = typeof partial.dataGridCrosshairHighlight === "boolean" ? partial.dataGridCrosshairHighlight : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     if (partial.dataGridCrosshairRowBg !== undefined) editorSettings.value.dataGridCrosshairRowBg = typeof partial.dataGridCrosshairRowBg === "string" ? partial.dataGridCrosshairRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     if (partial.dataGridCrosshairColBg !== undefined) editorSettings.value.dataGridCrosshairColBg = typeof partial.dataGridCrosshairColBg === "string" ? partial.dataGridCrosshairColBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    if (partial.dataGridPrimaryKeyColumnColorEnabled !== undefined)
+      editorSettings.value.dataGridPrimaryKeyColumnColorEnabled = typeof partial.dataGridPrimaryKeyColumnColorEnabled === "boolean" ? partial.dataGridPrimaryKeyColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    if (partial.dataGridPrimaryKeyColumnColor !== undefined) editorSettings.value.dataGridPrimaryKeyColumnColor = typeof partial.dataGridPrimaryKeyColumnColor === "string" ? partial.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    if (partial.dataGridNotNullColumnColorEnabled !== undefined) editorSettings.value.dataGridNotNullColumnColorEnabled = typeof partial.dataGridNotNullColumnColorEnabled === "boolean" ? partial.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    if (partial.dataGridNotNullColumnColor !== undefined) editorSettings.value.dataGridNotNullColumnColor = typeof partial.dataGridNotNullColumnColor === "string" ? partial.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     if (partial.dataGridStripedRows !== undefined) editorSettings.value.dataGridStripedRows = typeof partial.dataGridStripedRows === "boolean" ? partial.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     if (partial.dataGridZebraRowBg !== undefined) editorSettings.value.dataGridZebraRowBg = typeof partial.dataGridZebraRowBg === "string" ? partial.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     if (partial.dataGridResultBackground !== undefined) editorSettings.value.dataGridResultBackground = normalizeDataGridResultBackground(partial.dataGridResultBackground);
@@ -3645,6 +3742,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.rememberedConnectionDatabases !== undefined) editorSettings.value.rememberedConnectionDatabases = normalizeRememberedConnectionDatabases(partial.rememberedConnectionDatabases);
     if (partial.deepLinkConnectionConfirmMode !== undefined) editorSettings.value.deepLinkConnectionConfirmMode = normalizeDeepLinkConnectionConfirmMode(partial.deepLinkConnectionConfirmMode);
     if (partial.duplicateTabTitleMode !== undefined) editorSettings.value.duplicateTabTitleMode = normalizeDuplicateTabTitleMode(partial.duplicateTabTitleMode);
+    if (partial.connectionTabTitleFormat !== undefined) editorSettings.value.connectionTabTitleFormat = normalizeConnectionTabTitleFormat(partial.connectionTabTitleFormat);
     if (partial.dataTabReuseMode !== undefined) editorSettings.value.dataTabReuseMode = normalizeDataTabReuseMode(partial.dataTabReuseMode);
     if (partial.openDataTabsNextToActive !== undefined) editorSettings.value.openDataTabsNextToActive = partial.openDataTabsNextToActive === true;
     if (partial.openTablesInDetachedWindow !== undefined) editorSettings.value.openTablesInDetachedWindow = partial.openTablesInDetachedWindow === true;

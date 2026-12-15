@@ -19,6 +19,17 @@ describe("dropDatabaseOtherSessionCount", () => {
     expect(dropDatabaseOtherSessionCount('ERROR: database "app" is being accessed by other users\nDETAIL: There is 1 prepared transaction using the database.')).toBeNull();
   });
 
+  it("recognizes the SQL Server 3702 refusal without a session count", () => {
+    const message =
+      'Token error: \'Cannot drop database "dbx_drop_demo" because it is currently in use.\' on server 5107be190788 executing  on line 1 (code: 3702, state: 1, class: 16)';
+    expect(dropDatabaseOtherSessionCount(message)).toBeNull();
+  });
+
+  it("recognizes a localized SQL Server refusal by its error code", () => {
+    const message = '无法删除数据库 "dbx_drop_demo"，因为该数据库当前正在使用。 (code: 3702, state: 1, class: 16)';
+    expect(dropDatabaseOtherSessionCount(message)).toBeNull();
+  });
+
   it("ignores other drop failures", () => {
     expect(dropDatabaseOtherSessionCount("ERROR: must be owner of database app")).toBeUndefined();
     expect(dropDatabaseOtherSessionCount('ERROR: database "app" does not exist')).toBeUndefined();

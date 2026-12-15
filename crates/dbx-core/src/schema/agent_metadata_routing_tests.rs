@@ -570,7 +570,7 @@ async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_qu
     let sql = queries[0]["params"]["sql"].as_str().unwrap();
     assert!(sql.contains("sys.extended_properties"), "{sql}");
     assert!(sql.contains("N'MS_Description'"), "{sql}");
-    assert!(sql.contains("QUOTENAME('dbo') + '.' + QUOTENAME('orders')"), "{sql}");
+    assert!(sql.contains("QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'orders')"), "{sql}");
     assert_eq!(queries[0]["params"]["database"], "sales");
     fixture.shutdown().await;
 }

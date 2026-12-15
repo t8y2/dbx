@@ -42,6 +42,7 @@ pub mod sqlite;
 pub mod sqlite_worker;
 pub use dbx_driver_sqlserver as sqlserver;
 pub use dbx_driver_support::ssh_host_key;
+pub mod ssh_key_pem;
 pub use dbx_platform::ssh_prompt;
 pub mod ssh_proxy_command;
 pub mod ssh_tunnel;

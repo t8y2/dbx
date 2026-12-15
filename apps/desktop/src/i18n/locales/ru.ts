@@ -12937,6 +12937,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Перейти к последнему месту редактирования",
     shortcutToggleLineCommentAndAdvance: "Переключить комментарий строки и перейти к следующей строке",
     mcpToolQuery: "Выполнить SQL-запрос только для чтения",
+    tabGroupDatabaseConnectionPrefix: "Префикс имени подключения при группировке по базам данных",
+    tabGroupDatabaseConnectionPrefixDescription: "Действует только при группировке вкладок по базам данных.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

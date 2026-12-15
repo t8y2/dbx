@@ -10547,6 +10547,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Alihkan huruf besar/kecil seleksi",
     shortcutConvertNamingStyle: "Alihkan gaya penamaan",
     shortcutExPasteSqlInCondition: "ExPaste: tempel sebagai kondisi IN",
+    tabGroupDatabaseConnectionPrefix: "Awalan nama koneksi yang ditampilkan untuk pengelompokan database",
+    tabGroupDatabaseConnectionPrefixDescription: "Hanya berlaku saat tab dikelompokkan berdasarkan database.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

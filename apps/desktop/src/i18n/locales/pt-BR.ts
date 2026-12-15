@@ -11735,6 +11735,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    tabGroupDatabaseConnectionPrefix: "Prefixo do nome da conexão exibido no agrupamento por banco de dados",
+    tabGroupDatabaseConnectionPrefixDescription: "Aplica-se somente quando as abas são agrupadas por banco de dados.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

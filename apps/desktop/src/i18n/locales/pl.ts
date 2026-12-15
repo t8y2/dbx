@@ -10608,6 +10608,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Przełącz wielkość liter zaznaczenia",
     shortcutConvertNamingStyle: "Zmień styl nazewnictwa",
     shortcutExPasteSqlInCondition: "ExPaste: wklej jako warunek IN",
+    tabGroupDatabaseConnectionPrefix: "Prefiks nazwy połączenia wyświetlany w grupowaniu baz danych",
+    tabGroupDatabaseConnectionPrefixDescription: "Działa tylko wtedy, gdy karty są grupowane według bazy danych.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

@@ -9713,6 +9713,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Seçimin hərf registrini dəyiş",
     shortcutConvertNamingStyle: "Adlandırma üslubunu dəyiş",
     shortcutExPasteSqlInCondition: "ExPaste: IN şərti kimi yerləşdir",
+    tabGroupDatabaseConnectionPrefix: "Verilənlər bazası qruplaşdırmasında bağlantı adı prefiksi",
+    tabGroupDatabaseConnectionPrefixDescription: "Yalnız tablar verilənlər bazasına görə qruplaşdırıldıqda təsirli olur.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

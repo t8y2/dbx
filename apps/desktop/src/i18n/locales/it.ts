@@ -11332,6 +11332,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Vai all'ultima posizione di modifica",
     shortcutToggleLineCommentAndAdvance: "Attiva/disattiva commento riga e passa alla riga successiva",
     mcpToolQuery: "Esegui query SQL di sola lettura",
+    tabGroupDatabaseConnectionPrefix: "Prefisso del nome della connessione visualizzato nel raggruppamento per database",
+    tabGroupDatabaseConnectionPrefixDescription: "Ha effetto solo quando le schede sono raggruppate per database.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

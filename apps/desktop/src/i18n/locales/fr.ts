@@ -12095,6 +12095,8 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    tabGroupDatabaseConnectionPrefix: "Afficher le préfixe du nom de connexion pour le regroupement par base de données",
+    tabGroupDatabaseConnectionPrefixDescription: "S'applique uniquement lorsque les onglets sont regroupés par base de données.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

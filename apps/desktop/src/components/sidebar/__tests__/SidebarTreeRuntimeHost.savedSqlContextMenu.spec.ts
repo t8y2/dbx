@@ -4,17 +4,22 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
-import type { TreeNode } from "@/types/database";
+import type { SavedSqlFile, TreeNode } from "@/types/database";
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
-  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]) };
+  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]), loadSavedSqlEditorPositions: vi.fn() };
 });
 
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSavedSqlStore } from "@/stores/savedSqlStore";
+import { __resetSavedSqlEditorPositionsForTests, createSavedSqlEditorFoldSnapshot, createSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
+import { loadSavedSqlEditorPositions } from "@/lib/backend/api";
 import { buildSidebarMenuLayout } from "@/lib/sidebar/sidebarMenuLayout";
+import { buildUniversalNavigationMenu } from "@/lib/sidebar/universalMenuLayout";
+import { emptyMenuCustomizationProfile } from "@/lib/sidebar/menuCustomization";
 
 const mysqlConnection = {
   id: "conn-mysql",
@@ -77,6 +82,61 @@ function menuLabels(items: ContextMenuItem[]): string[] {
 }
 
 const tr = (key: string) => i18n.global.t(key);
+
+describe("semantic preferences for sidebar commands", () => {
+  it("applies copy and paste preferences to real view clipboard commands", async () => {
+    const host = await mountHost();
+    const connectionId = mysqlConnection.id;
+    const view: TreeNode = { id: "app:view", label: "active_users", type: "view", connectionId, database: "app" };
+    const target: TreeNode = { id: "reporting:database", label: "reporting", type: "database", connectionId, database: "reporting" };
+    const rawView = host.buildContextMenu(view);
+    const copy = rawView.find((item) => item.sidebarActionId === "contextMenu.copyView");
+    expect(copy?.action).toEqual(expect.any(Function));
+    copy?.action?.();
+    const rawTarget = host.buildContextMenu(target);
+    expect(rawTarget.find((item) => item.sidebarActionId === "contextMenu.pasteView")?.action).toEqual(expect.any(Function));
+
+    const profile = emptyMenuCustomizationProfile();
+    for (const [items, node, id, hidden] of [
+      [rawView, view, "contextMenu.copyView", "copyObject"],
+      [rawTarget, target, "contextMenu.pasteView", "pasteObject"],
+    ] as const) {
+      profile.hidden = [];
+      expect(buildUniversalNavigationMenu(items, node.type, tr, profile).some((item) => item.sidebarActionId === id)).toBe(true);
+      profile.hidden = [hidden];
+      expect(menuLabels(buildUniversalNavigationMenu(items, node.type, tr, profile))).not.toContain(tr(id));
+    }
+  });
+
+  it("includes the native job entry in the Oracle tools preference", async () => {
+    const host = await mountHost({ ...mysqlConnection, db_type: "oracle", driver_profile: "oracle" });
+    const profile = emptyMenuCustomizationProfile();
+    for (const type of ["connection", "database-job-admin"] as const) {
+      const target: TreeNode = { id: `sample:${type}`, label: "Sample", type, connectionId: mysqlConnection.id };
+      const raw = host.buildContextMenu(target);
+      expect(raw.find((item) => item.sidebarActionId === "nativeJobs.title")?.action).toEqual(expect.any(Function));
+      profile.hidden = [];
+      expect(menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile))).toContain(tr("nativeJobs.title"));
+      profile.hidden = ["tools"];
+      expect(menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile))).not.toContain(tr("nativeJobs.title"));
+    }
+  });
+
+  it.each([
+    ["postgres", "schema", "rename", ["contextMenu.renameSchema"]],
+    ["oracle", "database", "transfer", ["oracleDatapump.menuExport", "oracleDatapump.menuImport"]],
+  ] as const)("hides the real %s %s commands through the %s preference", async (dbType, type, hidden, ids) => {
+    const host = await mountHost({ ...mysqlConnection, db_type: dbType, driver_profile: dbType });
+    const target: TreeNode = { id: `sample:${type}`, label: "reports", type, connectionId: mysqlConnection.id, database: "app", schema: type === "schema" ? "reports" : undefined };
+    const raw = host.buildContextMenu(target);
+    const profile = emptyMenuCustomizationProfile();
+    const visible = menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile));
+    for (const id of ids) expect(visible).toContain(tr(id));
+    profile.hidden = [hidden];
+    const concealed = menuLabels(buildUniversalNavigationMenu(raw, type, tr, profile));
+    for (const id of ids) expect(concealed).not.toContain(tr(id));
+  });
+});
 
 describe("SidebarTreeRuntimeHost saved SQL context menu (#9127)", () => {
   it.each(["mysql", "oracle"])("shares the primary visible-filter preference for %s connections", async (dbType) => {
@@ -189,6 +249,36 @@ describe("SidebarTreeRuntimeHost saved SQL context menu (#9127)", () => {
 
     await newQueryItem?.action?.();
     expect(createTabSpy).toHaveBeenCalledWith("conn-mysql", "app", undefined, "query", "public", undefined, undefined, { schemaQualifiesSql: true });
+  });
+
+  it.each(["file", "history"])("reloads the saved caret and folds before opening a saved SQL %s item", async (entry) => {
+    const host = await mountHost();
+    const savedSqlStore = useSavedSqlStore();
+    const queryStore = useQueryStore();
+    const timestamp = "2026-12-06T00:00:00Z";
+    const file: SavedSqlFile = { id: "query", connectionId: mysqlConnection.id, name: "select_orders.sql", database: "app", schema: "public", sql: "SELECT\n  id\nFROM orders", createdAt: timestamp, updatedAt: timestamp };
+    savedSqlStore.files = [file];
+    vi.spyOn(savedSqlStore, "recordFileUsage").mockResolvedValue(undefined);
+    __resetSavedSqlEditorPositionsForTests();
+    const selection = { anchor: 1, head: 3 };
+    const folds = createSavedSqlEditorFoldSnapshot(file.sql, [{ from: 6, to: 19 }]);
+    vi.mocked(loadSavedSqlEditorPositions).mockResolvedValueOnce([createSavedSqlEditorPosition({ savedSqlId: file.id, sql: file.sql, selection, folds })]);
+
+    const scope = { connectionId: file.connectionId, database: file.database, schema: file.schema };
+    const fileMenu = () => host.buildContextMenu({ id: file.id, type: "saved-sql-file", label: file.name, savedSqlId: file.id, ...scope });
+    const tableMenu = () => host.buildContextMenu({ id: "orders", type: "table", label: "orders", ...scope });
+    const item =
+      entry === "file"
+        ? fileMenu().find((item) => item.label === tr("savedSql.open"))
+        : tableMenu()
+            .find((item) => item.sidebarActionId === "contextMenu.sqlHistory")
+            ?.children?.find((item) => item.label === file.name);
+    expect(item?.action).toBeDefined();
+    await item?.action?.();
+
+    const tab = queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId);
+    expect(tab).toMatchObject({ savedSqlId: file.id, sql: file.sql, editorSelection: selection, editorFolds: folds });
+    expect(savedSqlStore.recordFileUsage).toHaveBeenCalledWith(file.id);
   });
 
   it("omits new query option on saved-sql-root when database type does not support queries", async () => {

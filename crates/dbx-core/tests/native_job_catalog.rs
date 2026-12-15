@@ -66,6 +66,23 @@ async fn owned_fallback_preserves_values_and_reports_the_limited_source() {
 }
 
 #[tokio::test]
+async fn both_scheduler_owner_columns_must_agree_with_the_target() {
+    for (owner, alias) in [("Owner", "OtherOwner"), ("OtherOwner", "Owner")] {
+        let section = read_native_job_catalog_part_with(
+            NativeJobCatalogDialect::Oracle,
+            &target(),
+            NativeJobCatalogPart::Definition,
+            |_| std::future::ready(Ok(result(&["OWNER", "DBX_OWNER", "JOB_NAME"], json!([[owner, alias, "Job"]])))),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(section.data, NativeJobMetadata::Error { .. }));
+        assert_eq!(section.failures.len(), 1);
+        assert_eq!(section.failures[0].failure, NativeJobCatalogFailure::IdentityMismatch);
+    }
+}
+
+#[tokio::test]
 async fn unclassified_sql_errors_are_not_retried_as_catalog_absence() {
     let mut calls = 0;
     let section = read_native_job_catalog_part_with(

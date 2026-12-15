@@ -183,7 +183,7 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
-  store.updateConnection.mockResolvedValue(undefined);
+  store.updateConnection.mockImplementation(async (config) => config);
   store.addConnection.mockResolvedValue(undefined);
 });
 
@@ -292,7 +292,7 @@ it("saves watermark edits from the advanced tab independently from production pr
   expect(document.querySelector("figure .connection-watermark__label")?.textContent?.trim()).toBe("SIT");
   buttonNamed("Save").click();
   await settle();
-  expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ is_production: true, watermark: { mode: "custom", text: "SIT" } }));
+  expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ is_production: true, watermark: { mode: "custom", text: "SIT" } }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
 });
 
 it("uses the saved connection name when custom watermark text is blank", async () => {
@@ -323,7 +323,7 @@ describe("Elasticsearch API key authentication", () => {
     expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ username: "", password: "c3ludGhldGljOmtleQ==", external_config: { authType: "apiKey" } }));
     buttonNamed("Save").click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ username: "", password: "c3ludGhldGljOmtleQ==", external_config: { authType: "apiKey" }, save_password: true }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ username: "", password: "c3ludGhldGljOmtleQ==", external_config: { authType: "apiKey" }, save_password: true }), expect.objectContaining({ preserveNavigationVisibility: expect.any(Array) }));
   });
 
   it("restores the API key mode when editing and clears the key when switching back to Basic", async () => {

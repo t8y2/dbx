@@ -152,7 +152,7 @@ describe("ObjectBrowser sequence right-click single and batch drop", () => {
     await vi.waitFor(() => expect(host.querySelector("[data-object-details]")).not.toBeNull());
 
     visibleRowByTitle(host, seqOne).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
-    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("contextMenu.dropObject"));
+    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("menuCustomization.objectActions.sequence.delete"));
     await vi.waitFor(() => expect(dropButton()).toBeDefined());
     dropButton()!.click();
 
@@ -170,7 +170,7 @@ describe("ObjectBrowser sequence right-click single and batch drop", () => {
     await vi.waitFor(() => expect([...host.querySelectorAll<HTMLElement>("[title]")].some((el) => el.title === seqOne)).toBe(false));
     expect(host.querySelector("[data-object-details]")).toBeNull();
     expect(useToast().message.value).toBe(i18n.global.t("contextMenu.dropTableChildObjectSuccess", { name: seqOne }));
-    expect(refreshTree).toHaveBeenCalledWith(connection.id, "ORCL", owner);
+    await vi.waitFor(() => expect(refreshTree).toHaveBeenCalledWith(connection.id, "ORCL", owner));
   });
 
   it("aborts single sequence drop cleanly when the production safety guard is cancelled", async () => {
@@ -178,7 +178,7 @@ describe("ObjectBrowser sequence right-click single and batch drop", () => {
     const { host, refreshTree } = await mountSequenceBrowser(connection);
 
     visibleRowByTitle(host, seqOne).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
-    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("contextMenu.dropObject"));
+    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("menuCustomization.objectActions.sequence.delete"));
     await vi.waitFor(() => expect(dropButton()).toBeDefined());
     dropButton()!.click();
 
@@ -209,7 +209,7 @@ describe("ObjectBrowser sequence right-click single and batch drop", () => {
     const batchLabel = i18n.global.t("contextMenu.batchDrop", { count: 2 });
     const menuButtons = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")];
     await vi.waitFor(() => expect(menuButtons().some((btn) => btn.textContent?.trim() === batchLabel)).toBe(true));
-    expect(menuButtons().some((btn) => btn.textContent?.trim() === i18n.global.t("contextMenu.dropObject"))).toBe(false);
+    expect(menuButtons().some((btn) => btn.textContent?.trim() === i18n.global.t("menuCustomization.objectActions.sequence.delete"))).toBe(false);
     menuButtons()
       .find((btn) => btn.textContent?.trim() === batchLabel)!
       .click();
@@ -242,7 +242,7 @@ describe("ObjectBrowser sequence right-click single and batch drop", () => {
     const { host } = await mountSequenceBrowser(connection, "public");
 
     visibleRowByTitle(host, exactName.trim()).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 24, clientY: 24 }));
-    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("contextMenu.dropObject"));
+    const dropButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((btn) => btn.textContent?.trim() === i18n.global.t("menuCustomization.objectActions.sequence.delete"));
     await vi.waitFor(() => expect(dropButton()).toBeDefined());
     dropButton()!.click();
 

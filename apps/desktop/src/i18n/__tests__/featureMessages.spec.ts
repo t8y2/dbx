@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createI18n } from "vue-i18n";
+import { RESULT_GRID_MENU_LABEL_KEYS } from "@/lib/dataGrid/resultGridMenuCatalog";
 import az from "../locales/az";
 import en from "../locales/en";
 import es from "../locales/es";
@@ -51,6 +52,7 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
     keys: under("settings", ["snippetCompletionSingleLine", "snippetCompletionSingleLineDescription"]),
     translated: true,
   },
+  { feature: "result grid menu preferences", keys: [...under("menuCustomization", ["gridTitle", "gridDescription"]), ...Object.values(RESULT_GRID_MENU_LABEL_KEYS)] },
   { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
   {
     feature: "SQL format error diagnostics (#16320)",

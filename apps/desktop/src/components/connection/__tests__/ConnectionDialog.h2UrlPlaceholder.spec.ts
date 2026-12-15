@@ -271,6 +271,6 @@ describe("ConnectionDialog H2 URL placeholder", () => {
     const saveButton = buttonByText("Save");
     expect(saveButton).toBeDefined();
     saveButton?.click();
-    await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledWith(expected));
+    await vi.waitFor(() => expect(store.updateConnection).toHaveBeenCalledWith(expected, expect.objectContaining({ expectedFingerprint: expect.any(String) })));
   });
 });

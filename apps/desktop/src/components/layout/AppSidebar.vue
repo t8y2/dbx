@@ -28,6 +28,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
+  "new-connection": [];
   import: [source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis"];
   export: [];
   startResize: [event: PointerEvent];
@@ -341,6 +342,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
       <div data-sidebar-connection-tree class="flex-1 min-h-0">
         <ConnectionTree
           ref="connectionTreeRef"
+          @new-connection="emit('new-connection')"
           @open-settings="(initialTab) => emit('open-settings', initialTab)"
           @open-connection-settings="(connectionId) => emit('open-connection-settings', connectionId)"
           @add-to-ai="(nodes) => emit('add-to-ai', nodes)"

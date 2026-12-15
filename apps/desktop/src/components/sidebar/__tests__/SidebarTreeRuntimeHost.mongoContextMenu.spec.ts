@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { TreeNode } from "@/types/database";
+import { buildUniversalNavigationMenu } from "@/lib/sidebar/universalMenuLayout";
+import { emptyMenuCustomizationProfile } from "@/lib/sidebar/menuCustomization";
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
@@ -19,10 +21,10 @@ const labels = (items: ContextMenuItem[]): string[] => items.flatMap((item) => [
 const tr = (key: string) => i18n.global.t(key);
 const mountedApps: App<Element>[] = [];
 
-async function mountHost(readOnly = false) {
+async function mountHost(readOnly = false, databaseType: "mongodb" | "postgres" = "mongodb") {
   const pinia = createPinia();
   setActivePinia(pinia);
-  useConnectionStore().connections = [{ id: "sample", name: "Sample", db_type: "mongodb", driver_profile: "mongodb", host: "localhost", port: 27017, username: "", password: "", read_only: readOnly }];
+  useConnectionStore().connections = [{ id: "sample", name: "Sample", db_type: databaseType, driver_profile: databaseType, host: "localhost", port: databaseType === "mongodb" ? 27017 : 5432, username: "", password: "", read_only: readOnly }];
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
   const root = defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: node("connection", "Sample"), depth: 0 }) });
   const container = document.createElement("div");
@@ -38,7 +40,7 @@ async function mountHost(readOnly = false) {
   return host.value as { buildContextMenu(target: TreeNode): ContextMenuItem[] };
 }
 
-describe("MongoDB sidebar create-collection menu", () => {
+describe("sidebar database context-menu actions", () => {
   afterEach(() => {
     for (const app of mountedApps.splice(0)) app.unmount();
     document.body.innerHTML = "";
@@ -58,6 +60,19 @@ describe("MongoDB sidebar create-collection menu", () => {
     const host = await mountHost();
     for (const target of [node("mongo-collection", "users"), node("redis-db", "0"), node("vector-database", "default")]) {
       expect(labels(host.buildContextMenu(target)), target.type).not.toContain(tr("contextMenu.createCollection"));
+    }
+  });
+
+  it.each(["postgres", "mongodb"] as const)("applies the intended database deletion placement on %s", async (databaseType) => {
+    const host = await mountHost(false, databaseType);
+    const target = node(databaseType === "postgres" ? "database" : "mongo-db", "app");
+    const menu = buildUniversalNavigationMenu(host.buildContextMenu(target), target.type, tr, emptyMenuCustomizationProfile());
+    const direct = menu.find((item) => item.sidebarActionId === "contextMenu.dropDatabase");
+    if (databaseType === "mongodb") {
+      expect(direct?.action).toEqual(expect.any(Function));
+    } else {
+      expect(direct).toBeUndefined();
+      expect(menu.find((item) => item.sidebarActionId === "menu.navigation.delete")).toMatchObject({ executeFirstChild: false, children: [{ sidebarActionId: "contextMenu.dropDatabase", action: expect.any(Function) }] });
     }
   });
 });

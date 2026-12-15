@@ -164,7 +164,7 @@ it("filters globally indexed names exactly while retaining regex comment matchin
 });
 
 it("applies global sidebarSearchMatchMode changes to database table search results and highlights in both local and remote modes (#16496)", () => {
-  const compiledPipeline = compileConnectionTreeTestScript(["searchMatchMode", "selectSidebarListOption", "connectionSearchNodeTypes", "filteredNodes", "sidebarSearchHighlightResolver"]);
+  const compiledPipeline = compileConnectionTreeTestScript(["searchMatchMode", "selectSidebarListOption", "connectionSearchNodeTypes", "localSearchTreeNodes", "mergedSearchTreeNodes", "filteredNodes", "sidebarSearchHighlightResolver"]);
   const settingsStore = reactive({
     editorSettings: {
       sidebarSearchMatchMode: "fuzzy" as "fuzzy" | "contains" | "exact",
@@ -208,6 +208,7 @@ it("applies global sidebarSearchMatchMode changes to database table search resul
   const store = reactive({
     connectedIds: new Set(["conn"]),
     sidebarTableSearchQueries: { "conn:shop": "101" } as Record<string, string>,
+    projectRelationalNavigationTree: (nodes: TreeNode[]) => nodes,
     resolveSidebarSearchDetailTable: (node: TreeNode) => node,
     getConfig: () => undefined,
   });

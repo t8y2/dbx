@@ -1047,7 +1047,7 @@ export function parseMongoCommand(input: string): ParsedMongoCommand | null {
   // returned kind matches the result renderer we want to use downstream.
   const parsers: Array<(source: string) => MongoCommand | null> = [
     parseMongoShowDatabasesCommand,
-    (source) => (/^show\s+(?:collections|tables)$/i.test(source) ? { kind: "showCollections" } : null),
+    (source) => (/^show\s+(?:collections|tables)\s*;?$/i.test(source) ? { kind: "showCollections" } : null),
     (source) => {
       const version = parseMongoVersionCommand(source);
       return version ?? null;

@@ -89,9 +89,7 @@ pub async fn fetch_latest_release_for_channel(
     let client = build_update_http_client()?;
 
     let candidates = update_check_candidates(source, channel);
-    let resp = fetch_first_available(&client, &candidates).await?;
-
-    let mut release = resp.json::<TauriRelease>().await.map_err(|e| format!("Failed to parse update response: {e}"))?;
+    let mut release = fetch_first_accepted_release(&client, &candidates, channel).await?;
     let identity_version = release_identity_version(&release).to_string();
     if let Ok(github) = fetch_github_release_metadata(&client, &identity_version).await {
         release.github = Some(github);
@@ -112,22 +110,71 @@ fn release_identity_version(release: &TauriRelease) -> &str {
     release.release_tag.as_deref().unwrap_or(&release.version)
 }
 
-async fn fetch_first_available(client: &reqwest::Client, candidates: &[String]) -> Result<reqwest::Response, String> {
+/// True when the manifest describes a beta: it says so in `channel`, or its
+/// `version` carries a prerelease suffix. A promoted stable release keeps the
+/// beta `release_tag` but its `version` is the plain base version, so this does
+/// not misclassify it.
+fn is_prerelease_release(release: &TauriRelease) -> bool {
+    release.channel == UpdateChannel::Beta || version_has_prerelease_suffix(&release.version)
+}
+
+/// True when a version string carries a semver prerelease part (`1.2.3-alpha.1`).
+/// Build metadata (`1.2.3+build.1`) is not a prerelease, so the part after `+`
+/// is dropped before looking for the `-` separator.
+fn version_has_prerelease_suffix(version: &str) -> bool {
+    let normalized = normalize_version(version);
+    let without_build = normalized.split('+').next().unwrap_or_default();
+    without_build.contains('-')
+}
+
+/// A stable check only accepts a stable manifest; the beta channel accepts
+/// anything, matching the long-standing behaviour (#17058).
+fn channel_accepts_release(channel: UpdateChannel, release: &TauriRelease) -> bool {
+    channel == UpdateChannel::Beta || !is_prerelease_release(release)
+}
+
+/// Fetch candidates in order and return the first manifest the requested
+/// channel accepts.
+///
+/// The stable candidates fall back to channel-agnostic manifests
+/// (`releases/latest/latest.json` and GitHub's latest release) when
+/// `releases/stable/latest.json` cannot be fetched. Right after a beta is
+/// published those manifests point at the beta, so a stable check could hand a
+/// prerelease to someone who never opted in (#17058). The channel the manifest
+/// declares is authoritative; a mismatch is skipped so later candidates, such
+/// as the CNB mirror, are still tried. A manifest written before the `channel`
+/// field existed would default to stable, so a prerelease `version` is skipped
+/// as well. `version` (not `release_tag`) is what matters: a promoted stable
+/// release keeps the beta tag while carrying its base version.
+async fn fetch_first_accepted_release(
+    client: &reqwest::Client,
+    candidates: &[String],
+    channel: UpdateChannel,
+) -> Result<TauriRelease, String> {
     let mut errors = Vec::with_capacity(candidates.len());
     for url in candidates {
-        match client
-            .get(url)
-            .header(reqwest::header::USER_AGENT, "dbx-update-checker")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await
-            .and_then(|response| response.error_for_status())
-        {
-            Ok(response) => return Ok(response),
+        match fetch_release_candidate(client, url).await {
+            Ok(release) if channel_accepts_release(channel, &release) => return Ok(release),
+            Ok(release) => errors.push(format!(
+                "{url}: The update manifest resolved to a beta release ({}) although the stable channel was requested.",
+                release.version
+            )),
             Err(error) => errors.push(format!("{url}: {error}")),
         }
     }
     Err(format!("Failed to check updates: {}", errors.join("; ")))
+}
+
+async fn fetch_release_candidate(client: &reqwest::Client, url: &str) -> Result<TauriRelease, String> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::USER_AGENT, "dbx-update-checker")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| error.to_string())?;
+    response.json::<TauriRelease>().await.map_err(|error| format!("Failed to parse update response: {error}"))
 }
 
 fn update_check_candidates(source: crate::DownloadSource, channel: UpdateChannel) -> Vec<String> {
@@ -349,8 +396,8 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_update_info, normalize_version, release_identity_version, GithubReleaseMetadata, TauriRelease,
-        UpdateChannel,
+        build_update_info, channel_accepts_release, fetch_first_accepted_release, normalize_version,
+        release_identity_version, GithubReleaseMetadata, TauriRelease, UpdateChannel,
     };
 
     #[test]
@@ -506,6 +553,93 @@ mod tests {
 
         let legacy = TauriRelease { release_tag: None, ..promoted };
         assert_eq!(release_identity_version(&legacy), "0.6.60");
+    }
+
+    #[test]
+    fn stable_channel_refuses_a_manifest_that_resolved_to_a_beta() {
+        // #17058: the stable candidate list falls back to channel-agnostic
+        // manifests that point at the newest release, which right after a beta
+        // publish is the beta itself.
+        let beta_manifest = |channel: UpdateChannel, version: &str| TauriRelease {
+            version: version.to_string(),
+            channel,
+            release_tag: None,
+            is_promoted: false,
+            promoted_from: None,
+            notes: None,
+            jdbc_plugin: None,
+            github: None,
+            notes_en: None,
+        };
+
+        // Declared channel wins even when the version looks stable.
+        assert!(!channel_accepts_release(UpdateChannel::Stable, &beta_manifest(UpdateChannel::Beta, "0.6.81")));
+        // A manifest predating the `channel` field defaults to stable, so the
+        // prerelease version must be refused on its own.
+        assert!(!channel_accepts_release(
+            UpdateChannel::Stable,
+            &beta_manifest(UpdateChannel::Stable, "0.6.81-beta.20261214.1")
+        ));
+        // A plain stable manifest is still accepted.
+        assert!(channel_accepts_release(UpdateChannel::Stable, &beta_manifest(UpdateChannel::Stable, "0.6.80")));
+        // The beta channel keeps accepting betas.
+        assert!(channel_accepts_release(
+            UpdateChannel::Beta,
+            &beta_manifest(UpdateChannel::Beta, "0.6.81-beta.20261214.1")
+        ));
+        // Build metadata is not a prerelease suffix.
+        assert!(channel_accepts_release(
+            UpdateChannel::Stable,
+            &beta_manifest(UpdateChannel::Stable, "0.6.80+build.1")
+        ));
+    }
+
+    #[tokio::test]
+    async fn stable_check_skips_a_beta_candidate_and_accepts_the_next_stable_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for body in [
+                r#"{"version":"0.6.81-beta.20261214.1","channel":"beta"}"#,
+                r#"{"version":"0.6.80","channel":"stable"}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().unwrap();
+        let candidates = vec![format!("http://{address}/beta.json"), format!("http://{address}/stable.json")];
+        let release = fetch_first_accepted_release(&client, &candidates, UpdateChannel::Stable).await.unwrap();
+        assert_eq!(release.version, "0.6.80");
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn promoted_stable_release_keeps_its_beta_tag_without_being_refused() {
+        // A promoted stable release carries the plain base version but keeps the
+        // beta tag it was published under; the stable channel must still accept it.
+        let promoted = TauriRelease {
+            version: "0.6.80".to_string(),
+            channel: UpdateChannel::Stable,
+            release_tag: Some("v0.6.80-beta.20261211.1".to_string()),
+            is_promoted: true,
+            promoted_from: None,
+            notes: None,
+            jdbc_plugin: None,
+            github: None,
+            notes_en: None,
+        };
+
+        assert!(channel_accepts_release(UpdateChannel::Stable, &promoted));
     }
 
     #[test]

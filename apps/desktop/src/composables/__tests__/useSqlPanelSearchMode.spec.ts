@@ -7,12 +7,12 @@ beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
 
 describe("SQL panel search preferences", () => {
-  it.each([null, "invalid", "name", "content"])("restores and validates %s", (stored) => {
+  it.each([null, "invalid", "name", "content", "todo"])("restores and validates %s", (stored) => {
     if (stored !== null) localStorage.setItem("dbx-sql-library-search-mode", stored);
     const scope = effectScope();
     try {
       const mode = scope.run(() => useSqlPanelSearchMode("library"))!;
-      expect(mode.value).toBe(stored === "content" ? "content" : "name");
+      expect(mode.value).toBe(stored === "content" || stored === "todo" ? stored : "name");
       mode.value = "content";
       expect(localStorage.getItem("dbx-sql-library-search-mode")).toBe("content");
     } finally {

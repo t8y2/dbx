@@ -1246,7 +1246,7 @@ pub async fn execute_mongo_command_core(
         }
         MongoCommand::ShowCollections => {
             let collections = mongo_list_collections_core(state, connection_id, database).await?;
-            Ok(mongo_show_collections_query_result(collections.into_iter().map(|collection| collection.name), max_rows))
+            Ok(mongo_show_collections_query_result(collections, max_rows))
         }
         MongoCommand::RunCommand { command_json } => {
             let result = mongo_run_command_core(state, connection_id, database, command_json).await?;
@@ -1609,12 +1609,15 @@ fn mongo_documents_query_result(documents: Vec<serde_json::Value>) -> QueryResul
     query_result(columns, rows, 0)
 }
 
-pub fn mongo_show_collections_query_result(
-    names: impl ExactSizeIterator<Item = String>,
-    max_rows: usize,
-) -> QueryResult {
-    let total = names.len();
-    let rows = names.take(max_rows.max(1)).map(|name| vec![serde_json::Value::String(name)]).collect();
+pub fn mongo_show_collections_query_result(mut collections: Vec<CollectionInfo>, max_rows: usize) -> QueryResult {
+    // GridFS bucket entries are sidebar groupings. Their backing collections are listed separately.
+    collections.retain(|collection| collection.kind.as_deref() != Some("bucket"));
+    let total = collections.len();
+    let rows = collections
+        .into_iter()
+        .take(max_rows.max(1))
+        .map(|collection| vec![serde_json::Value::String(collection.name)])
+        .collect();
     let mut result = query_result(vec!["name".to_string()], rows, u64::try_from(total).unwrap_or(u64::MAX));
     result.truncated = result.rows.len() < total;
     result.has_more = result.truncated;

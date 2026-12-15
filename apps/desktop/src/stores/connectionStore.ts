@@ -144,9 +144,11 @@ import {
   connectionObjectTreeQuerySchema,
   connectionShouldDiscoverJdbcSchemas,
   connectionShouldLoadIdentifierQuote,
+  connectionUsesConnectionRootSchemaMode,
   connectionUsesDatabaseObjectTreeMode,
   effectiveDatabaseTypeForConnection,
   gaussdbIdentifierQuoteOverride,
+  objectListSchemaForConnection,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
@@ -207,6 +209,7 @@ import { decodeSchemaTreeCache, decodeTableSearchIndexManifest, encodeSchemaTree
 import { invalidateQuickOpenMetadataCache, quickOpenMetadataCacheKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
+import { supportsMysqlTablePartitions } from "@/lib/database/mysqlBrowserLoading";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
@@ -790,8 +793,12 @@ export const useConnectionStore = defineStore("connection", () => {
   /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
   const pendingPagedTreeRequests = new Map<string, Array<(node: TreeNode) => boolean>>();
   const lastDataGripFallbackUsernamesCount = ref(0);
-  /** Recovered SQLark passwords / skipped connection count from the last SQLark import. */
-  const lastSqlarkImportStats = ref({ passwords: 0, skipped: 0 });
+  /** Recovered SQLark passwords and skipped connection diagnostics from the last SQLark import. */
+  const lastSqlarkImportStats = ref<{
+    passwords: number;
+    skipped: number;
+    skippedSsh: Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }>;
+  }>({ passwords: 0, skipped: 0, skippedSsh: [] });
   const dirtyTableVGroupScopeKeys = new Set<string>();
   let tableVGroupPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionGroupPaths = computed(() => buildConnectionGroupPathMap(sidebarLayout.value));
@@ -5619,6 +5626,16 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function applyOracleConnectMode(connectionId: string, mode: ConnectionConfig["oracle_connection_type"], fingerprint: string) {
+    if (!mode || mode === "tns") return fingerprint;
+    const current = getConfig(connectionId);
+    if (!current || current.db_type !== "oracle" || mode === current.oracle_connection_type) return fingerprint;
+    if (connectionConfigFingerprint(current) !== fingerprint) return fingerprint;
+    const updated = { ...current, oracle_connection_type: mode };
+    connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
+    return connectionConfigFingerprint(updated);
+  }
+
   async function syncMongoLegacyDriverFallback(connectionId: string, previousConfig: ConnectionConfig) {
     if (previousConfig.db_type !== "mongodb" || isMongoLegacyDriverProfile(previousConfig.driver_profile)) {
       return;
@@ -6112,7 +6129,15 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number, defaultRememberPassword = false): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean }> {
+  async function connectDbWithPasswordRetry(
+    config: ConnectionConfig,
+    localAttempt: number,
+    defaultRememberPassword = false,
+  ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
+    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
+      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
+      return { config, id: result.id, rememberPassword: false, oracleConnectVariant: result.oracleConnectVariant };
+    }
     try {
       const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
       return { config, id, rememberPassword: false };
@@ -6141,7 +6166,7 @@ export const useConnectionStore = defineStore("connection", () => {
     config = normalizeConnection(config);
     const passwordChangeState = passwordChangeReconnectRequired.get(config.id);
     if (passwordChangeState === "retiring") throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
-    const expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
     if (getBlockingDisconnectInFlight(config.id)) await waitForBlockingDisconnectInFlight(config.id);
     if (passwordChangeReconnectRequired.get(config.id) !== passwordChangeState) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     // 用户显式连接：清掉自动重连冷却，保证“点连接/重试”永远真的会再试一次。
@@ -6172,6 +6197,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
       await syncMongoLegacyDriverFallback(id, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
+      expectedConfigFingerprint = applyOracleConnectMode(id, connection.oracleConnectVariant, expectedConfigFingerprint);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
       if (config.db_type !== "plugin" && refreshMetadataBeforeReady) {
         // Kingbase parsing needs the live mode; DWS needs the current product version.
@@ -6674,7 +6700,7 @@ export const useConnectionStore = defineStore("connection", () => {
       recordConnectionError(connectionId, error);
       throw error;
     }
-    const expectedConfigFingerprint = connectionConfigFingerprint(config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(config);
     if (getBlockingDisconnectInFlight(connectionId)) await waitForBlockingDisconnectInFlight(connectionId);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     const existingConnect = connectInFlight.get(connectionId);
@@ -6716,6 +6742,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
       await syncMongoLegacyDriverFallback(connectionId, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
+      expectedConfigFingerprint = applyOracleConnectMode(connectionId, connection.oracleConnectVariant, expectedConfigFingerprint);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
       if (config.db_type !== "plugin" && refreshMetadataBeforeReady) {
         // Refresh mode/version before reconnect completion, never infer mode from version.
@@ -9375,9 +9402,7 @@ export const useConnectionStore = defineStore("connection", () => {
           }
         }
         const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
-        const mysqlProfile = config?.driver_profile?.trim().toLowerCase();
-        const supportsMysqlPartitions = config?.db_type === "mysql" && (!mysqlProfile || mysqlProfile === "mysql") && !usesProxyLogicalTables(config.database_info);
-        if (supportsLegacyPartitionGroups || supportsMysqlPartitions) {
+        if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
             label: "tree.partitions",
@@ -10637,7 +10662,7 @@ export const useConnectionStore = defineStore("connection", () => {
     currentSchema?: string,
     requestRevision = completionCacheRevision(connectionId, database),
     matchMode: CompletionAssistantMatchMode = "prefix",
-    options: { activateConnection?: boolean; allowConnection?: boolean } = {},
+    options: { activateConnection?: boolean; allowConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
     const oracleAssistant = isOracleCompletionDatabase(getConfig(connectionId)?.db_type);
     const effectiveSchema = globalSearch ? undefined : schema?.trim() || currentSchema?.trim() || undefined;
@@ -10658,6 +10683,7 @@ export const useConnectionStore = defineStore("connection", () => {
       requestRevision,
       options,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     const tables = completionAssistantTables(response.candidates, preferredSchema, oracleAssistant);
     if (requestRevision === completionCacheRevision(connectionId, database)) indexCompletionTables(connectionId, database, schema, tables);
     return tables;
@@ -10676,6 +10702,7 @@ export const useConnectionStore = defineStore("connection", () => {
     caseSensitive: boolean,
     matchMode: CompletionAssistantMatchMode = "prefix",
     requestRevision = completionCacheRevision(connectionId, database),
+    options: { requireComplete?: boolean } = {},
   ): Promise<SqlCompletionObject[]> {
     const databaseType = getConfig(connectionId)?.db_type;
     const oracleAssistant = isOracleCompletionDatabase(databaseType);
@@ -10698,6 +10725,7 @@ export const useConnectionStore = defineStore("connection", () => {
       },
       requestRevision,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     if (databaseType === "oceanbase-oracle" && response.fallback_used) throw new Error("OceanBase agent does not support filtered routine completion");
     const objects = completionAssistantObjects(response.candidates, preferredSchema, oracleAssistant).map((object) => ({
       ...object,
@@ -10714,7 +10742,7 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string,
     context?: { tableQuoted?: boolean; schemaQuoted?: boolean },
     requestRevision = completionCacheRevision(connectionId, database),
-    options: { activateConnection?: boolean } = {},
+    options: { activateConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
     const response = await completionAssistantSearch(
       {
@@ -10732,6 +10760,7 @@ export const useConnectionStore = defineStore("connection", () => {
       requestRevision,
       options,
     );
+    if (options.requireComplete && response.incomplete) throw new Error("Completion metadata is incomplete");
     const columns = completionAssistantColumns(response.candidates, table, schema, context);
     if (columns.length > 0 && requestRevision === completionCacheRevision(connectionId, database)) indexCompletionColumns(connectionId, database, table, schema, columns, undefined, context);
     return columns;
@@ -10871,12 +10900,27 @@ export const useConnectionStore = defineStore("connection", () => {
   function lookupLocalCompletionTables(connectionId: string, database: string, filter = "", limit?: number, schema?: string, catalog?: string): SqlCompletionTable[] {
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
-    const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
-    const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
-    const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
-    const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
-    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog);
-    return rankCompletionTables(scopes.flatMap((entry) => entry.tables).concat(treeTables), filter, limit ?? 200, schema);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    let indexedTables: SqlCompletionTable[];
+    if (matchAnyDatabase) {
+      // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
+      // even when tabs and sidebar tree nodes carry different database labels ("" vs schema vs service).
+      const connectionPrefix = `${connectionId}:`;
+      const preferredCatalog = catalog?.toLowerCase() ?? "";
+      const preferredSchema = schema?.toLowerCase();
+      indexedTables = [...completionTableIndex.entries()]
+        .filter(([key]) => key.startsWith(connectionPrefix))
+        .flatMap(([, entry]) => entry.tables)
+        .filter((table) => (table.catalog?.toLowerCase() ?? "") === preferredCatalog && (!preferredSchema || table.schema?.toLowerCase() === preferredSchema));
+    } else {
+      const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
+      const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
+      const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
+      const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
+      indexedTables = scopes.flatMap((entry) => entry.tables);
+    }
+    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog, { matchAnyDatabase });
+    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, schema);
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
@@ -10901,7 +10945,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function lookupLocalCompletionSchemas(connectionId: string, database: string, filter = "", limit = 50): string[] {
-    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database)]);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase })]);
     const normalized = filter.trim().toLowerCase();
     return schemas
       .filter((schema) => fuzzyTextMatch(schema, normalized))
@@ -11351,7 +11396,7 @@ export const useConnectionStore = defineStore("connection", () => {
     globalSearch = false,
     currentSchema?: string,
     catalog?: string,
-    options: { activateConnection?: boolean; allowConnection?: boolean; verifySchemaMetadata?: boolean } = {},
+    options: { activateConnection?: boolean; allowConnection?: boolean; verifySchemaMetadata?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
     const config = getConfig(connectionId);
@@ -11364,7 +11409,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // second lookup returns the first's stale results. Local lookups below stay
     // case-insensitive because tableMatchScore normalizes internally.
     const relaxedFilter = relaxedCompletionTableFilter(trimmedFilter);
-    const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}`;
+    const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}:${options.requireComplete ? "complete" : "best-effort"}`;
     const cachedTables = completionTablesCache.value[cacheKey];
     if (cachedTables) {
       const localTables = lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
@@ -11400,8 +11445,9 @@ export const useConnectionStore = defineStore("connection", () => {
                   // Keep the prefix matches when the widened lookup is unavailable.
                 }
               }
-            } catch {
-              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() : undefined);
+            } catch (error) {
+              if (options.requireComplete) throw error;
+              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
@@ -11543,17 +11589,20 @@ export const useConnectionStore = defineStore("connection", () => {
     currentSchema?: string,
     objectKinds: CompletionAssistantObjectKind[] = ["routine"],
     caseSensitive = false,
+    options: { requireComplete?: boolean } = {},
   ): Promise<SqlCompletionObject[]> {
     const normalizedFilter = filter.trim().toLowerCase();
     const cacheFilter = caseSensitive ? filter.trim() : normalizedFilter;
     const databaseType = getConfig(connectionId)?.db_type;
     const filteredRoutineAssistant = !!databaseType && FILTERED_ROUTINE_COMPLETION_DATABASES.has(databaseType) && (!!normalizedFilter || typeof limit === "number" || !!parentName || globalSearch);
-    const cacheKey =
+    const cacheScope =
       databaseType === "oceanbase-oracle" && filteredRoutineAssistant
         ? `${connectionId}:${database}:${JSON.stringify([schema, parentName, cacheFilter, limit, globalSearch, currentSchema, [...objectKinds].sort(), caseSensitive])}`
         : filteredRoutineAssistant
           ? `${connectionId}:${database}:${schema ?? ""}:${parentName ?? ""}:${cacheFilter}:${limit ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${[...objectKinds].sort().join(",")}:${caseSensitive ? "case-sensitive" : "case-insensitive"}`
           : `${connectionId}:${database}:${schema ?? ""}`;
+    const cacheKey = options.requireComplete ? `${cacheScope}:complete` : cacheScope;
+    const loadMetadata = () => (isSchemaAwareDatabase(connectionId) ? listSchemaAwareCompletionObjects(connectionId, database, schema, options.requireComplete) : api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema)));
     if (!completionObjectsCache.value[cacheKey]) {
       const requestRevision = completionCacheRevision(connectionId, database);
       await withCompletionInFlight(
@@ -11563,10 +11612,10 @@ export const useConnectionStore = defineStore("connection", () => {
           let loadedObjects: SqlCompletionObject[];
           if (filteredRoutineAssistant) {
             try {
-              let assistantObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "prefix", requestRevision);
+              let assistantObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "prefix", requestRevision, options);
               if (shouldWidenCompletionMatch(filter, assistantObjects.length, limit)) {
                 try {
-                  const widenedObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "contains", requestRevision);
+                  const widenedObjects = await listCompletionAssistantObjects(connectionId, database, filter, limit, schema, parentName, globalSearch, currentSchema, objectKinds, caseSensitive, "contains", requestRevision, options);
                   assistantObjects = [...assistantObjects, ...widenedObjects];
                 } catch {
                   // Keep the prefix matches when the widened lookup is unavailable.
@@ -11577,16 +11626,12 @@ export const useConnectionStore = defineStore("connection", () => {
               if (requestRevision !== completionCacheRevision(connectionId, database)) return;
               if (databaseType === "oceanbase-oracle" && parentName) throw error;
               if (databaseType === "oceanbase-oracle" && !/does not support filtered routine completion|unknown method|method not found|not supported/i.test(String(error))) throw error;
-              if (objectKinds.length === 1 && objectKinds[0] === "sequence") {
-                const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
-                loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object?.type === "sequence"));
-              } else {
-                const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
-                loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null));
-              }
+              const objects = await loadMetadata();
+              const sequencesOnly = objectKinds.length === 1 && objectKinds[0] === "sequence";
+              loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null && (!sequencesOnly || object.type === "sequence")));
             }
           } else {
-            const objects = isSchemaAwareDatabase(connectionId) ? await listSchemaAwareCompletionObjects(connectionId, database, schema) : await api.listCompletionObjects(connectionId, database, connectionDatabaseMetadataSchema(getConfig(connectionId), database, schema));
+            const objects = await loadMetadata();
             loadedObjects = dedupeCompletionObjects(objects.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object != null));
           }
           if (requestRevision !== completionCacheRevision(connectionId, database)) return;
@@ -11614,7 +11659,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return typeof limit === "number" ? filtered.slice(0, limit) : filtered;
   }
 
-  async function listSchemaAwareCompletionObjects(connectionId: string, database: string, schema?: string): Promise<ObjectInfo[]> {
+  async function listSchemaAwareCompletionObjects(connectionId: string, database: string, schema?: string, requireComplete = false): Promise<ObjectInfo[]> {
     const schemas = schema ? [schema] : await listCompletionSchemas(connectionId, database);
     const batchSize = COMPLETION_METADATA_CONCURRENCY;
     const results: ObjectInfo[] = [];
@@ -11624,7 +11669,8 @@ export const useConnectionStore = defineStore("connection", () => {
         batch.map(async (s) => {
           try {
             return await api.listCompletionObjects(connectionId, database, s);
-          } catch {
+          } catch (error) {
+            if (requireComplete) throw error;
             return [] as ObjectInfo[];
           }
         }),
@@ -11700,9 +11746,12 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string,
     context?: { clientSessionId?: string; version?: number; tableQuoted?: boolean; schemaQuoted?: boolean; currentSchema?: string },
     catalog?: string,
-    options: { activateConnection?: boolean } = {},
+    options: { activateConnection?: boolean; requireComplete?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
-    if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return [];
+    if (options.activateConnection === false && !connectedIds.value.has(connectionId)) {
+      if (options.requireComplete) throw new Error("Connection closed while loading columns");
+      return [];
+    }
     const config = getConfig(connectionId);
     // Use the effective database type (e.g. a JDBC connection whose URL is
     // `jdbc:oracle:...` resolves to "oracle") rather than the raw db_type.
@@ -11723,12 +11772,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const usesCurrentSchema = usesOracleCurrentSchemaCompletion(effectiveDbType, completionSchema);
     const hasCompletionSchema = completionSchema != null && (completionSchema !== "" || effectiveDbType === "spanner");
     if (isSchemaAwareDatabase(connectionId) && !connectionUsesDatabaseObjectTreeMode(config) && !hasCompletionSchema && !usesCurrentSchema) {
+      if (options.requireComplete) throw new Error("A schema is required to load columns");
       return [];
     }
     const sessionCacheScope = usesCurrentSchema && context?.clientSessionId ? `:${context.clientSessionId}:${context.version ?? 0}` : "";
     const currentSchema = effectiveDbType === "oceanbase-oracle" && usesCurrentSchema ? context?.currentSchema : undefined;
     const contextCacheScope = currentSchema ? `:current=${JSON.stringify(currentSchema)}` : "";
-    const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}`;
+    const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}`;
     if (!completionColumnsCache.value[cacheKey]) {
       const requestRevision = completionCacheRevision(connectionId, database);
       const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped">(
@@ -11736,8 +11786,8 @@ export const useConnectionStore = defineStore("connection", () => {
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
-          // Use assistant metadata opportunistically, then fall back to canonical metadata.
-          if (!usesCurrentSchema && !catalog) {
+          // The completion assistant limits wide tables to 500 candidates.
+          if (!options.requireComplete && !usesCurrentSchema && !catalog) {
             try {
               const assistantColumns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
               if (assistantColumns.length > 0) {
@@ -11778,6 +11828,7 @@ export const useConnectionStore = defineStore("connection", () => {
         if (outcome === "stale" && options.activateConnection !== false) {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
         }
+        if (options.requireComplete) throw new Error("Connection metadata changed while loading columns");
         return [];
       }
     }
@@ -12477,6 +12528,15 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function updateLayoutWithoutRebuild(nextLayout: SidebarLayout) {
+    // Bump before touching the layout: a poll that started while this edit was in
+    // flight must not be allowed to overwrite it just because the debounce has not
+    // fired yet.
+    sidebarLayoutRevision += 1;
+    sidebarLayout.value = nextLayout;
+    persistSidebarLayoutDebounced();
+  }
+
   function updateLayoutAndRebuild(nextLayout: SidebarLayout) {
     // Bump before touching the layout: a poll that started while this edit was in
     // flight must not be allowed to overwrite it just because the debounce has not
@@ -12541,8 +12601,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function collapseAllTreeNodes() {
-    updateLayoutAndRebuild(collapseAllGroupsOp(sidebarLayout.value));
+    const nextLayout = collapseAllGroupsOp(sidebarLayout.value);
     collapseExpandedTreeNodes(treeNodes.value);
+    updateLayoutWithoutRebuild(nextLayout);
   }
 
   async function refreshAllTree() {
@@ -12812,24 +12873,26 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function readSqlarkImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
-    let zipBase64: string;
+    let bytes: Uint8Array;
+    let fileName = "";
 
     if (isTauriRuntime()) {
       const { open } = await import("@tauri-apps/plugin-dialog");
       const { readFile } = await import("@tauri-apps/plugin-fs");
       const path = await open({
-        filters: [{ name: "SQLark 配置备份", extensions: ["zip"] }],
+        filters: [{ name: "SQLark (.zip, .xml)", extensions: ["zip", "xml"] }],
         multiple: false,
       });
       if (!path) return null;
-      // The backup is a ZIP, so it must be read as bytes: the parser needs the
-      // raw member bytes, not a decoded text form.
-      zipBase64 = bytesToBase64(await readFile(path as string));
+      fileName = String(path);
+      // Read raw bytes so ZIP archives stay intact and XML files can be decoded
+      // regardless of UTF-8 BOM or UTF-16 encoding.
+      bytes = await readFile(fileName);
     } else {
-      zipBase64 = await new Promise<string>((resolve, reject) => {
+      const picked = await new Promise<{ bytes: Uint8Array; name: string }>((resolve, reject) => {
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = ".zip";
+        input.accept = ".zip,.xml";
         input.onchange = () => {
           const file = input.files?.[0];
           if (!file) {
@@ -12838,14 +12901,27 @@ export const useConnectionStore = defineStore("connection", () => {
           }
           file
             .arrayBuffer()
-            .then((buffer) => resolve(bytesToBase64(new Uint8Array(buffer))))
+            .then((buffer) => resolve({ bytes: new Uint8Array(buffer), name: file.name }))
             .catch(reject);
         };
         input.click();
       });
+      bytes = picked.bytes;
+      fileName = picked.name;
     }
 
-    return { content: JSON.stringify({ format: "sqlark-import", zipBase64 }), encrypted: false };
+    const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    const isZipExt = /\.zip$/i.test(fileName);
+    const isXmlExt = /\.xml$/i.test(fileName);
+    if (!isZipMagic && (isXmlExt || !isZipExt)) {
+      const { decodeImportFileText } = await import("@/lib/common/decodeText");
+      const xmlContent = decodeImportFileText(bytes);
+      if (isXmlExt || xmlContent.trimStart().startsWith("<")) {
+        return { content: JSON.stringify({ format: "sqlark-import", xmlContent }), encrypted: false };
+      }
+    }
+
+    return { content: JSON.stringify({ format: "sqlark-import", zipBase64: bytesToBase64(bytes) }), encrypted: false };
   }
 
   async function readImportFile(source: ImportSource = "dbx"): Promise<{ content: string; encrypted: boolean } | null> {
@@ -12900,7 +12976,14 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function parseConnectionsImport(content: string, passphrase: string | null): Promise<ConnectionConfigBundle> {
+    lastSqlarkImportStats.value = { passwords: 0, skipped: 0, skippedSsh: [] };
     if (!passphrase && content.trimStart().startsWith("<")) {
+      const { isSqlarkXmlDocument, parseSqlarkXmlImport } = await import("@/lib/imports/sqlarkImport");
+      if (isSqlarkXmlDocument(content)) {
+        const result = await parseSqlarkXmlImport(content);
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
+        return { connections: result.connections, layout: result.layout };
+      }
       const { parseNavicatConnections } = await import("@/lib/imports/navicatImport");
       return { connections: await parseNavicatConnections(content) };
     }
@@ -12920,7 +13003,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const { isSqlarkImportPayload, parseSqlarkImport } = await import("@/lib/imports/sqlarkImport");
       if (isSqlarkImportPayload(payload)) {
         const result = await parseSqlarkImport(payload);
-        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount };
+        lastSqlarkImportStats.value = { passwords: result.passwordCount, skipped: result.skippedCount, skippedSsh: result.skippedSshConnections };
         return { connections: result.connections, layout: result.layout };
       }
       const { isDbeaverImportPayload, parseDbeaverImport } = await import("@/lib/imports/dbeaverImport");
@@ -13438,14 +13521,31 @@ export const useConnectionStore = defineStore("connection", () => {
       return connectionIdsInGroupsOp(sidebarLayout.value, groupIds);
     },
     toggleConnectionGroupCollapsed(groupId: string) {
+      const nextLayout = toggleGroupCollapsedOp(sidebarLayout.value, groupId);
+      const nextGroup = nextLayout.groups.find((group) => group.id === groupId);
       const groupNode = findNode(treeNodes.value, groupId);
-      if (groupNode) {
-        collapseSubtreeDescendants(groupNode);
+      if (groupNode && groupNode.type === "connection-group") {
+        const nextExpanded = nextGroup ? !nextGroup.collapsed : !groupNode.isExpanded;
+        groupNode.isExpanded = nextExpanded;
+        if (!nextExpanded) {
+          collapseSubtreeDescendants(groupNode);
+        }
+        updateLayoutWithoutRebuild(nextLayout);
+        return;
       }
-      updateLayoutAndRebuild(toggleGroupCollapsedOp(sidebarLayout.value, groupId));
+      updateLayoutAndRebuild(nextLayout);
     },
     expandConnectionGroups(groupIds: Iterable<string>) {
-      updateLayoutAndRebuild(expandGroupsOp(sidebarLayout.value, groupIds));
+      const ids = [...new Set(groupIds)];
+      if (!ids.length) return;
+      const nextLayout = expandGroupsOp(sidebarLayout.value, ids);
+      const groupNodes = ids.map((id) => findNode(treeNodes.value, id));
+      if (groupNodes.every((node): node is TreeNode => node?.type === "connection-group")) {
+        for (const groupNode of groupNodes) groupNode.isExpanded = true;
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+      if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

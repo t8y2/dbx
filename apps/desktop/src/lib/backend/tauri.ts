@@ -127,6 +127,7 @@ async function invokeBackend<T>(command: string, args?: Record<string, unknown>)
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -1579,6 +1580,7 @@ export async function listSqlFilesInFolder(folderPath: string, fileFilter?: stri
 
 export type SqlFileContentMatch = import("@/lib/savedSql/savedSqlSearch").SavedSqlSearchMatchResult & {
   path: string;
+  contentHash?: string;
 };
 
 export interface SqlFileContentSearchResult {
@@ -1587,8 +1589,8 @@ export interface SqlFileContentSearchResult {
   truncated: boolean;
 }
 
-export async function searchSqlFileContents(roots: string[], query: string, fileFilter?: string): Promise<SqlFileContentSearchResult> {
-  return invoke("search_sql_file_contents", { roots, query, fileFilter });
+export async function searchSqlFileContents(roots: string[], query: string, fileFilter?: string, includeContentHash?: boolean): Promise<SqlFileContentSearchResult> {
+  return invoke("search_sql_file_contents", { roots, query, fileFilter, includeContentHash });
 }
 
 export async function createSqlFileInFolder(rootPath: string, directoryPath: string, fileName: string): Promise<string> {
@@ -1916,6 +1918,15 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
 
 export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
   return invokeBackend("connect_db", { config, clientAttempt });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number): Promise<ConnectionConnectResult> {
+  try {
+    return await invokeBackend("connect_db_with_info", { config, clientAttempt });
+  } catch (error) {
+    if (!isTauriCommandUnavailable(error, "connect_db_with_info")) throw error;
+    return { id: await connectDb(config, clientAttempt) };
+  }
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {

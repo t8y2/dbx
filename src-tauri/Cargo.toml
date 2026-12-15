@@ -1,6 +1,6 @@
 [package]
 name = "dbx"
-version = "0.6.80"
+version = "0.6.81"
 description = "Open-source database management tool"
 authors = ["skyler"]
 license = "Apache-2.0"
@@ -98,6 +98,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 libloading = "0.8"
 gtk = "0.18"
 libc = "0.2"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
+webkit2gtk = { version = "2", features = ["v2_40"] }
 wl-clipboard-rs = "0.9.5"
 x11rb = "0.13"
 

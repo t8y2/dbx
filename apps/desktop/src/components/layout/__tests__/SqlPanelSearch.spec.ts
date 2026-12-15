@@ -103,6 +103,19 @@ describe("SqlPanelSearch", () => {
     expect(onPending.mock.calls).toEqual([[true], [false]]);
   });
 
+  it("keeps the previous content query when entering and leaving TODO mode", async () => {
+    const { host, input, type, onQuery } = await mountSearch();
+    await type("SELECT orders");
+    await vi.advanceTimersByTimeAsync(500);
+    await changeSearchMode(host, "todo");
+    expect(getComputedStyle(input.parentElement!).display).toBe("none");
+    await changeSearchMode(host, "content");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getComputedStyle(input.parentElement!).display).not.toBe("none");
+    expect(input.value).toBe("SELECT orders");
+    expect(onQuery).toHaveBeenLastCalledWith("select orders");
+  });
+
   it("clears immediately and never submits a delayed query after unmount", async () => {
     const { host, type, onQuery } = await mountSearch();
     await type("select");

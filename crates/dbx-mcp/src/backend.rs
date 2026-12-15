@@ -316,6 +316,31 @@ impl DbxBackend for UnavailableBackend {
     async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
         Err(self.reason.clone())
     }
+
+    async fn list_virtual_foreign_keys(
+        &self,
+        _connection: &ConnectionConfig,
+        _filter: &dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+    ) -> Result<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn upsert_virtual_foreign_keys(
+        &self,
+        _connection: &ConnectionConfig,
+        _rules: &[dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+    ) -> Result<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn delete_virtual_foreign_keys(
+        &self,
+        _connection: &ConnectionConfig,
+        _ids: Option<&[String]>,
+        _clear_all: bool,
+    ) -> Result<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+        Err(self.reason.clone())
+    }
 }
 
 #[async_trait]
@@ -481,6 +506,31 @@ pub trait DbxBackend: Send + Sync {
         copy_name: &str,
     ) -> Result<ConnectionConfig, String>;
     async fn remove_connection_for_mcp(&self, connection_id: &str) -> Result<bool, String>;
+    async fn list_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        filter: &dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+    ) -> Result<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+        let _ = (connection, filter);
+        Err("Virtual foreign keys are not supported by this backend.".to_string())
+    }
+    async fn upsert_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        rules: &[dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+    ) -> Result<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+        let _ = (connection, rules);
+        Err("Virtual foreign keys are not supported by this backend.".to_string())
+    }
+    async fn delete_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        ids: Option<&[String]>,
+        clear_all: bool,
+    ) -> Result<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+        let _ = (connection, ids, clear_all);
+        Err("Virtual foreign keys are not supported by this backend.".to_string())
+    }
     async fn list_tables(
         &self,
         connection: &ConnectionConfig,
@@ -890,6 +940,15 @@ impl LocalBackend {
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             self.bridge_request("/reload-connections", json!({})),
+        )
+        .await;
+    }
+
+    async fn notify_editor_settings_changed(&self) {
+        // Best-effort refresh for open DBX desktop windows; headless MCP never fails if DBX is closed.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request("/reload-editor-settings", json!({})),
         )
         .await;
     }
@@ -1864,6 +1923,56 @@ impl DbxBackend for LocalBackend {
         Ok(removed)
     }
 
+    async fn list_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        filter: &dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+    ) -> Result<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+        self.state
+            .storage
+            .list_virtual_foreign_keys(
+                &connection.id,
+                filter,
+                Some(connection.db_type),
+                connection.database_info.as_ref(),
+            )
+            .await
+    }
+
+    async fn upsert_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        rules: &[dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+    ) -> Result<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+        let result = self
+            .state
+            .storage
+            .upsert_virtual_foreign_keys(
+                &connection.id,
+                rules,
+                Some(connection.db_type),
+                connection.database_info.as_ref(),
+            )
+            .await?;
+        if result.added > 0 || result.updated > 0 || result.upgraded > 0 {
+            self.notify_editor_settings_changed().await;
+        }
+        Ok(result)
+    }
+
+    async fn delete_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        ids: Option<&[String]>,
+        clear_all: bool,
+    ) -> Result<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+        let result = self.state.storage.delete_virtual_foreign_keys(&connection.id, ids, clear_all).await?;
+        if result.removed_count > 0 {
+            self.notify_editor_settings_changed().await;
+        }
+        Ok(result)
+    }
+
     async fn list_tables(
         &self,
         connection: &ConnectionConfig,
@@ -2448,6 +2557,65 @@ impl DbxBackend for WebBackend {
             self.connected.lock().await.remove(connection_id);
         }
         Ok(removed)
+    }
+
+    async fn list_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        filter: &dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+    ) -> Result<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/app-settings/virtual-foreign-keys/list",
+            Some(json!({
+                "connectionId": connection.id,
+                "filter": filter,
+            })),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid virtual foreign keys response: {error}"))
+    }
+
+    async fn upsert_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        rules: &[dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+    ) -> Result<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/app-settings/virtual-foreign-keys/upsert",
+            Some(json!({
+                "connectionId": connection.id,
+                "rules": rules,
+            })),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid virtual foreign keys upsert response: {error}"))
+    }
+
+    async fn delete_virtual_foreign_keys(
+        &self,
+        connection: &ConnectionConfig,
+        ids: Option<&[String]>,
+        clear_all: bool,
+    ) -> Result<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/app-settings/virtual-foreign-keys/delete",
+            Some(json!({
+                "connectionId": connection.id,
+                "ids": ids,
+                "clearAll": clear_all,
+            })),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid virtual foreign keys delete response: {error}"))
     }
 
     async fn list_tables(

@@ -1606,6 +1606,9 @@ async fn serve() -> Result<(), String> {
                 .put(routes::app_settings::save_sql_file_upload_max_mb),
         )
         .route("/app-settings/config/decrypt", post(routes::app_settings::decrypt_config))
+        .route("/app-settings/virtual-foreign-keys/list", post(routes::app_settings::list_virtual_foreign_keys))
+        .route("/app-settings/virtual-foreign-keys/upsert", post(routes::app_settings::upsert_virtual_foreign_keys))
+        .route("/app-settings/virtual-foreign-keys/delete", post(routes::app_settings::delete_virtual_foreign_keys))
         // Cloud sync
         .route("/cloud-sync/webdav/test", post(routes::cloud_sync::webdav_sync_test))
         .route("/cloud-sync/webdav/password-status", post(routes::cloud_sync::webdav_password_status))

@@ -8,3 +8,4 @@ pub mod storage;
 pub mod task_history;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_storage;
+pub mod virtual_foreign_keys;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyColumnFormatter, columnFormatterKeys, defaultIoTDBTimestampFormatter, formatIoTDBTimestampEditorValue, normalizeColumnFormatter, normalizeSupportedDateTimePattern, parseIoTDBTimestampEditorValue } from "@/lib/dataGrid/columnFormatter";
+import { applyColumnFormatter, columnFormatterKeys, columnNameFromFormatterKey, defaultIoTDBTimestampFormatter, formatIoTDBTimestampEditorValue, normalizeColumnFormatter, normalizeSupportedDateTimePattern, parseIoTDBTimestampEditorValue } from "@/lib/dataGrid/columnFormatter";
 
 describe("columnFormatterKeys", () => {
   // MySQL query metadata mirrors the database into the schema slot, while the
@@ -90,7 +90,7 @@ describe("normalizeColumnFormatter", () => {
         referenceMode: "manual",
         refSchema: " public ",
         refTable: " dictionary ",
-        refColumn: " dict_key ",
+        keyPairs: [{ sourceColumn: " status ", refColumn: " dict_key " }],
         displayColumn: " dict_value ",
         filter: { column: " dict_type ", mode: "equals", value: " order_status " },
       }),
@@ -99,7 +99,7 @@ describe("normalizeColumnFormatter", () => {
       referenceMode: "manual",
       refSchema: "public",
       refTable: "dictionary",
-      refColumn: "dict_key",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
       displayColumn: "dict_value",
       filter: { column: "dict_type", mode: "equals", value: "order_status", endValue: undefined },
     });
@@ -110,7 +110,7 @@ describe("normalizeColumnFormatter", () => {
       kind: "foreign-key-display",
       referenceMode: "manual",
       refTable: "dictionary",
-      refColumn: "dict_key",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
       displayColumn: "dict_value",
     };
     expect(normalizeColumnFormatter({ ...base, filter: { column: "dict_type", mode: "equals", value: "" } })).toBeUndefined();
@@ -124,11 +124,163 @@ describe("normalizeColumnFormatter", () => {
         kind: "foreign-key-display",
         referenceMode: "manual",
         refTable: "dictionary",
-        refColumn: "dict_key",
+        keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
         displayColumn: "dict_value",
         filter: { column: "dict_type", mode },
       }),
     ).toMatchObject({ filter: { column: "dict_type", mode, value: undefined, endValue: undefined } });
+  });
+
+  it("preserves single and composite keyPairs and rejects invalid or duplicate pairs", () => {
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        referenceMode: "foreign-key",
+        refSchema: " public ",
+        refTable: " customers ",
+        keyPairs: [
+          { sourceColumn: " tenant_id ", refColumn: " tenant_id " },
+          { sourceColumn: " customer_id ", refColumn: " id " },
+        ],
+        displayColumn: " name ",
+      }),
+    ).toEqual({
+      kind: "foreign-key-display",
+      referenceMode: "foreign-key",
+      refSchema: "public",
+      refTable: "customers",
+      keyPairs: [
+        { sourceColumn: "tenant_id", refColumn: "tenant_id" },
+        { sourceColumn: "customer_id", refColumn: "id" },
+      ],
+      displayColumn: "name",
+    });
+
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+        displayColumn: "name",
+      }),
+    ).toEqual({
+      kind: "foreign-key-display",
+      refSchema: undefined,
+      refTable: "customers",
+      keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+      displayColumn: "name",
+    });
+
+    // Rejects duplicate columns, missing keyPairs, or empty pairs
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [
+          { sourceColumn: "tenant_id", refColumn: "tenant_id" },
+          { sourceColumn: "tenant_id", refColumn: "id" },
+        ],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [
+          { sourceColumn: "tenant_id", refColumn: "id" },
+          { sourceColumn: "customer_id", refColumn: "id" },
+        ],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [],
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("migrates legacy single-column refColumn configs into keyPairs and stays idempotent", () => {
+    expect(columnNameFromFormatterKey("conn1::app::public::orders::customer_id")).toBe("customer_id");
+    expect(columnNameFromFormatterKey("conn1::app::::orders::col::with::colons")).toBe("col::with::colons");
+    expect(columnNameFromFormatterKey("malformed")).toBeUndefined();
+
+    const migratedWithKey = normalizeColumnFormatter(
+      {
+        kind: "foreign-key-display",
+        referenceMode: "manual",
+        refSchema: " public ",
+        refTable: " dictionary ",
+        refColumn: " dict_key ",
+        displayColumn: " dict_value ",
+        filter: { column: " dict_type ", mode: "equals", value: " order_status " },
+      },
+      { fallbackSourceColumn: " status " },
+    );
+    expect(migratedWithKey).toEqual({
+      kind: "foreign-key-display",
+      referenceMode: "manual",
+      refSchema: "public",
+      refTable: "dictionary",
+      keyPairs: [{ sourceColumn: "status", refColumn: "dict_key" }],
+      displayColumn: "dict_value",
+      filter: { column: "dict_type", mode: "equals", value: "order_status", endValue: undefined },
+    });
+    expect(normalizeColumnFormatter(migratedWithKey)).toEqual(migratedWithKey);
+
+    const migratedWithoutKey = normalizeColumnFormatter({
+      kind: "foreign-key-display",
+      refSchema: "public",
+      refTable: "customers",
+      refColumn: "id",
+      displayColumn: "name",
+    });
+    expect(migratedWithoutKey).toEqual({
+      kind: "foreign-key-display",
+      refSchema: "public",
+      refTable: "customers",
+      keyPairs: [{ sourceColumn: "", refColumn: "id" }],
+      displayColumn: "name",
+    });
+    // Re-normalizing stays idempotent and fills fallbackSourceColumn when later provided.
+    expect(normalizeColumnFormatter(migratedWithoutKey)).toEqual(migratedWithoutKey);
+    expect(normalizeColumnFormatter(migratedWithoutKey, { fallbackSourceColumn: "customer_id" })).toEqual({
+      kind: "foreign-key-display",
+      refSchema: "public",
+      refTable: "customers",
+      keyPairs: [{ sourceColumn: "customer_id", refColumn: "id" }],
+      displayColumn: "name",
+    });
+
+    // Rejects blank legacy refColumn or explicit empty keyPairs even when refColumn is present.
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        refColumn: "   ",
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
+    expect(
+      normalizeColumnFormatter({
+        kind: "foreign-key-display",
+        refTable: "customers",
+        keyPairs: [],
+        refColumn: "id",
+        displayColumn: "name",
+      }),
+    ).toBeUndefined();
   });
 });
 

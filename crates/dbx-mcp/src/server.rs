@@ -663,6 +663,90 @@ pub struct RemoveConnectionRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct VirtualForeignKeyEndpointInput {
+    #[schemars(
+        description = "Optional database name or ShardingSphere shard pattern (e.g. ds_${0..3}, ds_$->{0..3}, ds_*).",
+        extend("type" = "string")
+    )]
+    pub database: Option<String>,
+    #[schemars(
+        description = "Optional schema name or shard pattern (for PostgreSQL, Oracle, SQL Server, etc.).",
+        extend("type" = "string")
+    )]
+    pub schema: Option<String>,
+    #[schemars(
+        description = "Table name or ShardingSphere shard pattern (e.g. t_order, t_order_${0..15}, t_order_$->{0..15}, t_order_*)."
+    )]
+    pub table: String,
+    #[schemars(
+        description = "Ordered column names (1 element for single-column FK, 2+ elements for composite multi-column FK)."
+    )]
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct VirtualForeignKeyRuleInput {
+    #[schemars(description = "Source table/shard and column(s).")]
+    pub source: VirtualForeignKeyEndpointInput,
+    #[schemars(description = "Target table/shard and column(s).")]
+    pub target: VirtualForeignKeyEndpointInput,
+    #[schemars(
+        description = "Whether reverse navigation from target back to source is also enabled (default: true).",
+        extend("type" = "boolean")
+    )]
+    pub bidirectional: Option<bool>,
+    #[schemars(description = "Optional short note describing the relationship (max 200 characters).", extend("type" = "string"))]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListVirtualForeignKeysRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Optional database filter (matches exact or ShardingSphere sharded database rules).",
+        extend("type" = "string")
+    )]
+    pub database: Option<String>,
+    #[schemars(
+        description = "Optional schema filter (matches exact or sharded schema rules).",
+        extend("type" = "string")
+    )]
+    pub schema: Option<String>,
+    #[schemars(
+        description = "Optional table filter (matches literal table names and ShardingSphere shard patterns such as t_order_${0..15}).",
+        extend("type" = "string")
+    )]
+    pub table: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UpsertVirtualForeignKeysRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "One or more virtual foreign key rules to add or update. Supports single-column, composite multi-column, and ShardingSphere sharded/binding table patterns (e.g. ds_${0..3}.t_order_${0..15} -> ds_${0..3}.t_order_item_${0..15})."
+    )]
+    pub rules: Vec<VirtualForeignKeyRuleInput>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DeleteVirtualForeignKeysRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Specific virtual foreign key rule IDs (from dbx_virtual_fk_list) to remove for this connection.",
+        extend("type" = "array")
+    )]
+    pub ids: Option<Vec<String>>,
+    #[schemars(
+        description = "Set to true to clear all virtual foreign key rules configured for this connection.",
+        extend("type" = "boolean")
+    )]
+    pub clear_all: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ExecuteRedisCommandRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
@@ -5556,6 +5640,187 @@ impl DbxMcpServer {
     }
 
     #[tool(
+        name = "dbx_virtual_fk_list",
+        description = "List client-side virtual foreign key navigation rules saved for a SQL connection (including single-column, composite multi-column, and ShardingSphere sharded table rules). Optionally filter by database, schema, or concrete/pattern table name.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn virtual_fk_list(&self, Parameters(request): Parameters<ListVirtualForeignKeysRequest>) -> CallToolResult {
+        let tool = "dbx_virtual_fk_list";
+        if let Err(error) = self.ensure_tool_allowed(tool).await {
+            return error;
+        }
+        let resolved = match self.resolve_connection(&request.selector).await {
+            Ok(resolved) => resolved,
+            Err(error) => return error,
+        };
+        if let Err(error) =
+            self.ensure_virtual_fk_access(&resolved, tool, dbx_core::mcp_access::McpAccessLevel::Read).await
+        {
+            return error;
+        }
+        let database = match self.resolve_optional_virtual_fk_database(request.database) {
+            Ok(database) => database,
+            Err(error) => return error,
+        };
+        let schema = match self.resolve_optional_virtual_fk_schema(request.schema) {
+            Ok(schema) => schema,
+            Err(error) => return error,
+        };
+        let filter =
+            dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter { database, schema, table: request.table };
+        let connection = &resolved.connection;
+        let rules = match self.backend.list_virtual_foreign_keys(connection, &filter).await {
+            Ok(rules) => rules,
+            Err(error) => return backend_tool_error("VIRTUAL_FK_LOAD_ERROR", error),
+        };
+        let output = format_virtual_fk_rules_list(&connection.name, &rules);
+        structured_text(
+            json!({
+                "connectionId": connection.id,
+                "connectionName": connection.name,
+                "count": rules.len(),
+                "rules": rules,
+            }),
+            output,
+        )
+    }
+
+    #[tool(
+        name = "dbx_virtual_fk_upsert",
+        description = "Create or update one or more client-side virtual foreign key jump rules in DBX settings without modifying database DDL. Supports single-column, composite multi-column, bidirectional links, and ShardingSphere sharded/binding table patterns (${0..15}, $->{0..15}, ${a,b}, *). Requires effective Write MCP access on the connection.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn virtual_fk_upsert(
+        &self,
+        Parameters(request): Parameters<UpsertVirtualForeignKeysRequest>,
+    ) -> CallToolResult {
+        let tool = "dbx_virtual_fk_upsert";
+        if let Err(error) = self.ensure_tool_allowed(tool).await {
+            return error;
+        }
+        let resolved = match self.resolve_connection(&request.selector).await {
+            Ok(resolved) => resolved,
+            Err(error) => return error,
+        };
+        if let Err(error) =
+            self.ensure_virtual_fk_access(&resolved, tool, dbx_core::mcp_access::McpAccessLevel::Write).await
+        {
+            return error;
+        }
+        let mut portable_rules = Vec::with_capacity(request.rules.len());
+        for rule in request.rules {
+            let source_db = match self.resolve_optional_virtual_fk_database(rule.source.database) {
+                Ok(db) => db,
+                Err(error) => return error,
+            };
+            let target_db = match self.resolve_optional_virtual_fk_database(rule.target.database) {
+                Ok(db) => db,
+                Err(error) => return error,
+            };
+            let source_schema = match self.resolve_optional_virtual_fk_schema(rule.source.schema) {
+                Ok(schema) => schema,
+                Err(error) => return error,
+            };
+            let target_schema = match self.resolve_optional_virtual_fk_schema(rule.target.schema) {
+                Ok(schema) => schema,
+                Err(error) => return error,
+            };
+            portable_rules.push(dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule {
+                source: dbx_core::virtual_foreign_keys::VirtualForeignKeyEndpoint {
+                    database: source_db,
+                    schema: source_schema,
+                    table: rule.source.table,
+                    columns: rule.source.columns,
+                },
+                target: dbx_core::virtual_foreign_keys::VirtualForeignKeyEndpoint {
+                    database: target_db,
+                    schema: target_schema,
+                    table: rule.target.table,
+                    columns: rule.target.columns,
+                },
+                bidirectional: rule.bidirectional,
+                note: rule.note,
+            });
+        }
+        let connection = &resolved.connection;
+        let result = match self.backend.upsert_virtual_foreign_keys(connection, &portable_rules).await {
+            Ok(result) => result,
+            Err(error) => return tool_error("INVALID_VIRTUAL_FK", error),
+        };
+        let mut lines = vec![format!(
+            "Saved virtual foreign keys for \"{}\": {} added, {} updated, {} upgraded to bidirectional ({} total on connection).",
+            connection.name, result.added, result.updated, result.upgraded, result.total_rules
+        )];
+        for rule in &result.rules {
+            let arrow = if rule.bidirectional { "↔" } else { "→" };
+            lines.push(format!(
+                "- `{}`: {} {} {}",
+                rule.id,
+                dbx_core::virtual_foreign_keys::format_virtual_foreign_key_endpoint(&rule.source),
+                arrow,
+                dbx_core::virtual_foreign_keys::format_virtual_foreign_key_endpoint(&rule.target),
+            ));
+        }
+        structured_text(
+            json!({
+                "connectionId": connection.id,
+                "connectionName": connection.name,
+                "added": result.added,
+                "updated": result.updated,
+                "upgraded": result.upgraded,
+                "totalRules": result.total_rules,
+                "rules": result.rules,
+            }),
+            lines.join("\n"),
+        )
+    }
+
+    #[tool(
+        name = "dbx_virtual_fk_delete",
+        description = "Delete client-side virtual foreign key rules for a SQL connection by rule ID(s) or clear all rules for that connection. Never modifies database schema or data. Requires effective Write MCP access on the connection.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn virtual_fk_delete(
+        &self,
+        Parameters(request): Parameters<DeleteVirtualForeignKeysRequest>,
+    ) -> CallToolResult {
+        let tool = "dbx_virtual_fk_delete";
+        if let Err(error) = self.ensure_tool_allowed(tool).await {
+            return error;
+        }
+        let resolved = match self.resolve_connection(&request.selector).await {
+            Ok(resolved) => resolved,
+            Err(error) => return error,
+        };
+        if let Err(error) =
+            self.ensure_virtual_fk_access(&resolved, tool, dbx_core::mcp_access::McpAccessLevel::Write).await
+        {
+            return error;
+        }
+        let clear_all = request.clear_all.unwrap_or(false);
+        let connection = &resolved.connection;
+        let result = match self.backend.delete_virtual_foreign_keys(connection, request.ids.as_deref(), clear_all).await
+        {
+            Ok(result) => result,
+            Err(error) => return tool_error("INVALID_ARGUMENTS", error),
+        };
+        let summary = format!(
+            "Removed {} virtual foreign key rule(s) from \"{}\" ({} remaining).",
+            result.removed_count, connection.name, result.remaining_count
+        );
+        structured_text(
+            json!({
+                "connectionId": connection.id,
+                "connectionName": connection.name,
+                "removedCount": result.removed_count,
+                "removedIds": result.removed_ids,
+                "remainingCount": result.remaining_count,
+            }),
+            summary,
+        )
+    }
+
+    #[tool(
         name = "dbx_salesforce_current_user",
         description = "Show the Salesforce identity behind a DBX connection: the connected user, their profile, whether that profile holds \"Modify All Data\" (which bypasses field-level security and record sharing), and the org. Read-only. Call it before preparing a write so the user knows who the change will be attributed to, and to tell a permission failure apart from a bad record Id.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -5922,6 +6187,89 @@ impl DbxMcpServer {
         } else {
             Err(tool_error("TOOL_OUT_OF_SCOPE", format!("Tool \"{tool_name}\" is not allowed by DBX MCP settings.")))
         }
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn ensure_virtual_fk_access(
+        &self,
+        resolved: &ResolvedConnection,
+        tool_name: &str,
+        required: dbx_core::mcp_access::McpAccessLevel,
+    ) -> Result<(), CallToolResult> {
+        let Some(descriptor) = dbx_core::mcp_catalog::descriptor(tool_name) else {
+            return Err(tool_error("TOOL_NOT_FOUND", format!("Tool \"{tool_name}\" is not registered.")));
+        };
+        if !descriptor.coverage.database_types().contains(&resolved.connection.db_type) {
+            return Err(tool_error(
+                "WRONG_CONNECTION_TYPE",
+                format!(
+                    "Connection \"{}\" ({:?}) does not support SQL virtual foreign keys.",
+                    resolved.connection.name, resolved.connection.db_type
+                ),
+            ));
+        }
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let scope = access.resolve(&resolved.group_ids, &resolved.connection.id, None);
+        let level = access
+            .toolset_ceiling(&resolved.connection.id, descriptor.toolset)
+            .map_or(scope.level, |ceiling| scope.level.min(ceiling));
+        if !scope.visible {
+            return Err(tool_error(
+                "SCOPE_OUT_OF_POLICY",
+                format!("Virtual foreign key access is not allowed for connection \"{}\".", resolved.connection.name),
+            ));
+        }
+        if level < required {
+            return Err(tool_error(
+                "MCP_READ_ONLY",
+                format!(
+                    "Tool \"{tool_name}\" requires Write MCP access on connection \"{}\".",
+                    resolved.connection.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn resolve_optional_virtual_fk_database(
+        &self,
+        requested: Option<String>,
+    ) -> Result<Option<String>, CallToolResult> {
+        let requested = requested.map(|db| db.trim().to_string()).filter(|db| !db.is_empty());
+        if let Some(scoped) = self.scope.database.as_deref() {
+            if let Some(requested) = requested.as_deref() {
+                if requested != scoped {
+                    return Err(tool_error(
+                        "DATABASE_OUT_OF_SCOPE",
+                        format!("Database \"{requested}\" is outside the scoped database \"{scoped}\"."),
+                    ));
+                }
+            }
+            return Ok(Some(scoped.to_string()));
+        }
+        Ok(requested)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn resolve_optional_virtual_fk_schema(&self, requested: Option<String>) -> Result<Option<String>, CallToolResult> {
+        let requested = requested.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(scoped) = self.scope.schema.as_deref() {
+            if let Some(requested) = requested.as_deref() {
+                if requested != scoped {
+                    return Err(tool_error(
+                        "SCHEMA_OUT_OF_SCOPE",
+                        format!("Schema \"{requested}\" is outside the scoped schema \"{scoped}\"."),
+                    ));
+                }
+            }
+            return Ok(Some(scoped.to_string()));
+        }
+        Ok(requested)
     }
 
     #[allow(clippy::result_large_err)]
@@ -7839,6 +8187,28 @@ fn format_database_names(databases: &[String]) -> String {
     }
 }
 
+fn format_virtual_fk_rules_list(
+    connection_name: &str,
+    rules: &[dbx_core::virtual_foreign_keys::VirtualForeignKeyRule],
+) -> String {
+    if rules.is_empty() {
+        return format!("No virtual foreign key rules configured for \"{connection_name}\".");
+    }
+    let mut lines = vec![format!("Virtual foreign key rules for \"{connection_name}\" ({}):", rules.len())];
+    for rule in rules {
+        let arrow = if rule.bidirectional { "↔" } else { "→" };
+        let source = dbx_core::virtual_foreign_keys::format_virtual_foreign_key_endpoint(&rule.source);
+        let target = dbx_core::virtual_foreign_keys::format_virtual_foreign_key_endpoint(&rule.target);
+        match rule.note.as_deref() {
+            Some(note) if !note.is_empty() => {
+                lines.push(format!("- `{}`: {source} {arrow} {target} — {note}", rule.id))
+            }
+            _ => lines.push(format!("- `{}`: {source} {arrow} {target}", rule.id)),
+        }
+    }
+    lines.join("\n")
+}
+
 /// Execution modes are scoped defaults: a database rule overrides a configured
 /// connection default, which in turn overrides the global default. Connection
 /// read-only protection and production-database protections are enforced
@@ -9308,6 +9678,7 @@ mod tests {
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
         group_details: HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>,
+        virtual_foreign_keys: std::sync::Mutex<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -9355,6 +9726,7 @@ mod tests {
                 explain_result: None,
                 bridge_error: None,
                 group_details: HashMap::new(),
+                virtual_foreign_keys: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -9990,6 +10362,59 @@ mod tests {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn list_virtual_foreign_keys(
+            &self,
+            connection: &ConnectionConfig,
+            filter: &dbx_core::virtual_foreign_keys::VirtualForeignKeyListFilter,
+        ) -> Result<Vec<dbx_core::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+            let guard = self.virtual_foreign_keys.lock().unwrap();
+            Ok(dbx_core::virtual_foreign_keys::filter_rules_for_connection(
+                &guard,
+                &connection.id,
+                filter,
+                dbx_core::virtual_foreign_keys::VirtualForeignKeyCaseOptions {
+                    db_type: Some(connection.db_type),
+                    database_info: connection.database_info.as_ref(),
+                },
+            ))
+        }
+
+        async fn upsert_virtual_foreign_keys(
+            &self,
+            connection: &ConnectionConfig,
+            rules: &[dbx_core::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+        ) -> Result<dbx_core::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+            let mut guard = self.virtual_foreign_keys.lock().unwrap();
+            let (next, result) = dbx_core::virtual_foreign_keys::apply_virtual_foreign_key_upserts(
+                &guard,
+                &connection.id,
+                rules,
+                dbx_core::virtual_foreign_keys::VirtualForeignKeyCaseOptions {
+                    db_type: Some(connection.db_type),
+                    database_info: connection.database_info.as_ref(),
+                },
+            )?;
+            *guard = next;
+            Ok(result)
+        }
+
+        async fn delete_virtual_foreign_keys(
+            &self,
+            connection: &ConnectionConfig,
+            ids: Option<&[String]>,
+            clear_all: bool,
+        ) -> Result<dbx_core::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+            let mut guard = self.virtual_foreign_keys.lock().unwrap();
+            let (next, result) = dbx_core::virtual_foreign_keys::apply_virtual_foreign_key_deletes(
+                &guard,
+                &connection.id,
+                ids,
+                clear_all,
+            )?;
+            *guard = next;
+            Ok(result)
         }
 
         async fn update_connection_credentials_for_mcp(
@@ -12394,9 +12819,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 57);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 55);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -12425,6 +12850,9 @@ mod tests {
         assert!(names.contains(&"dbx_get_schema_context"));
         assert!(names.contains(&"dbx_open_table"));
         assert!(names.contains(&"dbx_execute_and_show"));
+        assert!(names.contains(&"dbx_virtual_fk_list"));
+        assert!(names.contains(&"dbx_virtual_fk_upsert"));
+        assert!(names.contains(&"dbx_virtual_fk_delete"));
         assert!(names.contains(&"dbx_open_session"));
         assert!(names.contains(&"dbx_close_session"));
         #[cfg(feature = "mq-admin")]
@@ -12451,6 +12879,7 @@ mod tests {
             "dbx_get_routine_source",
             "dbx_get_schema_context",
             "dbx_salesforce_current_user",
+            "dbx_virtual_fk_list",
         ];
         for name in read_only_tools {
             let tool = tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tool {name} not found"));
@@ -12861,6 +13290,8 @@ mod tests {
             ("dbx_open_session", &["database", "enable_transactions"]),
             ("dbx_open_table", &["database", "schema"]),
             ("dbx_execute_and_show", &["database"]),
+            ("dbx_virtual_fk_list", &["database", "schema", "table"]),
+            ("dbx_virtual_fk_delete", &["ids", "clear_all"]),
             ("dbx_add_connection", &["port", "database", "driver_profile"]),
             (
                 "dbx_update_connection",
@@ -13026,9 +13457,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 45);
+        assert_eq!(names.len(), 48);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 46);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
@@ -17234,5 +17665,150 @@ mod tests {
             .map(|tool| tool.name.to_string())
             .collect::<HashSet<_>>();
         assert!(!redis_names.contains("dbx_explain_query"));
+        assert!(!redis_names.contains("dbx_virtual_fk_list"));
+    }
+
+    #[tokio::test]
+    async fn virtual_fk_tools_support_sharding_composite_rules_and_enforce_policy() {
+        let backend = Arc::new(FakeBackend {
+            policy: McpGlobalPolicy { read_only: false, ..Default::default() },
+            connections: vec![
+                connection("mysql-shard", "Sharded MySQL", "mysql", "ds_0"),
+                connection("redis-1", "Redis Cache", "redis", "0"),
+            ],
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let mysql_selector = ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None };
+
+        // Upsert composite ShardingSphere binding rule + sharded->broadcast rule in one batch
+        let upsert_res = server
+            .virtual_fk_upsert(Parameters(UpsertVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None },
+                rules: vec![
+                    VirtualForeignKeyRuleInput {
+                        source: VirtualForeignKeyEndpointInput {
+                            database: Some("ds_${0..3}".into()),
+                            schema: None,
+                            table: "t_order_${0..15}".into(),
+                            columns: vec!["tenant_id".into(), "order_id".into()],
+                        },
+                        target: VirtualForeignKeyEndpointInput {
+                            database: Some("ds_${0..3}".into()),
+                            schema: None,
+                            table: "t_order_item_${0..15}".into(),
+                            columns: vec!["tenant_id".into(), "order_id".into()],
+                        },
+                        bidirectional: Some(true),
+                        note: Some("ShardingSphere binding tables".into()),
+                    },
+                    VirtualForeignKeyRuleInput {
+                        source: VirtualForeignKeyEndpointInput {
+                            database: Some("ds_${0..3}".into()),
+                            schema: None,
+                            table: "t_order_${0..15}".into(),
+                            columns: vec!["user_id".into()],
+                        },
+                        target: VirtualForeignKeyEndpointInput {
+                            database: Some("ds_common".into()),
+                            schema: None,
+                            table: "t_user".into(),
+                            columns: vec!["id".into()],
+                        },
+                        bidirectional: Some(true),
+                        note: None,
+                    },
+                ],
+            }))
+            .await;
+        assert_ne!(upsert_res.is_error, Some(true), "unexpected upsert error: {}", result_text(&upsert_res));
+        let upsert_structured = upsert_res.structured_content.as_ref().expect("upsert structured content");
+        assert_eq!(upsert_structured["added"], json!(2));
+        assert_eq!(upsert_structured["totalRules"], json!(2));
+        let first_id = upsert_structured["rules"][0]["id"].as_str().expect("first rule id").to_string();
+
+        // List filtered by concrete shard table name `t_order_7` finds both ShardingSphere rules
+        let list_res = server
+            .virtual_fk_list(Parameters(ListVirtualForeignKeysRequest {
+                selector: mysql_selector,
+                database: Some("ds_2".into()),
+                schema: None,
+                table: Some("t_order_7".into()),
+            }))
+            .await;
+        assert_ne!(list_res.is_error, Some(true));
+        let list_structured = list_res.structured_content.as_ref().expect("list structured content");
+        assert_eq!(list_structured["count"], json!(2));
+
+        // Redis connection is rejected as WRONG_CONNECTION_TYPE
+        let redis_err = server
+            .virtual_fk_list(Parameters(ListVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("redis-1".into()), connection_name: None },
+                database: None,
+                schema: None,
+                table: None,
+            }))
+            .await;
+        assert_eq!(redis_err.is_error, Some(true));
+        assert!(result_text(&redis_err).contains("WRONG_CONNECTION_TYPE"));
+
+        // Invalid ShardingSphere pattern is rejected
+        let bad_pattern = server
+            .virtual_fk_upsert(Parameters(UpsertVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None },
+                rules: vec![VirtualForeignKeyRuleInput {
+                    source: VirtualForeignKeyEndpointInput {
+                        database: None,
+                        schema: None,
+                        table: "t_order_${0..15".into(),
+                        columns: vec!["user_id".into()],
+                    },
+                    target: VirtualForeignKeyEndpointInput {
+                        database: None,
+                        schema: None,
+                        table: "t_user".into(),
+                        columns: vec!["id".into()],
+                    },
+                    bidirectional: None,
+                    note: None,
+                }],
+            }))
+            .await;
+        assert_eq!(bad_pattern.is_error, Some(true));
+        assert!(result_text(&bad_pattern).contains("INVALID_VIRTUAL_FK"));
+
+        // Delete one rule by ID
+        let del_res = server
+            .virtual_fk_delete(Parameters(DeleteVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None },
+                ids: Some(vec![first_id.clone()]),
+                clear_all: None,
+            }))
+            .await;
+        assert_ne!(del_res.is_error, Some(true));
+        assert_eq!(del_res.structured_content.as_ref().unwrap()["removedCount"], json!(1));
+        assert_eq!(del_res.structured_content.as_ref().unwrap()["remainingCount"], json!(1));
+
+        // Read-only policy allows list but blocks upsert and delete
+        *backend.policy_override.lock().unwrap() = Some(McpGlobalPolicy { read_only: true, ..Default::default() });
+        let ro_list = server
+            .virtual_fk_list(Parameters(ListVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None },
+                database: None,
+                schema: None,
+                table: None,
+            }))
+            .await;
+        assert_ne!(ro_list.is_error, Some(true));
+
+        let ro_delete = server
+            .virtual_fk_delete(Parameters(DeleteVirtualForeignKeysRequest {
+                selector: ConnectionSelector { connection_id: Some("mysql-shard".into()), connection_name: None },
+                ids: None,
+                clear_all: Some(true),
+            }))
+            .await;
+        assert_eq!(ro_delete.is_error, Some(true));
+        assert!(result_text(&ro_delete).contains("MCP_READ_ONLY"));
     }
 }

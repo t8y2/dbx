@@ -169,6 +169,9 @@ Ask the MCP client to:
 | `dbx_send_message` | Send a message to a supported message queue topic |
 | `dbx_open_table` | Open a table in the running DBX desktop application |
 | `dbx_execute_and_show` | Execute a query and display the result in the DBX desktop application |
+| `dbx_virtual_fk_list` | List client-side virtual foreign keys configured for a SQL connection (with optional database, schema, or concrete/sharded table filters) |
+| `dbx_virtual_fk_upsert` | Create or update client-side virtual foreign key jump rules (supports single-column, composite multi-column, bidirectional links, and ShardingSphere shard patterns like `ds_${0..3}` / `t_order_${0..15}` / `t_order_*`) |
+| `dbx_virtual_fk_delete` | Delete client-side virtual foreign key rules by ID or clear all rules for a SQL connection |
 
 When connection scoping is enabled, mutating connection tools and desktop UI tools are hidden.
 
@@ -575,6 +578,9 @@ MCP 配置：
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
+| `dbx_virtual_fk_list` | 列出 SQL 连接已配置的客户端虚拟外键关联（支持按库、Schema 或具体表/分表名筛选） |
+| `dbx_virtual_fk_upsert` | 新增或更新客户端虚拟外键跳转规则（支持单列、复合多列、双向关联及 ShardingSphere 分库分表模式如 `ds_${0..3}`、`t_order_${0..15}`、`t_order_*`） |
+| `dbx_virtual_fk_delete` | 按规则 ID 删除或清空指定 SQL 连接的客户端虚拟外键规则 |
 
 `dbx_execute_query` 支持可选参数 `max_rows`（取值 1–1000，默认 100；越界值会被夹取到范围内，而不是报错）。该参数仅对 SQL 连接生效：MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。
 

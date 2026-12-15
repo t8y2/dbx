@@ -428,6 +428,9 @@ pub fn start(app_handle: AppHandle, state: Arc<AppState>, data_dir: PathBuf) {
                 } else if first_line.starts_with("POST /reload-connections") {
                     let _ = app.emit("mcp-reload-connections", ());
                     respond(&mut stream, "200 OK", "ok").await;
+                } else if first_line.starts_with("POST /reload-editor-settings") {
+                    let _ = app.emit("mcp-reload-editor-settings", ());
+                    respond(&mut stream, "200 OK", "ok").await;
                 } else {
                     let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await;
                 }

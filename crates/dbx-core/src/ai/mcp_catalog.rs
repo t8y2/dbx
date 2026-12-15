@@ -126,6 +126,9 @@ const TABLE_METADATA: McpCoverage = McpCoverage::Capability {
     exclude: &[],
 };
 
+const SQL_METADATA: McpCoverage =
+    McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, include: &[], exclude: NON_SQL_SESSION };
+
 /// Product providers (design §5): one product, one connection type.
 const NACOS: McpCoverage = McpCoverage::Types(&[DatabaseType::Nacos]);
 const CONSUL: McpCoverage = McpCoverage::Types(&[DatabaseType::Consul]);
@@ -239,6 +242,9 @@ pub const TOOLS: &[McpToolDescriptor] = &[
         "workbench",
         McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: &[] },
     ),
+    tool("dbx_virtual_fk_list", "workbench", Read, SQL_METADATA),
+    tool("dbx_virtual_fk_upsert", "workbench", Write, SQL_METADATA),
+    tool("dbx_virtual_fk_delete", "workbench", Write, SQL_METADATA),
     tool("dbx_add_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_update_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_duplicate_connection", "admin.connections", Write, McpCoverage::None),

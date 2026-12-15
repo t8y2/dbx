@@ -6327,6 +6327,122 @@ impl Storage {
         self.load_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY).await
     }
 
+    pub async fn list_virtual_foreign_keys(
+        &self,
+        connection_id: &str,
+        filter: &crate::virtual_foreign_keys::VirtualForeignKeyListFilter,
+        db_type: Option<DatabaseType>,
+        database_info: Option<&crate::models::connection::DatabaseConnectionInfo>,
+    ) -> Result<Vec<crate::virtual_foreign_keys::VirtualForeignKeyRule>, String> {
+        let settings = self.load_editor_settings().await?;
+        let all = crate::virtual_foreign_keys::extract_virtual_foreign_keys_from_editor_settings(settings.as_ref());
+        Ok(crate::virtual_foreign_keys::filter_rules_for_connection(
+            &all,
+            connection_id,
+            filter,
+            crate::virtual_foreign_keys::VirtualForeignKeyCaseOptions { db_type, database_info },
+        ))
+    }
+
+    pub async fn upsert_virtual_foreign_keys(
+        &self,
+        connection_id: &str,
+        incoming: &[crate::virtual_foreign_keys::PortableVirtualForeignKeyRule],
+        db_type: Option<DatabaseType>,
+        database_info: Option<&crate::models::connection::DatabaseConnectionInfo>,
+    ) -> Result<crate::virtual_foreign_keys::UpsertVirtualForeignKeysResult, String> {
+        let connection_id = connection_id.to_string();
+        let incoming = incoming.to_vec();
+        let database_info = database_info.cloned();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let stored: Option<String> = tx
+                .query_row("SELECT value_json FROM app_state WHERE key = ?1", [APP_STATE_EDITOR_SETTINGS_KEY], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let mut settings = stored
+                .map(|json| serde_json::from_str::<serde_json::Value>(&json))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}));
+            let existing =
+                crate::virtual_foreign_keys::extract_virtual_foreign_keys_from_editor_settings(Some(&settings));
+            let (next_rules, result) = crate::virtual_foreign_keys::apply_virtual_foreign_key_upserts(
+                &existing,
+                &connection_id,
+                &incoming,
+                crate::virtual_foreign_keys::VirtualForeignKeyCaseOptions {
+                    db_type,
+                    database_info: database_info.as_ref(),
+                },
+            )?;
+            let serialized_rules = serde_json::to_value(&next_rules).map_err(|e| e.to_string())?;
+            if let Some(obj) = settings.as_object_mut() {
+                obj.insert("virtualForeignKeys".to_string(), serialized_rules);
+            }
+            let value_json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)",
+                params![APP_STATE_EDITOR_SETTINGS_KEY, value_json],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
+    pub async fn delete_virtual_foreign_keys(
+        &self,
+        connection_id: &str,
+        ids: Option<&[String]>,
+        clear_all: bool,
+    ) -> Result<crate::virtual_foreign_keys::DeleteVirtualForeignKeysResult, String> {
+        let connection_id = connection_id.to_string();
+        let ids = ids.map(|slice| slice.to_vec());
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let stored: Option<String> = tx
+                .query_row("SELECT value_json FROM app_state WHERE key = ?1", [APP_STATE_EDITOR_SETTINGS_KEY], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let mut settings = stored
+                .map(|json| serde_json::from_str::<serde_json::Value>(&json))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}));
+            let existing =
+                crate::virtual_foreign_keys::extract_virtual_foreign_keys_from_editor_settings(Some(&settings));
+            let (next_rules, result) = crate::virtual_foreign_keys::apply_virtual_foreign_key_deletes(
+                &existing,
+                &connection_id,
+                ids.as_deref(),
+                clear_all,
+            )?;
+            if result.removed_count > 0 {
+                let serialized_rules = serde_json::to_value(&next_rules).map_err(|e| e.to_string())?;
+                if let Some(obj) = settings.as_object_mut() {
+                    obj.insert("virtualForeignKeys".to_string(), serialized_rules);
+                }
+                let value_json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)",
+                    params![APP_STATE_EDITOR_SETTINGS_KEY, value_json],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_open_tabs_state(&self, state: &serde_json::Value) -> Result<(), String> {
         self.save_app_state_value(APP_STATE_OPEN_TABS_KEY, state).await
     }

@@ -17,7 +17,8 @@ import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { setDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
-import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
+import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, columnNameFromFormatterKey, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
+import { mergeVirtualForeignKeyRules, normalizeVirtualForeignKeyRules, upsertVirtualForeignKeyRule, type MergeVirtualForeignKeyResult, type PortableVirtualForeignKeyRule, type VirtualForeignKeyIdentifierMatchOptions, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
 import { type BooleanCellValueStyle, normalizeBooleanCellValueStyle } from "@/lib/dataGrid/dataGridBooleanColumn";
 import {
   type DataGridCopyPreference,
@@ -1372,6 +1373,7 @@ export interface EditorSettings {
   columnFormatters: Record<string, ColumnFormatterConfig>;
   customColumnFormatters: Record<string, CustomColumnFormatterConfig>;
   globalNumberGrouping: boolean;
+  virtualForeignKeys: VirtualForeignKeyRule[];
   globalDateTimeDisplayFormat: string;
   globalDateTimeExportFormat: string;
   globalDateTimeImportFormat: string;
@@ -1818,6 +1820,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   columnFormatters: {},
   customColumnFormatters: {},
   globalNumberGrouping: false,
+  virtualForeignKeys: [],
   globalDateTimeDisplayFormat: "",
   globalDateTimeExportFormat: "",
   globalDateTimeImportFormat: "",
@@ -2210,7 +2213,7 @@ function normalizeColumnFormatters(value: unknown): Record<string, ColumnFormatt
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const formatters: Record<string, ColumnFormatterConfig> = {};
   for (const [key, formatter] of Object.entries(value as Record<string, unknown>)) {
-    const normalized = normalizeColumnFormatter(formatter);
+    const normalized = normalizeColumnFormatter(formatter, { fallbackSourceColumn: columnNameFromFormatterKey(key) });
     if (normalized) formatters[key] = normalized;
   }
   return formatters;
@@ -2729,6 +2732,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     columnFormatters: normalizeColumnFormatters(settings.columnFormatters),
     customColumnFormatters: normalizeCustomColumnFormatters(settings.customColumnFormatters),
     globalNumberGrouping: settings.globalNumberGrouping === true,
+    virtualForeignKeys: normalizeVirtualForeignKeyRules(settings.virtualForeignKeys),
     globalDateTimeDisplayFormat: normalizeGlobalDateTimePattern(settings.globalDateTimeDisplayFormat),
     globalDateTimeExportFormat: normalizeGlobalDateTimePattern(settings.globalDateTimeExportFormat),
     globalDateTimeImportFormat: normalizeGlobalDateTimePattern(settings.globalDateTimeImportFormat),
@@ -3098,6 +3102,13 @@ export const useSettingsStore = defineStore("settings", () => {
     }
     editorSettings.value = next;
     persistedAlwaysOnTopToolbarVisibility = next.toolbarItems.alwaysOnTop;
+  }
+
+  async function reloadEditorSettingsFromDisk(): Promise<void> {
+    const saved = await api.loadEditorSettings();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      applySharedEditorSettings(saved as Partial<EditorSettings>);
+    }
   }
 
   function applySharedDesktopSettings(raw: DesktopSettings) {
@@ -3781,6 +3792,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.columnFormatters !== undefined) editorSettings.value.columnFormatters = partial.columnFormatters;
     if (partial.customColumnFormatters !== undefined) editorSettings.value.customColumnFormatters = partial.customColumnFormatters;
     if (partial.globalNumberGrouping !== undefined) editorSettings.value.globalNumberGrouping = partial.globalNumberGrouping === true;
+    if (partial.virtualForeignKeys !== undefined) editorSettings.value.virtualForeignKeys = normalizeVirtualForeignKeyRules(partial.virtualForeignKeys);
     if (partial.globalDateTimeDisplayFormat !== undefined) editorSettings.value.globalDateTimeDisplayFormat = normalizeGlobalDateTimePattern(partial.globalDateTimeDisplayFormat);
     if (partial.globalDateTimeExportFormat !== undefined) editorSettings.value.globalDateTimeExportFormat = normalizeGlobalDateTimePattern(partial.globalDateTimeExportFormat);
     if (partial.globalDateTimeImportFormat !== undefined) editorSettings.value.globalDateTimeImportFormat = normalizeGlobalDateTimePattern(partial.globalDateTimeImportFormat);
@@ -3918,13 +3930,38 @@ export const useSettingsStore = defineStore("settings", () => {
 
   function updateColumnFormatter(key: string, formatter: ColumnFormatterConfig | undefined) {
     const columnFormatters = { ...editorSettings.value.columnFormatters };
-    const normalized = normalizeColumnFormatter(formatter);
+    const normalized = normalizeColumnFormatter(formatter, { fallbackSourceColumn: columnNameFromFormatterKey(key) });
     if (normalized) {
       columnFormatters[key] = normalized;
     } else {
       delete columnFormatters[key];
     }
     updateEditorSettings({ columnFormatters });
+  }
+
+  function upsertVirtualForeignKey(rule: Omit<VirtualForeignKeyRule, "id"> & { id?: string }, matchOptions?: VirtualForeignKeyIdentifierMatchOptions) {
+    const virtualForeignKeys = upsertVirtualForeignKeyRule(editorSettings.value.virtualForeignKeys, rule, matchOptions);
+    updateEditorSettings({ virtualForeignKeys });
+  }
+
+  function removeVirtualForeignKey(id: string) {
+    const virtualForeignKeys = editorSettings.value.virtualForeignKeys.filter((item) => item.id !== id);
+    if (virtualForeignKeys.length === editorSettings.value.virtualForeignKeys.length) return;
+    updateEditorSettings({ virtualForeignKeys });
+  }
+
+  function importVirtualForeignKeys(connectionId: string, incoming: readonly PortableVirtualForeignKeyRule[], matchOptions?: VirtualForeignKeyIdentifierMatchOptions): MergeVirtualForeignKeyResult {
+    const merged = mergeVirtualForeignKeyRules(editorSettings.value.virtualForeignKeys, connectionId, incoming, matchOptions);
+    if (merged.added > 0 || merged.upgraded > 0) {
+      updateEditorSettings({ virtualForeignKeys: merged.rules });
+    }
+    return merged;
+  }
+
+  function clearVirtualForeignKeysForConnection(connectionId: string) {
+    const virtualForeignKeys = editorSettings.value.virtualForeignKeys.filter((item) => item.connectionId !== connectionId);
+    if (virtualForeignKeys.length === editorSettings.value.virtualForeignKeys.length) return;
+    updateEditorSettings({ virtualForeignKeys });
   }
 
   function customColumnFormatterDeleteVersion(id: string): number {
@@ -4064,6 +4101,7 @@ export const useSettingsStore = defineStore("settings", () => {
     desktopSettings,
     mcpGlobalPolicy,
     initEditorSettings,
+    reloadEditorSettingsFromDisk,
     applySharedEditorSettings,
     applySharedDesktopSettings,
     syncAlwaysOnTopToolbarVisibility,
@@ -4075,6 +4113,10 @@ export const useSettingsStore = defineStore("settings", () => {
     initMcpGlobalPolicy,
     updateMcpGlobalPolicy,
     updateColumnFormatter,
+    upsertVirtualForeignKey,
+    removeVirtualForeignKey,
+    importVirtualForeignKeys,
+    clearVirtualForeignKeysForConnection,
     rememberConnectionDatabases,
     rememberedDatabaseForConnection,
     clearRememberedConnectionDatabases,

@@ -157,8 +157,8 @@ export interface UseDataGridExportOptions {
   copyInsertTargetLabel?: ComputedRef<string | undefined>;
   mongoUpdateTarget?: ComputedRef<MongoCopyUpdateTarget | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
-  displayValue?: (value: CellValue, columnIndex: number) => string;
-  captureColumnFormatterDisplay?: () => (value: CellValue, columnIndex: number) => string;
+  displayValue?: (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
+  captureColumnFormatterDisplay?: () => (value: CellValue, columnIndex: number, row?: readonly CellValue[]) => string;
   editValue?: (value: CellValue, columnIndex: number) => string;
   hasColumnFormatter?: (columnIndex: number) => boolean;
   hasBinaryColumnFormatter?: (columnIndex: number) => boolean;
@@ -635,10 +635,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const rows =
         preserveMongoExtendedJson && isMongo
           ? mongoDocumentRowsForJson(exportedColumns, rawRows, result.mongo_copy_documents, true)
-          : rawRows.map((row) =>
+          : rawRows.map((row, rowIndex) =>
               row.map((value, index) => {
                 const sourceIndex = sourceIndexes?.[index] ?? index;
-                return formatDateTime && display && value !== null && (formattedIndexes.has(sourceIndex) || (isOracle && isTemporalColumnType(exportedTypes[index]))) ? display(value, sourceIndex) : value;
+                const fullRow = result.rows[rowIndex];
+                return formatDateTime && display && value !== null && (formattedIndexes.has(sourceIndex) || (isOracle && isTemporalColumnType(exportedTypes[index]))) ? display(value, sourceIndex, fullRow) : value;
               }),
             );
       const effectiveTypes = exportedTypes.map((type, index) => (formattedIndexes.has(sourceIndexes?.[index] ?? index) ? undefined : type));
@@ -953,7 +954,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return isTemporalColumnType(colType);
   }
 
-  function externalCellValue(value: CellValue, columnIndex: number, sourceIndex?: number, applyFormatters = true, skipExternal = false): CellValue {
+  function externalCellValue(value: CellValue, columnIndex: number, sourceIndex?: number, applyFormatters = true, skipExternal = false, row?: readonly CellValue[]): CellValue {
     // skipExternal serves source-row exports (full-result snapshot): those rows never
     // went through the grid's marker encoding, so decoding would mistake a real BSON
     // string in the reserved namespace for a marker (see the warning in resultToExport).
@@ -962,10 +963,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (resolvedValue !== null && resolvedValue !== undefined && options.displayValue) {
       const resolvedSourceIndex = sourceIndex ?? visibleColumnIndexes.value[columnIndex] ?? columnIndex;
       if (applyFormatters && isOracleTemporalColumn(columnIndex, resolvedSourceIndex)) {
-        return options.displayValue(resolvedValue, resolvedSourceIndex);
+        return options.displayValue(resolvedValue, resolvedSourceIndex, row);
       }
       if (applyFormatters && shouldApplyColumnFormatter(resolvedSourceIndex)) {
-        return options.displayValue(resolvedValue, resolvedSourceIndex);
+        return options.displayValue(resolvedValue, resolvedSourceIndex, row);
       }
     }
     return resolvedValue;

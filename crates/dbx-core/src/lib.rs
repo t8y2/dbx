@@ -132,6 +132,7 @@ pub use dbx_types::types;
 pub use host::update;
 pub use persistence::state_persistence;
 pub use persistence::storage;
+pub use persistence::virtual_foreign_keys;
 pub use query::two_phase_commit;
 pub use safety::write_unlock;
 pub use schema::table_structure_sql;

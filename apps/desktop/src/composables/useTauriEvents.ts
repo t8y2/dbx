@@ -1,5 +1,6 @@
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { QueryResult } from "@/types/database";
 
@@ -15,6 +16,7 @@ export function useTauriEvents(deps: {
 }) {
   const connectionStore = useConnectionStore();
   const queryStore = useQueryStore();
+  const settingsStore = useSettingsStore();
   const unlistenHandles: Array<() => void> = [];
 
   function focusCurrentWindow() {
@@ -105,6 +107,16 @@ export function useTauriEvents(deps: {
               await connectionStore.reloadFromDisk();
             } catch (e) {
               console.error("[DBX] mcp-reload-connections error:", e);
+            }
+          }),
+        );
+
+        track(
+          listen("mcp-reload-editor-settings", async () => {
+            try {
+              await settingsStore.reloadEditorSettingsFromDisk();
+            } catch (e) {
+              console.error("[DBX] mcp-reload-editor-settings error:", e);
             }
           }),
         );

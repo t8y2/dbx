@@ -1949,7 +1949,8 @@ export const useQueryStore = defineStore("query", () => {
    */
   async function prepareObjectSourceRoutineRun(tab: QueryTab, databaseType: DatabaseType, database: string, sql: string, parameterOptions: SqlParameterOptions | undefined, traceId: string) {
     const source = tab.objectSource;
-    if (!source || !supportsRoutineSourceReplaceOnRun(databaseType, source.objectType)) return;
+    // A draft has no routine in the database to drop ahead of its CREATE.
+    if (!source || source.draft || !supportsRoutineSourceReplaceOnRun(databaseType, source.objectType)) return;
     // The preparation targets one routine; a script with other statements runs exactly as written.
     if (splitSqlStatementRanges(sql, databaseType, parameterOptions).length !== 1) return;
     try {
@@ -3618,6 +3619,8 @@ export const useQueryStore = defineStore("query", () => {
       (tab) =>
         tab.id !== excludeTabId &&
         tab.mode === "query" &&
+        // A draft only carries its template's placeholder name; it is not the object being opened.
+        !tab.objectSource?.draft &&
         tab.connectionId === options.connectionId &&
         tab.database === options.database &&
         (tab.schema || "") === (options.schema || "") &&
@@ -3827,7 +3830,8 @@ export const useQueryStore = defineStore("query", () => {
     if (sourceRevalidateInFlight.has(id)) return;
     const tab = tabs.value.find((candidate) => candidate.id === id);
     const objectSource = tab?.objectSource;
-    if (!tab || !objectSource) return;
+    // A draft only carries its template's placeholder name; there is no object to read back.
+    if (!tab || !objectSource || objectSource.draft) return;
     const { connectionId } = tab;
     const { database } = tab;
     const schema = objectSource.schema || tab.schema || database;
@@ -3886,7 +3890,8 @@ export const useQueryStore = defineStore("query", () => {
    */
   function refreshObjectSourceTab(id: string): boolean {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab) return false;
+    // A draft has nothing in the database to reload: its `name` is only the template's placeholder.
+    if (!tab || tab.objectSource?.draft) return false;
     if (tab.sourceLoad && !tab.sourceLoad.error) return true;
     const request = tab.sourceLoad?.request ? { ...tab.sourceLoad.request } : tab.objectSource ? { name: tab.objectSource.name, objectType: tab.objectSource.objectType, signature: tab.objectSource.signature } : null;
     if (!request) return false;
@@ -7369,6 +7374,15 @@ export const useQueryStore = defineStore("query", () => {
     const connection = effectiveConnectionId ? useConnectionStore().getConfig(effectiveConnectionId) : undefined;
     const fallbackDb = connection ? targetDefaultDatabase(connection) || connection.database : undefined;
     const target = file.isDefaultQuery ? savedSqlExecutionTargetFromFile(file) : resolveSavedSqlExecutionTarget(file, targetMode, resolvedCurrent ?? currentTarget, fallbackDb);
+    // Opening a saved query is also a request to edit it against its bound
+    // connection. Ensure that connection is active so editor completion can load
+    // table/column metadata; failures surface through the normal connection flow.
+    const ensureSavedSqlConnection = () => {
+      const connectionStore = useConnectionStore();
+      if (target.connectionId && connectionStore.getConfig(target.connectionId)) {
+        void connectionStore.ensureConnected(target.connectionId).catch(() => undefined);
+      }
+    };
     const existing = tabs.value.find((tab) => tab.savedSqlId === file.id);
     if (existing) {
       existing.isDefaultQuery = file.isDefaultQuery === true;
@@ -7381,6 +7395,7 @@ export const useQueryStore = defineStore("query", () => {
         existing.editorRevealRequest = { id: ++contentRevealSeq, line: options.reveal.line, column: options.reveal.column };
       }
       switchTab(existing.id);
+      ensureSavedSqlConnection();
       return existing.id;
     }
 
@@ -7411,6 +7426,7 @@ export const useQueryStore = defineStore("query", () => {
     };
     registerOpenTab(tab);
     restoreDocumentBookmarks(id);
+    ensureSavedSqlConnection();
     return id;
   }
 

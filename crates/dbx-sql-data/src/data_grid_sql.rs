@@ -34,6 +34,7 @@ use crate::sql_dialect::{
     uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id, TablePaginationStrategy,
 };
 use crate::value_literals::{format_ch_array_sql_literal, format_pg_array_sql_literal};
+use crate::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 
 const DBX_ROWID_COLUMN: &str = "__DBX_ROWID";
@@ -3727,8 +3728,9 @@ fn is_postgres_binary_literal_column(
 
 fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    // The text protocol returns PostgreSQL's native \x prefix instead of DBX's 0x.
+    let hex = strip_postgres_bytea_hex_prefix(trimmed)?;
+    if is_postgres_bytea_hex_payload(hex) {
         Some(format!("decode('{hex}', 'hex')"))
     } else {
         None
@@ -13018,6 +13020,12 @@ mod tests {
             "decode('', 'hex')"
         );
         assert_eq!(format_grid_sql_literal(&json!("0xabc"), Some(DatabaseType::Postgres), Some(&bytea)), "'0xabc'");
+        for value in [r"\xabc", r"\xzz", r"\x00..."] {
+            assert_eq!(
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&bytea)),
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&text))
+            );
+        }
         assert_eq!(format_grid_sql_literal(&json!("0x00ab"), Some(DatabaseType::Postgres), Some(&text)), "'0x00ab'");
     }
 

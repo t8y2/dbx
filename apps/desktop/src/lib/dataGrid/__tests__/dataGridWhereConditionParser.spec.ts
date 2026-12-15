@@ -83,6 +83,50 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseValue("a IN ('x', b)")).toBeNull();
   });
 
+  it.each([
+    [`"action" LIKE '%insert%' ESCAPE '~'`, "like", "insert"],
+    [`"action" NOT LIKE '%insert%' ESCAPE '~'`, "not-like", "insert"],
+    [`"action" LIKE '50~%%' ESCAPE '~'`, "begins-with", "50%"],
+    [`"action" NOT LIKE '%a~_b~~' ESCAPE '~'`, "not-ends-with", "a_b~"],
+    [`"action" LIKE '%O''Brien%' ESCAPE '~'`, "like", "O'Brien"],
+    [`"action" LIKE '%insert' ESCAPE '~'`, "ends-with", "insert"],
+    [`"action" NOT LIKE 'insert%' ESCAPE '~'`, "not-begins-with", "insert"],
+    [`"action" ILIKE '%insert%' ESCAPE '~'`, "ilike", "insert"],
+    [`"action" NOT ILIKE '%insert%' ESCAPE '~'`, "not-ilike", "insert"],
+    [`"action" LIKE '%insert~_50~%~~%' ESCAPE '~'`, "like", "insert_50%~"],
+    [String.raw`"action" LIKE E'%a\\b%' ESCAPE '~'`, "like", String.raw`a\b`],
+    [`"action" LIKE '%%' ESCAPE '~'`, "like", "''"],
+    [`"action" LIKE '%  padded  %' ESCAPE '~'`, "like", "'  padded  '"],
+    [`"action" LIKE '%"quoted"%' ESCAPE '~'`, "like", `'"quoted"'`],
+  ])("imports PostgreSQL grid-generated LIKE SQL: %s", (where, mode, rawValue) => {
+    const rules = parseDataGridWhereCondition(`(${where}) AND ("action" IS NOT NULL)`, ["action"], { databaseType: "postgres", columnTypes: ["text"] });
+    expect(rules).toHaveLength(2);
+    expect(rules?.[0]).toMatchObject({ columnName: "action", mode, rawValue });
+  });
+
+  it.each([
+    ["integer", "01"],
+    ["boolean", "TRUE"],
+    ["uuid", "2ab"],
+    [undefined, "1e2"],
+  ])("imports PostgreSQL grid casts on %s", (columnType, rawValue) => {
+    const where = `"value"::text LIKE '%${rawValue}%' ESCAPE '~'`;
+    const rules = parseDataGridWhereCondition(where, ["value"], { databaseType: "postgres", columnTypes: [columnType] });
+    expect(rules?.[0]).toMatchObject({ columnName: "value", mode: "like", rawValue });
+  });
+
+  it("imports SQLite grid-generated LIKE and keeps literal wildcard characters", () => {
+    const rules = parseDataGridWhereCondition(`"action" LIKE '%insert~_50~%~~%' ESCAPE '~'`, ["action"], { databaseType: "sqlite", columnTypes: ["TEXT"] });
+    expect(rules?.[0]).toMatchObject({ columnName: "action", mode: "like", rawValue: "insert_50%~" });
+  });
+
+  it.each([String.raw`"action" LIKE '%insert%' ESCAPE '\~'`, `"action" LIKE '%a!_%' ESCAPE '!'`, `"action" LIKE '%a_b%' ESCAPE '~'`, `"action" ILIKE 'insert%' ESCAPE '~'`, `"action"::text LIKE '%insert%' ESCAPE '~'`, String.raw`"action" LIKE E'%a\n%' ESCAPE '~'`])(
+    "keeps unsupported PostgreSQL patterns in WHERE: %s",
+    (where) => {
+      expect(parseDataGridWhereCondition(where, ["action"], { databaseType: "postgres", columnTypes: ["text"] })).toBeNull();
+    },
+  );
+
   it.each([String.raw`name LIKE 'abc\%'`, String.raw`name NOT LIKE 'abc\%'`, String.raw`name LIKE '%abc\\'`, "name LIKE 'abc%def'", "name LIKE ' abc%'"])("rejects LIKE patterns the rule would reinterpret: %s", (where) => {
     expect(parseDataGridWhereCondition(where, ["name"], { databaseType: "postgres", columnTypes: ["text"] })).toBeNull();
   });

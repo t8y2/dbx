@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
-import DataGridZeroWidthText from "./DataGridZeroWidthText.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
@@ -192,8 +191,7 @@ import {
 } from "@/lib/dataGrid/dataGridTranspose";
 import { canApplyGridSelectionValue, canDeleteGridRowItem, canEditGridCellDetail, matchesRowStatusFilter, shouldShowQuickEntryDraftRow, type RowStatus, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
 import { matchesResultClientFilter, type ResultClientFilter, type ResultClientFilterMode } from "@/lib/dataGrid/gridClientFilter";
-import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, gridCellMeasureDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH, type CellValue } from "@/lib/dataGrid/cellValue";
-import { formatZeroWidthSummaryLines, hasZeroWidthCharacters } from "@/lib/dataGrid/zeroWidthChars";
+import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH, type CellValue } from "@/lib/dataGrid/cellValue";
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
 import "@/lib/dataGrid/geometryMapPreview";
@@ -380,7 +378,7 @@ import {
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
 import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
-import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationSourceColumns, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
   createForeignKeyDisplayRequestCoordinator,
@@ -571,6 +569,9 @@ const columnHeaderLabels = computed(() => ({
   primaryIndex: t("grid.columnPrimaryIndex"),
   uniqueIndex: t("grid.columnUniqueIndex"),
   regularIndex: t("grid.columnRegularIndex"),
+  primaryIndexHint: t("grid.columnPrimaryIndexHint"),
+  uniqueIndexHint: t("grid.columnUniqueIndexHint"),
+  regularIndexHint: t("grid.columnRegularIndexHint"),
   formatterActive: t("grid.columnFormatterActive"),
   highlightActive: t("grid.highlightActive"),
   filterActive: t("grid.filterActive"),
@@ -1096,7 +1097,6 @@ const paginationMaxRows = computed(() =>
 );
 const infiniteScrollMaxRows = computed(() => continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const showWhitespaceEnabled = computed(() => settingsStore.editorSettings.dataGridShowWhitespace);
-const showZeroWidthCharsEnabled = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const flatteningMultiLineEnabled = computed(() => settingsStore.editorSettings.flatteningMultiLineText);
 const dataGridStripedRows = computed(() => settingsStore.editorSettings.dataGridStripedRows);
 const expandedCellEditor = ref<{ rowId: number; col: number } | null>(null);
@@ -1574,6 +1574,18 @@ function isStructuredFilterRuleComplete(rule: StructuredFilterRule): boolean {
   return filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value) && filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue);
 }
 
+const literalLikeModes = new Set<FilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
+
+function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridColumnInfo | undefined) {
+  if (filterModeUsesLikePattern(rule.mode)) return rule.rawValue;
+  if (filterModeUsesList(rule.mode) || !filterModeNeedsValue(rule.mode)) return null;
+  const databaseType = resolvedDatabaseType.value;
+  // PostgreSQL matches these rules as text, including when the builder casts
+  // a non-text column. Preserve the value's spelling when regenerating SQL.
+  const valueType = literalLikeModes.has(rule.mode) && filterModeIsSupportedForDatabase("ilike", databaseType) ? { data_type: "text" } : columnInfo;
+  return parseFilterValue(rule.rawValue, valueType, databaseType);
+}
+
 async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promise<string | undefined> {
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
   const usesList = filterModeUsesList(rule.mode);
@@ -1585,7 +1597,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
-      value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+      value: structuredFilterValue(rule, columnInfo),
       values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
       endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
     })) ?? undefined
@@ -2021,7 +2033,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
-          value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+          value: structuredFilterValue(rule, columnInfo),
           values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
           endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
         };
@@ -3455,7 +3467,7 @@ const gridViewportWidth = ref(0);
 function columnWidthDisplayValue(value: CellValue, columnIndex: number): CellValue {
   const formatter = columnFormatterForWidth?.(columnIndex);
   const display = formatter ? applyColumnFormatter(value, formatter) : value;
-  return (showWhitespaceEnabled.value || showZeroWidthCharsEnabled.value) && typeof display === "string" ? gridCellMeasureDisplayValue(display, flatteningMultiLineEnabled.value, showWhitespaceEnabled.value, showZeroWidthCharsEnabled.value) : display;
+  return showWhitespaceEnabled.value && typeof display === "string" ? gridCellDisplayValue(display, flatteningMultiLineEnabled.value, true) : display;
 }
 
 const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, setColumnWidths, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
@@ -10226,9 +10238,9 @@ function canvasCellContentOverflows(item: RowItem, actualColIdx: number, visible
   if (cellWidth <= 0) return false;
   const formattedText = formatCellCached(item.data[actualColIdx], actualColIdx);
   const editText = cellEditorTextForValue(item.data[actualColIdx], actualColIdx);
-  // Detect truncated previews before visual whitespace/zero-width markers add characters.
+  // Detect truncated previews before visual whitespace markers add characters.
   if (editText.includes("\n") || editText.includes("\r") || editText.length > formattedText.length) return true;
-  const displayText = showWhitespaceEnabled.value || showZeroWidthCharsEnabled.value ? gridCellMeasureDisplayValue(formattedText, flatteningMultiLineEnabled.value, showWhitespaceEnabled.value, showZeroWidthCharsEnabled.value) : formattedText;
+  const displayText = showWhitespaceEnabled.value ? gridCellDisplayValue(formattedText, flatteningMultiLineEnabled.value, true) : formattedText;
   const canvas = activeCanvasSurface();
   const context = canvas?.getContext("2d");
   if (!context) {
@@ -10419,39 +10431,6 @@ const canvasRightAlignedActionCell = computed(() => {
   };
 });
 
-const canvasZeroWidthTooltip = computed(() => {
-  if (!useCanvasGridRows.value || !showZeroWidthCharsEnabled.value || isScrolling.value) return null;
-  const hovered = canvasHoverCell.value;
-  if (!hovered) return null;
-  const item = displayItemAt(hovered.rowIndex);
-  const actualColIdx = visibleColumnIndexes.value[hovered.visibleColIdx];
-  if (!item || actualColIdx === undefined) return null;
-  const value = item.data[actualColIdx];
-  if (value === null || (usesMongoDocumentGridValues.value && value === MONGO_DOCUMENT_GRID_NULL)) return null;
-  if (editingCell.value?.rowId === item.id && editingCell.value.col === actualColIdx) return null;
-  if (readonlyTextCell.value?.rowId === item.id && readonlyTextCell.value.col === actualColIdx) return null;
-  const rawDisplay = formatGridItemCell(item, actualColIdx, false);
-  const displayText = gridCellDisplayValue(rawDisplay, flatteningMultiLineEnabled.value, false, true);
-  if (!hasZeroWidthCharacters(displayText)) return null;
-  const lines = formatZeroWidthSummaryLines(displayText);
-  if (lines.length === 0) return null;
-  const rect = canvasCellViewportRect(hovered.rowIndex, hovered.visibleColIdx);
-  if (!rect) return null;
-  const viewportWidth = canvasEffectiveViewportWidth();
-  const viewportHeight = canvasEffectiveViewportHeight();
-  if (rect.top + rect.height <= 0 || rect.top >= viewportHeight) return null;
-  const placeBelow = rect.top < 54;
-  const left = Math.max(rowNumberWidth.value + 4, Math.min(rect.left + 8, Math.max(rowNumberWidth.value + 4, viewportWidth - 360)));
-  return {
-    lines,
-    style: {
-      left: `${left}px`,
-      top: placeBelow ? `${rect.top + rect.height + 4}px` : `${Math.max(4, rect.top - 4)}px`,
-      transform: placeBelow ? undefined : "translateY(-100%)",
-    },
-  };
-});
-
 // 幽灵合成层只在后备存储（canvas.width/height）被重建时滞留，而后备存储仅随像素
 // 尺寸/DPR 变化而重建（见 canvasDataGridRenderer 对 pixelWidth/pixelHeight 的比较）。
 // 因此只有尺寸变化这一帧才画进隐藏 canvas 再翻转（换掉显示元素甩掉幽灵层）；纯滚动、
@@ -10527,7 +10506,6 @@ function drawCanvasGrid() {
     booleanDisplayMode: booleanDisplayMode.value,
     flatteningMultiLineEnabled: flatteningMultiLineEnabled.value,
     showWhitespace: showWhitespaceEnabled.value,
-    showZeroWidthChars: showZeroWidthCharsEnabled.value,
     stripedRows: dataGridStripedRows.value,
     zebraRowBg: settingsStore.editorSettings.dataGridZebraRowBg,
     crosshairRowBg: settingsStore.editorSettings.dataGridCrosshairRowBg,
@@ -10567,7 +10545,6 @@ watch(booleanCellValueStyle, () => {
 });
 watch(flatteningMultiLineEnabled, () => scheduleCanvasDraw());
 watch(showWhitespaceEnabled, () => scheduleCanvasDraw());
-watch(showZeroWidthCharsEnabled, () => scheduleCanvasDraw());
 watch(dataGridStripedRows, () => scheduleCanvasDraw());
 watch(colorizeDataGridCellTypes, () => scheduleCanvasDraw());
 watch(
@@ -14158,11 +14135,21 @@ function transposeColumnIndexKind(column: string): ColumnIndexKind | undefined {
   return kind && kind !== "none" ? kind : undefined;
 }
 
-function transposeColumnIndexText(kind: ColumnIndexKind): string {
-  if (kind === "primary") return t("grid.columnPrimaryIndex");
-  if (kind === "unique") return t("grid.columnUniqueIndex");
-  if (kind === "index") return t("grid.columnRegularIndex");
+function transposeColumnIndexHint(kind: ColumnIndexKind): string {
+  if (kind === "primary") return t("grid.columnPrimaryIndexHint");
+  if (kind === "unique") return t("grid.columnUniqueIndexHint");
+  if (kind === "index") return t("grid.columnRegularIndexHint");
   return "";
+}
+
+const transposeIndexIconHoveredColumn = ref<number | null>(null);
+
+function onTransposeIndexIconEnter(columnIndex: number) {
+  transposeIndexIconHoveredColumn.value = columnIndex;
+}
+
+function onTransposeIndexIconLeave(columnIndex: number) {
+  if (transposeIndexIconHoveredColumn.value === columnIndex) transposeIndexIconHoveredColumn.value = null;
 }
 
 function updateTransposeViewport() {
@@ -15710,13 +15697,21 @@ watch(
 // ---- 外键单元格跳转 ----
 const columnForeignKeyMap = computed(() => buildColumnForeignKeyMap(foreignKeys.value));
 const foreignKeyNavigationEnabled = computed(() => !!props.connectionId && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.foreignKeys);
+const resolvedForeignKeySourceColumns = computed(() =>
+  foreignKeyNavigationSourceColumns({
+    sourceColumns: props.sourceColumns,
+    displaySourceColumns: props.queryDisplaySourceColumns,
+    resultColumnCount: props.result.columns.length,
+    tableMeta: props.tableMeta,
+  }),
+);
 
 function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation | null {
   if (!foreignKeyNavigationEnabled.value) return null;
   const columnName = foreignKeySourceColumnName({
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     columnIndex: actualColIdx,
   });
   if (!columnName) return null;
@@ -15869,7 +15864,7 @@ function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKe
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   return cells ? association.foreignKey : null;
@@ -15894,7 +15889,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   if (!cells) return null;
@@ -17868,7 +17863,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         width: `${transposeTotalWidth}px`,
                       }"
                     >
-                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover">
+                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover" :disabled="transposeIndexIconHoveredColumn === item.columnIndex">
                         <div
                           data-native-clipboard
                           :data-grid-transpose-column-index="item.columnIndex"
@@ -17881,8 +17876,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :style="{ width: `${transposePinnedWidth}px` }"
                         >
                           <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden pr-5">
-                            <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :title="transposeColumnIndexText('primary')" />
-                            <Hash v-else-if="transposeColumnIndexKind(item.column)" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)" :title="transposeColumnIndexText(transposeColumnIndexKind(item.column)!)" />
+                            <LightTooltip v-if="transposeColumnIndexKind(item.column)" :text="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)" side="bottom" :side-offset="4" :delay="150" :disabled="columnHeaderTooltipsDisabled || !showColumnHeaderTooltips">
+                              <span class="inline-flex shrink-0 cursor-help items-center justify-center" @mouseenter="onTransposeIndexIconEnter(item.columnIndex)" @mouseleave="onTransposeIndexIconLeave(item.columnIndex)">
+                                <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator data-index-kind="primary" class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :aria-label="transposeColumnIndexHint('primary')" />
+                                <Hash
+                                  v-else
+                                  data-grid-transpose-index-indicator
+                                  :data-index-kind="transposeColumnIndexKind(item.column)"
+                                  class="h-3 w-3 shrink-0"
+                                  :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)"
+                                  :aria-label="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)"
+                                />
+                              </span>
+                            </LightTooltip>
                             <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
@@ -18037,9 +18043,6 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <template v-if="newRowCellPlaceholder(displayItems[cell.recordIndex], cell.valueIndex)">
                             <span class="text-muted-foreground/70 italic">{{ firstLineCellDisplayValue(newRowCellPlaceholder(displayItems[cell.recordIndex], cell.valueIndex) ?? "", flatteningMultiLineEnabled) }}</span>
                           </template>
-                          <template v-else-if="showZeroWidthCharsEnabled && displayItems[cell.recordIndex]?.data[cell.valueIndex] !== null && hasZeroWidthCharacters(gridCellDisplayValue(cell.display, flatteningMultiLineEnabled, showWhitespaceEnabled, true))">
-                            <DataGridZeroWidthText :text="gridCellDisplayValue(cell.display, flatteningMultiLineEnabled, showWhitespaceEnabled, true)" />
-                          </template>
                           <template v-else>{{ gridCellDisplayValue(cell.display, flatteningMultiLineEnabled, showWhitespaceEnabled) }}</template>
                           <div v-if="cellDetailButtonVisible(cell.recordIndex, cell.valueIndex)" class="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
                             <LightDropdownMenu
@@ -18139,6 +18142,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :column-primary-index-label="columnHeaderLabels.primaryIndex"
                     :column-unique-index-label="columnHeaderLabels.uniqueIndex"
                     :column-regular-index-label="columnHeaderLabels.regularIndex"
+                    :column-primary-index-hint="columnHeaderLabels.primaryIndexHint"
+                    :column-unique-index-hint="columnHeaderLabels.uniqueIndexHint"
+                    :column-regular-index-hint="columnHeaderLabels.regularIndexHint"
                     :column-index-kind="showIndexIndicatorsInHeader ? columnIndexMap.get(columnIndexNameKey(col.name)) : undefined"
                     :formatter-active="columnHasFormatter(col.actualColIdx)"
                     :formatter-label="columnHeaderLabels.formatterActive"
@@ -18814,15 +18820,6 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <Info class="h-3 w-3" />
                         </button>
                       </div>
-                      <div
-                        v-if="canvasZeroWidthTooltip"
-                        data-canvas-zero-width-tooltip="true"
-                        class="pointer-events-none absolute z-30 w-max max-w-md rounded-md border border-amber-500/40 bg-popover/95 px-2.5 py-1.5 text-[11px] text-popover-foreground shadow-md backdrop-blur-xs"
-                        :style="canvasZeroWidthTooltip.style"
-                      >
-                        <div class="mb-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">{{ t("grid.zeroWidthCharsTooltipTitle") }}</div>
-                        <div v-for="line in canvasZeroWidthTooltip.lines" :key="line" class="font-mono leading-snug whitespace-nowrap">{{ line }}</div>
-                      </div>
                     </div>
                   </div>
                   <!-- Infinite scroll loading indicator for Canvas -->
@@ -19022,9 +19019,6 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <template v-else>
                             <template v-if="newRowCellPlaceholder(item, col.actualColIdx)">
                               <span class="text-muted-foreground/70 italic">{{ firstLineCellDisplayValue(newRowCellPlaceholder(item, col.actualColIdx) ?? "", flatteningMultiLineEnabled) }}</span>
-                            </template>
-                            <template v-else-if="showZeroWidthCharsEnabled && item.data[col.actualColIdx] !== null && hasZeroWidthCharacters(gridCellDisplayValue(formatGridItemCell(item, col.actualColIdx), flatteningMultiLineEnabled, showWhitespaceEnabled, true))">
-                              <DataGridZeroWidthText :text="gridCellDisplayValue(formatGridItemCell(item, col.actualColIdx), flatteningMultiLineEnabled, showWhitespaceEnabled, true)" />
                             </template>
                             <template v-else>{{ gridCellDisplayValue(formatGridItemCell(item, col.actualColIdx), flatteningMultiLineEnabled, showWhitespaceEnabled) }}</template>
                             <div v-if="cellDetailButtonVisible(item.displayIndex, col.actualColIdx)" class="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">

@@ -156,39 +156,12 @@ pub fn top_level_statement_ranges(sql: &str) -> Vec<Range<usize>> {
 /// "schema"."table"` or `CREATE FOREIGN TABLE "schema"."table"`, returns the
 /// unescaped `(schema, table)` pair.
 pub fn parse_create_table_relation(stmt: &str) -> Option<(String, String)> {
-    let (schema, table) = parse_create_table_target(stmt)?;
-    Some((schema?, table))
-}
-
-/// The exported CREATE target can be unqualified when the source schema is omitted.
-pub fn parse_create_table_target(stmt: &str) -> Option<(Option<String>, String)> {
     let trimmed = stmt.trim_start();
     let rest =
         trimmed.strip_prefix("CREATE FOREIGN TABLE ").or_else(|| trimmed.strip_prefix("CREATE TABLE "))?.trim_start();
-    let (schema, table, _) = parse_relation_name(rest)?;
+    let (schema, rest) = unquote_ident(rest)?;
+    let (table, _) = unquote_ident(rest.strip_prefix('.')?)?;
     Some((schema, table))
-}
-
-/// Find an empty options list immediately following the parent of a rendered PostgreSQL partition.
-pub fn empty_postgres_partition_options_range(stmt: &str) -> Option<Range<usize>> {
-    let target = stmt.trim_start().strip_prefix("CREATE TABLE ")?.trim_start();
-    let (_, _, partition_clause) = parse_relation_name(target)?;
-    let parent = partition_clause.trim_start().strip_prefix("PARTITION OF ")?.trim_start();
-    let (_, _, parent_end) = parse_relation_name(parent)?;
-    let options = parent_end.trim_start();
-    let suffix = options.strip_prefix('(')?.trim_start().strip_prefix(')')?;
-    let start = stmt.len() - if suffix.starts_with(char::is_whitespace) { parent_end.len() } else { options.len() };
-    Some(start..stmt.len() - suffix.len())
-}
-
-fn parse_relation_name(target: &str) -> Option<(Option<String>, String, &str)> {
-    let (first, rest) = unquote_ident(target)?;
-    if let Some(tail) = rest.strip_prefix('.') {
-        let (table, tail) = unquote_ident(tail)?;
-        Some((Some(first), table, tail))
-    } else {
-        Some((None, first, rest))
-    }
 }
 
 fn unquote_ident(s: &str) -> Option<(String, &str)> {
@@ -246,26 +219,5 @@ mod tests {
     #[test]
     fn parse_create_table_relation_rejects_non_create_table() {
         assert!(parse_create_table_relation("ALTER TABLE \"s\".\"t\" ADD CONSTRAINT c CHECK (true);").is_none());
-    }
-
-    #[test]
-    fn empty_postgres_partition_options_are_distinct_from_table_columns_and_bounds() {
-        let source =
-            "CREATE TABLE \"a\".\"child\" PARTITION OF \"a\".\"pa\"\"rent\" (\n) FOR VALUES IN ('()'); -- keep ()";
-        let mut result = source.to_string();
-        result.replace_range(empty_postgres_partition_options_range(source).unwrap(), "");
-        assert_eq!(
-            result,
-            "CREATE TABLE \"a\".\"child\" PARTITION OF \"a\".\"pa\"\"rent\" FOR VALUES IN ('()'); -- keep ()"
-        );
-
-        for source in [
-            "CREATE TABLE \"PARTITION OF x\" (\n);",
-            "CREATE TABLE \"child\" PARTITION OF \"root\" FOR VALUES IN ('()');",
-            "CREATE TABLE \"child\" PARTITION OF \"root\" (/* retained comment */) DEFAULT;",
-            "CREATE TABLE \"child\" PARTITION OF \"root\" (CHECK (id > 0)) DEFAULT;",
-        ] {
-            assert!(empty_postgres_partition_options_range(source).is_none(), "{source}");
-        }
     }
 }

@@ -177,7 +177,7 @@ export async function runDatabaseExportUntilTerminal(request: api.DatabaseExport
   });
 }
 
-export async function runWithDatabaseBackupSnapshot(options: DatabaseBackupSnapshotOptions, operation: (snapshotSessionId: string | undefined) => Promise<api.ExportProgress>, shouldPropagateCleanupError: (result: api.ExportProgress) => boolean = () => true): Promise<api.ExportProgress> {
+export async function runWithDatabaseBackupSnapshot<T>(options: DatabaseBackupSnapshotOptions, operation: (snapshotSessionId: string | undefined) => Promise<T>, shouldPropagateCleanupError: (result: T) => boolean = () => true): Promise<T> {
   if (!options.enabled) return operation(undefined);
 
   if (options.reportCompletion) {
@@ -187,11 +187,13 @@ export async function runWithDatabaseBackupSnapshot(options: DatabaseBackupSnaps
     } catch (error) {
       throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
     }
-    let result: api.ExportProgress | undefined;
+    let result: T | undefined;
     let operationError: unknown;
+    let failed = false;
     try {
       result = await operation(sessionId);
     } catch (error) {
+      failed = true;
       operationError = error;
     }
     try {
@@ -203,26 +205,26 @@ export async function runWithDatabaseBackupSnapshot(options: DatabaseBackupSnaps
       // real error (timeout, dropped connection) behind the cleanup reply.
       const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
       if (message === "Transaction session not found" || isManualTransactionSessionExpired(error)) {
-        if (!result) throw operationError;
-        return result;
+        if (failed) throw operationError;
+        return result as T;
       }
       if (operationError instanceof SnapshotCompletionError && operationError.status === "unknown") throw operationError;
-      const cleanupError = error instanceof Error ? error.message : String(error);
-      const cancellationDetail = result?.status === "Cancelled" && result.error;
-      throw new SnapshotCompletionError("unknown", cancellationDetail ? `${cancellationDetail}\n${cleanupError}` : cleanupError);
+      throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
     }
-    if (!result) throw operationError;
-    return result;
+    if (failed) throw operationError;
+    return result as T;
   }
 
   const snapshot = await api.beginDatabaseBackupSnapshot(options.connectionId, options.database);
-  let result: api.ExportProgress | undefined;
+  let result: T | undefined;
+  let operationCompleted = false;
   try {
     result = await operation(snapshot.sessionId);
+    operationCompleted = true;
     return result;
   } finally {
     await api.rollbackManualTransaction(snapshot.sessionId).catch((error) => {
-      if (result && shouldPropagateCleanupError(result)) throw error;
+      if (operationCompleted && shouldPropagateCleanupError(result as T)) throw error;
     });
   }
 }

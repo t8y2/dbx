@@ -1,11 +1,9 @@
-import type { DatabaseType, QueryResult } from "@/types/database";
-import { isLegacyOracleMissingCursorPage, isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
+import type { QueryResult } from "@/types/database";
 
 /** Reach an offset using a forward-only cursor, keeping only the requested page. */
 export async function executeCursorOffsetPage(options: {
   offset: number;
   limit: number;
-  databaseType?: DatabaseType;
   fetchPage: (pageSize: number, sessionId?: string) => Promise<QueryResult[]>;
   closeSession: (sessionId: string) => Promise<unknown>;
   isCancelled: () => boolean;
@@ -37,8 +35,6 @@ export async function executeCursorOffsetPage(options: {
         if (sessionId) throw new Error("Result session ended before the requested page offset");
         return results;
       }
-      if (isQueryExecutionErrorResult(page)) throw queryResultFailure(page);
-      if (sessionId && isLegacyOracleMissingCursorPage(page, options.databaseType)) throw new Error("Query session not found");
       // Keep the previous cursor available for cleanup if a malformed response
       // promises more rows without returning its session.
       sessionId = page.session_id ?? (page.has_more ? sessionId : undefined);

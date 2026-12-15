@@ -3,18 +3,14 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import type { SqlExportDialogOptions, SqlExportOptions, SqlInsertMode } from "@/lib/export/sqlInsertMode";
+import type { SqlExportColumnSelection, SqlExportOptions, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import ExportExecutionMode from "./ExportExecutionMode.vue";
-import ExportAdvancedSettings from "./ExportAdvancedSettings.vue";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
-import { normalizeExportBatchSize, normalizeTableExportConcurrency } from "@/lib/export/exportReadOptions";
 
 const { t } = useI18n();
 const open = defineModel<boolean>("open", { default: false });
-const props = withDefaults(defineProps<SqlExportDialogOptions & { initialExecutionMode?: ManualExportMode }>(), { initialExecutionMode: "immediate", format: "sql", tableCount: 1 });
+const props = withDefaults(defineProps<{ allowSplit?: boolean; columns?: SqlExportColumnSelection[]; showExecutionMode?: boolean; initialExecutionMode?: ManualExportMode }>(), { initialExecutionMode: "immediate" });
 const selected = ref<SqlInsertMode>("batch");
-const batchSize = ref(props.defaultBatchSize ?? 0);
-const concurrency = ref(1);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 const selectedColumnIndexes = ref(props.columns?.map((column) => column.sourceIndex) ?? []);
 const splitSqlOutput = ref(false);
@@ -45,7 +41,6 @@ function normalizedSplitSqlPartMaxMb(): number {
 
 function onConfirm() {
   if (!canConfirm.value) return;
-  const selectedBatchSize = props.defaultBatchSize === undefined ? undefined : normalizeExportBatchSize(batchSize.value, props.defaultBatchSize);
   outcomeEmitted = true;
   open.value = false;
   emit("confirm", {
@@ -53,8 +48,6 @@ function onConfirm() {
     splitMaxMb: props.allowSplit && splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
     ...(columnSelectionEnabled.value ? { selectedColumns: selectedColumns.value } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
-    ...(selectedBatchSize !== props.defaultBatchSize ? { batchSize: selectedBatchSize } : {}),
-    ...(props.tableCount > 1 ? { concurrency: normalizeTableExportConcurrency(concurrency.value, props.tableCount) } : {}),
   });
 }
 
@@ -82,26 +75,24 @@ function onOpenChange(value: boolean) {
   <Dialog v-model:open="open" @update:open="onOpenChange">
     <DialogContent class="grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-md" @interact-outside.prevent>
       <DialogHeader>
-        <DialogTitle>{{ t(props.format === "sql" ? "grid.sqlInsertModeTitle" : props.format === "csv" ? "grid.exportCsv" : "grid.exportJson") }}</DialogTitle>
+        <DialogTitle>{{ t("grid.sqlInsertModeTitle") }}</DialogTitle>
       </DialogHeader>
       <div class="min-h-0 space-y-3 overflow-y-auto py-2">
-        <template v-if="props.format === 'sql'">
-          <p class="text-sm text-muted-foreground">{{ t("grid.sqlInsertModePrompt") }}</p>
-          <label class="flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors hover:bg-accent/50">
-            <input v-model="selected" type="radio" value="batch" class="mt-0.5 h-4 w-4 shrink-0" data-sql-insert-mode="batch" />
-            <span class="min-w-0">
-              <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeBatch") }}</span>
-              <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeBatchDescription") }}</span>
-            </span>
-          </label>
-          <label class="flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors hover:bg-accent/50">
-            <input v-model="selected" type="radio" value="single" class="mt-0.5 h-4 w-4 shrink-0" data-sql-insert-mode="single" />
-            <span class="min-w-0">
-              <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeSingle") }}</span>
-              <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeSingleDescription") }}</span>
-            </span>
-          </label>
-        </template>
+        <p class="text-sm text-muted-foreground">{{ t("grid.sqlInsertModePrompt") }}</p>
+        <label class="flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors hover:bg-accent/50">
+          <input v-model="selected" type="radio" value="batch" class="mt-0.5 h-4 w-4 shrink-0" data-sql-insert-mode="batch" />
+          <span class="min-w-0">
+            <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeBatch") }}</span>
+            <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeBatchDescription") }}</span>
+          </span>
+        </label>
+        <label class="flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors hover:bg-accent/50">
+          <input v-model="selected" type="radio" value="single" class="mt-0.5 h-4 w-4 shrink-0" data-sql-insert-mode="single" />
+          <span class="min-w-0">
+            <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeSingle") }}</span>
+            <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeSingleDescription") }}</span>
+          </span>
+        </label>
         <div v-if="columnSelectionEnabled" class="space-y-2 rounded-md border p-3" data-sql-export-columns>
           <div class="flex items-center justify-between gap-3">
             <div>
@@ -137,7 +128,6 @@ function onOpenChange(value: boolean) {
           </p>
         </div>
         <ExportExecutionMode v-if="props.showExecutionMode" v-model="executionMode" />
-        <ExportAdvancedSettings v-if="props.defaultBatchSize !== undefined || props.tableCount > 1" v-model="batchSize" v-model:concurrency="concurrency" :default-batch-size="props.defaultBatchSize" :table-count="props.tableCount" :initially-open="props.advancedOpen" />
       </div>
       <DialogFooter>
         <Button variant="outline" @click="onCancel">{{ t("common.cancel") }}</Button>

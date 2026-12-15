@@ -5,7 +5,6 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { QueryResult } from "@/types/database";
-import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 
@@ -179,48 +178,6 @@ afterEach(() => {
 });
 
 describe("DataGrid pagination shortcuts", () => {
-  it("keeps export and load-all in the footer when the top toolbar slot is unavailable", async () => {
-    const { host, gridState } = mountGrid();
-    gridState.value = { exportActionsToolbar: "grid" };
-    await settle();
-
-    expect(host.querySelectorAll('button[aria-label="Export"]')).toHaveLength(1);
-    expect(host.querySelectorAll('button[aria-label="Load all and go to the last row"]')).toHaveLength(1);
-  });
-
-  it.each([
-    ["session-lost", "grid.paginationSessionLost"],
-    ["disconnected", "grid.paginationDisconnected"],
-    ["failed", "grid.paginationFailed"],
-  ] as const)("renders a %s pagination failure beside the retained rows", async (kind, messageKey) => {
-    const { host, paginate, gridState } = mountGrid();
-    const result: QueryResult = { columns: ["id"], rows: [[17]], affected_rows: 0, execution_time_ms: 1 };
-    gridState.value = { result };
-    await settle();
-    const root = gridRoot(host);
-    dispatchShortcut(root, "F3");
-    await settle();
-    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([300, 100]);
-
-    const message = "Page request timed out";
-    resultPaginationFailures.set(result, { kind, errorResult: { ...result, execution_error: true, rows: [[message]] } });
-    await settle();
-    expect(root.querySelector('[role="status"][aria-atomic="true"]')?.textContent).toContain(i18n.global.t(messageKey, { message }));
-    expect(root.querySelector("[data-grid-column-count]")).not.toBeNull();
-    dispatchShortcut(root, "F3");
-    await settle();
-    if (kind === "session-lost") {
-      expect(paginate).toHaveBeenCalledOnce();
-      expect(root.querySelector(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)).toBeNull();
-    } else {
-      expect(paginate.mock.calls[1]?.slice(0, 2)).toEqual([300, 100]);
-    }
-
-    gridState.value = { result: { ...result, rows: [[18]] } };
-    await settle();
-    expect(root.querySelector('[role="status"][aria-atomic="true"]')?.textContent?.trim()).toBe("");
-  });
-
   it("warns only when the exported page may omit rows and respects the view option", async () => {
     const { host, gridState, settingsStore } = mountGrid();
     await settle();

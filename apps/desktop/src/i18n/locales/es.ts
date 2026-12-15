@@ -3363,6 +3363,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Mostrar seleccionadas",
     showSelectedColumnsHint: "Mostrar solo los campos que coinciden con la búsqueda actual.",
     viewOptions: "Opciones de vista",
+    showQueryResultDdlButton: "Mostrar botón DDL",
     resultRunDisplayMode: "Pestañas de resultados",
     resultRunDisplayList: "Lista",
     resultRunDisplayTabs: "Pestañas",
@@ -4523,7 +4524,7 @@ export default withEnglishFallback({
     catOther: "Otro",
     unsupported: "El plan de ejecución aún no está disponible para esta base de datos",
     emptySql: "No hay SQL para analizar",
-    unsafe: "Esta versión solo analiza sentencias SELECT / WITH / TABLE / VALUES",
+    unsafe: "Selecciona una sola sentencia SQL compatible. La compatibilidad depende de la base de datos y del modo del plan de ejecución.",
   },
   profile: {
     title: "Perfil",
@@ -6113,6 +6114,14 @@ export default withEnglishFallback({
     stepSkipped: "Omitido porque falló un paso anterior requerido.",
     selectedObjectsCount: "{count} objetos seleccionados",
     generatePassword: "Generar contraseña",
+    resourceLimits: "Límites de recursos",
+    max_user_connections: "Número máximo de conexiones concurrentes",
+    max_connections: "Número máximo de conexiones por hora",
+    max_questions: "Número máximo de consultas por hora",
+    max_updates: "Número máximo de actualizaciones por hora",
+    limitHint: "Si se establece en 0, el número de conexiones concurrentes seguirá la configuración global max_user_connections y no se aplicará ningún límite a los elementos correspondientes por hora.",
+    invalidLimit: "Introduzca un número entero entre 0 y 4294967295.",
+    limitsUnavailable: "No se pueden leer los límites de recursos de esta cuenta.",
   },
   nativeJobs: {
     readOnlyNotice: "En esta versión los trabajos de GaussDB son de solo lectura: puedes consultarlos, pero crear, editar y eliminar aún no está disponible.",
@@ -8423,6 +8432,8 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Conservar los marcadores de posición de plantilla en cadenas entre comillas simples",
   },
   transfer: {
+    selectOrCreateDatabase: "Selecciona una base o introduce un nombre nuevo",
+    createDatabaseHint: "Al confirmar se creará la base antes de la vista previa. Se conservará si cancelas la transferencia.",
     preparingReview: "Preparando el plan de transferencia",
     reviewBeforeStart: "Selecciona Iniciar transferencia para revisar el plan y confirmar antes de escribir datos.",
     log: {
@@ -8491,6 +8502,9 @@ export default withEnglishFallback({
     targetTableNameCase: "Mayúsculas/minúsculas de tabla destino",
     targetColumnNameCase: "Mayúsculas/minúsculas de columna destino",
     quoteTargetColumnNames: "Citar columnas de destino",
+    stripNotNull: "Eliminar restricciones NOT NULL",
+    stripNotNullHint:
+      "Solo para creación de tablas entre dialectos distintos: omite las restricciones NOT NULL en columnas que no son clave primaria (p. ej., para dialectos como Oracle que tratan las cadenas vacías como NULL). Las transferencias del mismo dialecto conservan el DDL nativo sin cambios.",
     tableNameCasePreserve: "Conservar",
     tableNameCaseLower: "Convertir a minúsculas",
     tableNameCaseUpper: "Convertir a mayúsculas",

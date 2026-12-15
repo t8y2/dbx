@@ -8055,6 +8055,7 @@ async function openExternalUrl(url: string) {
                   <!-- The previous list survives a failed refresh (#16628), so mark it instead of pretending it is current. -->
                   <AlertTriangle v-if="aiSchemaRefreshFailed" class="h-3 w-3 shrink-0 text-amber-500" :title="t('ai.schemaRefreshFailed')" :aria-label="t('ai.schemaRefreshFailed')" data-ai-schema-refresh-failed />
                   <SearchableSelect
+                    object-kind="SCHEMA"
                     :model-value="boundSchema || ''"
                     :options="aiSchemaOptions.length ? aiSchemaOptions : boundSchema ? [boundSchema] : []"
                     :placeholder="t('editor.selectSchema')"

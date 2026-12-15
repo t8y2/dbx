@@ -611,10 +611,11 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
 }
 
 const utilityVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections, settingsStore.editorSettings.sidebarShowTreeTools));
-const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(store.projectRelationalNavigationTree(utilityVisibility.value.nodes, false, false)), settingsStore.editorSettings.sidebarConnectionSortMode));
+const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(utilityVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
 const relationalScopeSelectors = computed(() => {
   const collect = (nodes: readonly TreeNode[]): TreeNode[] => nodes.flatMap((node) => (node.type === "relational-scope" ? [node] : node.isExpanded ? collect(node.children ?? []) : []));
-  return collect(displayedTreeNodes.value);
+  // Only the selection watcher can discard source groups. Search and rendering still need them.
+  return collect(store.projectRelationalNavigationTree(displayedTreeNodes.value, false, false));
 });
 watch(
   () => JSON.stringify(relationalScopeSelectors.value.map((node) => [node.id, node.relationalNavigationSelection, !!node.connectionId && store.connectedIds.has(node.connectionId)])),

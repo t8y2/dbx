@@ -678,9 +678,9 @@ function changeKind() {
   void loadJobs();
 }
 
-function initializeCreateJobStyle() {
+function initializeCreateJobStyle(categoryChanged = false) {
   const category = pageScope.value?.schedulerCategory;
-  if (category && !schedulerCreateDraft.value.attributes?.JOB_STYLE) {
+  if (category && (categoryChanged || !schedulerCreateDraft.value.attributes?.JOB_STYLE)) {
     schedulerCreateDraft.value.attributes ??= {};
     schedulerCreateDraft.value.attributes.JOB_STYLE = { kind: "set", value: category === "regular" ? "REGULAR" : category === "lightweight" ? "LIGHTWEIGHT" : "IN_MEMORY_RUNTIME" };
   }
@@ -967,7 +967,7 @@ watch(
 );
 watch(
   createTarget,
-  () => {
+  (_, previousTarget) => {
     if (workspace) workspace.creationTarget = createTarget.value;
     contextRefreshGeneration++;
     jobsRequest++;
@@ -979,7 +979,8 @@ watch(
     context.value = undefined;
     createOwner.value = chosenCreationTarget.value?.schema ?? "";
     if (chosenCreationTarget.value) createKind.value = chosenCreationTarget.value.kind;
-    initializeCreateJobStyle();
+    const previousCategory = props.creationTargets?.find((target) => JSON.stringify(target) === previousTarget)?.schedulerCategory;
+    initializeCreateJobStyle(previousCategory !== pageScope.value?.schedulerCategory);
     void loadJobs();
   },
   { flush: "sync" },

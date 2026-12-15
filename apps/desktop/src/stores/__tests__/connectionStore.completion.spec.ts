@@ -195,6 +195,23 @@ describe("connectionStore completion assistant", () => {
     setActivePinia(createPinia());
   });
 
+  it("retains only PUBLIC synonyms from listTables metadata for an unqualified Oracle lookup", async () => {
+    const listTables = vi.fn().mockResolvedValue([
+      { name: "PUBLIC_ALIAS", table_type: "SYNONYM" },
+      { name: "PUBLIC_TABLE", table_type: "TABLE" },
+    ]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oracleConnection()];
+    store.connectedIds.add("oracle-1");
+    await store.listCompletionTables("oracle-1", "ORCL", "", undefined, "PUBLIC");
+    expect(listTables).toHaveBeenCalledOnce();
+    const matches = store.lookupLocalCompletionTables("oracle-1", "ORCL", "", 20, undefined, undefined, { schema: "A", includePublicSynonyms: true });
+    expect(matches).toEqual([expect.objectContaining({ schema: "PUBLIC", name: "PUBLIC_ALIAS", tableType: "SYNONYM" })]);
+  });
+
   it.each(["oracle", "oceanbase-oracle"] as const)("%s scopes warm completion candidates before limiting and permits explicitly qualified hidden owners", async (dbType) => {
     const candidates = [
       { name: "A_OTHER", schema: "B", kind: "table", data_type: "TABLE" },

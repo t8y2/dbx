@@ -791,7 +791,9 @@ let navigationVisibilityKind = "";
 let editingTargetFingerprint: string | undefined;
 const editedNavigationVisibilityFields = new Set<(typeof navigationVisibilityFields)[number]>();
 const editedVisibleSchemaKeys = new Set<string>();
+let resetTargetVisibility = false;
 function rememberNavigationVisibilityDraft() {
+  resetTargetVisibility = false;
   editedNavigationVisibilityFields.clear();
   editedVisibleSchemaKeys.clear();
   navigationVisibilityBaseline = Object.fromEntries(navigationVisibilityFields.map((field) => [field, JSON.stringify(form.value[field])]));
@@ -801,9 +803,10 @@ function navigationVisibilityEditOptions() {
   const sameKind = navigationVisibilityKind === JSON.stringify([form.value.db_type, form.value.driver_profile]);
   const preserveNavigationVisibility = sameKind ? navigationVisibilityFields.filter((field) => !editedNavigationVisibilityFields.has(field) && JSON.stringify(form.value[field]) === navigationVisibilityBaseline[field]) : [];
   const previousSchemas = (JSON.parse(navigationVisibilityBaseline.visible_schemas ?? "{}") ?? {}) as Record<string, string[]>;
-  const changedKeys = sameKind
-    ? [...new Set([...Object.keys(previousSchemas), ...Object.keys(form.value.visible_schemas ?? {}), ...editedVisibleSchemaKeys])].filter((key) => editedVisibleSchemaKeys.has(key) || JSON.stringify(previousSchemas[key]) !== JSON.stringify(form.value.visible_schemas?.[key]))
-    : [];
+  const changedKeys =
+    sameKind && !resetTargetVisibility
+      ? [...new Set([...Object.keys(previousSchemas), ...Object.keys(form.value.visible_schemas ?? {}), ...editedVisibleSchemaKeys])].filter((key) => editedVisibleSchemaKeys.has(key) || JSON.stringify(previousSchemas[key]) !== JSON.stringify(form.value.visible_schemas?.[key]))
+      : [];
   return { preserveNavigationVisibility, updatedVisibleSchemaKeys: changedKeys.length ? changedKeys : undefined, expectedFingerprint: editingTargetFingerprint };
 }
 function applySavedNavigationVisibility(config: ConnectionConfig) {
@@ -7234,9 +7237,12 @@ watch(
     form.value.visible_databases = undefined;
     form.value.visible_schemas = undefined;
     form.value.schema_visibility = { migrate_legacy: false, databases: {} };
-    navigationVisibilityBaseline.visible_databases = undefined;
-    navigationVisibilityBaseline.visible_schemas = undefined;
-    navigationVisibilityBaseline.schema_visibility = JSON.stringify(form.value.schema_visibility);
+    // A different target replaces the entire filter set, including unvisited schema buckets.
+    resetTargetVisibility = true;
+    editedVisibleSchemaKeys.clear();
+    editedNavigationVisibilityFields.add("visible_databases");
+    editedNavigationVisibilityFields.add("visible_schemas");
+    editedNavigationVisibilityFields.add("schema_visibility");
     resetVisibleDatabaseDraftState();
     resetVisibleSchemasState();
   },

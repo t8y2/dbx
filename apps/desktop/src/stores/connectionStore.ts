@@ -4474,12 +4474,13 @@ export const useConnectionStore = defineStore("connection", () => {
         schema,
         type: sqlObjectNavigationTypeFromTableType(table.table_type),
         ...(detail ? { detail, comment } : {}),
-        ...completionStableTableType(table.table_type),
+        ...completionTableTypeMetadata(table.table_type),
       };
     });
   }
 
-  function completionStableTableType(tableType: string | null | undefined): Partial<Pick<SqlCompletionTable, "tableType">> {
+  function completionTableTypeMetadata(tableType: string | null | undefined): Partial<Pick<SqlCompletionTable, "tableType">> {
+    if (tableType?.trim().toUpperCase() === "SYNONYM") return { tableType: "SYNONYM" };
     if (!tableType || !isTdengineStableTableType(tableType)) return {};
     return { tableType: tableType.trim() };
   }
@@ -12004,8 +12005,7 @@ export const useConnectionStore = defineStore("connection", () => {
           schema: candidate.schema ?? undefined,
           type: sqlObjectNavigationTypeFromTableType(candidate.data_type || candidate.kind),
           ...(detail ? { detail, comment } : {}),
-          ...completionStableTableType(candidate.data_type),
-          ...(candidate.data_type === "SYNONYM" ? { tableType: "SYNONYM" } : {}),
+          ...completionTableTypeMetadata(candidate.data_type),
         };
         if (candidate.target_name) {
           const targetType = candidate.target_type ? sqlObjectNavigationTypeFromTableType(candidate.target_type) : undefined;

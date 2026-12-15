@@ -529,14 +529,20 @@ describe("connection form navigation visibility persistence", () => {
     expect(fixture.backend.listSchemas).toHaveBeenCalledOnce();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
   });
-  it("preserves every untouched navigation field while saving a changed host", async () => {
+  it("replaces target-specific filters while keeping display preferences on a host change", async () => {
     const saved = config();
     await mount(saved);
     await inputWithValue(saved.host, "edited.test");
     button("Save").click();
     await settle();
-    expect(fixture.store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host: "edited.test" }), expect.objectContaining({ preserveNavigationVisibility: expect.arrayContaining(navigationKeys), expectedFingerprint: connectionConfigFingerprint(saved) }));
-    expect(fixture.store.updateConnection.mock.calls[0][1].preserveNavigationVisibility).toHaveLength(5);
+    expect(fixture.store.updateConnection).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host: "edited.test", schema_visibility: { migrate_legacy: false, databases: {} } }),
+      expect.objectContaining({ preserveNavigationVisibility: ["show_system_schemas", "visible_database_patterns"], expectedFingerprint: connectionConfigFingerprint(saved) }),
+    );
+    const [submitted, options] = fixture.store.updateConnection.mock.calls[0];
+    expect(submitted.visible_databases).toBeUndefined();
+    expect(submitted.visible_schemas).toBeUndefined();
+    expect(options.updatedVisibleSchemaKeys).toBeUndefined();
   });
   it("only replaces the explicitly edited schema database bucket", async () => {
     await mount(config({ visible_databases: undefined, visible_database_patterns: undefined }));
@@ -589,7 +595,8 @@ describe("connection form navigation visibility persistence", () => {
     const [submitted, options] = fixture.store.updateConnection.mock.calls[0];
     expect(submitted.schema_visibility).toEqual({ migrate_legacy: false, databases: { orders: {} } });
     expect(options.preserveNavigationVisibility).not.toContain("schema_visibility");
-    expect(options.updatedVisibleSchemaKeys).toEqual(["orders"]);
+    // Merging just "orders" would keep the previous host's other schemas.
+    expect(options.updatedVisibleSchemaKeys).toBeUndefined();
   });
   it("uses the saved visibility as the baseline for a second host-only save in a controlled open dialog", async () => {
     const saved = config();
@@ -608,8 +615,7 @@ describe("connection form navigation visibility persistence", () => {
     expect(fixture.store.updateConnection).toHaveBeenCalledTimes(2);
     const [submitted, options] = fixture.store.updateConnection.mock.calls[1];
     expect(submitted).toMatchObject({ host: "second.test", show_system_schemas: true, visible_database_patterns: ["new%"] });
-    expect(options.preserveNavigationVisibility).toEqual(expect.arrayContaining(navigationKeys));
-    expect(options.preserveNavigationVisibility).toHaveLength(5);
+    expect(options.preserveNavigationVisibility).toEqual(["show_system_schemas", "visible_database_patterns"]);
     expect(options.updatedVisibleSchemaKeys ?? []).toEqual([]);
   });
   it("keeps this edit's transient password after the Store returns a blank persisted password", async () => {

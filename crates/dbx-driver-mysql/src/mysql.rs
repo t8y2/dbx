@@ -6063,7 +6063,32 @@ pub async fn list_objects_page(
             Err(error) => last_error = Some(error.to_string()),
         }
     }
-    Err(last_error.unwrap_or_else(|| "Object directory returned no result".to_string()))
+    // The compatibility reader checks out its own connection, including for SHOW TABLES.
+    drop(conn);
+    log::debug!(
+        "Retrying object directory sources separately for database `{database}`: {}",
+        last_error.as_deref().unwrap_or("Object directory returned no result")
+    );
+    let result = list_objects(pool, database, Some(object_types), None, None).await?;
+    Ok(directory_fallback_page(result.objects, limit, offset))
+}
+
+fn directory_fallback_page(mut objects: Vec<ObjectInfo>, limit: usize, offset: usize) -> Vec<ObjectInfo> {
+    // Match the UNION's binary order before applying one window across all surviving sources.
+    fn key(object: &ObjectInfo) -> (u8, &str, &str, Option<&str>, Option<&str>) {
+        let rank = match object.object_type.as_str() {
+            "TABLE" => 0,
+            "VIEW" => 1,
+            "PROCEDURE" => 2,
+            "FUNCTION" => 3,
+            "TRIGGER" => 5,
+            "EVENT" => 6,
+            _ => 7,
+        };
+        (rank, &object.name, &object.object_type, object.parent_schema.as_deref(), object.parent_name.as_deref())
+    }
+    objects.sort_by(|left, right| key(left).cmp(&key(right)));
+    objects.into_iter().skip(offset).take(limit).collect()
 }
 
 fn object_query_supports_paging(object_types: Option<&[String]>) -> bool {
@@ -6139,7 +6164,7 @@ pub async fn list_objects(
             objects.extend(
                 list_table_objects_show_filtered(pool, database, object_types, query_limit, query_offset).await?,
             );
-            if !wants_routines {
+            if !wants_routines && !wants_trigger_objects(object_types) && !wants_event_objects(object_types) {
                 return Ok(PagedObjectList { objects, paging_applied });
             }
             conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
@@ -11771,6 +11796,22 @@ mod tests {
         assert!(!sql.contains("information_schema.TABLES"));
         assert!(!sql.contains("information_schema.ROUTINES"));
         assert!(sql.ends_with("LIMIT 1000 OFFSET 1000"));
+    }
+
+    #[test]
+    fn mysql_directory_fallback_pages_surviving_sources_in_binary_order() {
+        // SHOW TABLES may mix views with tables, while unsupported routines may be absent.
+        let objects = vec![
+            mysql_test_object("a", "VIEW"),
+            mysql_test_object("b", "TABLE"),
+            mysql_test_object("Z", "TABLE"),
+            mysql_test_object("a", "TRIGGER"),
+            mysql_test_object("a", "EVENT"),
+        ];
+        let page = directory_fallback_page(objects, 3, 1);
+        let names: Vec<_> = page.iter().map(|object| (object.object_type.as_str(), object.name.as_str())).collect();
+        assert_eq!(names, [("TABLE", "b"), ("VIEW", "a"), ("TRIGGER", "a")]);
+        assert!(directory_fallback_page(Vec::new(), 10, 0).is_empty());
     }
 
     #[test]

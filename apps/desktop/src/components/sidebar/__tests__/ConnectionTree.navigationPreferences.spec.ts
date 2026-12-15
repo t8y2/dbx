@@ -60,6 +60,34 @@ async function clickMenuItem(nodeId: string, labelKey: string, group?: string) {
 }
 
 describe("navigation preference shortcuts", () => {
+  it("renders grouped objects next to the schema selector after search projection", async () => {
+    const { store } = await mountTree("postgres");
+    vi.spyOn(store, "changeRelationalNavigationSelection").mockResolvedValue(undefined);
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "grouped";
+    const database = store.treeNodes[0].children![0];
+    database.isExpanded = true;
+    const scope = { connectionId: "catalogs", database: "actual", schema: "public" };
+    database.children = [
+      {
+        ...scope,
+        id: "actual-public",
+        label: "public",
+        type: "schema",
+        children: [
+          { ...scope, id: "tables", type: "group-tables", label: "tree.tables", children: [] },
+          { ...scope, id: "views", type: "group-views", label: "tree.views", children: [] },
+          { ...scope, id: "procedures", type: "group-procedures", label: "tree.procedures", children: [] },
+        ],
+      },
+    ];
+    await nextTick();
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-node-id]")].map((row) => row.dataset.nodeId!);
+    expect(document.querySelector('select[aria-label="Schema"]')).not.toBeNull();
+    for (const type of ["group-tables", "group-views", "group-procedures"]) {
+      expect(rows.some((id) => id.startsWith("__relational_navigation:") && id.includes(type))).toBe(true);
+    }
+  });
+
   it.each([
     { dbType: "oracle", node: "catalogs", label: "visibleSchemas.title", catalog: undefined },
     { dbType: "postgres", node: "actual-db", label: "visibleSchemas.title", catalog: "actual" },

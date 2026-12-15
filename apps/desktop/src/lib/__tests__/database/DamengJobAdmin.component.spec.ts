@@ -247,6 +247,25 @@ it("opens aggregate creation without a runtime context or list and binds only th
   expect(button(root, "damengJobAdmin.previewSql").disabled).toBe(false);
 });
 
+it("updates the job style when switching scheduler categories in aggregate creation", async () => {
+  mocks.nativeJobOpenContext.mockResolvedValue({ scope: { ...scope, database: "DB" }, engine: "oracle", sessionUser: "A", actualDatabase: "DB", productVersion: "19.3" });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const targets = (["regular", "lightweight", "in-memory"] as const).map((schedulerCategory) => ({ database: "DB", schema: "A", kind: "scheduler" as const, schedulerCategory }));
+  const workspace: NativeJobWorkspaceState = {};
+  const app = createApp(DatabaseJobAdmin, { connection: { ...connection, db_type: "oracle" }, creationTargets: targets, workspace });
+  app.mount(root);
+  mounted.push({ app, root });
+  await flush();
+  const selector = root.querySelector<HTMLSelectElement>('select[aria-label="nativeJobs.owner"]')!;
+  for (const [index, value] of ["REGULAR", "LIGHTWEIGHT", "IN_MEMORY_RUNTIME"].entries()) {
+    selector.value = JSON.stringify(targets[index]);
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(workspace.snapshot).toMatchObject({ create: { scheduler: { attributes: { JOB_STYLE: { kind: "set", value } } } } });
+  }
+});
+
 it("retains the aggregate creation target and draft across a real unmount", async () => {
   mocks.nativeJobOpenContext.mockResolvedValue({ scope: { ...scope, database: "DB" }, engine: "oracle", sessionUser: "A", actualDatabase: "DB", productVersion: "19.3" });
   const targets = [{ database: "DB", schema: "A", kind: "scheduler" as const }];

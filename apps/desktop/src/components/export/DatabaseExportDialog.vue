@@ -1317,7 +1317,7 @@ watch(
           <div v-if="exportAllDatabases && databases.length" class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <Label class="text-xs">{{ t("databaseExport.databaseSelection") }}</Label>
-              <div class="text-px-11 text-muted-foreground">
+              <div class="text-[11px] text-muted-foreground">
                 {{ t("databaseExport.selectedDatabases", { selected: selectedDatabases.length, total: databases.length }) }}
               </div>
             </div>
@@ -1372,7 +1372,7 @@ watch(
           <div v-if="!exportAllDatabases && schema && !isPostgresAllSchemas" class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <Label class="text-xs">{{ t("databaseExport.tableSelection") }}</Label>
-              <div v-if="tables.length" class="text-px-11 text-muted-foreground">
+              <div v-if="tables.length" class="text-[11px] text-muted-foreground">
                 {{ t("databaseExport.selectedTables", { selected: selectedObjectCount, total: tables.length }) }}
               </div>
             </div>
@@ -1458,7 +1458,7 @@ watch(
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
                 {{ t("databaseExport.standardSqlInsert") }}
               </button>
-              <p class="pl-5 text-px-11 text-muted-foreground">
+              <p class="pl-5 text-[11px] text-muted-foreground">
                 {{ t("databaseExport.standardSqlInsertDescription") }}
               </p>
             </div>
@@ -1472,7 +1472,7 @@ watch(
                 <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
                 <span>{{ t("grid.sqlInsertModeSingle") }}</span>
               </label>
-              <p class="pl-5 text-px-11 text-muted-foreground">
+              <p class="pl-5 text-[11px] text-muted-foreground">
                 {{ insertMode === "single" ? t("grid.sqlInsertModeSingleDescription") : t("grid.sqlInsertModeBatchDescription") }}
               </p>
             </div>
@@ -1499,7 +1499,7 @@ watch(
                 @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()"
               />
             </div>
-            <p v-if="splitSqlBySize" class="pl-5 text-px-11 text-muted-foreground">
+            <p v-if="splitSqlBySize" class="pl-5 text-[11px] text-muted-foreground">
               {{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}
             </p>
             <button v-if="canSplitSqlByTable" type="button" class="flex min-w-0 items-center gap-2 text-left text-xs" :aria-pressed="splitSqlByTable" @click="splitSqlOutput = splitSqlByTable ? false : 'table'">
@@ -1525,7 +1525,7 @@ watch(
                 @blur="rowsPerTableLimitInput = normalizedRowsPerTableLimit().toString()"
               />
             </div>
-            <p v-if="includeData && limitRowsPerTable" class="pl-5 text-px-11 text-muted-foreground">
+            <p v-if="includeData && limitRowsPerTable" class="pl-5 text-[11px] text-muted-foreground">
               {{ t("databaseExport.limitRowsPerTableDescription") }}
             </p>
             <div v-if="includeData && limitRowsPerTable" class="pl-5 space-y-1.5">
@@ -1545,7 +1545,7 @@ watch(
                   <span>{{ t("databaseExport.rowLimitSortLatestFirst") }}</span>
                 </label>
               </div>
-              <p class="text-px-11 text-muted-foreground">
+              <p class="text-[11px] text-muted-foreground">
                 {{ t("databaseExport.rowLimitSortDescription") }}
               </p>
             </div>

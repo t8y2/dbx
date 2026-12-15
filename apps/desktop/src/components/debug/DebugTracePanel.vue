@@ -38,11 +38,11 @@ const summary = computed(() => {
         <Square class="h-3.5 w-3.5" />
         {{ t("plDebug.trace.stop") }}
       </Button>
-      <span v-if="store.traceRunning" class="text-px-11 text-muted-foreground">{{ t("plDebug.trace.running") }}</span>
+      <span v-if="store.traceRunning" class="text-[11px] text-muted-foreground">{{ t("plDebug.trace.running") }}</span>
     </div>
-    <p class="text-px-11 text-muted-foreground">{{ t("plDebug.trace.hint") }}</p>
-    <p v-if="summary" class="text-px-11 text-muted-foreground">{{ summary }}</p>
-    <p v-if="store.traceResult?.truncated" class="text-px-11 text-amber-600 dark:text-amber-400">{{ t("plDebug.trace.truncated") }}</p>
+    <p class="text-[11px] text-muted-foreground">{{ t("plDebug.trace.hint") }}</p>
+    <p v-if="summary" class="text-[11px] text-muted-foreground">{{ summary }}</p>
+    <p v-if="store.traceResult?.truncated" class="text-[11px] text-amber-600 dark:text-amber-400">{{ t("plDebug.trace.truncated") }}</p>
     <div class="min-h-0 flex-1 overflow-auto">
       <table v-if="store.traceResult && store.traceResult.lines.length > 0" class="w-full text-xs">
         <thead class="sticky top-0 bg-background">

@@ -43,106 +43,6 @@
 
 @import "shadcn-vue/tailwind.css";
 
-@theme inline {
-  --text-xs: calc(0.75rem * var(--dbx-text-scale, 1));
-  --text-sm: calc(0.875rem * var(--dbx-text-scale, 1));
-  --text-base: calc(1rem * var(--dbx-text-scale, 1));
-  --text-lg: calc(1.125rem * var(--dbx-text-scale, 1));
-  --text-xl: calc(1.25rem * var(--dbx-text-scale, 1));
-  --text-2xl: calc(1.5rem * var(--dbx-text-scale, 1));
-  --text-3xl: calc(1.875rem * var(--dbx-text-scale, 1));
-  --text-4xl: calc(2.25rem * var(--dbx-text-scale, 1));
-}
-
-@layer base {
-  :root {
-    --dbx-text-scale: var(--dbx-operation-text-scale, 1);
-  }
-
-  body {
-    font-size: var(--dbx-operation-font-size, 14px);
-  }
-
-  :where(p, [data-slot="dialog-description"], [data-slot="alert-dialog-description"], [data-slot="tooltip-content"], [data-slot="field-description"], .dbx-reading-text) {
-    --dbx-text-scale: var(--dbx-reading-text-scale, 1);
-    --dbx-text-font-family: var(--dbx-reading-font-family);
-    font-family: var(--dbx-reading-font-family, inherit);
-    font-size: var(--dbx-reading-font-size, 12px);
-  }
-
-  :where(button, label, input, select, textarea, [role="button"], [role="menuitem"], [role="tab"], [role="option"], .dbx-operation-text) {
-    --dbx-text-scale: var(--dbx-operation-text-scale, 1);
-    --dbx-text-font-family: var(--dbx-operation-font-family);
-    font-family: var(--dbx-operation-font-family, inherit);
-  }
-
-  pre,
-  code,
-  .dbx-code-text,
-  .dbx-editor-font-family {
-    --dbx-text-scale: var(--dbx-code-text-scale, 1);
-    --dbx-text-font-family: var(--dbx-code-font-family);
-    --dbx-mono-font-family: var(--dbx-code-font-family);
-    font-family: var(--dbx-code-font-family, monospace);
-    font-size: var(--dbx-code-font-size, 13px);
-  }
-
-  :where(.font-mono):not(:where(th *, td *, .dbx-data-text *, button *, label *)) {
-    --dbx-text-scale: var(--dbx-code-text-scale, 1);
-  }
-
-  :where(.dbx-data-text, .dbx-data-grid-font-family, th, td) {
-    --dbx-text-scale: var(--dbx-data-text-scale, 1);
-    --dbx-text-font-family: var(--dbx-data-font-family);
-    --dbx-mono-font-family: var(--dbx-data-font-family);
-    font-family: var(--dbx-data-font-family, inherit);
-    font-size: var(--dbx-data-font-size, 13px);
-  }
-}
-
-@layer components {
-  :where([data-slot="button"]:not([data-size^="icon"]), [data-slot="input"], [data-slot="select-trigger"], [data-slot="tabs-trigger"], [role="menuitem"], [role="option"]) {
-    min-height: calc(1.25em + 6px);
-  }
-
-  .dbx-object-list-row {
-    height: var(--dbx-object-list-height);
-  }
-
-  .dbx-object-list-name {
-    font-size: var(--dbx-object-name-font);
-    line-height: 1.5;
-  }
-
-  .dbx-object-compact-name {
-    font-size: var(--dbx-object-compact-font);
-    line-height: 1.5;
-  }
-
-  .dbx-object-card-name {
-    font-size: var(--dbx-object-title-font);
-    line-height: var(--dbx-object-title-line);
-  }
-
-  .dbx-object-card-detail {
-    min-height: var(--dbx-object-detail-line);
-    font-size: var(--dbx-object-detail-font);
-    line-height: 1.5;
-  }
-
-  .dbx-object-timestamp {
-    font-family: var(--dbx-data-font-family, inherit);
-    font-size: var(--dbx-object-timestamp-font);
-    line-height: var(--dbx-object-timestamp-line);
-  }
-
-  .dbx-object-comment {
-    font-family: var(--dbx-reading-font-family, inherit);
-    font-size: var(--dbx-object-comment-font);
-    line-height: var(--dbx-object-comment-line);
-  }
-}
-
 @keyframes settings-search-highlight-breathe {
   0%,
   100% {
@@ -175,11 +75,6 @@
  * emits none of them.
  */
 @import "./tokens.css";
-
-@theme inline {
-  --font-sans: var(--dbx-text-font-family, var(--dbx-operation-font-family, system-ui, sans-serif));
-  --font-mono: var(--dbx-mono-font-family, var(--dbx-code-font-family, monospace));
-}
 
 :root {
   --dbx-dialog-top-z-index: 50;
@@ -1858,7 +1753,7 @@ html.dbx-linux-floating .dbx-desktop-window-frame::before {
 
 .dbx-data-grid-font-family {
   font-family: var(--dbx-data-grid-font-family);
-  font-size: var(--dbx-data-font-size, 13px);
+  font-size: 12.5px;
 }
 
 .dbx-data-grid-value-font {
@@ -2576,9 +2471,9 @@ html.dbx-legacy-webview [data-slot="tabs-trigger"] {
   border: 1px solid transparent;
   border-radius: var(--dbx-radius-fixed-6);
   color: rgba(10, 10, 10, 0.6);
-  font-size: var(--dbx-operation-font-size, 14px);
+  font-size: 0.875rem;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.25rem;
   white-space: nowrap;
   transition:
     color 150ms ease,

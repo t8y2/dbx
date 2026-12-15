@@ -882,7 +882,7 @@ onBeforeUnmount(() => {
 
 .toolbar-left h3 {
   margin: 0;
-  font-size: calc(16px * var(--dbx-text-scale, 1));
+  font-size: 16px;
   font-weight: 600;
   flex: 0 0 auto;
 }
@@ -895,7 +895,7 @@ onBeforeUnmount(() => {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .topic-search:focus {
@@ -907,7 +907,7 @@ onBeforeUnmount(() => {
 .topic-count {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .subscription-type-filters {
@@ -921,14 +921,14 @@ onBeforeUnmount(() => {
 }
 
 .subscription-type-filters-label {
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-text-secondary, #6b7280);
   margin-right: 4px;
 }
 
 .checkbox-label.compact {
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   gap: 6px;
 }
 
@@ -955,7 +955,7 @@ onBeforeUnmount(() => {
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: calc(16px * var(--dbx-text-scale, 1));
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -970,7 +970,7 @@ onBeforeUnmount(() => {
   padding: 6px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   background: var(--color-background);
 }
 
@@ -995,7 +995,7 @@ onBeforeUnmount(() => {
 .panel-hint {
   padding: 8px 16px;
   text-align: left;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .subscriptions-table {
@@ -1019,7 +1019,7 @@ th {
   padding: 10px 12px;
   text-align: left;
   font-weight: 600;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
   color: var(--color-text-secondary);
   border-bottom: 1px solid var(--color-border);
 }
@@ -1050,7 +1050,7 @@ td {
   display: inline-block;
   padding: 2px 8px;
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(11px * var(--dbx-text-scale, 1));
+  font-size: 11px;
   font-weight: 500;
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
@@ -1112,7 +1112,7 @@ button:disabled {
 
 .dialog-header h3 {
   margin: 0;
-  font-size: calc(18px * var(--dbx-text-scale, 1));
+  font-size: 18px;
 }
 
 .dialog-body {
@@ -1129,7 +1129,7 @@ button:disabled {
   display: block;
   margin-bottom: 6px;
   font-weight: 500;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .form-group input[type="text"],
@@ -1139,7 +1139,7 @@ button:disabled {
   padding: 8px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   box-sizing: border-box;
   background: var(--color-background);
   color: var(--color-text);
@@ -1176,7 +1176,7 @@ button:disabled {
 
 .form-hint {
   margin-top: 4px;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   color: var(--color-text-tertiary);
 }
 
@@ -1186,7 +1186,7 @@ button:disabled {
   background: var(--color-error-bg);
   color: var(--color-error);
   border-radius: var(--dbx-radius-fixed-4);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .form-warning {
@@ -1196,7 +1196,7 @@ button:disabled {
   border-radius: var(--dbx-radius-fixed-4);
   background: var(--color-warning-background, #fff6df);
   color: var(--color-warning-text, #7a4a00);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .peek-toolbar {
@@ -1209,7 +1209,7 @@ button:disabled {
 .peek-toolbar label {
   display: grid;
   gap: 6px;
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .peek-toolbar input:not([type="checkbox"]) {
@@ -1247,7 +1247,7 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
   padding: 8px 10px;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   color: var(--color-text-secondary);
 }
 
@@ -1267,7 +1267,7 @@ button:disabled {
   padding: 10px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   line-height: 1.5;
   color: var(--color-text);
 }

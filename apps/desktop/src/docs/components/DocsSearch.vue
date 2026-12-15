@@ -74,7 +74,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   <div>
     <button type="button" class="flex items-center gap-2 rounded border border-border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/40" @click="show()">
       <span>{{ translate("docs.searchLabel") }}</span>
-      <span class="rounded bg-muted/50 px-1 py-0.5 text-px-10">⌘K</span>
+      <span class="rounded bg-muted/50 px-1 py-0.5 text-[10px]">⌘K</span>
     </button>
 
     <div v-if="open" class="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-24" @click.self="open = false">
@@ -84,9 +84,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
           <li v-if="query.trim() !== '' && hits.length === 0" class="px-3 py-4 text-center text-xs text-muted-foreground">Nothing matches “{{ query }}”.</li>
           <li v-for="(hit, position) in hits" :key="`${hit.kind}-${hit.context}-${hit.label}-${position}`">
             <button type="button" class="flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-xs transition-colors" :class="isNavigable(hit) ? 'hover:bg-muted/40' : 'cursor-default text-muted-foreground'" :disabled="!isNavigable(hit)" @click="choose(hit)">
-              <span class="w-14 shrink-0 text-px-10 uppercase text-muted-foreground">{{ hit.kind }}</span>
+              <span class="w-14 shrink-0 text-[10px] uppercase text-muted-foreground">{{ hit.kind }}</span>
               <span class="font-mono text-foreground">{{ hit.label }}</span>
-              <span class="truncate text-px-11 text-muted-foreground">{{ hit.context }}</span>
+              <span class="truncate text-[11px] text-muted-foreground">{{ hit.context }}</span>
             </button>
           </li>
         </ul>

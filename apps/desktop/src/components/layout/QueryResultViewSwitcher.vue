@@ -131,7 +131,7 @@ function selectResultMode(mode: RedisResultViewMode) {
       >
         <MessageSquareText class="block h-3.5 w-3.5 self-center" />
         <span v-if="!compact" class="inline-flex h-4 items-center leading-none">{{ t("tabs.messages") }}</span>
-        <span v-if="!compact && messageCount > 0" class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1 text-px-10 leading-none tabular-nums text-muted-foreground">{{ messageCount }}</span>
+        <span v-if="!compact && messageCount > 0" class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1 text-[10px] leading-none tabular-nums text-muted-foreground">{{ messageCount }}</span>
       </Button>
     </LightTooltip>
   </div>

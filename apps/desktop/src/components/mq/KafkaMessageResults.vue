@@ -212,7 +212,7 @@ function preview(text?: string): string {
   min-width: 600px;
   table-layout: fixed;
   border-spacing: 0;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -315,7 +315,7 @@ function preview(text?: string): string {
 .detail-tabs button {
   min-height: 28px;
   padding: 3px 8px;
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
   color: var(--color-text-secondary);
   border-radius: var(--dbx-radius-fixed-6);
 }
@@ -334,7 +334,7 @@ function preview(text?: string): string {
   border-radius: 8px;
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
-  font-size: calc(10px * var(--dbx-text-scale, 1));
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   text-align: center;

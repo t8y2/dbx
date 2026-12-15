@@ -733,21 +733,21 @@ onBeforeUnmount(() => cleanupMap());
         </div>
 
         <!-- SRID selector (built-in shortlist + custom EPSG) -->
-        <select class="h-6 max-w-44 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" :value="showCustomSrid ? 'custom' : String(selectedSrid)" @change="onSridSelect(($event.target as HTMLSelectElement).value)">
+        <select class="h-6 max-w-44 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" :value="showCustomSrid ? 'custom' : String(selectedSrid)" @change="onSridSelect(($event.target as HTMLSelectElement).value)">
           <option v-for="opt in sridOptions" :key="opt.srid" :value="String(opt.srid)">{{ opt.label }}</option>
           <option v-if="!sridOptions.some((o) => o.srid === selectedSrid)" :value="String(selectedSrid)">
             {{ getSpatialReference(selectedSrid)?.label ?? `EPSG:${selectedSrid}` }}
           </option>
           <option value="custom">{{ t("grid.layerPreviewCustomCrs") }}</option>
         </select>
-        <input v-if="showCustomSrid" v-model="customSridInput" type="number" inputmode="numeric" :placeholder="t('grid.layerPreviewCustomCrsPlaceholder')" class="h-6 w-24 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" @keyup.enter="onCustomSridSubmit" />
-        <span class="shrink-0 text-px-11 text-muted-foreground">{{ spatialSourceLabel }}</span>
-        <span v-if="skippedFeatureCount > 0" class="shrink-0 text-px-11 text-amber-600">
+        <input v-if="showCustomSrid" v-model="customSridInput" type="number" inputmode="numeric" :placeholder="t('grid.layerPreviewCustomCrsPlaceholder')" class="h-6 w-24 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" @keyup.enter="onCustomSridSubmit" />
+        <span class="shrink-0 text-[11px] text-muted-foreground">{{ spatialSourceLabel }}</span>
+        <span v-if="skippedFeatureCount > 0" class="shrink-0 text-[11px] text-amber-600">
           {{ t("grid.layerPreviewSkipped", { count: skippedFeatureCount }) }}
         </span>
 
         <!-- Label property selector -->
-        <select v-if="labelProperties.length" v-model="labelProperty" class="h-6 max-w-40 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" @change="onLabelPropertyChange">
+        <select v-if="labelProperties.length" v-model="labelProperty" class="h-6 max-w-40 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" @change="onLabelPropertyChange">
           <option value="">{{ t("grid.layerPreviewLabel") }}</option>
           <option v-for="p in labelProperties" :key="p" :value="p">
             {{ p }}
@@ -761,15 +761,15 @@ onBeforeUnmount(() => cleanupMap());
             :aria-label="t('grid.layerPreviewAttributeFilter')"
             :placeholder="t('grid.layerPreviewAttributeFilter')"
             :disabled="isLoadingMap"
-            class="h-6 w-40 min-w-0 rounded border bg-background px-1.5 text-px-11 outline-none focus-visible:border-ring"
+            class="h-6 w-40 min-w-0 rounded border bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
           />
-          <Button type="submit" size="sm" variant="outline" :disabled="isLoadingMap" class="h-6 shrink-0 px-2 text-px-11">{{ t("grid.filter") }}</Button>
+          <Button type="submit" size="sm" variant="outline" :disabled="isLoadingMap" class="h-6 shrink-0 px-2 text-[11px]">{{ t("grid.filter") }}</Button>
         </form>
 
         <!-- Basemap selector -->
         <Popover v-model:open="customBasemapOpen">
           <PopoverAnchor as-child>
-            <select class="ml-auto h-6 shrink-0 rounded border bg-background px-1.5 text-px-11 outline-none" :value="selectedBasemapId" @change="onBasemapSelect(($event.target as HTMLSelectElement).value)">
+            <select class="ml-auto h-6 shrink-0 rounded border bg-background px-1.5 text-[11px] outline-none" :value="selectedBasemapId" @change="onBasemapSelect(($event.target as HTMLSelectElement).value)">
               <option v-for="bm in basemaps" :key="bm.id" :value="bm.id">
                 {{ bm.label }}
               </option>
@@ -874,7 +874,7 @@ onBeforeUnmount(() => cleanupMap());
 }
 .layer-preview-dialog .leaflet-popup-content-wrapper {
   border-radius: var(--dbx-radius-fixed-6);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 .layer-preview-dialog .leaflet-popup-content {
   margin: 8px 12px;
@@ -889,7 +889,7 @@ onBeforeUnmount(() => cleanupMap());
   display: inline-block;
   background: rgba(0, 0, 0, 0.65);
   color: #fff;
-  font-size: calc(10px * var(--dbx-text-scale, 1));
+  font-size: 10px;
   line-height: 1.3;
   padding: 1px 5px;
   border-radius: 3px;

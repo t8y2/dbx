@@ -10,8 +10,6 @@ import { useI18n } from "vue-i18n";
 import { AlertTriangle, Loader2, X } from "@lucide/vue";
 import * as api from "@/lib/backend/api";
 import { useTheme } from "@/composables/useTheme";
-import { useWindowSettingsSync } from "@/composables/useWindowSettingsSync";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { resolveWindowContext } from "@/lib/app/windowContext";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { closeFloatingWindows, FLOATING_OPEN_FILESYSTEM_EVENT, FLOATING_OPEN_WORKBENCH_EVENT, FLOATING_WEBVIEW_HELLO_EVENT, FLOATING_WEBVIEW_READY_EVENT, forwardFloatingToMainWindow, resumeFloatingDock, revealFloatingWindow } from "@/lib/plugins/pluginFloatingWindow";
@@ -23,8 +21,6 @@ import type { InstalledPlugin, PluginWorkbenchContribution } from "@/types/datab
 const props = defineProps<{ localeReady?: Promise<void> }>();
 const { locale } = useI18n();
 const { applyTheme } = useTheme();
-const settingsStore = useSettingsStore();
-useWindowSettingsSync();
 
 const windowContext = resolveWindowContext();
 const identity = windowContext.kind === "plugin-window" ? windowContext : null;
@@ -145,8 +141,7 @@ onMounted(async () => {
       failure.value = zh.value ? "缺少插件窗口参数" : "missing plugin window parameters";
       return;
     }
-    const [installedPlugins] = await Promise.all([api.listPlugins(), settingsStore.initEditorSettings().catch(() => undefined)]);
-    plugins.value = installedPlugins;
+    plugins.value = await api.listPlugins();
     const definition = plugins.value.find((candidate) => candidate.manifest.id === identity.pluginId) ?? null;
     if (!definition) {
       failure.value = identity.pluginId;

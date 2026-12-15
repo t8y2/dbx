@@ -10,7 +10,6 @@ import { SHORTCUT_DEFINITIONS } from "@/lib/editor/shortcutRegistry";
 import { MCP_TOOL_OPTIONS } from "@/lib/mcp/mcpPolicySelection";
 import { SQL_VARIABLE_SYNTAX_KEYS } from "@/lib/sql/sqlVariableSyntax";
 import { APP_CUSTOM_UI_COLOR_DEFS } from "@/lib/app/appTheme";
-import { TYPOGRAPHY_CATEGORIES } from "@/lib/app/appFonts";
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const root = resolve(src, "components/editor/EditorSettingsDialog.vue");
@@ -190,10 +189,6 @@ describe("settings search template coverage", () => {
     const anchors = new Set(sources.flatMap((source) => [...source.matchAll(/data-settings-search-id="([^"`]+)"/g)].map((match) => match[1])));
     // Authorization tabs generate their anchors from the same four section IDs.
     for (const section of ["overrides", "connections", "databases", "capabilities"]) anchors.add(`mcp-${section}`);
-    const typographyPanel = resolve(src, "components/settings/TypographySettings.vue");
-    expect(readFileSync(root, "utf8")).toContain("<TypographySettingsPanel");
-    expect(readFileSync(typographyPanel, "utf8")).toContain(':data-settings-search-id="`appearance-typography-${row.role}`"');
-    for (const category of Object.keys(TYPOGRAPHY_CATEGORIES)) anchors.add("appearance-typography-" + category);
     expect(definitions.filter((definition) => !anchors.has(definition.targetId ?? definition.category)).map((definition) => definition.id)).toEqual([]);
   });
   it("uses unique result IDs, including canonical shortcut entries", () => {

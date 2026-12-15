@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => ({
     shortcuts: { newQuery: "Mod+T" },
     objectBrowserViewMode: "list" as "list" | "grid" | "compact",
     objectBrowserCompactWidth: 160,
-    tableFontSize: 13,
   },
 }));
 
@@ -115,7 +114,6 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     mocks.listDatabaseMetadata.mockResolvedValue([]);
     mocks.editorSettings.objectBrowserViewMode = "list";
     mocks.editorSettings.objectBrowserCompactWidth = 160;
-    mocks.editorSettings.tableFontSize = 13;
   });
 
   afterEach(() => {
@@ -143,28 +141,6 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     expect(scroller.querySelectorAll("[data-database-card]")).toHaveLength(testDatabases.length);
   });
 
-  it("keeps the list row height when the data columns are hidden", async () => {
-    const columnKey = `dbx-database-browser-columns:v1:${testConnection.id}`;
-    localStorage.setItem(columnKey, JSON.stringify({ sizeBytes: false, createdAt: false, updatedAt: false }));
-    try {
-      host = document.createElement("div");
-      document.body.appendChild(host);
-      app = createApp(DatabaseBrowser, { connection: testConnection });
-      app.mount(host);
-      await vi.waitFor(() => expect(host!.querySelectorAll(".dbx-object-list-row")).toHaveLength(testDatabases.length));
-      const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]')!;
-      const rowSize = scroller.getAttribute("item-size");
-      reactive(mocks.editorSettings).tableFontSize = 54;
-      await nextTick();
-
-      expect(rowSize).toBe("34");
-      expect(scroller.getAttribute("item-size")).toBe(rowSize);
-      expect(host.querySelector(".dbx-object-timestamp")).toBeNull();
-    } finally {
-      localStorage.removeItem(columnKey);
-    }
-  });
-
   it("restores scrollTop from tab UI state when mounting in list view", async () => {
     let capturedState: Record<string, any> = {};
     const Parent = defineComponent({
@@ -190,7 +166,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const rows = host!.querySelectorAll(".dbx-object-list-row");
+      const rows = host!.querySelectorAll(".grid.h-\\[34px\\]");
       expect(rows.length).toBe(testDatabases.length);
     });
 
@@ -223,7 +199,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const rows = host!.querySelectorAll(".dbx-object-list-row");
+      const rows = host!.querySelectorAll(".grid.h-\\[34px\\]");
       expect(rows.length).toBe(testDatabases.length);
     });
 
@@ -271,7 +247,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const rows = host!.querySelectorAll(".dbx-object-list-row");
+      const rows = host!.querySelectorAll(".grid.h-\\[34px\\]");
       expect(rows.length).toBe(testDatabases.length);
     });
 
@@ -347,7 +323,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const rows = host!.querySelectorAll(".dbx-object-list-row");
+      const rows = host!.querySelectorAll(".grid.h-\\[34px\\]");
       expect(rows.length).toBe(testDatabases.length);
     });
 
@@ -388,7 +364,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const rows = host!.querySelectorAll(".dbx-object-list-row");
+      const rows = host!.querySelectorAll(".grid.h-\\[34px\\]");
       expect(rows.length).toBe(testDatabases.length);
     });
 

@@ -396,14 +396,14 @@ watch(
 
 .panel-toolbar h3 {
   margin: 0;
-  font-size: calc(16px * var(--dbx-text-scale, 1));
+  font-size: 16px;
   font-weight: 600;
 }
 
 .scope-label {
   margin-top: 4px;
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .policies-content {
@@ -429,7 +429,7 @@ watch(
 .policy-section h4,
 .json-section h4 {
   margin: 0 0 12px;
-  font-size: calc(14px * var(--dbx-text-scale, 1));
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -439,12 +439,12 @@ label {
   gap: 6px;
   margin-bottom: 10px;
   color: var(--color-text-secondary);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .field-hint {
   color: var(--color-text-secondary);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 input,
@@ -476,7 +476,7 @@ pre {
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: calc(12px * var(--dbx-text-scale, 1));
+  font-size: 12px;
 }
 
 .panel-placeholder,
@@ -486,7 +486,7 @@ pre {
   padding: 12px 16px;
   margin-bottom: 12px;
   border-radius: var(--dbx-radius-fixed-6);
-  font-size: calc(13px * var(--dbx-text-scale, 1));
+  font-size: 13px;
 }
 
 .panel-placeholder {

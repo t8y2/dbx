@@ -26,7 +26,6 @@ import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
 import { filterDatabaseNamesForConnection, filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
-import { objectBrowserTypography } from "@/lib/table/objectBrowserTypography";
 import { formatObjectBrowserBytes, formatObjectBrowserTimestamp } from "@/lib/table/objectBrowserRows";
 import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
@@ -187,13 +186,6 @@ function loadColumnVisibility() {
 watch(columnVisibilityStorageKey, loadColumnVisibility, { immediate: true });
 
 const visibleColumns = computed(() => columns.value.filter(isColumnVisible));
-const browserTypography = computed(() =>
-  objectBrowserTypography(settingsStore.editorSettings, {
-    listData: visibleColumns.value.some((key) => key === "sizeBytes" || key === "createdAt" || key === "updatedAt"),
-    listComments: visibleColumns.value.includes("comment"),
-    cardData: hasSize.value,
-  }),
-);
 const gridTemplateColumns = computed(() => visibleColumns.value.map((key, index) => (index === visibleColumns.value.length - 1 ? `minmax(${columnWidths.value[key]}px, 1fr)` : `${columnWidths.value[key]}px`)).join(" "));
 const gridMinWidth = computed(() => visibleColumns.value.reduce((total, key) => total + columnWidths.value[key], 0) + Math.max(0, visibleColumns.value.length - 1) * 12 + 24);
 const sortKeyOptions = computed(() => columns.value);
@@ -212,24 +204,18 @@ const visibleRows = computed(() => {
 const DATABASE_GRID_MIN_CARD_WIDTH = 160; // former `minmax(160px, 1fr)` floor
 const DATABASE_GRID_GAP = 12;
 const DATABASE_COMPACT_GAP = 4;
+// p-3 (24) + icon h-11 (44) + name (20) + size/date line (15) + gap-1 × 2 (8), i.e. the former min-h-28.
+const DATABASE_GRID_CARD_BASE_H = 112;
+const DATABASE_GRID_CARD_COMMENT_H = 19; // text-[10px] line (15) + gap-1 (4)
+const DATABASE_GRID_CARD_SAFETY = 6; // sub-pixel font differences
 const gridGap = computed(() => (isCompactView.value ? DATABASE_COMPACT_GAP : DATABASE_GRID_GAP));
-const gridRowHeight = computed(() => {
-  const { cardHeight, timestampHeight, commentHeight, compactHeight } = browserTypography.value;
-  if (isCompactView.value) return compactHeight + gridGap.value;
-  return cardHeight + (Number(hasCreatedAt.value) + Number(hasUpdatedAt.value)) * timestampHeight + (hasComment.value ? commentHeight : 0) + gridGap.value;
-});
+const gridRowHeight = computed(() => (isCompactView.value ? 28 + DATABASE_COMPACT_GAP : DATABASE_GRID_CARD_BASE_H + (hasComment.value ? DATABASE_GRID_CARD_COMMENT_H : 0) + DATABASE_GRID_GAP + DATABASE_GRID_CARD_SAFETY));
 const gridContainerRef = ref<HTMLElement | null>(null);
 const gridColumns = ref(1);
 let gridResizeObserver: ResizeObserver | null = null;
 
-const gridMinCardWidth = computed(() => {
-  if (isCompactView.value) return compactCardWidth.value;
-  if (hasCreatedAt.value || hasUpdatedAt.value) return Math.max(DATABASE_GRID_MIN_CARD_WIDTH, browserTypography.value.timestampCardWidth);
-  return DATABASE_GRID_MIN_CARD_WIDTH;
-});
-
 function recomputeGridColumns(width: number) {
-  const minWidth = gridMinCardWidth.value;
+  const minWidth = isCompactView.value ? compactCardWidth.value : DATABASE_GRID_MIN_CARD_WIDTH;
   gridColumns.value = Math.max(1, Math.floor((width + gridGap.value) / (minWidth + gridGap.value)));
 }
 
@@ -253,7 +239,7 @@ watch(
   },
   { flush: "post" },
 );
-watch([viewMode, gridMinCardWidth], () =>
+watch([viewMode, compactCardWidth], () =>
   nextTick(() => {
     if (gridContainerRef.value) recomputeGridColumns(gridContentWidth(gridContainerRef.value));
   }),
@@ -888,7 +874,7 @@ defineExpose({ focusSearch, refresh });
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 min-w-0 flex-col bg-background" :style="browserTypography.style">
+  <section class="flex h-full min-h-0 min-w-0 flex-col bg-background">
     <div ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <span v-if="showConnectionChip" class="inline-flex max-w-[14rem] min-w-12 items-center truncate rounded border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium" :title="connection.name">
         {{ connection.name }}
@@ -1043,7 +1029,7 @@ defineExpose({ focusSearch, refresh });
           data-database-browser-scroller="list"
           :style="{ '--dbx-database-grid-min-width': `${gridMinWidth}px` }"
           :items="visibleRows"
-          :item-size="browserTypography.listHeight"
+          :item-size="34"
           :buffer="600"
           :skip-hover="true"
           key-field="name"
@@ -1052,7 +1038,7 @@ defineExpose({ focusSearch, refresh });
           <template #default="{ item: row }">
             <div
               tabindex="0"
-              class="dbx-object-list-row grid cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
+              class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
               :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
               @mousedown="onDatabaseRowMousedown"
               @dblclick="openDatabase(row.name)"
@@ -1063,13 +1049,8 @@ defineExpose({ focusSearch, refresh });
                   <div
                     v-for="key in visibleColumns"
                     :key="key"
-                    class="min-w-0 truncate text-muted-foreground"
-                    :class="{
-                      'dbx-object-list-name flex items-center gap-2 font-medium text-foreground': key === 'name',
-                      'text-xs': key === 'defaultCharset' || key === 'defaultCollation',
-                      'dbx-object-timestamp tabular-nums': key === 'sizeBytes' || key === 'createdAt' || key === 'updatedAt',
-                      'dbx-object-comment': key === 'comment',
-                    }"
+                    class="min-w-0 truncate text-xs text-muted-foreground"
+                    :class="{ 'flex items-center gap-2 text-[13px] font-medium text-foreground': key === 'name', 'tabular-nums': key === 'sizeBytes' || key === 'createdAt' || key === 'updatedAt' }"
                     :title="displayValue(row, key)"
                   >
                     <Popover
@@ -1140,8 +1121,8 @@ defineExpose({ focusSearch, refresh });
                 tabindex="0"
                 :class="
                   isCompactView
-                    ? 'dbx-object-compact-name flex h-full min-w-0 cursor-pointer items-center gap-1 rounded border bg-card px-1.5 outline-none transition-all hover:border-primary/40 hover:bg-accent/40 focus-visible:border-primary'
-                    : 'flex h-full min-h-0 min-w-0 cursor-pointer flex-col items-center gap-[4px] rounded-lg border bg-card p-[12px] text-center outline-none transition-all hover:border-primary/40 hover:shadow-sm focus-visible:border-primary'
+                    ? 'flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded border bg-card px-1.5 text-[11px] outline-none transition-all hover:border-primary/40 hover:bg-accent/40 focus-visible:border-primary'
+                    : 'flex h-full min-h-0 cursor-pointer flex-col items-center gap-1 rounded-lg border bg-card p-3 text-center outline-none transition-all hover:border-primary/40 hover:shadow-sm focus-visible:border-primary'
                 "
                 @dblclick="openDatabase(row.name)"
                 @keydown.enter.prevent="openDatabase(row.name)"
@@ -1153,12 +1134,13 @@ defineExpose({ focusSearch, refresh });
                       <span class="min-w-0 truncate font-medium text-foreground" :title="row.name">{{ row.name }}</span>
                     </template>
                     <template v-else>
-                      <div class="flex h-[44px] w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 shadow-sm"><Database class="h-6 w-6 text-emerald-600 dark:text-emerald-400" /></div>
-                      <span class="dbx-object-card-name w-full shrink-0 truncate font-medium text-foreground" :title="row.name">{{ row.name }}</span>
-                      <div class="dbx-object-card-detail w-full shrink-0 truncate text-muted-foreground" :class="{ 'dbx-object-timestamp': row.sizeBytes != null }" :title="formatObjectBrowserBytes(row.sizeBytes)">{{ row.sizeBytes == null ? "\u00A0" : formatObjectBrowserBytes(row.sizeBytes) }}</div>
-                      <div v-if="hasCreatedAt" class="dbx-object-timestamp w-full shrink-0 truncate text-muted-foreground" :title="formatObjectBrowserTimestamp(row.createdAt)">{{ formatObjectBrowserTimestamp(row.createdAt) || "\u00A0" }}</div>
-                      <div v-if="hasUpdatedAt" class="dbx-object-timestamp w-full shrink-0 truncate text-muted-foreground" :title="formatObjectBrowserTimestamp(row.updatedAt)">{{ formatObjectBrowserTimestamp(row.updatedAt) || "\u00A0" }}</div>
-                      <div v-if="hasComment" class="dbx-object-comment w-full shrink-0 truncate text-muted-foreground" :title="row.comment || ''">{{ row.comment || "\u00A0" }}</div>
+                      <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 shadow-sm"><Database class="h-6 w-6 text-emerald-600 dark:text-emerald-400" /></div>
+                      <span class="w-full truncate text-sm font-medium text-foreground" :title="row.name">{{ row.name }}</span>
+                      <div class="flex min-h-[15px] items-center gap-1 text-[10px] leading-[15px] text-muted-foreground">
+                        <span v-if="row.sizeBytes != null">{{ formatObjectBrowserBytes(row.sizeBytes) }}</span
+                        ><span v-if="row.createdAt && row.sizeBytes != null">·</span><span v-if="row.createdAt">{{ formatObjectBrowserTimestamp(row.createdAt) }}</span>
+                      </div>
+                      <div v-if="hasComment" class="w-full truncate text-[10px] leading-[15px] text-muted-foreground/60" :title="row.comment || ''">{{ row.comment || "\u00A0" }}</div>
                     </template>
                   </div>
                 </CustomContextMenu>

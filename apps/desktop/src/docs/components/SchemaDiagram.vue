@@ -104,8 +104,8 @@ function cardFillStyle(hue: number | null): Record<string, string> {
 
       <g v-for="card in cards" :key="card.key">
         <rect :x="card.x" :y="card.y" :width="CARD_WIDTH" :height="CARD_HEIGHT" rx="6" class="cursor-pointer stroke-border" :class="card.hue === null ? 'fill-card' : 'docs-group'" :style="cardFillStyle(card.hue)" stroke-width="1" @click="emit('select', card.key)" />
-        <text :x="card.x + 10" :y="card.y + 22" class="pointer-events-none fill-foreground font-mono text-px-11 font-semibold">{{ card.key }}</text>
-        <text v-for="(column, index) in card.columns" :key="column" :x="card.x + 10" :y="card.y + 42 + index * 18" class="pointer-events-none fill-muted-foreground font-mono text-px-10">
+        <text :x="card.x + 10" :y="card.y + 22" class="pointer-events-none fill-foreground font-mono text-[11px] font-semibold">{{ card.key }}</text>
+        <text v-for="(column, index) in card.columns" :key="column" :x="card.x + 10" :y="card.y + 42 + index * 18" class="pointer-events-none fill-muted-foreground font-mono text-[10px]">
           {{ column }}
         </text>
       </g>

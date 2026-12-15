@@ -54,7 +54,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mountPage(initialTab: "appearance" | "data" = "appearance") {
+async function mountPage(initialTab: "editor" | "data" = "editor") {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSettingsStore();
@@ -86,9 +86,9 @@ async function mountPage(initialTab: "appearance" | "data" = "appearance") {
   app.mount(host);
   await settle();
   const changeFontSize = async () => {
-    const input = host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')!;
+    const input = host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')!;
     input.value = "19";
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
   };
   return { page, open, store, changeFontSize };
@@ -158,7 +158,7 @@ describe("settings page external close request", () => {
     expect(open.value).toBe(true);
     clickText("settings.unsavedChangesCloseCancel");
     await settle();
-    expect(host.querySelector<HTMLInputElement>('[data-settings-search-id="appearance-typography-code"] input[type="number"]')?.value).toBe("19");
+    expect(host.querySelector<HTMLInputElement>('input[type="range"][min="10"][max="24"]')?.value).toBe("19");
     expect(backend.saves).not.toHaveBeenCalled();
     page.value!.requestClose();
     await settle();

@@ -653,6 +653,7 @@ async fn serve() -> Result<(), String> {
         password_viewer_enabled,
         password_hash: RwLock::new(password_hash),
         sessions: RwLock::new(HashSet::new()),
+        manual_transactions: Default::default(),
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
@@ -1650,6 +1651,14 @@ async fn serve() -> Result<(), String> {
     let api =
         api.route("/query/build-duckdb-attach-database-sql", post(routes::query::build_duckdb_attach_database_sql));
 
+    let api = if !password_disabled && !demo_mode
+        && std::env::var("DBX_KYLIN_DESKTOP").as_deref() == Ok("1")
+        && std::env::var("DBX_BIND_ADDR").as_deref() == Ok("127.0.0.1")
+    {
+        api.merge(routes::desktop_transactions::router())
+    } else {
+        api
+    };
     let api = add_mq_routes(api)
         .layer(middleware::from_fn_with_state(web_state.clone(), migration_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), demo::demo_mode_gate))

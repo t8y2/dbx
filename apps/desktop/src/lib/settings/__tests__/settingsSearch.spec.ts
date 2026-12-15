@@ -420,6 +420,7 @@ describe("settings search", () => {
     const expectedControls: ReadonlyArray<Pick<SettingsSearchDefinition, "titleKey" | "category" | "targetId">> = [
       { titleKey: "settings.savedSqlOpenTarget", category: "editor", targetId: "editor" },
       { titleKey: "settings.confirmDangerousSqlExecution", category: "editor", targetId: "editor" },
+      { titleKey: "settings.blockDdlExecution", category: "editor", targetId: "editor-block-ddl-execution" },
       { titleKey: "settings.continueOnErrorOnBatch", category: "editor", targetId: "editor" },
       { titleKey: "settings.dataGridQuickEntry", category: "data", targetId: "data" },
       { titleKey: "settings.dataGridToolbarLayout", category: "data", targetId: "data-grid-toolbar-layout" },
@@ -501,5 +502,10 @@ describe("settings search", () => {
   it("indexes the tabularRightFirstKeyword option under the SQL formatter indent style entry", () => {
     const indentStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-indent-style");
     expect(indentStyleDef?.keywordKeys).toContain("settings.sqlFormatterIndentStyleTabularRightFirstKeyword");
+  });
+
+  it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
+    const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
+    expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
   });
 });

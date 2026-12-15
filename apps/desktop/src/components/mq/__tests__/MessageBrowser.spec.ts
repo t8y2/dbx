@@ -839,5 +839,102 @@ describe("MessageBrowser", () => {
     await loadMessages(browser);
 
     expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", expect.objectContaining({ tenant: "_rabbitmq", topic: "events" }), "__dbx_kafka_viewer__", 20, { partition: 2, offset: 17 });
+    expect(browser.querySelector('[data-testid="kafka-peek-keyword"]')).toBeNull();
+  });
+
+  it("sends trimmed Kafka keyword filter on load and Enter, omitting blank keywords", async () => {
+    backend.mqPeekMessages.mockResolvedValueOnce({
+      messages: [
+        {
+          position: 1,
+          messageId: "305",
+          key: "order-9527",
+          payloadBase64: "",
+          payloadText: '{"orderId":"order-9527"}',
+          properties: { partition: "1" },
+          headers: { traceId: "trace-9527" },
+        },
+      ],
+      incomplete: false,
+      scannedCount: 412,
+    });
+    const browser = await mountBrowser();
+    const keywordInput = browser.querySelector<HTMLInputElement>('[data-testid="kafka-peek-keyword"]');
+    if (!keywordInput) throw new Error("Kafka keyword input not found");
+
+    // Whitespace-only input must be omitted so existing option shape stays clean.
+    await setInputValue(keywordInput, "   ");
+    await loadMessages(browser);
+    expect(backend.mqPeekMessages).toHaveBeenLastCalledWith("mq-1", expect.objectContaining({ topic: "events" }), "__dbx_kafka_viewer__", 20, { startPosition: "latest" });
+    expect(browser.querySelector('[data-testid="kafka-keyword-summary"]')).toBeNull();
+
+    backend.mqPeekMessages.mockResolvedValueOnce({
+      messages: [
+        {
+          position: 1,
+          messageId: "305",
+          key: "order-9527",
+          payloadBase64: "",
+          payloadText: '{"orderId":"order-9527"}',
+          properties: { partition: "1" },
+          headers: { traceId: "trace-9527" },
+        },
+      ],
+      incomplete: false,
+      scannedCount: 412,
+    });
+    await setInputValue(keywordInput, "  order-9527  ");
+    keywordInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flushUi();
+
+    expect(backend.mqPeekMessages).toHaveBeenLastCalledWith("mq-1", expect.objectContaining({ topic: "events" }), "__dbx_kafka_viewer__", 20, {
+      startPosition: "latest",
+      keyword: "order-9527",
+    });
+    expect(browser.querySelector('[data-testid="kafka-keyword-summary"]')?.textContent).toContain('mqMessages.keywordFilterSummary:{"keyword":"order-9527","scanned":412,"matched":1}');
+  });
+
+  it("shows a dedicated keyword empty state and keeps incomplete warning when no matches exist", async () => {
+    backend.mqPeekMessages.mockResolvedValueOnce({
+      messages: [],
+      incomplete: true,
+      scannedCount: 5000,
+    });
+    const browser = await mountBrowser();
+    const keywordInput = browser.querySelector<HTMLInputElement>('[data-testid="kafka-peek-keyword"]');
+    if (!keywordInput) throw new Error("Kafka keyword input not found");
+
+    await setInputValue(keywordInput, "missing-token");
+    await loadMessages(browser);
+
+    expect(browser.querySelector('[data-testid="peek-incomplete"]')?.textContent).toContain("mqMessages.peekIncomplete");
+    expect(browser.querySelector('[data-testid="kafka-keyword-summary"]')?.textContent).toContain('mqMessages.keywordFilterSummary:{"keyword":"missing-token","scanned":5000,"matched":0}');
+    expect(browser.textContent).toContain('mqMessages.noKeywordMatchingMessages:{"keyword":"missing-token"}');
+  });
+
+  it("keeps the Kafka keyword across start-position changes and clears it on topic or connection switch", async () => {
+    const { browser, topic, connectionId } = await mountBrowserWithMutableTopic();
+    const keywordInput = browser.querySelector<HTMLInputElement>('[data-testid="kafka-peek-keyword"]');
+    const startPosition = browser.querySelector<HTMLElement>('[data-testid="kafka-peek-start-position"]');
+    if (!keywordInput || !startPosition) throw new Error("Kafka keyword controls not found");
+
+    await setInputValue(keywordInput, "trace-42");
+    await setSelectValue(startPosition, "earliest");
+    expect(keywordInput.value).toBe("trace-42");
+
+    await loadMessages(browser);
+    expect(backend.mqPeekMessages).toHaveBeenLastCalledWith("mq-1", expect.objectContaining({ topic: "events" }), "__dbx_kafka_viewer__", 20, {
+      startPosition: "earliest",
+      keyword: "trace-42",
+    });
+
+    topic.value = { ...TOPIC, topic: "payments" };
+    await flushUi();
+    expect(keywordInput.value).toBe("");
+
+    await setInputValue(keywordInput, "trace-99");
+    connectionId.value = "mq-2";
+    await flushUi();
+    expect(keywordInput.value).toBe("");
   });
 });

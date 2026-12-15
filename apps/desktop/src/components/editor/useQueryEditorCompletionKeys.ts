@@ -55,7 +55,7 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
   }
 
   function handleTab(view: EditorViewType): boolean {
-    if (isEditorComposing(view)) return false;
+    if (view.state.readOnly || isEditorComposing(view)) return false;
     if (view.state.selection.ranges.some((range) => !range.empty)) {
       // Snippet navigation selects the whole field, including after Shift+Tab.
       // Give that active session priority over ordinary selected-text indentation.

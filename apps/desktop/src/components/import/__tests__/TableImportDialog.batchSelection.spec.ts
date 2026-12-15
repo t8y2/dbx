@@ -277,6 +277,13 @@ async function editInputWithValue(value: string, replacement: string) {
   await flushAsyncUpdates();
 }
 
+async function chooseExistingTable() {
+  const existing = [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Existing table"));
+  expect(existing?.disabled).toBe(false);
+  existing!.click();
+  await flushAsyncUpdates();
+}
+
 async function startImport() {
   await click("Next");
   await click("Next");
@@ -316,6 +323,7 @@ describe("TableImportDialog batch selection", () => {
     mocks.importTableFile.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
     await mountSourceDialog(connectionId, { prefillTable: "existing_target", prefillSchema: schema });
     await selectFiles([new File(["id,name\n1,a"], "rows.csv")]);
+    await chooseExistingTable();
     await startImport();
     expect(mocks.refreshDataTabsForTable).not.toHaveBeenCalled();
 
@@ -347,6 +355,7 @@ describe("TableImportDialog batch selection", () => {
     mocks.importTableFile.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
     await mountSourceDialog("mysql-1", { prefillTable: "existing_target" });
     await selectFiles([new File(["id,name\n1,a"], "rows.csv")]);
+    await chooseExistingTable();
     await startImport();
     mocks.store.connectedIds.delete("mysql-1");
     finish({ importId: "finished-import", rowsImported: 2, totalRows: 2, elapsedMs: 2 });
@@ -364,6 +373,7 @@ describe("TableImportDialog batch selection", () => {
     });
     await mountSourceDialog("mysql-1", { prefillTable: "existing_target" });
     await selectFiles([new File(["id,name\n1,a"], "rows.csv")]);
+    await chooseExistingTable();
     await startImport();
     expect(mocks.refreshDataTabsForTable).toHaveBeenCalledExactlyOnceWith({ connectionId: "mysql-1", database: "main", schema: "main", schemaCandidates: ["main", undefined], name: "existing_target" }, { skipPendingChanges: true });
     expect(document.body.textContent).toContain("write failed");
@@ -759,6 +769,86 @@ describe("TableImportDialog batch selection", () => {
     expect(mocks.releaseTableImportSource.mock.calls.map(([source]) => source).sort()).toEqual(["first.csv-source", "second.csv-source"]);
   });
 
+  it("rebuilds every sheet preview when the header moves", async () => {
+    await mountDialog();
+    mocks.previewTableImportFile.mockClear();
+    await editInputWithValue("1", "2");
+    await vi.waitFor(() => expect(mocks.previewTableImportFile).toHaveBeenCalledTimes(sheets.length));
+    for (const [, options] of mocks.previewTableImportFile.mock.calls) {
+      expect(options.parseOptions).toMatchObject({ titleRow: 2, dataStartRow: 3 });
+    }
+  });
+
+  it("keeps renamed columns and type lengths across selection changes when creating from a table entry", async () => {
+    mocks.previewTableImportFile.mockResolvedValue(delimitedPreview());
+    await mountSourceDialog("mysql-1", { prefillTable: "existing_target" });
+    await selectFiles([new File(["id,name\n1,a"], "rows.csv")]);
+    await click("Next");
+    await editInputWithValue("name", "display_name");
+    await editInputWithValue("TEXT", "VARCHAR(32)");
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Length id"]')!.disabled).toBe(true);
+    await editInputWithValue("32", "64");
+    expect(document.querySelectorAll<HTMLInputElement>("input[data-dt-input]")[1]!.value).toBe("VARCHAR");
+    const all = document.querySelector<HTMLInputElement>('input[aria-label="Deselect All"]')!;
+    all.click();
+    await flushAsyncUpdates();
+    expect(button("Next").disabled).toBe(true);
+    all.click();
+    await flushAsyncUpdates();
+    document.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="id"]')!.click();
+    await flushAsyncUpdates();
+    expect(all.indeterminate).toBe(true);
+    await click("Next");
+    await click("Start Import");
+    expect(mocks.importTableFile.mock.calls[0]![0]).toMatchObject({ createTable: true, table: "rows", mappings: [{ sourceColumn: "name", targetColumn: "display_name", targetDataType: "VARCHAR(64)" }] });
+  });
+
+  it("imports only the reselected SQL Server columns and keeps MAX or a custom length", async () => {
+    const cols = Array.from({ length: 35 }, (_, i) => "f" + (i + 1));
+    cols[6] = "rowfid";
+    cols[7] = "erpwlfnumber";
+    cols[10] = "plmwlfnumber";
+    const data = cols.map((_, i) => (i === 6 ? 42 : "text"));
+    mocks.previewTableImportFile.mockResolvedValue({ ...workbookPreview("First"), sheets: ["First"], columns: cols, rows: [data] });
+    await mountDialog([new File(["workbook"], "rows.xlsx")], "sqlserver-1");
+    await click("Next");
+    const field = (n: string) => document.querySelector<HTMLInputElement>('input[aria-label="' + n + '"]')!;
+    expect(field("Length rowfid").disabled).toBe(true);
+    expect(field("Length erpwlfnumber").value).toBe("MAX");
+    const types = document.querySelectorAll<HTMLInputElement>("input[data-dt-input]");
+    expect(types[7]!.value).toBe("NVARCHAR");
+    field("Deselect All").click();
+    await flushAsyncUpdates();
+    expect(button("Next").disabled).toBe(true);
+    for (const name of ["rowfid", "erpwlfnumber", "plmwlfnumber"]) {
+      field(name).click();
+      await flushAsyncUpdates();
+    }
+    const len = field("Length erpwlfnumber");
+    len.value = "255";
+    len.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAsyncUpdates();
+    expect(types[7]!.value).toBe("NVARCHAR");
+    await click("Next");
+    expect(document.body.textContent).toContain("NVARCHAR(255)");
+    await click("Start Import");
+    expect(mocks.importTableFile.mock.calls[0]![0].mappings.map((m) => [m.sourceColumn, m.targetDataType])).toEqual([
+      ["rowfid", "BIGINT"],
+      ["erpwlfnumber", "NVARCHAR(255)"],
+      ["plmwlfnumber", "NVARCHAR(MAX)"],
+    ]);
+  });
+
+  it("moves the data start with the title row and preserves a later manual start", async () => {
+    mocks.previewTableImportFile.mockResolvedValue(delimitedPreview());
+    await mountDialog([new File(["report\nid,name\n1,Alice"], "report.csv")]);
+    await editInputWithValue("1", "2");
+    await vi.waitFor(() => expect(mocks.previewTableImportFile.mock.calls.at(-1)?.[1].parseOptions).toMatchObject({ titleRow: 2, dataStartRow: 3 }));
+    await editInputWithValue("3", "7");
+    await editInputWithValue("2", "4");
+    await vi.waitFor(() => expect(mocks.previewTableImportFile.mock.calls.at(-1)?.[1].parseOptions).toMatchObject({ titleRow: 4, dataStartRow: 7 }));
+  });
+
   it("recovers preview and enables next step when data start row is adjusted after an invalid title row (#11689)", async () => {
     mocks.previewTableImportFile.mockImplementation((_source, options) => {
       const { titleRow, dataStartRow } = options.parseOptions;
@@ -770,14 +860,16 @@ describe("TableImportDialog batch selection", () => {
     await mountDialog([new File(["id,name\n1,alice\n2,bob"], "rows.csv")]);
     expect(button("Next").disabled).toBe(false);
 
-    await editInputWithValue("1", "3");
+    await editInputWithValue("2", "1");
     await new Promise((resolve) => setTimeout(resolve, 300));
     await flushAsyncUpdates();
 
     expect(document.body.textContent).toContain("Title row must be before the data start row");
     expect(button("Next").disabled).toBe(true);
 
-    await editInputWithValue("2", "4");
+    const start = [...document.querySelectorAll<HTMLInputElement>('input[type="number"]')].find((input) => input.parentElement?.textContent?.includes("Data start row"))!;
+    start.value = "4";
+    start.dispatchEvent(new Event("input", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 300));
     await flushAsyncUpdates();
 

@@ -1,5 +1,7 @@
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
+import { structurePreviewDdlPreferences } from "@/components/sidebar/sidebarTreeDialogState";
 import { watch, createApp, getCurrentScope, onScopeDispose, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import i18n from "@/i18n";
@@ -183,7 +185,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     isLoadingStructurePreview.value = false;
   }
   function renderStructurePreview() {
-    structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyDdlTextPreferences(ddl, databaseType, settingsStore.editorSettings)));
+    structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyDdlTextPreferences(ddl, databaseType, structurePreviewDdlPreferences.value)));
   }
   if ("activeNode" in options) {
     watch(
@@ -194,12 +196,12 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       { flush: "sync" },
     );
     if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
-    watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql], () => {
+    watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.compactDdlSql], () => {
       if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
     });
 
     watch(
-      () => settingsStore.editorSettings.separateDdlIndexes,
+      () => structurePreviewDdlPreferences.value.separateDdlIndexes,
       () => {
         if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
       },
@@ -219,7 +221,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         return previous && target.connectionId === previous.connectionId && target.database === previous.database && target.schema === previous.schema && target.catalog === previous.catalog && target.type === previous.type && target.label === previous.label;
       });
     structureTargets = targets.map((target) => ({ ...target }));
-    const separateIndexes = settingsStore.editorSettings.separateDdlIndexes;
+    // A new preview session starts from the editor defaults; a re-render keeps the switches as they are.
+    if (!sameTargets) structurePreviewDdlPreferences.value = ddlTextPreferencesFrom(settingsStore.editorSettings);
+    const separateIndexes = structurePreviewDdlPreferences.value.separateDdlIndexes;
     const requestId = ++structureRequestId;
     const requestSource: typeof structureSource = [];
     isLoadingStructurePreview.value = true;

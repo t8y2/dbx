@@ -47,6 +47,7 @@ pub fn allowed_command(command: &str) -> bool {
             | "reveal_path_in_file_manager"
             | "open_path_with_default_app"
             | "get_platform"
+            | "get_x11_clipboard_text_limit"
             | "load_app_appearance_settings"
             | "update_app_appearance_settings"
             | "set_app_locale"

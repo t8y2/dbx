@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { Transaction } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp, type App } from "vue";
@@ -83,6 +85,17 @@ it("cancels a HighGo quick connection without starting a login or a metadata ses
     expect(visible.value).toBe(false);
     if (attempt < 2) query.closeTab(query.tabs[0]!.id, { force: true });
   }
+
+  // Typing in the tab left behind by cancellation requests table completion.
+  // Wait for the real lookup so this cannot pass by beating the typing delay.
+  const lookup = vi.spyOn(store, "listCompletionTables");
+  const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+  editor.focus();
+  const sql = "SELECT * FROM us";
+  editor.dispatch({ changes: { from: 0, insert: sql }, selection: { anchor: sql.length }, annotations: Transaction.userEvent.of("input.type") });
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalled(), { timeout: 3000 });
+  expect(prompt.pending).toBeUndefined();
+  expect(databaseRequests).toEqual([]);
 
   // The same editor should warm its completion data once a later login succeeds.
   const retry = store.ensureConnected(connection.id);

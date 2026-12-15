@@ -5,6 +5,7 @@
 // `immediate` default-selection watcher runs during setup. That path once read
 // `boundConnection` before it was declared, and the TDZ ReferenceError kept the
 // panel from opening at all.
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "@/lib/connection/connectionAttemptCancellation";
 import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPinia } from "pinia";
@@ -1094,6 +1095,23 @@ describe("AiAssistant mount", () => {
   }
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("keeps the AI conversation on its original connection when the password prompt is cancelled", async () => {
+    const { container, errors, pinia } = await mountPanel(true, CONN_A, configureAiPanel, undefined, [POSTGRES]);
+    const connect = vi.spyOn(useConnectionStore(pinia), "ensureConnected").mockRejectedValue(new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE));
+    const { dismissToast, visible } = useToast();
+    dismissToast();
+    const row = container.querySelector<HTMLElement>("[data-ai-composer-context-row]")!;
+    row.querySelector<HTMLButtonElement>('button[title="ConnA"]')!.click();
+    const target = () => document.querySelector<HTMLButtonElement>('[data-picker-connection="postgres"]');
+    await vi.waitFor(() => expect(target()).not.toBeNull());
+    target()!.click();
+    await vi.waitFor(() => expect(connect.mock.calls.some(([id]) => id === POSTGRES.id)).toBe(true));
+    await settle();
+    expect(errors).toEqual([]);
+    expect(visible.value).toBe(false);
+    expect(row.textContent).toContain("ConnA");
+  });
 
   it.each(["mysql", "postgres"] as const)("sends from a detached %s editor without recovering the main window's runs and cancels before closing", async (dbType) => {
     aiAssistantMountApi.tauriRuntime = true;

@@ -244,7 +244,8 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
       }
     });
     if (!result.failed) {
-      toast(connectionIds.length > 1 ? t("connection.connectedSelected", { count: connectionIds.length }) : t("connection.connected"), 2000);
+      if (!result.succeeded) return;
+      toast(result.succeeded > 1 ? t("connection.connectedSelected", { count: result.succeeded }) : t("connection.connected"), 2000);
       return;
     }
     if (result.succeeded > 0) {

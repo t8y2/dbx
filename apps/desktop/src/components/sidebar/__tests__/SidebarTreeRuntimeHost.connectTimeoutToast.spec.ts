@@ -3,6 +3,7 @@
 // issue #13233：侧边栏连接/取数失败时，若错误属于「连接超时」，失败 toast 必须附带
 // 「修改超时时间」动作；点击动作后经 open-connection-settings 事件抛出连接 ID（由
 // App.vue 打开该连接的编辑对话框高级页）。非超时错误保持原有纯提示行为（无动作）。
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "@/lib/connection/connectionAttemptCancellation";
 import { createApp, defineComponent, h, ref, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
@@ -85,25 +86,12 @@ afterEach(() => {
   connectionStore.loadDatabases.mockResolvedValue(undefined);
 });
 
-// 挂载宿主并让 database 节点展开失败（loadTables/loadDatabases 抛出用例注入的错误），
-// 返回捕获 open-connection-settings 事件的监听器，供动作点击断言使用。
-async function mountAndFailExpand(error: unknown, openConnectionSettings: (connectionId: string) => void) {
-  const database: TreeNode = {
-    id: "mysql:dbx_test",
-    label: "dbx_test",
-    type: "database",
-    connectionId: "mysql",
-    database: "dbx_test",
-    isExpanded: false,
-    children: [],
-  };
-  connectionStore.treeNodes = [database];
-  connectionStore.loadTables.mockRejectedValue(error);
-  connectionStore.loadDatabases.mockRejectedValue(error);
+function mountHost(node: TreeNode, openConnectionSettings: (connectionId: string) => void) {
+  connectionStore.treeNodes = [node];
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
   const app = createApp(
     defineComponent({
-      setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: database, depth: 0, onOpenConnectionSettings: openConnectionSettings }),
+      setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node, depth: 0, onOpenConnectionSettings: openConnectionSettings }),
     }),
   );
   mountedApps.push(app);
@@ -111,13 +99,29 @@ async function mountAndFailExpand(error: unknown, openConnectionSettings: (conne
   document.body.append(container);
   app.use(i18n);
   app.mount(container);
+  return host.value!;
+}
 
-  host.value!.toggleNode(database);
+async function mountAndFailExpand(error: unknown, openConnectionSettings: (connectionId: string) => void) {
+  const database: TreeNode = { id: "mysql:dbx_test", label: "dbx_test", type: "database", connectionId: "mysql", database: "dbx_test", isExpanded: false, children: [] };
+  connectionStore.loadTables.mockRejectedValue(error);
+  connectionStore.loadDatabases.mockRejectedValue(error);
+  mountHost(database, openConnectionSettings).toggleNode(database);
   await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce());
   return toast.mock.calls[0] as [string, number, { label: string; onClick: () => void } | undefined];
 }
 
 describe("SidebarTreeRuntimeHost connect-failed toast timeout action", () => {
+  it("does not show a connection failure when opening job management is cancelled", async () => {
+    const node: TreeNode = { id: "mysql:jobs", label: "Jobs", type: "database-job-admin", connectionId: "mysql" };
+    connectionStore.ensureConnected.mockRejectedValueOnce(new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE));
+    const items = mountHost(node, vi.fn()).buildContextMenu(node);
+    const open = items.find((item) => item.label === i18n.global.t("nativeJobs.title"));
+    await open!.action!();
+    expect(connectionStore.ensureConnected).toHaveBeenCalledWith("mysql");
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it("adds a change-timeout action when the expand failure is a connection timeout", async () => {
     const openConnectionSettings = vi.fn();
     const [message, duration, action] = await mountAndFailExpand(new Error("Connection attempt timed out: handshake failed"), openConnectionSettings);

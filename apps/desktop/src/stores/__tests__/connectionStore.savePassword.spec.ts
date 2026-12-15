@@ -510,6 +510,33 @@ describe("connectionStore save_password opt-out", () => {
     expect(connectDb).not.toHaveBeenCalled();
   });
 
+  it("keeps completion local after cancellation and fetches fresh metadata after explicit login (#17034)", async () => {
+    const listDatabases = vi.fn().mockResolvedValue([{ name: "reporting" }]);
+    installApiMocks({ listDatabases });
+    installPasswordPromptMock();
+    requestPassword.mockResolvedValue(null);
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const conn = postgresConnection({ save_password: false });
+    store.connections = [conn];
+    await expect(store.ensureConnected(conn.id)).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    store.treeNodes = [{ id: "users", label: "users", type: "table", connectionId: conn.id, database: "app", schema: "public" }];
+
+    expect(await store.refreshCompletionTables(conn.id, "app", "us", 20, "public")).toEqual([expect.objectContaining({ name: "users" })]);
+    expect(await store.refreshCompletionObjects(conn.id, "app", "fn")).toEqual([]);
+    expect(await store.refreshCompletionColumns(conn.id, "app", "users", "public")).toEqual([]);
+    expect(await store.listCompletionColumnsByPrefix(conn.id, "app", "users", "public", "na")).toEqual([]);
+    expect(await store.refreshCompletionForeignKeys(conn.id, "app", "users", "public")).toEqual([]);
+    expect(await store.refreshCompletionDatabases(conn.id)).toEqual(store.lookupLocalCompletionDatabases(conn.id));
+    expect(listDatabases).not.toHaveBeenCalled();
+    expect(requestPassword).toHaveBeenCalledTimes(1);
+
+    requestPassword.mockResolvedValue({ password: "one-time-input", rememberPassword: false });
+    await store.ensureConnected(conn.id);
+    expect(await store.refreshCompletionDatabases(conn.id)).toContain("reporting");
+    expect(requestPassword).toHaveBeenCalledTimes(2);
+  });
+
   it("does not open a schema metadata pool before login or cache the skipped lookup (#17034)", async () => {
     const listSchemas = vi.fn().mockResolvedValue(["public"]);
     installApiMocks({ listSchemas });

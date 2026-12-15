@@ -3986,6 +3986,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "A linha 1 mantém os nomes dos campos, a linha 2 os comentários e os dados começam na linha 3; exclua a linha de comentários antes de reimportar para alinhar com os nomes.",
     xlsxFilterPrompt: "Selecione se o Excel exportado inclui filtros:",
     xlsxIncludeAutoFilter: "Incluir filtros",
+    xlsxIncludeAutoFilterHint: "Adiciona botões de lista suspensa de filtro ao cabeçalho do Excel exportado sem alterar os dados exportados.",
     xlsxBigintAsText: "Exportar BIGINT como texto",
     exportAllResultsRequeryHint: "Exportar todos os resultados executa novamente a consulta SQL porque apenas a página atual está carregada. Carregue todas as linhas ou aumente o tamanho da página para exportar diretamente da memória.",
     xlsxExportScopePrompt: "Escolha o escopo da exportação:",

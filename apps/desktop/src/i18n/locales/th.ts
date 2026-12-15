@@ -3456,6 +3456,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "แถว 1 เก็บชื่อคอลัมน์ แถว 2 แสดงคอมเมนต์ และข้อมูลเริ่มที่แถว 3 — ลบแถวคอมเมนต์ก่อนนำเข้าอีกครั้งเพื่อให้ตรงกับชื่อคอลัมน์",
     xlsxFilterPrompt: "เลือกว่าจะรวมตัวกรองในไฟล์ Excel ที่ส่งออกหรือไม่:",
     xlsxIncludeAutoFilter: "รวมตัวกรอง",
+    xlsxIncludeAutoFilterHint: "เพิ่มปุ่มดรอปดาวน์ตัวกรองในส่วนหัวของ Excel ที่ส่งออก โดยไม่เปลี่ยนข้อมูลที่ส่งออก",
     xlsxBigintAsText: "ส่งออก BIGINT เป็นข้อความ",
     exportAllResultsRequeryHint: "การส่งออกผลลัพธ์ทั้งหมดจะรันคำสั่ง SQL ใหม่เนื่องจากโหลดไว้เฉพาะหน้าปัจจุบัน โหลดข้อมูลทั้งหมดหรือเพิ่มจำนวนแถวต่อหน้าเพื่อส่งออกจากหน่วยความจำโดยตรง",
     xlsxExportScopePrompt: "เลือกขอบเขตการส่งออก:",

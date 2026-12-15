@@ -3147,6 +3147,7 @@ export default withEnglishFallback({
     xlsxFilterPrompt: "Choisissez si le fichier Excel exporté inclut des filtres :",
     xlsxBigintAsText: "Exporter les BIGINT en tant que texte",
     xlsxIncludeAutoFilter: "Inclure les filtres",
+    xlsxIncludeAutoFilterHint: "Ajoute des boutons de filtre déroulants à l'en-tête de l'Excel exporté, sans modifier les données exportées.",
     copied: "Copié",
     copyFailed: "Échec de la copie : {message}",
     resizeSqlPreview: "Redimensionner la hauteur de l'aperçu SQL",

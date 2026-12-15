@@ -2642,6 +2642,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndComment: "Użyj nazw kolumn i komentarzy jako nagłówków",
     xlsxFilterPrompt: "Wybierz, czy eksportowany plik Excel ma zawierać filtry:",
     xlsxIncludeAutoFilter: "Dołącz filtry",
+    xlsxIncludeAutoFilterHint: "Dodaje w nagłówku eksportowanego Excela przyciski filtrów z listą rozwijaną, nie zmieniając eksportowanych danych.",
     xlsxBigintAsText: "Eksportuj BIGINT jako tekst",
     exportAllResultsRequeryHint: "Eksport wszystkich wyników ponownie wykonuje zapytanie SQL, ponieważ załadowana jest tylko bieżąca strona. Załaduj wszystkie wiersze lub zwiększ rozmiar strony, aby eksportować bezpośrednio z pamięci.",
     xlsxExportScopePrompt: "Wybierz zakres eksportu:",

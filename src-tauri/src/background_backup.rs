@@ -57,22 +57,25 @@ impl BackgroundBackup {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let mut child = spawn_ui_worker(&mut command);
         let heartbeat_lease = lease.clone();
         let heartbeat_stop = stop.clone();
-        let worker = tokio::spawn(async move {
+        let supervise_child = async move {
             loop {
                 tokio::select! { _ = heartbeat_stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
                 if let Err(error) = tokio::fs::write(&heartbeat_lease, b"1").await {
                     log::error!("[database-backup] UI lease failed: {error}");
                 }
-                if child.try_wait().is_ok_and(|exit| exit.is_some()) {
-                    match command.spawn() {
-                        Ok(restarted) => child = restarted,
-                        Err(error) => log::error!("[database-backup] worker restart failed: {error}"),
-                    }
+                if child.as_mut().is_none_or(|process| process.try_wait().is_ok_and(|exit| exit.is_some())) {
+                    child = spawn_ui_worker(&mut command);
                 }
             }
+        };
+        let standby = service.clone();
+        let standby_stop = stop.clone();
+        let worker = tokio::spawn(async move {
+            // Keep renewing the child lease even while the desktop is completing a backup.
+            tokio::join!(supervise_child, standby.serve_desktop_standby(standby_stop));
         });
         Ok(Self { service, data_dir, app_identifier, stop, worker: tokio::sync::Mutex::new(Some(worker)), lease })
     }
@@ -88,6 +91,10 @@ impl BackgroundBackup {
     pub fn resume(&self) -> Result<(), String> {
         resume_registration(&self.data_dir, |data_dir| register(data_dir, &self.app_identifier))
     }
+}
+
+fn spawn_ui_worker(command: &mut Command) -> Option<std::process::Child> {
+    command.spawn().map_err(|error| log::error!("[database-backup] worker startup failed: {error}")).ok()
 }
 
 fn resume_registration(data_dir: &Path, register: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {

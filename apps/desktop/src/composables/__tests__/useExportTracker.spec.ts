@@ -696,6 +696,21 @@ describe("formatDataTransferDuration", () => {
   });
 });
 
+describe("queued database backups", () => {
+  it("shows the pending state and keeps cancellation visible across a late poll", () => {
+    const tracker = useExportTracker();
+    const task = tracker.addDatabaseExportTask("queued-backup", "DB", "/tmp/backup.sql", "manual");
+    const pending = { exportId: task.exportId, currentObject: "DB", objectIndex: 0, totalObjects: 0, rowsExported: 0, totalRows: null, status: "Queued", error: null } as const;
+    tracker.updateDatabaseExportTask(task.exportId, pending);
+    expect(task.status).toBe("Queued");
+    tracker.markDatabaseExportTaskCancelling(task.exportId);
+    tracker.updateDatabaseExportTask(task.exportId, pending);
+    expect(task.status).toBe("Cancelling");
+    tracker.updateDatabaseExportTask(task.exportId, { ...pending, status: "Cancelled" });
+    expect(task.status).toBe("Cancelled");
+  });
+});
+
 describe("auto-revealing export directory on completion", () => {
   it("triggers auto-reveal when manual export task succeeds with a file path", () => {
     const tracker = useExportTracker();

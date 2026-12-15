@@ -382,6 +382,51 @@ async fn draining_transfers_leadership_without_cancelling_and_cancel_survives_re
 }
 
 #[tokio::test]
+async fn desktop_can_pick_up_a_queued_job_when_the_child_never_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let run = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    let initial = service.store.snapshot().await.unwrap();
+    assert!(initial.heartbeat.is_none());
+    assert_eq!(initial.queued_run_ids, [run.id.as_str()]);
+
+    // A missing saved connection must surface as an actual failure, not an endless 0% task.
+    service.try_desktop_standby(&CancellationToken::new()).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert!(snapshot.queued_run_ids.is_empty());
+    assert_eq!(snapshot.runs[0].status, "failed");
+    assert_eq!(snapshot.runs[0].error.as_deref(), Some("Saved backup connection is unavailable"));
+    assert!(service.store.claim().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn desktop_standby_respects_the_worker_lock_and_queued_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let active = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    let lock = std::fs::File::create(service.store.directory.join("worker.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    assert_eq!(service.store.claim().await.unwrap().unwrap().run.id, active.id);
+    let queued = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    let stop = CancellationToken::new();
+    service.try_desktop_standby(&stop).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert!(snapshot.heartbeat.is_none());
+    assert_eq!(snapshot.queued_run_ids, [queued.id.as_str()]);
+    assert!(snapshot.runs.iter().all(|run| run.status == "running"));
+    assert!(service.store.cancel(queued.id.clone()).await.unwrap());
+    service.store.mark_deleting(vec![queued.id.clone()]).await.unwrap();
+    drop(lock);
+    service.try_desktop_standby(&stop).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert!(snapshot.queued_run_ids.is_empty());
+    assert_eq!(snapshot.runs.iter().find(|r| r.id == queued.id).unwrap().status, "cancelled");
+    assert_eq!(snapshot.runs.iter().find(|r| r.id == active.id).unwrap().status, "failed");
+    service.store.remove_run(queued.id).await.unwrap();
+    assert_eq!(service.store.snapshot().await.unwrap().runs.len(), 1);
+}
+
+#[tokio::test]
 async fn worker_waits_for_security_migration_and_resumes_without_restarting() {
     let directory = tempfile::tempdir().unwrap();
     let legacy_path = directory.path().join("connections.json");
@@ -391,6 +436,8 @@ async fn worker_waits_for_security_migration_and_resumes_without_restarting() {
     let queued = service.store.enqueue(request(schedule(directory.path()).config)).await.unwrap();
     assert!(!service.state.storage.inspect_data_migration().await.unwrap().is_ready());
     let stop = CancellationToken::new();
+    service.try_desktop_standby(&stop).await.unwrap();
+    assert_eq!(service.store.snapshot().await.unwrap().queued_run_ids, [queued.id.as_str()]);
     let worker = service.start(stop.clone());
 
     tokio::time::sleep(Duration::from_millis(2200)).await;
@@ -719,7 +766,6 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
         let dir = tempfile::tempdir().unwrap();
         let service = service(dir.path(), None).await;
         let stop = CancellationToken::new();
-        let worker = service.start(stop.clone());
         let admin_id = "postgres-admin";
         let admin = live_postgres_config(admin_id, "postgres");
         service.state.storage.save_connections(std::slice::from_ref(&admin)).await.unwrap();
@@ -756,6 +802,19 @@ fn live_postgres_worker_exports_selected_tables_across_schemas() {
             execute_sql_statement(&service.state, "postgres", &database, statement, None, None).await.unwrap();
         }
 
+        // #17128: a desktop one-shot export still runs when the child never takes the lock.
+        let mut one_shot = schedule(dir.path()).config;
+        one_shot.connection_id = "postgres".into();
+        one_shot.databases = vec![database.clone()];
+        let queued = service.store.enqueue(request(one_shot)).await.unwrap();
+        service.try_desktop_standby(&stop).await.unwrap();
+        let exported = await_run(&service, &queued.id).await;
+        assert_eq!(exported.status, "success", "{:?}", exported.error);
+        assert_eq!(exported.progress_percent, 100.0);
+        let audit = exported.files.iter().find(|file| file.schema == "audit").unwrap();
+        assert!(read_backup(&audit.file_path, false).contains("sentinel-event"));
+
+        let worker = service.start(stop.clone());
         // Table scope: only `app.orders` (schema-qualified pattern) and the
         // case-sensitive `MixedCase` name, which pg resolves case-sensitively.
         let mut plan = plan_with_id(dir.path(), "scope");

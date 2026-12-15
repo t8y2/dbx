@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   schedules: [] as DatabaseBackupSchedule[],
   runs: [] as DatabaseBackupRun[],
   activeRunIds: new Set<string>(),
+  queuedRunIds: new Set<string>(),
   cancellingRunIds: new Set<string>(),
   activeRuns: [] as DatabaseBackupRun[],
   ensureConnected: vi.fn(async () => {}),
@@ -66,6 +67,7 @@ vi.mock("@/composables/useScheduledDatabaseBackups", () => ({
     runs: { __v_isRef: true, value: mocks.runs },
     activeScheduleIds: new Set<string>(),
     activeRunIds: mocks.activeRunIds,
+    queuedRunIds: mocks.queuedRunIds,
     cancellingRunIds: mocks.cancellingRunIds,
     activeRuns: { __v_isRef: true, value: mocks.activeRuns },
     heartbeat: { __v_isRef: true, value: null },
@@ -354,6 +356,7 @@ afterEach(() => {
   mocks.runs.splice(0);
   mocks.activeRuns.splice(0);
   mocks.activeRunIds.clear();
+  mocks.queuedRunIds.clear();
   mocks.cancellingRunIds.clear();
   mocks.ensureConnected.mockClear();
   mocks.recordConnectionLostError.mockReset();
@@ -1016,6 +1019,30 @@ describe("ScheduledDatabaseBackupSettings schedule dialog", () => {
     expect(currentDialog().querySelector<HTMLInputElement>(`input[placeholder="${String(i18n.global.t("databaseBackup.tablePatternsPlaceholder"))}"]`)?.value).toBe("schedule_*");
 
     expect(mocks.listDatabases).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a queued one-shot backup without a misleading 0% progress bar (#17128)", async () => {
+    const run: DatabaseBackupRun = {
+      id: "waiting",
+      scheduleName: "One-time backup",
+      connectionId: "pg",
+      connectionName: "Local PostgreSQL",
+      trigger: "manual",
+      source: "one-shot",
+      status: "running",
+      startedAt: "2026-08-18T00:00:00.000Z",
+      files: [],
+      progressPercent: 0,
+    };
+    mocks.runs.push(run);
+    mocks.activeRuns.push(run);
+    mocks.activeRunIds.add(run.id);
+    mocks.queuedRunIds.add(run.id);
+    await mountSettings();
+
+    expect(document.body.textContent).toContain(String(i18n.global.t("exportProgress.queued")));
+    expect(document.body.querySelector('[role="progressbar"]')).toBeNull();
+    expect(buttonWithTitle(String(i18n.global.t("databaseBackup.cancel"))).disabled).toBe(false);
   });
 
   it("keeps closing the one-shot dialog separate from cancelling the active run", async () => {

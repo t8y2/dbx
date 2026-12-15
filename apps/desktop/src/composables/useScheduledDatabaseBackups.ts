@@ -10,6 +10,7 @@ const schedules = ref<DatabaseBackupSchedule[]>([]);
 const runs = ref<DatabaseBackupRun[]>([]);
 const activeScheduleIds = reactive(new Set<string>());
 const activeRunIds = reactive(new Set<string>());
+const queuedRunIds = reactive(new Set<string>());
 const cancellingRunIds = reactive(new Set<string>());
 const heartbeat = ref<string | null>(null);
 const destinationRoot = ref<string | null>(null);
@@ -30,6 +31,8 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     destinationRoot.value = snapshot.destinationRoot;
     activeScheduleIds.clear();
     activeRunIds.clear();
+    queuedRunIds.clear();
+    for (const id of snapshot.queuedRunIds ?? []) queuedRunIds.add(id);
     for (const run of snapshot.runs) {
       if (run.status === "running") {
         activeRunIds.add(run.id);
@@ -53,7 +56,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
           totalObjects: run.files.length,
           rowsExported: 0,
           totalRows: null,
-          status: run.status === "running" ? "Running" : run.status === "success" ? "Done" : run.status === "cancelled" ? "Cancelled" : "Error",
+          status: queuedRunIds.has(run.id) ? "Queued" : run.status === "running" ? "Running" : run.status === "success" ? "Done" : run.status === "cancelled" ? "Cancelled" : "Error",
           error: run.error || null,
           overallPercent: run.progressPercent || 0,
         });
@@ -200,6 +203,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     runs,
     activeScheduleIds,
     activeRunIds,
+    queuedRunIds,
     cancellingRunIds,
     activeRuns,
     heartbeat,

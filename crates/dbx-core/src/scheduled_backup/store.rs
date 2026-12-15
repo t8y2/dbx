@@ -16,6 +16,9 @@ pub struct BackupStore {
 pub struct BackupSnapshot {
     pub schedules: Vec<BackupSchedule>,
     pub runs: Vec<BackupRun>,
+    /// Active runs whose jobs have not been claimed yet. Keep the legacy run status for older clients.
+    #[serde(default)]
+    pub queued_run_ids: Vec<String>,
     pub migrated: bool,
     pub heartbeat: Option<String>,
 }
@@ -126,9 +129,17 @@ impl BackupStore {
     pub async fn snapshot(&self) -> Result<BackupSnapshot, String> {
         self.access(|conn| {
             let tx = conn.transaction().map_err(sql_error)?;
+            let queued_run_ids = tx
+                .prepare("SELECT id FROM runs WHERE state='queued'")
+                .map_err(sql_error)?
+                .query_map([], |row| row.get(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<String>, _>>()
+                .map_err(sql_error)?;
             Ok(BackupSnapshot {
                 schedules: schedules(&tx)?,
                 runs: run_rows(&tx)?,
+                queued_run_ids,
                 migrated: tx
                     .query_row("SELECT EXISTS(SELECT 1 FROM metadata WHERE key='migrated')", [], |r| r.get(0))
                     .map_err(sql_error)?,
@@ -299,6 +310,16 @@ impl BackupStore {
                     .map_err(sql_error)?;
             }
             tx.commit().map_err(sql_error)
+        })
+        .await
+    }
+
+    pub(crate) async fn has_pending_runs(&self) -> Result<bool, String> {
+        self.access(|conn| {
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| {
+                row.get(0)
+            })
+            .map_err(sql_error)
         })
         .await
     }
@@ -475,14 +496,21 @@ impl BackupStore {
     }
 
     pub(crate) async fn recover(&self) -> Result<(), String> {
-        self.access(|conn| {
+        self.recover_interrupted(true).await
+    }
+
+    pub(super) async fn recover_interrupted(&self, include_deletions: bool) -> Result<(), String> {
+        self.access(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
-            for mut run in run_rows(&tx)? {
-                let state: String =
-                    tx.query_row("SELECT state FROM runs WHERE id=?", [&run.id], |r| r.get(0)).map_err(sql_error)?;
-                if state != "running" && state != "deleting" {
-                    continue;
-                }
+            let interrupted = tx
+                .prepare("SELECT payload FROM runs WHERE state='running' OR (? AND state='deleting')")
+                .map_err(sql_error)?
+                .query_map([include_deletions], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?;
+            for payload in interrupted {
+                let mut run: BackupRun = decode(payload)?;
                 run.status = "failed".into();
                 run.error =
                     Some("Backup interrupted: the previous worker stopped. Retained files may be incomplete.".into());

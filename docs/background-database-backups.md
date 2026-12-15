@@ -10,8 +10,16 @@ to background runs.
 
 Open **Settings > Database Backup**. Enable **Background backups after closing
 DBX** to continue after quitting the application. Without this option, closing
-DBX stops its worker and cancels any active backup. With it enabled, an active
-backup continues in the same independent process after the window closes.
+DBX stops its worker and cancels any active backup. With it enabled, backups
+running in the independent worker continue after the window closes.
+
+A **Queued** backup is waiting for a worker. You can cancel it before export
+starts. If the independent worker cannot start, DBX Desktop checks every ten
+seconds for pending work. It can pick up a queued job only after data migration
+is ready and it holds the exclusive worker lock. Keep DBX open until that
+backup completes. Quitting cancels a backup running inside the desktop process
+even when background backups are enabled. Only the independent worker schedules
+new runs.
 
 | Platform | Automatic startup | Default lifetime |
 | --- | --- | --- |

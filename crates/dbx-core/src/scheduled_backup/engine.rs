@@ -14,6 +14,53 @@ use crate::{
 const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 impl BackupService {
+    fn try_worker_lock(&self) -> std::io::Result<Option<std::fs::File>> {
+        std::fs::create_dir_all(&self.store.directory)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.store.directory.join("worker.lock"))?;
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The UI process already has access to its own storage. If the headless worker
+    /// cannot start, let the desktop drain existing jobs, never create new scheduled
+    /// ones. A slow export still holds the lock even if its heartbeat is stale.
+    pub async fn serve_desktop_standby(&self, stop: CancellationToken) {
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+            if let Err(error) = self.try_desktop_standby(&stop).await {
+                log::error!("[database-backup] desktop standby failed: {error}");
+            }
+        }
+    }
+
+    pub(super) async fn try_desktop_standby(&self, stop: &CancellationToken) -> Result<(), String> {
+        let Some(_leader) = self.try_worker_lock().map_err(|error| error.to_string())? else {
+            return Ok(());
+        };
+        if !self.store.has_pending_runs().await? || !self.state.storage.inspect_data_migration().await?.is_ready() {
+            return Ok(());
+        }
+        if stop.is_cancelled() {
+            return Ok(());
+        }
+        // History deletions can still be in progress in the UI, outside the worker lock.
+        self.store.recover_interrupted(false).await?;
+        // Release leadership between jobs so a recovered worker can take over.
+        let mut next_heartbeat = Instant::now();
+        self.run_next(stop, &mut next_heartbeat).await
+    }
+
     pub(crate) async fn serve(&self, stop: CancellationToken, drain: CancellationToken) {
         let mut leader = None;
         let mut next_heartbeat = Instant::now();
@@ -29,22 +76,13 @@ impl BackupService {
                 };
             }
             if migration_ready && leader.is_none() {
-                let acquired = std::fs::create_dir_all(&self.store.directory)
-                    .and_then(|_| {
-                        OpenOptions::new()
-                            .create(true)
-                            .truncate(false)
-                            .read(true)
-                            .write(true)
-                            .open(self.store.directory.join("worker.lock"))
-                    })
-                    .ok()
-                    .filter(|file| fs2::FileExt::try_lock_exclusive(file).is_ok());
-                if let Some(file) = acquired {
-                    match self.store.recover().await {
+                match self.try_worker_lock() {
+                    Ok(Some(file)) => match self.store.recover().await {
                         Ok(()) => leader = Some(file),
                         Err(error) => log::error!("[database-backup] recovery failed: {error}"),
-                    }
+                    },
+                    Ok(None) => {}
+                    Err(error) => log::error!("[database-backup] worker lock failed: {error}"),
                 }
             }
             if migration_ready && leader.is_some() && !drain.is_cancelled() {
@@ -69,6 +107,13 @@ impl BackupService {
     async fn tick(&self, stop: &CancellationToken, next_heartbeat: &mut Instant) -> Result<(), String> {
         self.update_heartbeat_if_due(next_heartbeat).await?;
         self.store.enqueue_due().await?;
+        self.run_next(stop, next_heartbeat).await
+    }
+
+    async fn run_next(&self, stop: &CancellationToken, next_heartbeat: &mut Instant) -> Result<(), String> {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
         let Some(job) = self.store.claim().await? else {
             return Ok(());
         };

@@ -45,6 +45,22 @@ beforeEach(() => {
 });
 
 describe("backend-owned scheduled database backups", () => {
+  it("keeps a queued backup cancellable without showing it as an active export (#17128)", async () => {
+    snapshot.runs = [{ ...run(), progressPercent: 0 }];
+    snapshot.queuedRunIds = ["run-1"];
+    const backups = await create();
+    await backups.processDueSchedules();
+    expect(mocks.updateTask).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ status: "Queued" }));
+    expect(backups.activeRunIds.has("run-1")).toBe(true);
+    expect(backups.activeScheduleIds.has("schedule-1")).toBe(true);
+    expect(mocks.register).toHaveBeenCalledWith("run-1", expect.any(Function));
+
+    snapshot.queuedRunIds = [];
+    await backups.processDueSchedules();
+    expect(mocks.updateTask).toHaveBeenLastCalledWith("run-1", expect.objectContaining({ status: "Running", overallPercent: 0 }));
+    expect(mocks.addTask).toHaveBeenCalledTimes(1);
+  });
+
   it("reconnects to running backups without starting another export", async () => {
     snapshot.runs = [run()];
     const backups = await create();

@@ -114,10 +114,16 @@ Each backup establishes a consistent snapshot session before exporting database/
 Backup runs appear in the shared export task area and show:
 
 - Current database and object
-- Success, failure, or cancelled status
+- Status from the time the backup enters the queue until it completes, fails, or is cancelled
 - Manual or scheduled trigger
 - Generated file list
 - Error details and timestamps
+
+You can cancel a **Queued** backup while it waits for a worker. The progress bar appears when the backup starts.
+
+![A queued one-time backup and its cancel button in DBX Web backup history](/screenshots/database-backup-queued.png)
+
+If the background worker cannot start, DBX Desktop tries to pick up queued jobs. Keep DBX open until the backup finishes. Quitting cancels backups running in the desktop process even when background backups are enabled.
 
 Cancellation stops remaining exports. On failure or cancellation, DBX attempts to remove partial files from the run so incomplete output is not mistaken for a successful backup.
 

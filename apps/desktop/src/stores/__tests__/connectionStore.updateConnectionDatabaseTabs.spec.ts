@@ -50,6 +50,35 @@ describe("connectionStore updateConnection re-syncs open query tabs' database", 
     setActivePinia(createPinia());
   });
 
+  it("saves only the edited MySQL limit and keeps its live tabs on the original session", async () => {
+    const { connectionStore, queryStore } = await createStores();
+    const api = await import("@/lib/backend/api");
+    const connection = postgresConnection({ db_type: "mysql", mysql_max_connections: 3 });
+    connectionStore.connections = [connection, { ...connection, id: "other" }];
+    const tabId = queryStore.createTab(connection.id, "testdb", "draft");
+    const tab = queryStore.tabs.find((item) => item.id === tabId)!;
+    tab.txnSessionId = "existing-transaction";
+    connectionStore.connectedIds.add(connection.id);
+    await connectionStore.updateConnection({ ...connection, mysql_max_connections: 1, idle_timeout_secs: 0 });
+    expect(api.saveConnections).toHaveBeenCalledWith([expect.objectContaining({ id: connection.id, mysql_max_connections: 1, idle_timeout_secs: 0 })]);
+    expect(connectionStore.connectedIds.has(connection.id)).toBe(true);
+    expect(tab.txnSessionId).toBe("existing-transaction");
+    expect(api.disconnectDb).not.toHaveBeenCalled();
+  });
+
+  it.each(["MYSQL_SESSIONS_IN_USE:2:1", "save failed"])("retains the old limit and sessions on %s", async (error) => {
+    const { connectionStore } = await createStores();
+    const api = await import("@/lib/backend/api");
+    const connection = postgresConnection({ db_type: "mysql", mysql_max_connections: 3 });
+    connectionStore.connections = [connection];
+    connectionStore.connectedIds.add(connection.id);
+    vi.mocked(api.saveConnections).mockRejectedValueOnce(new Error(error));
+    await expect(connectionStore.updateConnection({ ...connection, mysql_max_connections: 1 })).rejects.toThrow(error);
+    expect(connectionStore.getConfig(connection.id)?.mysql_max_connections).toBe(3);
+    expect(connectionStore.connectedIds.has(connection.id)).toBe(true);
+    expect(api.disconnectDb).not.toHaveBeenCalled();
+  });
+
   it("disconnects a changed MySQL codec before publishing config and preserves SQL drafts", async () => {
     const { connectionStore, queryStore } = await createStores();
     const api = await import("@/lib/backend/api");

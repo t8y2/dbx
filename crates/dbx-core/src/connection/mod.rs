@@ -100,14 +100,17 @@ fn oceanbase_mysql_setup_queries(config: &ConnectionConfig) -> Vec<String> {
     db::oceanbase_mysql::query_timeout_sql(config, config.query_timeout_secs).into_iter().collect()
 }
 
-fn mysql_pool_setup_queries(config: &ConnectionConfig, url: &str) -> Vec<String> {
-    let mut queries = oceanbase_mysql_setup_queries(config);
-    let native_mysql = config.db_type == DatabaseType::Mysql
+fn native_mysql(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Mysql
         && config.driver_profile.as_deref().is_none_or(|profile| {
             let profile = profile.trim();
             profile.is_empty() || profile.eq_ignore_ascii_case("mysql") || profile.eq_ignore_ascii_case("mariadb")
-        });
-    if native_mysql {
+        })
+}
+
+fn mysql_pool_setup_queries(config: &ConnectionConfig, url: &str) -> Vec<String> {
+    let mut queries = oceanbase_mysql_setup_queries(config);
+    if native_mysql(config) {
         // A server with global autocommit=0 otherwise makes ordinary writes
         // disappear when the auto-commit execution path cleans up the session.
         // Pool setup also runs after COM_RESET_CONNECTION, before any user SQL.
@@ -422,7 +425,7 @@ pub enum TxnConnection {
     Postgres(Box<deadpool_postgres::Object>),
     /// A dedicated MySQL connection. Cancellation may consume and discard this
     /// connection instead of trying to reuse it after an interrupted result set.
-    Mysql(Option<mysql_async::Conn>),
+    Mysql(Option<db::mysql::MySqlConn>),
     /// Dedicated agent multi_session workload client with an open sticky TX.
     Agent {
         client: Arc<db::agent_driver::PooledAgentClient>,
@@ -609,6 +612,7 @@ pub struct AppState {
     /// Survives automatic pool eviction so a replacement cannot silently run
     /// COMMIT or other SQL on behalf of a session whose state was lost.
     mysql_client_sessions: RwLock<HashMap<String, MysqlClientSession>>,
+    mysql_profiles: std::sync::Mutex<HashMap<String, db::mysql::MySqlProfile>>,
     pub transaction_sessions: Arc<RwLock<HashMap<String, TransactionSession>>>,
     pub sqlserver_transaction_ends: Arc<std::sync::Mutex<crate::query::sqlserver_manual_transaction::EndedSessions>>,
     /// `save_password=false` 连接本次运行期的临时密码（内存，进程退出即丢，
@@ -1595,7 +1599,11 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
 }
 
 fn metadata_pool_database<'a>(config: Option<&ConnectionConfig>, database: Option<&'a str>) -> Option<&'a str> {
-    if config.is_some_and(sqlserver_uses_legacy_driver) {
+    if config.is_some_and(native_mysql) {
+        // Native metadata queries qualify the target schema. Keep credentials
+        // and roles in the pool identity, but never the first schema browsed.
+        None
+    } else if config.is_some_and(sqlserver_uses_legacy_driver) {
         // The legacy SQL Server Agent switches catalogs on the borrowed JDBC connection for
         // each metadata request. Reuse the connection-level pool so expanding a database does
         // not create another physical login session on SQL Server 2000.
@@ -1651,7 +1659,10 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
-                if db::mysql::is_mysql_password_expired_error(&err) {
+                if db::mysql::is_mysql_password_expired_error(&err)
+                    || err.contains(db::mysql::OCCUPIED)
+                    || err.contains(db::mysql::PREWARM_SKIPPED)
+                {
                     return Err(err);
                 }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -1705,7 +1716,10 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
-            if db::mysql::is_mysql_password_expired_error(&err) {
+            if db::mysql::is_mysql_password_expired_error(&err)
+                || err.contains(db::mysql::OCCUPIED)
+                || err.contains(db::mysql::PREWARM_SKIPPED)
+            {
                 return Err(err);
             }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -2076,6 +2090,10 @@ impl AppState {
             configs.get(connection_id).cloned()
         }?;
         let pool_database = metadata_pool_database(Some(&config), database);
+        if native_mysql(&config) {
+            let key = base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false);
+            return self.pool_handle(&key).await.map(|_| key);
+        }
         let mut base_pool_keys =
             vec![base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false)];
         // MongoDB document operations use a connection-level pool and send the
@@ -2334,6 +2352,7 @@ impl AppState {
             greenplum_capabilities: Arc::new(RwLock::new(HashMap::new())),
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
+            mysql_profiles: Default::default(),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
             sqlserver_transaction_ends: Arc::new(std::sync::Mutex::new(Default::default())),
             session_credentials: SessionCredentialStore::new(),
@@ -2470,6 +2489,72 @@ impl AppState {
     /// authorization to use the account running the service. Set before use.
     pub fn set_desktop_process_identity_authentication_enabled(&self, enabled: bool) {
         self.desktop_process_identity_authentication.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn mysql_profile(&self, config: &ConnectionConfig) -> Option<db::mysql::MySqlProfile> {
+        if !native_mysql(config) {
+            return None;
+        }
+        // A temporary Web test uses an isolated pool key but must charge
+        // connections to the original profile.
+        if let Some(profile) = db::mysql::MySqlProfile::current() {
+            return Some(profile);
+        }
+        let mut profiles = self.mysql_profiles.lock().unwrap_or_else(|e| e.into_inner());
+        Some(
+            profiles
+                .entry(config.id.clone())
+                .or_insert_with(|| db::mysql::MySqlProfile::new(config.mysql_max_connections, config.idle_timeout_secs))
+                .clone(),
+        )
+    }
+
+    /// Testing an edited profile must not install its unsaved limit in the
+    /// runtime manager, even when this is the first connection since launch.
+    pub async fn mysql_profile_for_test(&self, config: &ConnectionConfig) -> Option<db::mysql::MySqlProfile> {
+        if !native_mysql(config) {
+            return None;
+        }
+        let configs = self.configs.read().await;
+        self.mysql_profile(configs.get(&config.id).filter(|c| native_mysql(c)).unwrap_or(config))
+    }
+
+    pub async fn with_mysql_profile<T>(
+        &self,
+        config: &ConnectionConfig,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        match self.mysql_profile(config) {
+            Some(profile) => profile.build(false, future).await,
+            None => future.await,
+        }
+    }
+
+    /// Both shells must validate the whole delta before writing or deleting
+    /// any config. Dropping uncommitted changes unfreezes the old limits.
+    pub async fn prepare_mysql_changes(
+        &self,
+        current: &HashMap<String, ConnectionConfig>,
+        configs: &[ConnectionConfig],
+    ) -> Result<Vec<db::mysql::ProfileChange>, String> {
+        let mut changes = Vec::new();
+        for config in configs.iter().filter(|config| native_mysql(config)) {
+            if config.mysql_max_connections == Some(0) {
+                return Err("MySQL maximum connections must be a positive integer".into());
+            }
+            let previous = current.get(&config.id).filter(|old| native_mysql(old)).unwrap_or(config);
+            let Some(profile) = self.mysql_profile(previous) else { continue };
+            if !profile.matches(config.mysql_max_connections, config.idle_timeout_secs) {
+                let change = tokio::time::timeout(
+                    Duration::from_secs(POOL_CLOSE_TIMEOUT_SECS),
+                    profile.prepare(config.mysql_max_connections, config.idle_timeout_secs),
+                )
+                .await
+                .map_err(|_| "Timed out waiting for idle MySQL connections to close")??;
+                changes.push(change);
+            }
+        }
+        Ok(changes)
     }
 
     /// Check runtime capabilities as well as URL options before opening any transport.
@@ -3908,6 +3993,12 @@ impl AppState {
 
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);
         let pool_key = pool_key_for_session_role(Some(&config), base_pool_key.clone(), client_session_id, session_role);
+        let mysql_profile = self.mysql_profile(&config);
+        // Coalesce concurrent cold opens before the first verified pool is published.
+        let _creating = match &mysql_profile {
+            Some(profile) if self.pool_handle(&pool_key).await.is_none() => Some(profile.creating().await),
+            _ => None,
+        };
 
         loop {
             self.wait_for_pool_drain(&pool_key).await;
@@ -3951,15 +4042,20 @@ impl AppState {
         let pool_result = async {
         let pool = match db_config.db_type {
             DatabaseType::Mysql => {
-                let (mut pool, mode) = connect_mysql_metadata_pool(
+                let pinned = session_role == AgentSessionRole::Workload
+                    && normalize_client_session_id(client_session_id).is_some();
+                let connect = connect_mysql_metadata_pool(
                     &config,
                     &db_config,
                     &host,
                     port,
                     connect_timeout,
-                    mysql_pool_max_connections,
-                )
-                .await?;
+                    if mysql_profile.is_some() && !pinned { 10 } else { mysql_pool_max_connections },
+                );
+                let (mut pool, mode) = match &mysql_profile {
+                    Some(profile) => profile.build(pinned,connect).await?,
+                    None => connect.await?,
+                };
                 if matches!(
                     &transport_stamp.plan.route,
                     ConnectionTransportRoute::Navicat { .. } | ConnectionTransportRoute::Sqlyog { .. }
@@ -4665,6 +4761,13 @@ impl AppState {
                 );
                 return Ok(receipt);
             }
+            Err(error)
+                if mysql_profile.is_some()
+                    && (error.contains(db::mysql::PREWARM_SKIPPED) || error.contains(db::mysql::OCCUPIED)) =>
+            {
+                // Local admission failures say nothing about the SSH/proxy transport.
+                return Err(error);
+            }
             Err(error) => {
                 self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
                 self.publish_connection_open_failed(
@@ -4925,6 +5028,10 @@ impl AppState {
             let url = connection_url_for_endpoint(&effective_config, &host, port);
             let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
             let old_password = Some(effective_config.password.as_str());
+            let _permit = match self.mysql_profile(config) {
+                Some(profile) => Some(profile.reserve_control()?.ready().await?),
+                None => None,
+            };
             db::mysql::change_expired_password(
                 &url,
                 Some(&effective_config.ca_cert_path),
@@ -6101,7 +6208,7 @@ impl AppState {
             match &checked.pool {
                 PoolKind::Mysql(pool, _) => {
                     let pool = pool.clone();
-                    let connections_in_pool = pool.metrics().connections_in_pool.load(Ordering::Relaxed);
+                    let connections_in_pool = pool.idle_connections();
                     if !mysql_probe_has_idle_connection(connections_in_pool) {
                         log::debug!(
                             "MySQL connection pool '{pool_key}' has no idle connection; skipping the stale-pool probe"
@@ -7184,7 +7291,12 @@ impl AppState {
         };
         let mut base_pool_keys =
             vec![base_pool_key_for_config(config.as_ref(), connection_id, target_database, None, false)];
-        if target_database.is_some() && target_database == default_database {
+        // Native MySQL now shares the root pool across databases. Its tab
+        // sessions are keyed by tab rather than the currently selected schema.
+        if target_database.is_some()
+            && target_database == default_database
+            && !config.as_ref().is_some_and(native_mysql)
+        {
             let connection_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, None, None, false);
             if !base_pool_keys.contains(&connection_pool_key) {
                 base_pool_keys.push(connection_pool_key);
@@ -7801,9 +7913,12 @@ impl AppState {
         catalog: Option<&str>,
         client_session_id: Option<&str>,
     ) -> Result<(), String> {
-        let pool_key = self
-            .get_or_create_pool_for_session_with_catalog(connection_id, database, catalog, client_session_id)
-            .await?;
+        let warmup =
+            self.get_or_create_pool_for_session_with_catalog(connection_id, database, catalog, client_session_id);
+        let pool_key = match db::mysql::prewarm(warmup).await {
+            Err(error) if error.contains(db::mysql::PREWARM_SKIPPED) => return Ok(()),
+            result => result?,
+        };
         self.touch_pool_activity(&pool_key).await;
         Ok(())
     }
@@ -7839,6 +7954,7 @@ impl AppState {
         for (key, checked) in &checks {
             let pool = &checked.pool;
             let healthy = match pool {
+                PoolKind::Mysql(p, _) if p.managed_shared() && p.idle_connections() == 0 => true,
                 PoolKind::Mysql(p, _) => match db::mysql::get_conn_with_health_check(p).await {
                     Ok(_) => true,
                     Err(e) if crate::query::is_pool_saturation_error(&e) => {
@@ -8718,6 +8834,9 @@ async fn detach_keepalive_target_if_current(
 
 fn keepalive_target_from_pool(pool: &PoolKind, config: &ConnectionConfig) -> Option<KeepaliveTarget> {
     match pool {
+        // Shared connections are verified on checkout. A periodic checkout
+        // would keep them busy or re-open an already empty pool.
+        PoolKind::Mysql(pool, _) if pool.managed_shared() => None,
         PoolKind::Mysql(pool, _) => Some(KeepaliveTarget::Mysql(pool.clone())),
         PoolKind::Postgres(pool) => Some(KeepaliveTarget::Postgres(pool.clone())),
         PoolKind::Rqlite(client) => Some(KeepaliveTarget::Rqlite(client.clone())),
@@ -9268,6 +9387,12 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     normalize_rocketmq_runtime_credentials(&mut b);
     strip_mqtt_saved_topics(&mut a);
     strip_mqtt_saved_topics(&mut b);
+    if native_mysql(&a) && native_mysql(&b) {
+        a.mysql_max_connections = None;
+        b.mysql_max_connections = None;
+        a.idle_timeout_secs = 0;
+        b.idle_timeout_secs = 0;
+    }
     // Sidebar paging is a presentation preference and cannot change an
     // established database session.
     a.sidebar_auto_load_all_tables = false;
@@ -9344,6 +9469,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.connect_timeout_secs = 0;
         config.query_timeout_secs = 0;
         config.idle_timeout_secs = 0;
+        config.mysql_max_connections = None;
         config.keepalive_interval_secs = 0;
         config.redis_key_filter = None;
         config.redis_key_separator.clear();
@@ -9384,6 +9510,9 @@ fn pool_key_for_session_role(
     client_session_id: Option<&str>,
     session_role: AgentSessionRole,
 ) -> String {
+    if session_role == AgentSessionRole::Metadata && config.is_some_and(native_mysql) {
+        return base_pool_key;
+    }
     if let Some(config) = config.filter(|config| {
         session_role == AgentSessionRole::Workload
             && config.db_type == DatabaseType::Mysql
@@ -10197,6 +10326,7 @@ mod tests {
             query_timeout_secs: crate::models::connection::default_query_timeout_secs(),
             write_timeout_secs: 0,
             idle_timeout_secs: crate::models::connection::default_idle_timeout_secs(),
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: crate::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: crate::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
@@ -10821,6 +10951,32 @@ mod tests {
         assert!(script.ends_with("SET LANGUAGE us_english;"), "user script must run last: {script}");
         // The user's own connection config is not mutated.
         assert_eq!(config.init_script.as_deref(), Some("SET LANGUAGE us_english;"));
+    }
+
+    #[test]
+    fn native_mysql_metadata_shares_only_the_config_pool() {
+        use super::{base_pool_key_for_config, pool_key_for_session_role, AgentSessionRole};
+        let config = mysql_config(None);
+        for db in ["one", "two"] {
+            let database = metadata_pool_database(Some(&config), Some(db));
+            assert_eq!(database, None);
+            let key = base_pool_key_for_config(Some(&config), &config.id, database, None, false);
+            assert_eq!(
+                pool_key_for_session_role(Some(&config), key.clone(), Some("tab"), AgentSessionRole::Metadata),
+                key
+            );
+            assert_ne!(
+                pool_key_for_session_role(Some(&config), key.clone(), Some("tab"), AgentSessionRole::Workload),
+                key
+            );
+        }
+        let mut changed = config.clone();
+        changed.mysql_max_connections = Some(1);
+        changed.idle_timeout_secs = 0;
+        assert!(super::connection_configs_pool_equivalent(&config, &changed));
+        changed.driver_profile = Some("doris".into());
+        assert_eq!(metadata_pool_database(Some(&changed), Some("two")), Some("two"));
+        assert!(!super::connection_configs_pool_equivalent(&config, &changed));
     }
 
     #[test]
@@ -14473,6 +14629,7 @@ sleep 30
             query_timeout_secs: 30,
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: interval_secs,
@@ -17120,7 +17277,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn close_database_pool_removes_database_and_session_scoped_pools_only() {
         let (state, dir) = test_app_state().await;
-        let mut config = mysql_config(None);
+        let mut config = mysql_config(Some("analytics"));
         config.id = "conn".to_string();
         state.configs.write().await.insert(config.id.clone(), config);
         let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
@@ -17128,6 +17285,7 @@ for line in sys.stdin:
         {
             let mut conns = state.connections.write().await;
             conns.insert("conn".to_string(), PoolKind::Sqlite(pool.clone()));
+            conns.insert("conn:session:tab-2".to_string(), PoolKind::Sqlite(pool.clone()));
             conns.insert("conn:analytics".to_string(), PoolKind::Sqlite(pool.clone()));
             conns.insert("conn:analytics:role:metadata".to_string(), PoolKind::Sqlite(pool.clone()));
             conns.insert("conn:analytics:session:tab-1".to_string(), PoolKind::Sqlite(pool.clone()));
@@ -17138,6 +17296,7 @@ for line in sys.stdin:
 
         let conns = state.connections.read().await;
         assert!(conns.contains_key("conn"));
+        assert!(conns.contains_key("conn:session:tab-2"));
         assert!(!conns.contains_key("conn:analytics"));
         assert!(!conns.contains_key("conn:analytics:role:metadata"));
         assert!(!conns.contains_key("conn:analytics:session:tab-1"));

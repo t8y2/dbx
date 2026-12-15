@@ -80,7 +80,7 @@ pub trait TransactionIo: Send + 'static {
 }
 
 pub struct MysqlTransactionIo {
-    conn: Option<mysql_async::Conn>,
+    conn: Option<dbx_core::db::mysql::MySqlConn>,
     state: Arc<AppState>,
     connection_id: String,
     database: String,
@@ -90,7 +90,7 @@ pub struct MysqlTransactionIo {
 
 impl MysqlTransactionIo {
     pub fn new(
-        conn: mysql_async::Conn,
+        conn: dbx_core::db::mysql::MySqlConn,
         state: Arc<AppState>,
         connection_id: String,
         database: String,
@@ -101,7 +101,7 @@ impl MysqlTransactionIo {
     }
 
     fn conn(&mut self) -> Result<&mut mysql_async::Conn, TransactionIoError> {
-        self.conn.as_mut().ok_or_else(|| TransactionIoError::Transport("MySQL connection is closed".to_string()))
+        self.conn.as_deref_mut().ok_or_else(|| TransactionIoError::Transport("MySQL connection is closed".to_string()))
     }
 }
 

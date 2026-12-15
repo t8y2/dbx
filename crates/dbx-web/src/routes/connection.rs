@@ -371,10 +371,14 @@ async fn run_temporary_connection_test(
     config: ConnectionConfig,
     include_database_info: bool,
 ) -> Result<ConnectionTestResult, String> {
-    with_temporary_connection_config(app, config, |temp_id, config| {
+    let profile = app.mysql_profile_for_test(&config).await;
+    let test = with_temporary_connection_config(app, config, |temp_id, config| {
         run_prepared_temporary_connection_test(app, temp_id, config, include_database_info)
-    })
-    .await
+    });
+    match profile {
+        Some(profile) => profile.build(false, test).await,
+        None => test.await,
+    }
 }
 
 async fn run_prepared_temporary_connection_test(
@@ -1106,8 +1110,12 @@ pub async fn save_connections(
                 if !plan.protected_mutation_ids.iter().all(|id| allowed.contains(id)) {
                     return Ok(ConnectionConfigSyncAttempt::NeedsReplan);
                 }
+                let changes = state.app.prepare_mysql_changes(&current, &upserts).await?;
                 state.app.storage.delete_connections(&body.removed_ids).await?;
                 state.app.storage.save_connections(&configs).await?;
+                for change in changes {
+                    change.commit();
+                }
                 apply_connection_config_sync(&state, &mut current, &plan);
                 for (config, secrets) in &runtime_configs {
                     record_session_credentials(
@@ -1637,6 +1645,7 @@ mod tests {
 
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),

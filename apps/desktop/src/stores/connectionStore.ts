@@ -1221,8 +1221,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function connectionErrorMessage(error: unknown): string {
-    if (error instanceof Error) return error.message;
-    return String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("MySQL connection limit reached.")) return i18n.global.t("connection.mysqlConnectionsBusy");
+    return message;
   }
 
   function isSupersededConnectionAttempt(error: unknown): boolean {
@@ -5172,7 +5173,8 @@ export const useConnectionStore = defineStore("connection", () => {
       sidebarLayoutRevision += 1;
       sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
     }
-    await persistConnections(nextConnections);
+    // Storage upserts. Another window may have just lowered a different profile's limit.
+    await persistConnections([normalized]);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
@@ -5479,7 +5481,8 @@ export const useConnectionStore = defineStore("connection", () => {
       idleDisconnect: config.idle_disconnect_inherit === true,
       keepalive: config.keepalive_interval_inherit === true,
     });
-    await persistConnections(nextConnections);
+    // Storage upserts. Another window may have just lowered a different profile's limit.
+    await persistConnections([config]);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();

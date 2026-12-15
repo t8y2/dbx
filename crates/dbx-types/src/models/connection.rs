@@ -286,6 +286,9 @@ pub struct ConnectionConfig {
     pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
+    /// Shared by all physical connections opened for this MySQL profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_max_connections: Option<u32>,
     #[serde(default = "default_manual_transaction_timeout_secs")]
     pub manual_transaction_timeout_secs: u64,
     /// 连接空闲自动断开阈值（秒）：该连接连续多少秒没有任何查询活动，就关闭其名下
@@ -880,6 +883,9 @@ struct ConnectionConfigData {
     pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
+    /// Shared by all physical connections opened for this MySQL profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_max_connections: Option<u32>,
     #[serde(default = "default_manual_transaction_timeout_secs")]
     pub manual_transaction_timeout_secs: u64,
     #[serde(default = "default_idle_disconnect_secs")]
@@ -1002,6 +1008,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             query_timeout_secs: data.query_timeout_secs,
             write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
+            mysql_max_connections: data.mysql_max_connections,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
             idle_disconnect_secs: data.idle_disconnect_secs,
             keepalive_interval_secs: data.keepalive_interval_secs,
@@ -1058,6 +1065,9 @@ impl<'de> Deserialize<'de> for ConnectionConfig {
         migrate_legacy_transport_layers(&mut value);
         migrate_legacy_gbase8s_profile(&mut value);
         let data = ConnectionConfigData::deserialize(value).map_err(serde::de::Error::custom)?;
+        if data.mysql_max_connections == Some(0) {
+            return Err(serde::de::Error::custom("MySQL maximum connections must be a positive integer"));
+        }
         if let Some(grouping) = &data.redis_key_grouping {
             let mut ids = std::collections::HashSet::new();
             if grouping.version != 1
@@ -3676,6 +3686,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mysql_connection_limit_roundtrip() {
+        let mut value = serde_json::to_value(mysql_config("user", "", None)).unwrap();
+        assert!(value.get("mysql_max_connections").is_none());
+        let legacy: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(legacy.mysql_max_connections, None);
+        for limit in [1, 3, u32::MAX] {
+            value["mysql_max_connections"] = limit.into();
+            let config: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(config.mysql_max_connections, Some(limit));
+            assert_eq!(serde_json::to_value(config).unwrap()["mysql_max_connections"], limit);
+        }
+        for invalid in
+            [serde_json::json!(0), serde_json::json!(-1), serde_json::json!(1.2), serde_json::json!(4294967296u64)]
+        {
+            value["mysql_max_connections"] = invalid;
+            assert!(serde_json::from_value::<ConnectionConfig>(value.clone()).is_err());
+        }
+    }
+
     fn mysql_config(username: &str, password: &str, database: Option<&str>) -> ConnectionConfig {
         ConnectionConfig {
             oracle_oci_nls_lang: None,
@@ -3711,6 +3741,7 @@ mod tests {
             query_timeout_secs: default_query_timeout_secs(),
             write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
             keepalive_interval_secs: super::default_keepalive_interval_secs(),

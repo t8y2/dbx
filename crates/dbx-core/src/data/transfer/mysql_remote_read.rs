@@ -27,7 +27,7 @@ const CHARSET_RESULTS_INDEX: usize = 8;
 
 /// A dedicated transfer session keeps compression and session state off the shared pool.
 pub(super) struct CompressedSession {
-    conn: Conn,
+    conn: mysql::MySqlConn,
     timeout: Option<Duration>,
     binary_utf8: bool,
 }
@@ -106,7 +106,7 @@ impl CompressedSession {
             if !matches!(side, TransferSide::Source) && expected.get_opt::<u8, _>(0)?.ok()? != 1 {
                 return None;
             }
-            let mut conn = Conn::new(opts).await.ok()?;
+            let mut conn = pool.get_transfer_conn(opts).await.ok()?;
             let actual: Row = conn.query_first(SESSION_SETTINGS_SQL).await.ok()??;
             let charset_index = match side {
                 TransferSide::Source => CHARSET_RESULTS_INDEX,
@@ -144,7 +144,7 @@ impl CompressedSession {
 
     #[cfg(test)]
     pub(super) fn from_test_connection(conn: Conn) -> Self {
-        Self { conn, timeout: Some(Duration::from_secs(10)), binary_utf8: true }
+        Self { conn: conn.into(), timeout: Some(Duration::from_secs(10)), binary_utf8: true }
     }
 
     pub(super) fn connection(&mut self) -> (&mut Conn, Option<Duration>) {

@@ -63,6 +63,79 @@ impl RunningTaskMetadata {
     }
 }
 
+enum MySqlStop {
+    Kill(crate::db::mysql::Reservation),
+    Disconnect(tokio::sync::oneshot::Sender<()>),
+}
+
+struct MySqlTarget {
+    generation: u64,
+    control: crate::db::mysql::MySqlControl,
+    stop: Option<tokio::sync::oneshot::Sender<MySqlStop>>,
+    prompted: bool,
+}
+
+/// The owner of a single wire request also owns its cancellation. Never send a
+/// delayed KILL from a detached task after the session has been lent again.
+pub(crate) struct MySqlStatement {
+    queries: RunningQueries,
+    execution_id: String,
+    generation: u64,
+    connection_id: u32,
+    control: crate::db::mysql::MySqlControl,
+    token: CancellationToken,
+    timeout: Duration,
+    stop: tokio::sync::oneshot::Receiver<MySqlStop>,
+}
+
+impl MySqlStatement {
+    pub(crate) async fn run<T>(
+        statement: Option<Self>,
+        disconnected: &mut bool,
+        execute: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let Some(mut statement) = statement else { return execute.await };
+        tokio::pin!(execute);
+        tokio::select! {
+            biased;
+            // The result wins if it was ready when a delayed confirmation arrived.
+            result = &mut execute => result,
+            Ok(stop) = &mut statement.stop => match stop {
+                MySqlStop::Disconnect(accepted) => {
+                    *disconnected = true;
+                    let _ = accepted.send(());
+                    statement.token.cancel();
+                    Err(crate::query::MYSQL_DISCONNECTED.into())
+                }
+                MySqlStop::Kill(permit) => {
+                    let id = statement.connection_id;
+                    // Keep the original connection checked out until the control
+                    // connection has finished, including its disconnect.
+                    let result = statement.control.kill_reserved(permit,id,statement.timeout).await;
+                    if let Err(error) = result {
+                        log::warn!("Failed to cancel MySQL query {id}: {error}");
+                    }
+                    // Drain the server response before allowing the next statement.
+                    let result = execute.await;
+                    statement.token.cancel();
+                    result
+                }
+            },
+        }
+    }
+}
+
+impl Drop for MySqlStatement {
+    fn drop(&mut self) {
+        let mut inner = self.queries.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = inner.get_mut(&self.execution_id) {
+            if task.mysql.as_ref().is_some_and(|target| target.generation == self.generation) {
+                task.mysql = None;
+            }
+        }
+    }
+}
+
 struct RunningTask {
     registration_id: u64,
     token: CancellationToken,
@@ -71,6 +144,7 @@ struct RunningTask {
     metadata: RunningTaskMetadata,
     pool_key: Option<String>,
     interrupt: Option<InterruptFn>,
+    mysql: Option<MySqlTarget>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -202,6 +276,7 @@ impl RunningQueries {
                     metadata,
                     pool_key: None,
                     interrupt: None,
+                    mysql: None,
                 },
             )
         };
@@ -279,12 +354,86 @@ impl RunningQueries {
         interrupt.expect("interrupt must remain available for a cancelled or missing task")();
     }
 
+    pub(crate) fn mysql_statement(
+        &self,
+        execution_id: Option<&str>,
+        conn: &crate::db::mysql::MySqlConn,
+        timeout: Duration,
+    ) -> Option<MySqlStatement> {
+        let execution_id = execution_id?;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let task = inner.get_mut(execution_id)?;
+        if task.token.is_cancelled() {
+            return None;
+        }
+        let generation = self.next_registration_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let (send, stop) = tokio::sync::oneshot::channel();
+        let control = conn.control();
+        task.mysql = Some(MySqlTarget { generation, control: control.clone(), stop: Some(send), prompted: false });
+        let statement = MySqlStatement {
+            queries: self.clone(),
+            execution_id: execution_id.to_string(),
+            generation,
+            connection_id: conn.id(),
+            control,
+            timeout,
+            token: task.token.clone(),
+            stop,
+        };
+        Some(statement)
+    }
+
     pub fn cancel(&self, execution_id: &str) -> bool {
+        self.request_cancel(execution_id, false).unwrap_or(false)
+    }
+
+    pub async fn cancel_for_user(&self, execution_id: &str, confirmation: Option<&str>) -> Result<bool, String> {
+        let Some(confirmation) = confirmation else { return self.request_cancel(execution_id, true) };
+        let (accepted, receipt) = tokio::sync::oneshot::channel();
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(target) = inner.get_mut(execution_id).and_then(|task| task.mysql.as_mut()) else {
+                return Ok(false);
+            };
+            if !target.prompted || target.generation.to_string() != confirmation {
+                return Ok(false);
+            }
+            let Some(sender) = target.stop.take() else { return Ok(false) };
+            if sender.send(MySqlStop::Disconnect(accepted)).is_err() {
+                return Ok(false);
+            }
+        }
+        // A result can race the send above. Only the owner can acknowledge
+        // that this request actually won the race against normal completion.
+        Ok(receipt.await.is_ok())
+    }
+
+    fn request_cancel(&self, execution_id: &str, interactive: bool) -> Result<bool, String> {
         let (interrupt, completed_task) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(task) = inner.get_mut(execution_id) else {
-                return false;
+                return Ok(false);
             };
+            // Reserve before signalling cancellation. Until a decision arrives
+            // the reader, result callbacks and transaction must stay intact.
+            if let Some(target) = &mut task.mysql {
+                if target.stop.is_none() {
+                    return Ok(false);
+                }
+                match target.control.reserve() {
+                    Ok(permit) => {
+                        return Ok(target
+                            .stop
+                            .take()
+                            .is_some_and(|sender| sender.send(MySqlStop::Kill(permit)).is_ok()))
+                    }
+                    Err(_) if interactive => {
+                        target.prompted = true;
+                        return Err(format!("MYSQL_DISCONNECT_REQUIRED:{}", target.generation));
+                    }
+                    Err(_) => {}
+                }
+            }
             task.token.cancel();
             if task.remember_completion {
                 (task.interrupt.take(), None)
@@ -299,7 +448,7 @@ impl RunningQueries {
         if let Some(task) = completed_task {
             task.completion.send_replace(true);
         }
-        true
+        Ok(true)
     }
 
     /// A cancellation signal is not a terminal execution result. Wait for the
@@ -360,7 +509,7 @@ impl RunningQueries {
             if let Some(connection_id) = &task.metadata.connection_id {
                 *active_by_connection.entry(connection_id.clone()).or_insert(0) += 1;
             }
-            if task.interrupt.is_some() {
+            if task.interrupt.is_some() || task.mysql.is_some() {
                 interrupt_registrations += 1;
             }
         }
@@ -406,7 +555,7 @@ impl RunningQueries {
     pub fn registration_counts(&self) -> (usize, usize) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let tasks = inner.len();
-        let interrupts = inner.values().filter(|task| task.interrupt.is_some()).count();
+        let interrupts = inner.values().filter(|task| task.interrupt.is_some() || task.mysql.is_some()).count();
         (tasks, interrupts)
     }
 

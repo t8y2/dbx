@@ -1,3 +1,4 @@
+import { supportsMysqlPoolSettings } from "./mysqlPoolSettings";
 import type { ConnectionConfig, ConnectionTestResult, DatabaseConnectionInfo, IdentifierCase } from "@/types/database";
 
 export type DatabaseInfoField = Exclude<keyof DatabaseConnectionInfo, "compatibilityMode">;
@@ -97,6 +98,7 @@ function fnv1a(value: string, seed: number): number {
 export function connectionConfigFingerprint(config: ConnectionConfig, sourceName = config.name): string {
   const {
     database_info: _databaseInfo,
+    mysql_max_connections: _mysqlMaxConnections,
     default_schema: _defaultSchema,
     note: _note,
     show_database_links: _showDatabaseLinks,
@@ -112,6 +114,7 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
     const { savedTopics: _savedTopics, saved_topics: _savedTopicsSnake, ...mqttExternalConfig } = submittedConfig.external_config;
     submittedConfig.external_config = mqttExternalConfig;
   }
+  if (supportsMysqlPoolSettings(config)) delete submittedConfig.idle_timeout_secs;
   const serialized = JSON.stringify(stableValue({ config: submittedConfig, sourceName }));
   const first = fnv1a(serialized, 0x811c9dc5).toString(16).padStart(8, "0");
   const second = fnv1a(serialized, 0x9e3779b9).toString(16).padStart(8, "0");

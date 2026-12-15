@@ -189,6 +189,8 @@ export interface ConnectionConfig {
   write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
+  /** Total physical connections across all pools of a native MySQL profile. */
+  mysql_max_connections?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
   manual_transaction_timeout_secs?: number;
   /**

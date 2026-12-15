@@ -11084,7 +11084,8 @@ export const useQueryStore = defineStore("query", () => {
           return false;
         }
       }
-      if (String(e?.message ?? e).includes("MYSQL_CLIENT_SESSION_LOST")) clearAutoCommitOpenTransaction(tab);
+      const disconnectedByUser = String(e?.message ?? e).includes("MySQL session disconnected by request.");
+      if (disconnectedByUser || String(e?.message ?? e).includes("MYSQL_CLIENT_SESSION_LOST")) clearAutoCommitOpenTransaction(tab);
       // Handle manual transaction auto-rollback (idle timeout only for the banner;
       // other statement failures still clear the session without the 5-minute notice).
       if (tab.autoCommit === false && isSqlServerTransactionTab(tab)) {
@@ -11096,7 +11097,7 @@ export const useQueryStore = defineStore("query", () => {
         const idleTimeout = isManualTransactionSessionExpired(e) || errMsg.includes("已自动回滚");
         if (idleTimeout) {
           markManualTransactionIdleExpired(tab);
-        } else if (/rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || /agent runtime terminated/i.test(errMsg)) {
+        } else if (disconnectedByUser || /rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || /agent runtime terminated/i.test(errMsg)) {
           // Statement failure that disposed the manual session: the `rolled back`
           // message fragment is a frontend cleanup compatibility contract.
           clearTxnPossiblyDirty(tab);
@@ -11115,7 +11116,7 @@ export const useQueryStore = defineStore("query", () => {
       const current = findExecutionTab(id);
       if (current?.executionId === executionId) {
         failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
-        const restoredRetainedResult = captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
+        const restoredRetainedResult = !disconnectedByUser && captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
         if (restoredRetainedResult) {
           queryExecutionLog("info", "retained-result:restored-after-abort", { traceId, elapsed: elapsed() });
           return false;
@@ -11681,7 +11682,44 @@ export const useQueryStore = defineStore("query", () => {
     }
     const cancellationStartedAt = performance.now();
     try {
-      const canceled = await withCancelQueryTimeout(api.cancelQuery(executionId));
+      let canceled: boolean;
+      try {
+        canceled = await withCancelQueryTimeout(api.cancelQuery(executionId));
+      } catch (error) {
+        const token = /MYSQL_DISCONNECT_REQUIRED:(\d+)/.exec(String(error))?.[1];
+        if (!token) throw error;
+        // The original request is still live. Do not run the normal cancel
+        // timeout or invalidate its result while the user decides.
+        if (findExecutionTab(id)?.executionId !== executionId) return false;
+        try {
+          const message = i18n.global.t("connection.mysqlDisconnectWarning");
+          const confirmed = isTauriRuntime() ? await import("@tauri-apps/plugin-dialog").then(({ ask }) => ask(message, { kind: "warning", okLabel: i18n.global.t("connection.mysqlDisconnect"), cancelLabel: i18n.global.t("connection.mysqlKeepWaiting") })) : window.confirm(message);
+          if (!confirmed || findExecutionTab(id)?.executionId !== executionId) return false;
+          const disconnected = await withCancelQueryTimeout(api.cancelQuery(executionId, token));
+          const active = findExecutionTab(id);
+          if (disconnected && active?.executionId === executionId) {
+            clearAutoCommitOpenTransaction(active);
+            if (active.txnSessionId) {
+              active.txnSessionId = undefined;
+              clearTxnPossiblyDirty(active);
+              transactionIndexRefreshTargets.delete(active);
+              postgresIndexRefreshTransactions.delete(active);
+            }
+            finishBatchSqlExecution(active, executionId, true);
+            pendingResultRunRestores.delete(executionId);
+            clearLiveBatchSqlExecution(active, executionId);
+            setErrorResult(id, new Error(i18n.global.t("connection.mysqlUnknownOutcome")));
+          }
+          return disconnected;
+        } catch (confirmationError) {
+          // A failed dialog or confirmation transport does not settle the SQL.
+          if (findExecutionTab(id)?.executionId === executionId) useToast().toast(String(confirmationError), 5000);
+          return false;
+        } finally {
+          const current = findExecutionTab(id);
+          if (current?.executionId === executionId) current.isCancelling = false;
+        }
+      }
       if (canceled) {
         clearAcknowledgedCancelIfStillRunning(id, executionId);
       }

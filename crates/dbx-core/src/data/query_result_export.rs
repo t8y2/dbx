@@ -2037,16 +2037,14 @@ async fn try_export_mysql_query_result_stream(
         }
     }
     let mysql_connection_id = conn.id();
-    let kill_opts = conn.opts().clone();
+    let kill_opts = conn.control();
     if let Some(execution_id) = request.execution_id.clone().filter(|_| borrowed_physical_id.is_none()) {
         let interrupt_kill_opts = kill_opts.clone();
         let kill_timeout = operation_budget.checkout_timeout;
         state.running_queries.register_interrupt(&execution_id, move || {
             let kill_opts = interrupt_kill_opts.clone();
             tokio::spawn(async move {
-                if let Err(error) =
-                    crate::db::mysql::kill_query_with_opts(kill_opts, mysql_connection_id, kill_timeout).await
-                {
+                if let Err(error) = kill_opts.kill(mysql_connection_id, kill_timeout).await {
                     log::warn!("Failed to cancel MySQL export query {mysql_connection_id}: {error}");
                 }
             });
@@ -2199,9 +2197,7 @@ async fn try_export_mysql_query_result_stream(
             error == &timeout_error || (borrowed_physical_id.is_some() && (canceled || error == QUERY_CANCELED))
         })
     {
-        let _ =
-            crate::db::mysql::kill_query_with_opts(kill_opts, mysql_connection_id, operation_budget.checkout_timeout)
-                .await;
+        let _ = kill_opts.kill(mysql_connection_id, operation_budget.checkout_timeout).await;
         if borrowed_physical_id.is_some() && !stream_future.is_terminated() {
             // Let the interrupted driver operation consume its response. Dropping
             // it while reading a packet can strand the live session.

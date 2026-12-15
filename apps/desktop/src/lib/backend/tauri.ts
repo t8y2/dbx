@@ -2473,8 +2473,8 @@ export async function cancelQueryAndWait(executionId: string): Promise<{ request
   return invokeBackend("cancel_conditional_update", { executionId });
 }
 
-export async function cancelQuery(executionId: string): Promise<boolean> {
-  return invoke("cancel_query", { executionId });
+export async function cancelQuery(executionId: string, disconnectToken?: string): Promise<boolean> {
+  return invoke("cancel_query", { executionId, disconnectToken });
 }
 
 export interface ConditionalUpdateCancellationResult {

@@ -93,4 +93,57 @@ describe("queryStore cancel timeout recovery", () => {
     });
     expect(store.tabs[0]?.result?.rows[0]?.[0]).toContain("Query canceled");
   }, 15_000);
+
+  it.each([true, false])("preserves the running MySQL statement until the disconnect decision (%s)", async (accepted) => {
+    const cancelQuery = vi.fn().mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:23")).mockResolvedValueOnce(true);
+    vi.doMock("@/lib/backend/api", () => ({ cancelQuery }));
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql", "app", "query_1");
+    store.setExecutingWithId(id, "exec-1");
+    const confirm = vi.fn(() => {
+      expect(store.tabs[0]).toMatchObject({ isExecuting: true, executionId: "exec-1" });
+      return accepted;
+    });
+    vi.stubGlobal("window", { confirm });
+    expect(await store.cancelTabExecution(id)).toBe(accepted);
+    expect(confirm).toHaveBeenCalledOnce();
+    if (accepted) {
+      expect(cancelQuery).toHaveBeenLastCalledWith("exec-1", "23");
+      expect(store.tabs[0]?.isExecuting).toBe(false);
+    } else {
+      expect(cancelQuery).toHaveBeenCalledTimes(1);
+      expect(store.tabs[0]).toMatchObject({ isExecuting: true, isCancelling: false, executionId: "exec-1" });
+    }
+  });
+
+  it("ignores a disconnect decision if the statement has been replaced", async () => {
+    const cancelQuery = vi.fn().mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:77"));
+    vi.doMock("@/lib/backend/api", () => ({ cancelQuery }));
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql", "app", "query_1");
+    store.setExecutingWithId(id, "exec-1");
+    vi.stubGlobal("window", {
+      confirm: () => {
+        store.setExecutingWithId(id, "exec-2");
+        return true;
+      },
+    });
+    expect(await store.cancelTabExecution(id)).toBe(false);
+    expect(cancelQuery).toHaveBeenCalledTimes(1);
+    expect(store.tabs[0]).toMatchObject({ isExecuting: true, executionId: "exec-2" });
+  });
+
+  it("keeps listening for the result if disconnect confirmation fails", async () => {
+    const cancelQuery = vi.fn().mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:7")).mockRejectedValueOnce(new Error("Confirmation failed"));
+    vi.doMock("@/lib/backend/api", () => ({ cancelQuery }));
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql", "app", "query_1");
+    store.setExecutingWithId(id, "exec-1");
+    vi.stubGlobal("window", { confirm: () => true, setTimeout });
+    expect(await store.cancelTabExecution(id)).toBe(false);
+    expect(store.tabs[0]).toMatchObject({ isExecuting: true, isCancelling: false, executionId: "exec-1" });
+  });
 });

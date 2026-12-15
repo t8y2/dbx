@@ -13332,6 +13332,7 @@ mod tests {
 
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_types::models::connection::default_idle_timeout_secs(),
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: dbx_types::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: dbx_types::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_types::models::connection::default_keepalive_interval_secs(),

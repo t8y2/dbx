@@ -52,6 +52,7 @@ pub struct ExecuteQueryRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CancelRequest {
     pub execution_id: String,
+    pub disconnect_token: Option<String>,
     pub cancel: Option<bool>,
     pub type_recovery: Option<dbx_core::storage::TypeExecutionBinding>,
 }
@@ -841,8 +842,10 @@ pub async fn cancel_query(
     State(state): State<Arc<WebState>>,
     Json(req): Json<CancelRequest>,
 ) -> Json<serde_json::Value> {
-    let cancelled = state.app.running_queries.cancel(&req.execution_id);
-    Json(serde_json::json!({ "cancelled": cancelled }))
+    match state.app.running_queries.cancel_for_user(&req.execution_id, req.disconnect_token.as_deref()).await {
+        Ok(cancelled) => Json(serde_json::json!({ "cancelled": cancelled })),
+        Err(message) => Json(serde_json::json!({ "cancelled": false, "confirmation": message })),
+    }
 }
 
 pub async fn cancel_conditional_update(

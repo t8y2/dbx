@@ -196,6 +196,7 @@ fn live_connection_config(
 
         write_timeout_secs: 0,
         idle_timeout_secs: 60,
+        mysql_max_connections: None,
         manual_transaction_timeout_secs: 300,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,

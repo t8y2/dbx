@@ -126,6 +126,7 @@ pub(super) async fn try_copy(
         return Ok(None);
     }
 
+    let control = conn.control();
     let kill_opts = conn.opts().clone();
     let thread_id = conn.id();
     let mut tx_options = TxOpts::default();
@@ -146,10 +147,12 @@ pub(super) async fn try_copy(
                 // A separate physical connection must match the original server
                 // before sending KILL QUERY, even through a load balancer.
                 let _ = tokio::time::timeout(budget.cancel_timeout, async {
+                    let _permit = control.reserve().ok()?.ready().await.ok()?;
                     let mut killer = Conn::new(kill_opts).await.ok()?;
                     if server_identity(&mut killer, budget.cancel_timeout).await.as_ref() == Some(&identity) {
                         let _ = killer.query_drop(format!("KILL QUERY {thread_id}")).await;
                     }
+                    let _ = killer.disconnect().await;
                     Some(())
                 }).await;
                 // Dropping an unfinished mysql_async query discards its socket

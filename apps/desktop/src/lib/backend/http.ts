@@ -2062,8 +2062,9 @@ export async function cancelQueryAndWait(_executionId: string): Promise<{ reques
   throw new Error("Manual transaction cancellation confirmation is only available in the desktop app.");
 }
 
-export async function cancelQuery(executionId: string): Promise<boolean> {
-  const result = await post<boolean | { cancelled?: boolean }>("/api/query/cancel", { executionId });
+export async function cancelQuery(executionId: string, disconnectToken?: string): Promise<boolean> {
+  const result = await post<boolean | { cancelled?: boolean; confirmation?: string }>("/api/query/cancel", { executionId, disconnectToken });
+  if (typeof result !== "boolean" && result.confirmation) throw new Error(result.confirmation);
   return typeof result === "boolean" ? result : result.cancelled === true;
 }
 

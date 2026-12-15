@@ -4,7 +4,11 @@ use mysql_async::{prelude::Queryable, Conn, Transaction, TxOpts};
 use std::time::Duration;
 use tokio::time::timeout;
 
-pub(super) async fn checkout(state: &AppState, key: &str, request: &TransferRequest) -> Result<Conn, String> {
+pub(super) async fn checkout(
+    state: &AppState,
+    key: &str,
+    request: &TransferRequest,
+) -> Result<mysql::MySqlConn, String> {
     let Some(PoolKind::Mysql(pool, crate::connection::MysqlMode::Normal)) = state.pool_handle(key).await else {
         return Err("Per-table transactions require a native MySQL connection".into());
     };
@@ -21,6 +25,9 @@ pub(super) async fn checkout(state: &AppState, key: &str, request: &TransferRequ
         return Err("Per-table transactions do not support session initialization scripts".into());
     }
     let mut conn = mysql::get_conn_with_health_check_with_timeout(&pool, pool.checkout_timeout()).await?;
+    // A source page can need another checkout from the same profile while
+    // this target is pinned. Report an occupied profile instead of waiting on it.
+    conn.pin_for_transaction();
     conn.reset_connection(true);
     Ok(conn)
 }

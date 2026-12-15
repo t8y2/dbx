@@ -539,6 +539,7 @@ mod tests {
 
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),
@@ -1584,10 +1585,14 @@ async fn save_connection_configs(
     // persistence and config synchronization succeed (which may clear stale identities).
     let prepared: Vec<_> = configs.iter().cloned().map(prepare_rocketmq_runtime_config).collect();
     let configs: Vec<_> = prepared.iter().map(|(config, _)| config.clone()).collect();
+    let changes = state.prepare_mysql_changes(&*state.configs.read().await, &configs).await?;
     if !removed_ids.is_empty() {
         state.storage.delete_connections(&removed_ids).await?;
     }
     state.storage.save_connections(&configs).await?;
+    for change in changes {
+        change.commit();
+    }
     // Saving upserts, so the request only covers this window's connections. Sync
     // against the whole persisted list to keep connections saved by another
     // window/process alive in the runtime cache as well.
@@ -1960,7 +1965,12 @@ async fn test_connection_with_info_impl(
                     }
                 }
                 DatabaseType::Mysql => {
-                    match db::mysql::connect_with_ca_cert(&url, Some(&config.ca_cert_path), connect_timeout).await {
+                    let connect = db::mysql::connect_with_ca_cert(&url, Some(&config.ca_cert_path), connect_timeout);
+                    let result = match state.mysql_profile_for_test(&config).await {
+                        Some(profile) => profile.build(false, connect).await,
+                        None => connect.await,
+                    };
+                    match result {
                         Ok(pool) => {
                             database_info = optional_mysql_database_info(&pool, &config).await;
                             let _ = pool.disconnect().await;
@@ -2685,8 +2695,12 @@ async fn connect_db_inner(
 
         let pool = match db_config.db_type {
             DatabaseType::Mysql => {
-                let (pool, mode) =
-                    connect_mysql_metadata_pool(&config, &db_config, &host, port, connect_timeout, 3).await?;
+                let (pool, mode) = state
+                    .with_mysql_profile(
+                        &config,
+                        connect_mysql_metadata_pool(&config, &db_config, &host, port, connect_timeout, 3),
+                    )
+                    .await?;
                 PoolKind::Mysql(pool, mode)
             }
             DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::ManticoreSearch => PoolKind::Mysql(

@@ -70,7 +70,9 @@ pub fn is_manual_transaction_session_expired_error(error: &str) -> bool {
 /// shared-pool reconnect.
 pub fn is_pool_saturation_error(err: &str) -> bool {
     let lower = err.to_lowercase();
-    lower.contains("connection pool checkout timed out [stage=wait") || lower.contains("dbx metadata pool is busy")
+    err.contains(db::mysql::OCCUPIED)
+        || lower.contains("connection pool checkout timed out [stage=wait")
+        || lower.contains("dbx metadata pool is busy")
 }
 /// Fallback when a Mongo connection hits the generic SQL executor instead of the shell path.
 /// Wording must match packages/mongo-shell `MONGO_SHELL_COMMAND_HINT`
@@ -1846,7 +1848,7 @@ fn should_discard_agent_pool_after_error(err: &str) -> bool {
 pub fn pool_error_action(db_type: Option<DatabaseType>, err: &str) -> PoolErrorAction {
     // The guard already refused the statement before using a replacement
     // session. Do not replay it or remove a newer valid pool generation.
-    if err.contains("MYSQL_CLIENT_SESSION_LOST") {
+    if err.contains("MYSQL_CLIENT_SESSION_LOST") || err.contains(MYSQL_DISCONNECTED) {
         return PoolErrorAction::Keep;
     }
     if db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type)) {
@@ -2331,25 +2333,7 @@ async fn do_execute_typed(
                 }
                 Err(err) => return Err(err.into()),
             };
-            let connection_id = conn.id();
             apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database.unwrap_or_default()).await?;
-            if let Some(ref execution_id) = options.execution_id {
-                let kill_opts = conn.opts().clone();
-                // The interrupt runs after the user asked to cancel; give the
-                // dedicated kill connection the same infrastructure budget as
-                // the query path instead of the old compile-time 5 s.
-                let kill_timeout = operation_budget.checkout_timeout;
-                state.running_queries.register_interrupt(execution_id, move || {
-                    let kill_opts = kill_opts.clone();
-                    tokio::spawn(async move {
-                        if let Err(error) =
-                            db::mysql::kill_query_with_opts(kill_opts, connection_id, kill_timeout).await
-                        {
-                            log::warn!("Failed to cancel MySQL query {connection_id}: {error}");
-                        }
-                    });
-                });
-            }
             apply_oceanbase_mysql_session_timeout(state, pool_key, &mut conn, query_timeout).await?;
             wait_for_result_opt(
                 cancel_token.clone(),
@@ -2363,7 +2347,13 @@ async fn do_execute_typed(
             )
             .await?;
             let execution_cancel_token = if options.await_cancel_completion { None } else { cancel_token };
-            let statement_result = wait_for_result_opt(
+            let statement = state.running_queries.mysql_statement(
+                options.execution_id.as_deref(),
+                &conn,
+                operation_budget.checkout_timeout,
+            );
+            let mut disconnected = false;
+            let execute = wait_for_result_opt(
                 execution_cancel_token,
                 query_timeout,
                 db::mysql::execute_query_on_conn_with_limits_with_data_charset(
@@ -2377,9 +2367,14 @@ async fn do_execute_typed(
                     options.execution_id.as_deref(),
                     p.data_charset(),
                 ),
-            )
-            .await
-            .map(|result| result.result);
+            );
+            let statement_result = crate::query_cancel::MySqlStatement::run(statement, &mut disconnected, execute)
+                .await
+                .map(|result| result.result);
+            if disconnected {
+                let _ = tokio::time::timeout(operation_budget.cleanup_timeout, conn.disconnect()).await;
+                return Err(MYSQL_DISCONNECTED.into());
+            }
 
             // Client-session pools hold one connection for the whole tab and
             // skip COM_RESET_CONNECTION on return so session state survives
@@ -5183,7 +5178,10 @@ trait MysqlBatchStatementExecutor {
 struct MysqlBatchConnection<'a> {
     pool: &'a db::mysql::MySqlPool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
-    conn: &'a mut mysql_async::Conn,
+    conn: &'a mut db::mysql::MySqlConn,
+    running: &'a crate::query_cancel::RunningQueries,
+    checkout_timeout: Duration,
+    disconnected: bool,
     cancel_token: Option<CancellationToken>,
     oceanbase_read_timeout_sql: Option<String>,
     oceanbase_unlimited_timeout_sql: Option<String>,
@@ -5226,7 +5224,8 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         let statement_timeout =
             statement_server_budget(self.statement_read_secs, self.statement_write_secs, self.db_type, statement);
         self.apply_session_timeout(statement_timeout).await?;
-        wait_for_result_opt(
+        let stop = self.running.mysql_statement(self.diagnostic_trace_id, self.conn, self.checkout_timeout);
+        let execute = wait_for_result_opt(
             self.cancel_token.clone(),
             statement_timeout,
             db::mysql::execute_query_results_on_conn_with_limits_with_data_charset(
@@ -5240,8 +5239,8 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 self.diagnostic_trace_id,
                 self.data_charset,
             ),
-        )
-        .await
+        );
+        crate::query_cancel::MySqlStatement::run(stop, &mut self.disconnected, execute).await
     }
 
     async fn execute_non_result_batch(
@@ -5271,13 +5270,13 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
             completed_results.push(result.clone());
             on_result(statement_index, result);
         };
-        match wait_for_result_opt(
+        let stop = self.running.mysql_statement(self.diagnostic_trace_id, self.conn, self.checkout_timeout);
+        let execute = wait_for_result_opt(
             self.cancel_token.clone(),
             statement_timeout,
             db::mysql::execute_non_result_batch_on_conn(&mut *self.conn, &sql, statements.len(), &mut record_result),
-        )
-        .await
-        {
+        );
+        match crate::query_cancel::MySqlStatement::run(stop, &mut self.disconnected, execute).await {
             Ok(outcome) => outcome,
             Err(error) => db::mysql::MySqlNonResultBatchOutcome {
                 results: completed_results,
@@ -5630,6 +5629,9 @@ fn mysql_cleanup_rollback_is_noop(
         && status.is_some_and(|status| !status.in_transaction && status.autocommit)
 }
 
+pub(crate) const MYSQL_DISCONNECTED: &str =
+    "MySQL session disconnected by request. The server may still be executing. Verify any writes before retrying.";
+
 /// Message for a MySQL session that could not be settled after a statement.
 ///
 /// The post-statement `ROLLBACK` runs on the same connection the statement just
@@ -5838,6 +5840,9 @@ async fn execute_multi_mysql(
 
     let mut executor = MysqlBatchConnection {
         pool,
+        running: &state.running_queries,
+        checkout_timeout: operation_budget.checkout_timeout,
+        disconnected: false,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -5867,7 +5872,12 @@ async fn execute_multi_mysql(
     )
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
+    let disconnected = executor.disconnected;
     drop(executor);
+    if disconnected {
+        let _ = tokio::time::timeout(operation_budget.cleanup_timeout, conn.disconnect()).await;
+        return Err(MYSQL_DISCONNECTED.into());
+    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -7733,7 +7743,9 @@ async fn begin_transaction_session(
             (TxnConnection::Postgres(Box::new(conn)), probe_pool_key.clone())
         }
         TxnPoolHandle::Mysql(mysql_pool) => {
-            let mut conn = mysql_pool.get_conn().await.map_err(|e| format!("Failed to get MySQL connection: {e}"))?;
+            let mut conn = db::mysql::get_conn_with_timeout(&mysql_pool, mysql_pool.checkout_timeout())
+                .await
+                .map_err(|e| format!("Failed to get MySQL connection: {e}"))?;
             db::mysql::apply_catalog_database_context(&mut conn, mysql_catalog_dialect, catalog, database).await?;
             if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
                 conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
@@ -7754,6 +7766,7 @@ async fn begin_transaction_session(
             if !syntax_errors.is_empty() {
                 return Err(format!("START TRANSACTION failed for all compatible forms: {}", syntax_errors.join("; ")));
             }
+            conn.pin_for_transaction();
             (TxnConnection::Mysql(Some(conn)), probe_pool_key.clone())
         }
         TxnPoolHandle::Agent => {
@@ -8221,7 +8234,15 @@ pub async fn execute_in_manual_transaction_with_options(
     let row_limit = options.max_rows.unwrap_or(MAX_ROWS).max(1);
     let mut results = Vec::with_capacity(statements.len());
 
+    let budget = configured_operation_budget_for_pool_key(state, &pool_key).await;
     let mut conn = connection.lock().await;
+    let registration = options.execution_id.as_ref().filter(|_| matches!(&*conn, TxnConnection::Mysql(_))).map(|id| {
+        let query = state
+            .running_queries
+            .register_task(id.clone(), crate::query_cancel::RunningTaskMetadata::query(&connection_id, database, None));
+        state.running_queries.set_pool_key(id, &pool_key);
+        query
+    });
     let mut bound_failure_can_keep = false;
     for (i, statement) in statements.iter().enumerate() {
         if options.bound_statements.is_some() && i > 0 {
@@ -8239,13 +8260,31 @@ pub async fn execute_in_manual_transaction_with_options(
                 execute_manual_txn_postgres_statement(conn.as_ref(), statement, row_limit).await
             }
             TxnConnection::Mysql(conn) => {
-                execute_manual_txn_mysql_statement(
-                    conn.as_mut().ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?,
-                    statement,
-                    row_limit,
-                    mysql_data_charset,
+                let physical = conn.as_mut().ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
+                let stop = state.running_queries.mysql_statement(
+                    options.execution_id.as_deref(),
+                    physical,
+                    budget.checkout_timeout,
+                );
+                let mut disconnected = false;
+                let result = crate::query_cancel::MySqlStatement::run(
+                    stop,
+                    &mut disconnected,
+                    execute_manual_txn_mysql_statement(physical, statement, row_limit, mysql_data_charset),
                 )
-                .await
+                .await;
+                if disconnected {
+                    if let Some(physical) = conn.take() {
+                        let _ = tokio::time::timeout(budget.cleanup_timeout, physical.disconnect()).await;
+                    }
+                    state.transaction_sessions.write().await.remove(txn_session_id);
+                    return Err(MYSQL_DISCONNECTED.into());
+                }
+                if registration.as_ref().is_some_and(|q| q.token().is_cancelled()) {
+                    Err(canceled_error())
+                } else {
+                    result
+                }
             }
             TxnConnection::Agent { client, .. } => {
                 if let Some(bound) = options.bound_statements.as_ref() {
@@ -9169,12 +9208,7 @@ mod tests {
         );
     }
 
-    /// The MySQL manual transaction DML branch used to report a constant
-    /// `execution_time_ms: 0` (#16600), so the statement summary showed 0 ms for
-    /// every UPDATE while SELECT reported real durations. A mock server that
-    /// answers slowly makes the measured span observable.
-    #[tokio::test]
-    async fn mysql_manual_transaction_dml_reports_measured_execution_time() {
+    async fn mysql_statement_test_server() -> (String, tokio::task::JoinHandle<()>) {
         use mysql_async::consts::{CapabilityFlags as Caps, StatusFlags};
         use mysql_common::proto::MySerialize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9231,6 +9265,77 @@ mod tests {
         });
 
         let url = format!("mysql://test:secret@127.0.0.1:{port}/dbx_test?max_allowed_packet=65536&wait_timeout=60");
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn mysql_disconnect_confirmation_follows_the_statement_even_in_one_execution() {
+        use crate::query_cancel::{MySqlStatement, RunningQueries};
+        let (url, server) = mysql_statement_test_server().await;
+        let profile = db::mysql::MySqlProfile::new(Some(1), 0);
+        let pool = profile.build(true, async { db::mysql::MySqlPool::new(url.as_str(), 1) }).await;
+        let conn = pool.get_conn().await.unwrap();
+        let running = RunningQueries::default();
+        let registration = running.register("script".into());
+        let register = || running.mysql_statement(Some("script"), &conn, Duration::from_secs(1));
+        let first = register();
+        let prompt = running.cancel_for_user("script", None).await.unwrap_err();
+        let token = prompt.strip_prefix("MYSQL_DISCONNECT_REQUIRED:").unwrap();
+        assert!(!registration.token().is_cancelled());
+        let mut disconnected = false;
+        assert_eq!(MySqlStatement::run(first, &mut disconnected, async { Ok(42) }).await.unwrap(), 42);
+        assert!(!disconnected);
+        let next = register();
+        assert!(!running.cancel_for_user("script", Some(token)).await.unwrap());
+        let prompt = running.cancel_for_user("script", None).await.unwrap_err();
+        let token = prompt.strip_prefix("MYSQL_DISCONNECT_REQUIRED:").unwrap();
+        let (confirmed, result) = tokio::join!(
+            running.cancel_for_user("script", Some(token)),
+            MySqlStatement::run(next, &mut disconnected, std::future::pending::<Result<(), String>>())
+        );
+        assert!(confirmed.unwrap());
+        assert!(disconnected);
+        assert_eq!(result.unwrap_err(), MYSQL_DISCONNECTED);
+        assert_eq!(pool_error_action(Some(DatabaseType::Mysql), MYSQL_DISCONNECTED), PoolErrorAction::Keep);
+        conn.disconnect().await.unwrap();
+        pool.disconnect().await.unwrap();
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mysql_disconnect_confirmation_loses_to_completed_result() {
+        use crate::query_cancel::{MySqlStatement, RunningQueries};
+        let (url, server) = mysql_statement_test_server().await;
+        let profile = db::mysql::MySqlProfile::new(Some(1), 0);
+        let pool = profile.build(true, async { db::mysql::MySqlPool::new(url.as_str(), 1) }).await;
+        let conn = pool.get_conn().await.unwrap();
+        let running = RunningQueries::default();
+        let _registration = running.register("script".into());
+        let active = running.mysql_statement(Some("script"), &conn, Duration::from_secs(1));
+        let prompt = running.cancel_for_user("script", None).await.unwrap_err();
+        let token = prompt.strip_prefix("MYSQL_DISCONNECT_REQUIRED:").unwrap();
+        let mut disconnected = false;
+        // Deliver the confirmation before polling the owner with both branches ready.
+        let (accepted, result) = tokio::join!(
+            biased;
+            running.cancel_for_user("script", Some(token)),
+            MySqlStatement::run(active, &mut disconnected, async { Ok(42) })
+        );
+        assert!(!accepted.unwrap());
+        assert_eq!(result.unwrap(), 42);
+        assert!(!disconnected);
+        conn.disconnect().await.unwrap();
+        pool.disconnect().await.unwrap();
+        timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+    }
+
+    /// The MySQL manual transaction DML branch used to report a constant
+    /// `execution_time_ms: 0` (#16600), so the statement summary showed 0 ms for
+    /// every UPDATE while SELECT reported real durations. A mock server that
+    /// answers slowly makes the measured span observable.
+    #[tokio::test]
+    async fn mysql_manual_transaction_dml_reports_measured_execution_time() {
+        let (url, server) = mysql_statement_test_server().await;
         let opts = mysql_async::Opts::from_url(&url).expect("mock MySQL URL");
         let mut conn = mysql_async::Conn::new(opts).await.expect("connect to mock MySQL server");
         let result =
@@ -10773,6 +10878,7 @@ for line in sys.stdin:
             query_timeout_secs: 30,
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
@@ -14346,6 +14452,7 @@ done
             query_timeout_secs: 30,
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            mysql_max_connections: None,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,

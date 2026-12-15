@@ -400,8 +400,12 @@ pub async fn execute_multi(
 }
 
 #[tauri::command]
-pub async fn cancel_query(state: State<'_, Arc<AppState>>, execution_id: String) -> Result<bool, String> {
-    Ok(state.running_queries.cancel(&execution_id))
+pub async fn cancel_query(
+    state: State<'_, Arc<AppState>>,
+    execution_id: String,
+    disconnect_token: Option<String>,
+) -> Result<bool, String> {
+    state.running_queries.cancel_for_user(&execution_id, disconnect_token.as_deref()).await
 }
 
 #[tauri::command]

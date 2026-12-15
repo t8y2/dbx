@@ -1,3 +1,8 @@
+mod profile;
+pub use profile::{
+    prewarm, MySqlConn, MySqlControl, MySqlProfile, ProfileChange, Reservation, OCCUPIED, PREWARM_SKIPPED,
+};
+
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use futures::StreamExt;
 use mysql_async::consts::{ColumnFlags, ColumnType, StatusFlags};
@@ -196,6 +201,7 @@ impl MySqlMetadataCapabilities {
 #[derive(Debug, Clone)]
 pub struct MySqlPool {
     inner: mysql_async::Pool,
+    owner: Option<std::sync::Arc<profile::Owner>>,
     opts: mysql_async::Opts,
     max_connections: usize,
     data_charset: Option<MySqlDataCharset>,
@@ -229,6 +235,7 @@ impl MySqlPool {
         let opts = mysql_async::Opts::try_from(opts).unwrap();
         Self {
             inner: mysql_async::Pool::new::<mysql_async::Opts>(opts.clone()),
+            owner: profile::Owner::current(),
             opts,
             max_connections: max_connections.max(1),
             data_charset: None,
@@ -260,7 +267,7 @@ impl MySqlPool {
     /// session state (temporary tables, user variables, selected catalog)
     /// survives across executions in the same tab.
     pub fn is_client_session_pool(&self) -> bool {
-        self.max_connections == 1 && !self.stateless_http_tunnel
+        self.owner.as_ref().map_or(self.max_connections == 1, |owner| owner.pinned()) && !self.stateless_http_tunnel
     }
 
     /// Navicat PHP tunnels open a new MySQL session for every HTTP request.
@@ -291,7 +298,28 @@ impl MySqlPool {
         self.data_charset
     }
 
+    pub async fn get_conn(&self) -> Result<MySqlConn, mysql_async::Error> {
+        if let Some(owner) = &self.owner {
+            return owner.borrow(&self.opts, self.max_connections).await;
+        }
+        self.inner.get_conn().await.map(Into::into)
+    }
+
+    pub fn managed_shared(&self) -> bool {
+        self.owner.as_ref().is_some_and(|owner| !owner.pinned())
+    }
+
+    pub fn idle_connections(&self) -> usize {
+        self.owner
+            .as_ref()
+            .map_or_else(|| self.inner.metrics().connections_in_pool.load(Ordering::Relaxed), |owner| owner.counts().1)
+    }
+
     pub async fn disconnect(self) -> Result<(), mysql_async::Error> {
+        if let Some(owner) = &self.owner {
+            owner.disconnect().await;
+            return Ok(());
+        }
         self.inner.disconnect().await
     }
 
@@ -318,6 +346,9 @@ pub trait MySqlPoolAccess {
         None
     }
     fn driver_pool(&self) -> &mysql_async::Pool;
+    fn dbx_pool(&self) -> Option<&MySqlPool> {
+        None
+    }
     fn checkout_max_connections(&self) -> Option<usize>;
     /// Liveness evidence for pooled connections; `None` pings every checkout.
     fn checkout_verifications(&self) -> Option<&MySqlCheckoutVerifications> {
@@ -434,6 +465,9 @@ pub async fn get_event_info<P: MySqlPoolAccess + ?Sized>(
 }
 
 impl MySqlPoolAccess for MySqlPool {
+    fn dbx_pool(&self) -> Option<&MySqlPool> {
+        Some(self)
+    }
     fn data_charset(&self) -> Option<MySqlDataCharset> {
         self.data_charset
     }
@@ -2319,7 +2353,7 @@ enum MySqlTcpKeepaliveMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MySqlResetMode {
-    /// Shared pools (`max_connections > 1`) reset pooled connections via
+    /// Shared pools reset pooled connections via
     /// `COM_RESET_CONNECTION` (or `COM_CHANGE_USER` on MySQL <= 5.7.2) on
     /// return; single-connection client-session pools keep reset disabled to
     /// preserve temporary tables and session variables.
@@ -2335,7 +2369,7 @@ enum MySqlResetMode {
 impl MySqlResetMode {
     fn reset_connection(self, max_connections: usize) -> bool {
         match self {
-            Self::Auto => max_connections > 1,
+            Self::Auto => !MySqlProfile::building_pinned().unwrap_or(max_connections == 1),
             Self::Disabled => false,
         }
     }
@@ -2347,7 +2381,8 @@ async fn disconnect_pool_best_effort(pool: MySqlPool) {
     let _ = tokio::time::timeout(MYSQL_DISCARD_POOL_DISCONNECT_TIMEOUT, pool.disconnect()).await;
 }
 
-async fn disconnect_conn_best_effort(conn: mysql_async::Conn) {
+async fn disconnect_conn_best_effort(conn: impl Into<MySqlConn>) {
+    let conn = conn.into();
     let _ = tokio::time::timeout(MYSQL_DISCARD_POOL_DISCONNECT_TIMEOUT, conn.disconnect()).await;
 }
 
@@ -3043,9 +3078,8 @@ fn create_pool_with_reset_mode_and_resolved_ips(
     let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
     let base_ssl_opts = opts.ssl_opts().cloned();
     let max_connections = max_connections.max(1);
-    // Single-connection pools (max_connections == 1) are client session pools that
-    // must preserve session state (e.g. TEMPORARY TABLEs) across queries.
-    // Disable COM_RESET_CONNECTION for these pools (and for proxies that reject it).
+    // Managed pools select reset by role. Only legacy callers infer the role
+    // from capacity. The DBX profile manages its own idle deadlines.
     let inactive_ttl =
         idle_timeout_secs.filter(|&s| s >= 30).map(Duration::from_secs).unwrap_or(Duration::from_secs(300));
     let pool_opts = mysql_async::PoolOpts::new()
@@ -4573,7 +4607,7 @@ const BROWSER_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 // Hold the original connection until cancellation finishes: returning it to the
 // pool before KILL could interrupt an unrelated subsequent query on that ID.
 struct BrowserMetadataConnection {
-    conn: Option<mysql_async::Conn>,
+    conn: Option<MySqlConn>,
     cancel_timeout: Duration,
 }
 
@@ -4603,8 +4637,8 @@ impl Drop for BrowserMetadataConnection {
     }
 }
 
-async fn cancel_browser_metadata_connection(conn: mysql_async::Conn, timeout: Duration) -> Result<(), String> {
-    let result = kill_query_with_opts(conn.opts().clone(), conn.id(), timeout).await;
+async fn cancel_browser_metadata_connection(conn: MySqlConn, timeout: Duration) -> Result<(), String> {
+    let result = conn.control().kill(conn.id(), timeout).await;
     // Never recycle a connection whose query was interrupted or abandoned.
     let _ = tokio::time::timeout(timeout, conn.disconnect()).await;
     result
@@ -4802,6 +4836,11 @@ fn normalize_mysql_table_type(table_type: &str) -> String {
     trimmed.to_string()
 }
 
+fn can_retry_metadata_with_show(error: &mysql_async::Error) -> bool {
+    // Interrupted / expired statements must not be re-issued in another form.
+    matches!(error, mysql_async::Error::Server(e) if !matches!(e.code, 1317 | 1969 | 3024))
+}
+
 pub async fn list_tables_filtered(
     pool: &MySqlPool,
     database: &str,
@@ -4813,18 +4852,16 @@ pub async fn list_tables_filtered(
 ) -> Result<Vec<TableInfo>, String> {
     let sql = list_tables_sql(database, filter, limit, offset, object_types, table_name_filter);
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    let result = match conn.query_iter(&sql).await {
-        Ok(result) => result,
-        Err(err) => {
-            log::debug!(
-                "Falling back to SHOW TABLES for database `{database}` after information_schema.TABLES failed: {err}"
-            );
-            return list_tables_show_filtered(pool, database, filter).await.map(|tables| {
-                filter_list_tables_fallback(tables, filter, limit, offset, object_types, table_name_filter)
-            });
+    // Consume the first result before SHOW. An empty result is common for
+    // filters and views, and a second checkout could wait on this very Conn.
+    let rows = match conn.query_iter(&sql).await {
+        Ok(result) => result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?,
+        Err(err) if can_retry_metadata_with_show(&err) => {
+            log::debug!("Falling back to SHOW TABLES for database `{database}`: {err}");
+            Vec::new()
         }
+        Err(err) => return Err(err.to_string()),
     };
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
 
     let tables: Vec<TableInfo> = rows
         .iter()
@@ -4849,7 +4886,7 @@ pub async fn list_tables_filtered(
         log::debug!(
             "Falling back to SHOW TABLES for database `{database}` after information_schema.TABLES returned no named tables"
         );
-        return list_tables_show_filtered(pool, database, filter)
+        return list_tables_show_filtered(&mut conn, database, filter)
             .await
             .map(|tables| filter_list_tables_fallback(tables, filter, limit, offset, object_types, table_name_filter));
     }
@@ -5364,24 +5401,6 @@ async fn list_table_status_show(pool: &MySqlPool, database: &str) -> Result<Hash
     query_table_status_show(pool, database, None).await
 }
 
-async fn list_table_status_show_filtered(
-    pool: &MySqlPool,
-    database: &str,
-    filter: Option<&str>,
-) -> Result<HashMap<String, TableStatusMeta>, String> {
-    match query_table_status_show(pool, database, filter).await {
-        Ok(status) => Ok(status),
-        Err(filtered_err) => {
-            log::debug!(
-                "Falling back to unfiltered SHOW TABLE STATUS for database `{database}` after filtered SHOW failed: {filtered_err}"
-            );
-            query_table_status_show(pool, database, None)
-                .await
-                .map(|status| filter_table_status_fallback(status, filter))
-        }
-    }
-}
-
 async fn query_table_status_show(
     pool: &MySqlPool,
     database: &str,
@@ -5393,15 +5412,15 @@ async fn query_table_status_show(
 
 async fn query_table_status_sql(pool: &MySqlPool, sql: &str) -> Result<HashMap<String, TableStatusMeta>, String> {
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    query_table_status_sql_with_conn(&mut conn, sql).await
+    query_table_status_sql_with_conn(&mut conn, sql).await.map_err(|e| e.to_string())
 }
 
 async fn query_table_status_sql_with_conn(
     conn: &mut mysql_async::Conn,
     sql: &str,
-) -> Result<HashMap<String, TableStatusMeta>, String> {
-    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
+) -> Result<HashMap<String, TableStatusMeta>, mysql_async::Error> {
+    let result = conn.query_iter(sql).await?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await?;
     Ok(table_status_from_rows(&rows))
 }
 
@@ -5429,7 +5448,9 @@ pub async fn get_table_auto_increment(pool: &MySqlPool, database: &str, table: &
     // MySQL 8 caches SHOW TABLE STATUS statistics by default, including the
     // counter after ALTER TABLE. The version comment is a no-op on MySQL 5.7.
     enable_fresh_table_statistics(&mut conn, "reading AUTO_INCREMENT").await;
-    let status = query_table_status_sql_with_conn(&mut conn, &show_table_status_exact_sql(database, table)).await?;
+    let status = query_table_status_sql_with_conn(&mut conn, &show_table_status_exact_sql(database, table))
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(status.into_values().next().and_then(|meta| meta.auto_increment))
 }
 
@@ -5577,7 +5598,7 @@ async fn list_table_names_show_filtered(
 }
 
 pub(super) async fn list_table_names_show_filtered_with_conn(
-    conn: &mut mysql_async::Conn,
+    conn: &mut MySqlConn,
     database: &str,
     filter: Option<&str>,
     exact_names: &[String],
@@ -5585,15 +5606,25 @@ pub(super) async fn list_table_names_show_filtered_with_conn(
     let mut last_error = None;
     let mut rows = None;
     for attempt in show_tables_query_attempts(database, filter, exact_names) {
+        // An unqualified fallback must never run against a previous borrower's database.
+        if !database.trim().is_empty() && attempt.sql == "SHOW FULL TABLES" {
+            // RESET does not restore an absent default database after USE.
+            conn.discard_shared_on_return();
+            select_session_database(conn, database).await?;
+        }
         match conn.query_iter(&attempt.sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
                 Ok(result_rows) => {
                     rows = Some(result_rows);
                     break;
                 }
-                Err(err) => last_error = Some(err.to_string()),
+                Err(err) if can_retry_metadata_with_show(&err) => last_error = Some(err.to_string()),
+                Err(err) => return Err(err.to_string()),
             },
             Err(err) => {
+                if !can_retry_metadata_with_show(&err) {
+                    return Err(err.to_string());
+                }
                 if attempt.server_filtered {
                     log::debug!(
                         "Filtered SHOW TABLES is unsupported for database `{database}`; trying a compatible SHOW form: {err}"
@@ -5744,26 +5775,27 @@ pub(super) async fn list_tables_show_with_status(
 }
 
 async fn list_tables_show_filtered(
-    pool: &MySqlPool,
+    conn: &mut MySqlConn,
     database: &str,
     filter: Option<&str>,
 ) -> Result<Vec<TableInfo>, String> {
-    if filter.is_none_or(|filter| filter.trim().is_empty()) {
-        return list_tables_show(pool, database).await;
+    let filter = filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut status = query_table_status_sql_with_conn(conn, &show_table_status_sql(database, filter)).await;
+    if filter.is_some() && status.as_ref().is_err_and(can_retry_metadata_with_show) {
+        status = query_table_status_sql_with_conn(conn, &show_table_status_sql(database, None))
+            .await
+            .map(|rows| filter_table_status_fallback(rows, filter));
     }
-
-    let status = match list_table_status_show_filtered(pool, database, filter).await {
-        Ok(status) => status,
-        Err(err) => {
-            log::warn!("Skipping filtered table status for database `{}`: {}", database, err);
+    let status = match status {
+        Ok(rows) => rows,
+        Err(err) if can_retry_metadata_with_show(&err) => {
+            log::warn!("Skipping table status for database `{database}`: {err}");
             HashMap::new()
         }
+        Err(err) => return Err(err.to_string()),
     };
-    let exact_names = status.keys().cloned().collect::<Vec<_>>();
-    // DBeaver also uses SHOW FULL TABLES with server-side WHERE/LIKE filtering.
-    // Keeping the filter on the SHOW query avoids turning a normal empty search
-    // into an unbounded scan while preserving TABLE/VIEW classification.
-    let mut tables = list_table_names_show_filtered(pool, database, filter, &exact_names).await?;
+    let exact_names = if filter.is_some() { status.keys().cloned().collect() } else { Vec::new() };
+    let mut tables = list_table_names_show_filtered_with_conn(conn, database, filter, &exact_names).await?;
     for table in &mut tables {
         if let Some(meta) = status.get(&table.name) {
             table.comment = meta.comment.clone();
@@ -7160,17 +7192,14 @@ pub(super) fn skip_mysql_quoted(sql: &str, start: usize, quote: u8) -> usize {
 
 /// Get a connection from the pool with a health check. If the connection is dead
 /// (e.g. after app was backgrounded), it tries again with a fresh connection.
-pub async fn get_conn_with_health_check<P>(pool: &P) -> Result<mysql_async::Conn, String>
+pub async fn get_conn_with_health_check<P>(pool: &P) -> Result<MySqlConn, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
     get_conn_with_health_check_with_timeout(pool, pool.checkout_timeout()).await
 }
 
-pub async fn get_conn_with_health_check_with_timeout<P>(
-    pool: &P,
-    timeout: Duration,
-) -> Result<mysql_async::Conn, String>
+pub async fn get_conn_with_health_check_with_timeout<P>(pool: &P, timeout: Duration) -> Result<MySqlConn, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -7182,7 +7211,7 @@ pub async fn get_conn_with_health_check_with_cancel<P>(
     timeout: Duration,
     cleanup_timeout: Duration,
     cancel_token: Option<&CancellationToken>,
-) -> Result<mysql_async::Conn, String>
+) -> Result<MySqlConn, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -7259,6 +7288,9 @@ fn mysql_checkout_snapshot<P>(pool: &P, max_connections: usize) -> MysqlCheckout
 where
     P: MySqlPoolAccess + ?Sized,
 {
+    if let Some(owner) = pool.dbx_pool().and_then(|p| p.owner.as_ref()) {
+        return owner.checkout_snapshot(max_connections);
+    }
     let metrics = pool.driver_pool().metrics();
     use std::sync::atomic::Ordering;
     MysqlCheckoutSnapshot {
@@ -7268,7 +7300,7 @@ where
     }
 }
 
-pub async fn checkout_mysql_conn<P>(pool: &P, timeout: Duration) -> Result<mysql_async::Conn, super::PoolCheckoutError>
+pub async fn checkout_mysql_conn<P>(pool: &P, timeout: Duration) -> Result<MySqlConn, super::PoolCheckoutError>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -7278,7 +7310,13 @@ where
     let stage = pool.checkout_max_connections().map_or(MysqlCheckoutStage::Unknown, |max_connections| {
         classify_mysql_checkout_stage(mysql_checkout_snapshot(pool, max_connections))
     });
-    match tokio::time::timeout(timeout, pool.driver_pool().get_conn()).await {
+    let acquire = async {
+        match pool.dbx_pool() {
+            Some(p) => p.get_conn().await,
+            None => pool.driver_pool().get_conn().await.map(Into::into),
+        }
+    };
+    match tokio::time::timeout(timeout, acquire).await {
         Ok(Ok(conn)) => Ok(conn),
         Ok(Err(error)) => {
             if mysql_error_is_transport_connect(&error) {
@@ -7299,7 +7337,7 @@ async fn get_conn_with_timeout_and_cancel<P>(
     pool: &P,
     timeout: Duration,
     cancel_token: Option<&CancellationToken>,
-) -> Result<mysql_async::Conn, String>
+) -> Result<MySqlConn, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -7317,7 +7355,7 @@ where
     }
 }
 
-pub async fn get_conn_with_timeout<P>(pool: &P, timeout: Duration) -> Result<mysql_async::Conn, String>
+pub async fn get_conn_with_timeout<P>(pool: &P, timeout: Duration) -> Result<MySqlConn, String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
@@ -8252,8 +8290,8 @@ fn stream_may_leave_unread_rows(result: &Result<u64, String>, max_rows: Option<u
     }
 }
 
-async fn abandon_streaming_conn(conn: mysql_async::Conn, timeout: Duration) -> Result<(), String> {
-    let result = kill_query_with_opts(conn.opts().clone(), conn.id(), timeout).await;
+async fn abandon_streaming_conn(conn: MySqlConn, timeout: Duration) -> Result<(), String> {
+    let result = conn.control().kill(conn.id(), timeout).await;
     let _ = tokio::time::timeout(timeout, conn.disconnect()).await;
     result
 }

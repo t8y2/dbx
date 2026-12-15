@@ -121,6 +121,7 @@ import {
   type ConnectionDeepLinkUpdate,
 } from "@/lib/connection/connectionDeepLink";
 import { connectionUrlPlaceholder as getUrlPlaceholder } from "@/lib/connection/connectionPresentation";
+import { mysqlConnectionLimit, supportsMysqlPoolSettings } from "@/lib/connection/mysqlPoolSettings";
 import { MYSQL_DATA_CHARSETS, mysqlDataCharset, setMysqlDataCharset, mysqlDataCharsetValidation, supportsMysqlDataCharset } from "@/lib/connection/mysqlDataCharset";
 import { parseGaussdbHosts, serializeGaussdbHosts, type GaussdbHostEntry } from "@/lib/connection/gaussdbHosts";
 import { h2ConnectionModeForConfig, h2FileJdbcUrlWithPath, h2FilePathFromJdbcUrl, type H2ConnectionMode } from "@/lib/database/h2Connection";
@@ -3423,6 +3424,7 @@ watch(
         write_timeout_secs: config.write_timeout_inherit === true ? settingsStore.editorSettings.globalWriteTimeoutSecs : (config.write_timeout_secs ?? DEFAULT_WRITE_TIMEOUT_SECS),
         write_timeout_inherit: config.write_timeout_inherit === true,
         idle_timeout_secs: config.idle_timeout_secs ?? 60,
+        mysql_max_connections: config.mysql_max_connections,
         manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
         idle_disconnect_secs: config.idle_disconnect_inherit === true ? settingsStore.editorSettings.globalIdleDisconnectSecs : (config.idle_disconnect_secs ?? 0),
         idle_disconnect_inherit: config.idle_disconnect_inherit === true,
@@ -6039,6 +6041,11 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
+  try {
+    config.mysql_max_connections = supportsMysqlPoolSettings(config) ? mysqlConnectionLimit(form.value.mysql_max_connections) : undefined;
+  } catch {
+    throw new Error(t("connection.mysqlLimitInvalid"));
+  }
   const mysqlCharsetError = mysqlDataCharsetValidation(config);
   if (mysqlCharsetError) throw new Error(t(mysqlCharsetError));
   return config as ConnectionConfig;
@@ -7529,7 +7536,9 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
     if (connectAfterSave && savedConfig.db_type !== "jdbc") startSavedConnection(savedConfig);
     return true;
   } catch (e: any) {
-    const cause = mongodbAuthFailureHint(String(e?.message || e));
+    const error = String(e?.message || e);
+    const occupied = /MYSQL_SESSIONS_IN_USE:(\d+):(\d+)/.exec(error);
+    const cause = occupied ? t("connection.mysqlReleaseSessions", { count: occupied[1], release: occupied[2] }) : mongodbAuthFailureHint(error);
     const message = connectionSaved ? t("connection.savedSettingsFailed", { message: cause }) : cause;
     testResult.value = { ok: false, message };
     showConnectionError(message);
@@ -11492,10 +11501,15 @@ function openExternalUrl(url: string) {
                     <Label :class="connectionLabelSmallClass">{{ t("connection.schemaChangeTimeout") }}</Label>
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.schemaChangeTimeoutHint") }}</p>
                   </div>
+                  <div v-if="supportsMysqlPoolSettings(form)" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <Label for="connection-mysql-max" :class="connectionLabelSmallClass">{{ t("connection.mysqlMaxConnections") }}</Label>
+                    <Input id="connection-mysql-max" v-model.number="form.mysql_max_connections" type="number" min="1" step="1" class="col-span-3" />
+                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.mysqlLimitHint") }}</p>
+                  </div>
                   <div v-show="supportsIdleTimeoutSetting" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label for="connection-idle-timeout" :class="connectionLabelSmallClass">{{ t("connection.idleTimeout") }}</Label>
                     <Input id="connection-idle-timeout" v-model.number="form.idle_timeout_secs" type="number" min="0" :max="MAX_IDLE_TIMEOUT_SECS" step="1" class="col-span-3" @input="clampIdleTimeoutInput($event)" />
-                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.idleTimeoutHint") }}</p>
+                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ supportsMysqlPoolSettings(form) ? t("connection.mysqlIdleHint") : t("connection.idleTimeoutHint") }}</p>
                   </div>
                   <div v-show="supportsManualTransactionTimeoutSetting" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label for="connection-manual-transaction-timeout" :class="connectionLabelSmallClass">{{ t("connection.manualTransactionTimeout") }}</Label>

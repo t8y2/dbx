@@ -272,6 +272,8 @@ function usableFallbackDetail(value: unknown): string | undefined {
  * not one the UI knows how to phrase.
  */
 function translateKnownMessage(t: BackendErrorTranslate, message: string): string | null {
+  if (message.includes("MySQL connection limit reached.")) return t("connection.mysqlConnectionsBusy");
+  if (message.includes("MySQL session disconnected by request.")) return t("connection.mysqlUnknownOutcome");
   const exactKey = exactMessageKeys[message];
   if (exactKey) return t(exactKey);
 

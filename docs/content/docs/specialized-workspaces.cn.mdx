@@ -113,6 +113,13 @@ Pulsar、Kafka、RocketMQ 和 RabbitMQ 共用消息队列控制台框架，但�
 
 在 Kafka 的 Broker 面板中，可打开单个 Broker 的配置，搜索生效的配置项并查看值的来源。此操作只读，需要对该 Broker 执行 `DescribeConfigs` 的权限。未实现 `DescribeConfigs` 的旧版 Broker 会显示不支持，权限或连接失败仍会显示错误。敏感值不会返回给界面。
 
+要在 Kafka 中查看 Avro 消息，请在连接中填写 **Schema Registry URL**。DBX 会以 JSON 显示并搜索消息值，无法解码的消息仍显示原始内容。
+
+- Apicurio Registry：`http://<host>/apis/registry/v3` 或 `/apis/registry/v2`。Schema ID 可来自消息内容或 Apicurio 的消息头。
+- 兼容 Confluent 的 Registry：填写基础地址，例如 `http://<host>:8081`；Apicurio 可使用 `http://<host>/apis/ccompat/v7`。
+
+暂不支持消息 Key、Protobuf、JSON Schema、发送 Avro 消息，以及需要认证的 Registry。DBX 会直接访问 Registry，不经过该连接的 SSH 隧道。
+
 <Callout type="info">消息队列面板根据 Agent 返回的 capability 动态显示。服务端版本、管理 API、账号权限或未配置的管理端口都可能让某些标签页不可用。</Callout>
 
 ## etcd、ZooKeeper、Nacos 与 Consul

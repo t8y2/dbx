@@ -84,6 +84,7 @@ public final class KafkaAgent {
     private static KafkaProducer<String, byte[]> producer;
     private static JsonObject activeConnection;
     private static KafkaBrokerRouting activeBrokerRouting;
+    private static SchemaRegistryDecoder schemaRegistry;
     private static volatile boolean shutdownRequested;
 
     private KafkaAgent() {}
@@ -209,6 +210,7 @@ public final class KafkaAgent {
     private static Object connect(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
         KafkaBrokerRouting routing = brokerRouting(conn);
+        SchemaRegistryDecoder registry = schemaRegistry(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
@@ -228,6 +230,7 @@ public final class KafkaAgent {
             producer = nextProducer;
             activeConnection = conn.deepCopy();
             activeBrokerRouting = routing;
+            schemaRegistry = registry;
             return Collections.singletonMap("ok", true);
         } catch (Exception e) {
             if (nextAdmin != null) {
@@ -245,6 +248,7 @@ public final class KafkaAgent {
     private static Object testConnection(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
         KafkaBrokerRouting routing = brokerRouting(conn);
+        SchemaRegistryDecoder registry = schemaRegistry(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
@@ -258,6 +262,7 @@ public final class KafkaAgent {
             String clusterId = cluster.clusterId().get();
             Node controller = cluster.controller().get();
             Collection<Node> brokers = cluster.nodes().get();
+            if (registry != null) registry.testConnection();
 
             // Probe ACL support: try a describe operation and catch security errors.
             boolean aclEnabled = true;
@@ -306,6 +311,15 @@ public final class KafkaAgent {
         return new KafkaBrokerRouting(configured == null ? bootstrapServers(conn) : configured, true);
     }
 
+    private static SchemaRegistryDecoder schemaRegistry(JsonObject conn) throws Exception {
+        JsonObject tls = conn.has("tls") && conn.get("tls").isJsonObject() ? conn.getAsJsonObject("tls") : null;
+        return SchemaRegistryDecoder.create(
+            stringProperty(connectionProperties(conn), SchemaRegistryDecoder.URL_PROPERTY),
+            tls == null ? null : stringOrEmpty(tls, "ca_cert_path"),
+            skipTlsVerification(conn)
+        );
+    }
+
     private static DescribeClusterResult probeCluster(AdminClient client, KafkaBrokerRouting routing, int timeoutMs)
             throws Exception {
         DescribeClusterResult cluster = client.describeCluster(new DescribeClusterOptions().timeoutMs(timeoutMs));
@@ -349,6 +363,7 @@ public final class KafkaAgent {
         }
         activeConnection = null;
         activeBrokerRouting = null;
+        schemaRegistry = null;
         restoreKerberosSystemProperties(BASELINE_KERBEROS_SYSTEM_PROPERTIES);
     }
 
@@ -666,13 +681,16 @@ public final class KafkaAgent {
         applyTlsSkipVerification(conn, props);
     }
 
-    private static void applyTlsSkipVerification(JsonObject conn, Properties props) {
+    private static boolean skipTlsVerification(JsonObject conn) {
         JsonObject tls = conn.has("tls") && conn.get("tls").isJsonObject()
             ? conn.getAsJsonObject("tls") : null;
-        boolean skipVerify = boolOrDefault(conn, "tls_skip_verify", false)
+        return boolOrDefault(conn, "tls_skip_verify", false)
             || boolOrDefault(conn, "tlsSkipVerify", false)
             || (tls != null && boolOrDefault(tls, "skip_verify", false));
-        if (!skipVerify) return;
+    }
+
+    private static void applyTlsSkipVerification(JsonObject conn, Properties props) {
+        if (!skipTlsVerification(conn)) return;
 
         DbxInsecureTrustManagerFactory.ensureRegistered();
         props.put("ssl.endpoint.identification.algorithm", "");
@@ -691,7 +709,8 @@ public final class KafkaAgent {
             for (Map.Entry<String, JsonElement> entry : properties.entrySet()) {
                 if (entry.getValue().isJsonPrimitive()) {
                     String key = entry.getKey();
-                    if (key.startsWith(ZOOKEEPER_PROPERTY_PREFIX)) continue;
+                    if (key.startsWith(ZOOKEEPER_PROPERTY_PREFIX)
+                        || key.startsWith(SchemaRegistryDecoder.PROPERTY_PREFIX)) continue;
                     String value = entry.getValue().getAsString();
                     props.put(key, value);
                 }
@@ -2218,7 +2237,7 @@ public final class KafkaAgent {
 
     /**
      * Case-insensitive substring match against Kafka key, headers (key or UTF-8 value),
-     * and payload (UTF-8 text when valid, otherwise Base64 matching message display).
+     * and payload (decoded or UTF-8 text when available, otherwise Base64 matching message display).
      */
     static boolean recordMatchesKeyword(ConsumerRecord<String, byte[]> record, String normalizedKeyword) {
         if (normalizedKeyword == null || normalizedKeyword.isEmpty()) {
@@ -2241,7 +2260,7 @@ public final class KafkaAgent {
         }
         byte[] value = record.value();
         if (value != null && value.length > 0) {
-            String text = tryDecodeUtf8(value);
+            String text = payloadText(record);
             String payload = text != null ? text : Base64.getEncoder().encodeToString(value);
             if (containsIgnoreCase(payload, normalizedKeyword)) {
                 return true;
@@ -3025,6 +3044,19 @@ public final class KafkaAgent {
         messages.sort(comparator);
     }
 
+    /** Avro JSON when the schema registry can decode the value, otherwise UTF-8 text or null. */
+    private static String payloadText(ConsumerRecord<String, byte[]> record) {
+        if (schemaRegistry != null) {
+            // Short Avro payloads can also be valid UTF-8, so the registry has to be tried first.
+            String json = schemaRegistry.decode(record.value(), name -> {
+                Header header = record.headers().lastHeader(name);
+                return header == null ? null : header.value();
+            });
+            if (json != null) return json;
+        }
+        return tryDecodeUtf8(record.value());
+    }
+
     private static Map<String, Object> peekedMessageFromRecord(ConsumerRecord<String, byte[]> record) {
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("topic", record.topic());
@@ -3038,7 +3070,7 @@ public final class KafkaAgent {
         msg.put("headers", headers);
         if (record.value() != null) {
             msg.put("payloadBase64", Base64.getEncoder().encodeToString(record.value()));
-            String text = tryDecodeUtf8(record.value());
+            String text = payloadText(record);
             if (text != null) {
                 msg.put("payloadText", text);
             }

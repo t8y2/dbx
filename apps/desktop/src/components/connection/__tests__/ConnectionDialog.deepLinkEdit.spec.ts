@@ -537,6 +537,50 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
     );
   });
 
+  it("saves, reloads and clears the Kafka schema registry URL next to the Kerberos properties", async () => {
+    backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "kafka", installed: true }]);
+    const kerberosProperties = {
+      "sasl.jaas.config": 'com.sun.security.auth.module.Krb5LoginModule required useKeyTab=true storeKey=true keyTab="/etc/app.keytab" principal="app@EXAMPLE.COM";',
+      "sasl.kerberos.service.name": "kafka",
+    };
+    const config = savedConnection({
+      db_type: "mq",
+      driver_profile: "kafka",
+      driver_label: "Apache Kafka",
+      host: "broker.example.com",
+      port: 9092,
+      external_config: {
+        systemKind: "kafka",
+        adminUrl: "",
+        auth: { kind: "none" },
+        extra: { bootstrapServers: "broker.example.com:9092", securityProtocol: "SASL_PLAINTEXT", saslMechanism: "GSSAPI", properties: kerberosProperties },
+      },
+    });
+    const registryInput = () => [...document.querySelectorAll<HTMLInputElement>("#kafka-schema-registry-url")].at(-1)!;
+    const saveWithUrl = async (url: string) => {
+      registryInput().value = url;
+      registryInput().dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      store.updateConnection.mockClear();
+      [...document.querySelectorAll("button")].findLast((button) => button.textContent?.trim() === "Save")!.click();
+      await settle();
+    };
+    const savedProperties = () => (store.updateConnection.mock.calls[0][0] as ConnectionConfig).external_config?.extra.properties;
+
+    await mountDialog(config);
+    expect(registryInput().value).toBe("");
+    await saveWithUrl("http://user:secret@registry.example.com");
+    expect(store.updateConnection).not.toHaveBeenCalled();
+
+    await saveWithUrl(" http://registry.example.com/apis/registry/v3/ ");
+    expect(savedProperties()).toEqual({ ...kerberosProperties, "schema.registry.url": "http://registry.example.com/apis/registry/v3" });
+
+    await mountDialog(store.updateConnection.mock.calls[0][0] as ConnectionConfig);
+    expect(registryInput().value).toBe("http://registry.example.com/apis/registry/v3");
+    await saveWithUrl("");
+    expect(savedProperties()).toEqual(kerberosProperties);
+  });
+
   it("replaces a Kafka prefill when only the later broker changes", async () => {
     const first = "dbx://connection/new?type=kafka&bootstrap_servers=a:9092,b:9092";
     const props = await mountNewDialog(first);

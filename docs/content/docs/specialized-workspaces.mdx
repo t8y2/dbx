@@ -113,6 +113,13 @@ Pulsar emphasizes tenants, namespaces, and subscriptions; Kafka uses topics, con
 
 In Kafka's Broker panel, open a broker's configuration to search its effective settings and see each value's source. This read-only operation requires permission to run `DescribeConfigs` on that broker. Older brokers that do not implement `DescribeConfigs` show an unsupported status; permission and connection failures are reported as errors. Sensitive values are not returned to the interface.
 
+To read Avro messages in Kafka, set **Schema Registry URL** in the connection. DBX then shows and searches message values as JSON. Records that cannot be decoded keep their original payload.
+
+- Apicurio Registry: `http://<host>/apis/registry/v3` or `/apis/registry/v2`. Schema IDs are read from the payload or from Apicurio's record headers.
+- Confluent-compatible registries: the base URL, for example `http://<host>:8081`, or `http://<host>/apis/ccompat/v7` for Apicurio.
+
+Message keys, Protobuf, JSON Schema, sending Avro messages, and registries that require authentication are not supported. The registry is contacted directly and does not use the connection's SSH tunnel.
+
 <Callout type="info">Message queue panels are capability-driven. Server versions, management APIs, account privileges, or a missing management port can make individual tabs unavailable.</Callout>
 
 ## etcd, ZooKeeper, Nacos, and Consul

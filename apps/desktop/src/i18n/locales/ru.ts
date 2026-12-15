@@ -3490,6 +3490,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Показать выбранные",
     showSelectedColumnsHint: "Показывать только поля, соответствующие текущему поиску.",
     viewOptions: "Параметры вида",
+    showQueryResultDdlButton: "Показывать кнопку DDL",
     resultRunDisplayMode: "Вкладки результатов",
     resultRunDisplayList: "Список",
     resultRunDisplayTabs: "Мозаика",

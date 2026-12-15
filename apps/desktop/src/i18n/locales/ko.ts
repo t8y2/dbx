@@ -3366,6 +3366,7 @@ export default withEnglishFallback({
     showSelectedColumns: "선택 항목 표시",
     showSelectedColumnsHint: "현재 검색과 일치하는 필드만 표시합니다.",
     viewOptions: "보기 옵션",
+    showQueryResultDdlButton: "DDL 버튼 표시",
     resultRunDisplayMode: "결과 탭",
     resultRunDisplayList: "목록",
     resultRunDisplayTabs: "바둑판",

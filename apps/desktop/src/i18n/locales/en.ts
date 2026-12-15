@@ -3831,6 +3831,7 @@ export default {
     showSelectedColumns: "Show selected",
     showSelectedColumnsHint: "Show only fields matching the current search.",
     viewOptions: "View options",
+    showQueryResultDdlButton: "Show DDL button",
     resultRunDisplayMode: "Result tabs",
     resultRunDisplayList: "List",
     resultRunDisplayTabs: "Tiled",

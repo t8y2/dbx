@@ -3261,6 +3261,7 @@ export default withEnglishFallback({
     showSelectedColumns: "Mostra selezionate",
     showSelectedColumnsHint: "Mostra solo i campi che corrispondono alla ricerca corrente.",
     viewOptions: "Opzioni visualizzazione",
+    showQueryResultDdlButton: "Mostra il pulsante DDL",
     resultRunDisplayMode: "Schede risultati",
     resultRunDisplayList: "Elenco",
     resultRunDisplayTabs: "Schede",

@@ -3756,6 +3756,7 @@ export default withEnglishFallback({
     showSelectedColumns: "显示选中",
     showSelectedColumnsHint: "仅显示当前搜索匹配的字段。",
     viewOptions: "视图选项",
+    showQueryResultDdlButton: "显示 DDL 按钮",
     resultRunDisplayMode: "结果标签",
     resultRunDisplayList: "列表",
     resultRunDisplayTabs: "平铺",

@@ -3313,6 +3313,7 @@ export default withEnglishFallback({
     resetColumnOrder: "Réinitialiser l'ordre",
     showAllColumns: "Tout afficher",
     viewOptions: "Options d'affichage",
+    showQueryResultDdlButton: "Afficher le bouton DDL",
     resultRunDisplayMode: "Onglets de résultats",
     resultRunDisplayList: "Liste",
     resultRunDisplayTabs: "Mosaïque",

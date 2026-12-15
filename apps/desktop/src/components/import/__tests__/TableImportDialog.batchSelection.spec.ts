@@ -809,7 +809,14 @@ describe("TableImportDialog batch selection", () => {
     cols[7] = "erpwlfnumber";
     cols[10] = "plmwlfnumber";
     const data = cols.map((_, i) => (i === 6 ? 42 : "text"));
-    mocks.previewTableImportFile.mockResolvedValue({ ...workbookPreview("First"), sheets: ["First"], columns: cols, rows: [data] });
+    mocks.previewTableImportFile.mockImplementation(async (_, options) => ({
+      ...workbookPreview("First"),
+      sheets: ["First"],
+      columns: cols,
+      rows: [data],
+      // The backend fingerprints parse options, including the selected sheet.
+      sourceFingerprint: options.parseOptions.sheetName ? "explicit-first" : "default-first",
+    }));
     await mountDialog([new File(["workbook"], "rows.xlsx")], "sqlserver-1");
     await click("Next");
     const field = (n: string) => document.querySelector<HTMLInputElement>('input[aria-label="' + n + '"]')!;
@@ -824,6 +831,9 @@ describe("TableImportDialog batch selection", () => {
       field(name).click();
       await flushAsyncUpdates();
     }
+    // The delayed preview must not reselect the other 32 columns.
+    await vi.waitFor(() => expect(mocks.previewTableImportFile.mock.calls.at(-1)?.[1].parseOptions.sheetName).toBe("First"));
+    await flushAsyncUpdates();
     const len = field("Length erpwlfnumber");
     len.value = "255";
     len.dispatchEvent(new Event("input", { bubbles: true }));

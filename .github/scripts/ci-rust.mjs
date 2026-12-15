@@ -43,10 +43,21 @@ export function rustCommand(action, group, mode) {
   return [...command, ...packages, "--locked", ...(["test", "clippy"].includes(action) ? ["--timings"] : []), ...(action === "clippy" ? ["--all-targets"] : []), "--no-default-features", "--features", features.join(","), ...(action === "clippy" ? ["--", "-D", "warnings"] : [])];
 }
 
+// Compiling the dbx-core test binary alongside three other crates has
+// repeatedly exhausted the 16 GiB application runner. Keep test parallelism
+// and any stricter build limit configured by the runner.
+export function rustBuildEnv(action, group, env, memoryLimit) {
+  if (action !== "test" || group !== "application" || !(memoryLimit > 0 && memoryLimit <= 16 * 1024 ** 3)) return env;
+  if (Number(env.CARGO_BUILD_JOBS) <= 2) return env;
+  return { ...env, CARGO_BUILD_JOBS: "2" };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = rustCommand(...process.argv.slice(2, 5));
+  const env = rustBuildEnv(process.argv[2], process.argv[3], process.env, process.constrainedMemory());
   console.log(`cargo ${args.join(" ")}`);
-  const result = spawnSync("cargo", args, { stdio: "inherit" });
+  if (env !== process.env) console.log(`Limiting Cargo build jobs to ${env.CARGO_BUILD_JOBS} for the application tests`);
+  const result = spawnSync("cargo", args, { stdio: "inherit", env });
   if (result.error) throw result.error;
   process.exit(result.status ?? 1);
 }

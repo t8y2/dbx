@@ -613,7 +613,15 @@ async fn dispatch(
         let Some(config) = configs.get(&request.connection_id) else {
             return Ok(not_started("The original connection no longer exists"));
         };
-        if crate::production_safety::is_production_database(config, &request.database) && !request.production_confirmed
+        let marked = |scope: &str| crate::production_safety::is_production_database(config, scope);
+        let explicit_owner = request.target["schema"].as_str().filter(|owner| !owner.trim().is_empty());
+        let signature_owner = request.target["targetSignature"]["schema"].as_str();
+        let protected_owner = match explicit_owner {
+            Some(owner) => marked(owner),
+            None => config.default_schema.as_deref().is_some_and(marked) || marked(&config.username),
+        };
+        if !request.production_confirmed
+            && (marked(&request.database) || protected_owner || signature_owner.is_some_and(marked))
         {
             return Ok(not_started("Production execution requires confirmation for the original routine request"));
         }

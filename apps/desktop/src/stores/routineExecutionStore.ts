@@ -8,6 +8,7 @@ import { parameterDraft, encodeRoutineParameters } from "@/lib/debug/plDebugPara
 import type { PlDebugParam } from "@/lib/backend/pl-debug-tauri";
 import type { PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineSnapshot } from "@/lib/backend/pl-routine";
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
+import { productionContextForDatabase, productionDatabases } from "@/lib/database/productionSafety";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import type { QueryTab } from "@/types/database";
@@ -209,16 +210,31 @@ export const useRoutineExecutionStore = defineStore("routine-execution", () => {
     workspace.error = null;
     let dispatched = false;
     try {
+      const connections = useConnectionStore();
+      const currentScope = () => {
+        const connection = connections.getConfig(connectionId);
+        const owners = frozen.schema?.trim() ? [frozen.schema] : [connection?.default_schema, connection?.username];
+        const scopes = [database, frozen.targetSignature.schema, ...owners];
+        const guardDatabase = scopes.find((scope) => scope && productionContextForDatabase(connection, scope).active) ?? database;
+        const fingerprint = JSON.stringify([scopes, connection?.id, connection?.read_only, connection?.is_production, productionDatabases(connection)]);
+        return { connection, guardDatabase, fingerprint };
+      };
+      const scope = currentScope();
+      const verifyScope = () => {
+        if (currentScope().fingerprint !== scope.fingerprint) throw new Error("The production settings changed; confirm the current routine request");
+      };
       await executeWithProductionContextGuard({
-        connection: useConnectionStore().getConfig(connectionId),
-        database,
+        connection: scope.connection,
+        database: scope.guardDatabase,
         reviewText: `${candidate.signature.schema}.${candidate.signature.packageName ? `${candidate.signature.packageName}.` : ""}${candidate.signature.objectName}`,
         source: "PL/SQL execution",
         execute: async (productionConfirmed) => {
           if (workspaces.value[id] !== workspace || closes.has(workspace) || workspace.phase !== "starting" || query.tabs.find((entry) => entry.id === id) !== tab) return;
           if (hasUnverifiedManualTransaction(tab)) return;
+          verifyScope();
           const txnSessionId = tab?.autoCommit === false ? await query.ensureManualTransactionSession(id, database, target.schema ?? undefined) : undefined;
           if (workspaces.value[id] !== workspace || closes.has(workspace) || workspace.phase !== "starting") return;
+          if (txnSessionId) verifyScope();
           if (workspace.executionId) void backend.plRoutineReleaseResults(connectionId, workspace.executionId).catch((error) => console.warn("[DBX][routine:release-results]", error));
           const executionId = uuid();
           workspace.executionId = executionId;

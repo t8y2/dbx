@@ -36,6 +36,38 @@ afterEach(() => {
 });
 
 describe("ordinary routine execution", () => {
+  it.each([
+    ["explicit owner", "Prod", "Local", "Local", "Prod"],
+    ["signature owner", "Local", "Local", "Local", "App"],
+    ["default owner", "", "Prod", "Local", "Prod"],
+    ["login owner", "", "Local", "Prod", "Prod"],
+  ])("guards a marked %s without changing the execution database", async (_, schema, defaultSchema, username, marker) => {
+    getConfig.mockReturnValue({ id: "c", name: "Local", default_schema: defaultSchema, username, production_databases: [marker] });
+    const store = useRoutineExecutionStore();
+    store.open("tab", { ...target, schema });
+    await store.inspect("tab");
+    const safety = useProductionSafetyStore();
+    const start = store.start("tab");
+    await vi.waitFor(() => expect(safety.pending?.database).toBe(marker));
+    expect(api.plRoutineExecute).not.toHaveBeenCalled();
+    safety.confirm();
+    await start;
+    expect(api.plRoutineExecute).toHaveBeenCalledWith(expect.objectContaining({ database: "DB", productionConfirmed: true }));
+  });
+
+  it("invalidates approval when the production marker changes during review", async () => {
+    getConfig.mockReturnValue({ id: "c", name: "Local", production_databases: ["App"] });
+    const store = await prepared();
+    const safety = useProductionSafetyStore();
+    const start = store.start("tab");
+    await vi.waitFor(() => expect(safety.pending?.database).toBe("App"));
+    getConfig.mockReturnValue({ id: "c", name: "Local", production_databases: ["DB"] });
+    safety.confirm();
+    await start;
+    expect(api.plRoutineExecute).not.toHaveBeenCalled();
+    expect(store.workspaces.tab?.phase).toBe("ready");
+  });
+
   it("does not vouch for production until the user confirms the original call", async () => {
     const store = await prepared();
     const safety = useProductionSafetyStore();

@@ -383,6 +383,44 @@ async fn returned_unknown_resource_status_keeps_results_and_blocks_reusing_the_o
 }
 
 #[tokio::test]
+async fn routine_protection_checks_explicit_signature_and_fallback_owners_before_dispatch() {
+    let fixture = Fixture::new().await;
+    let access = PlDebugAccess::desktop();
+    for (id, schema, signature, default_schema, username) in [
+        ("explicit", "PROD", "S", "S", "S"),
+        ("signature", "S", "PROD", "S", "S"),
+        ("default", "", "S", "PROD", "S"),
+        ("username", "", "S", "S", "PROD"),
+    ] {
+        {
+            let mut configs = fixture.state.configs.write().await;
+            let config = configs.get_mut("conn").unwrap();
+            config.production_databases = vec!["PROD".into()];
+            config.default_schema = Some(default_schema.into());
+            config.username = username.into();
+        }
+        let mut request = fixture.request(id);
+        request.target["schema"] = json!(schema);
+        request.target["targetSignature"]["schema"] = json!(signature);
+        let snapshot = execute(fixture.state.clone(), &access, request).await.unwrap();
+        assert_eq!(snapshot["executionOutcome"], "not_started", "{id}");
+        assert!(snapshot["executionError"].as_str().unwrap().contains("requires confirmation"), "{id}");
+    }
+    assert!(fixture.calls().iter().all(|call| call["method"] != "pl_routine_execute"));
+
+    // An explicit unmarked owner overrides the marked login.
+    let normal = execute(fixture.state.clone(), &access, fixture.request("normal")).await.unwrap();
+    assert_eq!(normal["executionOutcome"], "succeeded");
+    let mut confirmed = fixture.request("confirmed-owner");
+    confirmed.target["schema"] = json!("PROD");
+    confirmed.production_confirmed = true;
+    let snapshot = execute(fixture.state.clone(), &access, confirmed).await.unwrap();
+    assert_eq!(snapshot["executionOutcome"], "succeeded");
+    assert_eq!(fixture.calls().iter().filter(|call| call["method"] == "pl_routine_execute").count(), 2);
+    fixture.runtime.kill();
+}
+
+#[tokio::test]
 async fn backend_does_not_dispatch_an_unconfirmed_request_when_production_marking_changes() {
     let fixture = Fixture::new().await;
     let access = PlDebugAccess::desktop();

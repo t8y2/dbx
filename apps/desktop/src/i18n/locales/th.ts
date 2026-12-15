@@ -2932,6 +2932,7 @@ export default withEnglishFallback({
     recentTablesSearch: "ค้นหาตารางที่เปิดล่าสุด",
     recentTableOpen: "เปิดแล้ว",
     recentTableClosed: "ปิดล่าสุด",
+    recentTabsTitle: "แท็บล่าสุด",
   },
   databaseBrowser: {
     search: "ค้นหาฐานข้อมูล...",

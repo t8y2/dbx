@@ -2217,6 +2217,7 @@ export default withEnglishFallback({
     groupColorCustom: "Wybierz własny kolor",
     resetGroup: "Resetuj",
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
+    recentTabsTitle: "Ostatnie karty",
   },
   databaseBrowser: {
     search: "Szukaj baz danych...",

@@ -10150,7 +10150,7 @@ watch(
             <div v-else-if="secondaryMetadataErrors.indexes || indexMetadataReadError" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.indexes || indexMetadataReadError }}
             </div>
-            <table v-else ref="indexesTableRef" class="structure-edit-grid border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
+            <table v-else ref="indexesTableRef" class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
               <thead class="sticky top-0 z-10 bg-background-solid">
                 <tr>
                   <th
@@ -10218,7 +10218,7 @@ watch(
                       :selected="index.columns"
                       :options="indexColumnPickerOptions(index)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIndexColumn(index, $event)"
                       @move="(name, direction) => moveIndexColumn(index, name, direction)"
                     >
@@ -10226,7 +10226,7 @@ watch(
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
                     </StructureIndexColumnPicker>
-                    <span v-else class="font-mono text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
+                    <span v-else class="text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
                   </td>
                   <td :class="[structureCellClass, 'text-center']">
                     <input
@@ -10241,17 +10241,14 @@ watch(
                   </td>
                   <td :class="structureCellClass">
                     <Select v-if="indexTypeOptions.length > 0" :model-value="index.indexType || 'BTREE'" :disabled="!canEditIndexDraft(index)" data-index-type @update:model-value="(value: unknown) => onIndexTypeChange(index, value)">
-                      <SelectTrigger
-                        size="sm"
-                        class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 font-mono text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25"
-                      >
+                      <SelectTrigger size="sm" class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent class="dbx-data-grid-font-family">
                         <SelectItem v-for="opt in indexTypeOptions" :key="opt" :value="opt" :disabled="!!indexColumnsIssue(index, index.columns, opt, false)">{{ opt }}</SelectItem>
                       </SelectContent>
                     </Select>
-                    <Input v-else :model-value="index.indexType" :class="structureMonoControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
+                    <Input v-else :model-value="index.indexType" :class="structureControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
                     <StructureIndexColumnPicker
@@ -10259,7 +10256,7 @@ watch(
                       :selected="index.includedColumns"
                       :options="indexColumnPickerOptions(index, true)"
                       :placeholder="t('structureEditor.includedColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIncludedColumn(index, $event)"
                     >
                       <template #type="{ column }">

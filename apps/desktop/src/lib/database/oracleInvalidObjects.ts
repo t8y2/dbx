@@ -149,10 +149,11 @@ export function buildOracleCompileSql(dbType: DatabaseType, owner: string, objec
   if (type === "SYNONYM") return `ALTER ${owner === "PUBLIC" ? "PUBLIC " : ""}SYNONYM ${owner === "PUBLIC" ? quoteOracleIdentifier(object.name) : qualified} COMPILE`;
   if (type === "MATERIALIZED VIEW") return `ALTER MATERIALIZED VIEW ${qualified} COMPILE`;
   if (type === "PACKAGE BODY") return `ALTER PACKAGE ${qualified} COMPILE BODY${reuseSettings}`;
-  // A package or type row names one unit; "Recompile" on the object names both.
-  // OceanBase has no `COMPILE SPECIFICATION`, so its dialog form is the plain compile.
-  if (type === "PACKAGE") return options?.wholeObject || dbType !== "oracle" ? `ALTER PACKAGE ${qualified} COMPILE${reuseSettings}` : `ALTER PACKAGE ${qualified} COMPILE SPECIFICATION${reuseSettings}`;
-  if (type === "TYPE") return options?.wholeObject || dbType !== "oracle" ? `ALTER TYPE ${qualified} COMPILE${reuseSettings}` : `ALTER TYPE ${qualified} COMPILE SPECIFICATION${reuseSettings}`;
+  // A package or type row names one unit; "Recompile" on the object itself names both
+  // parts, which is why it passes `wholeObject`. Only Oracle has the `SPECIFICATION`
+  // keyword, so the non-Oracle spelling stays exactly what it was.
+  if (type === "PACKAGE") return dbType === "oracle" && !options?.wholeObject ? `ALTER PACKAGE ${qualified} COMPILE SPECIFICATION${reuseSettings}` : `ALTER PACKAGE ${qualified} COMPILE${reuseSettings}`;
+  if (type === "TYPE") return options?.wholeObject ? `ALTER TYPE ${qualified} COMPILE${reuseSettings}` : `ALTER TYPE ${qualified} COMPILE SPECIFICATION${reuseSettings}`;
   if (type === "TYPE BODY") return `ALTER TYPE ${qualified} COMPILE BODY${reuseSettings}`;
   const reuse = dbType === "oracle" && ["PROCEDURE", "FUNCTION", "TRIGGER"].includes(type) ? reuseSettings : "";
   return `ALTER ${type} ${qualified} COMPILE${reuse}`;

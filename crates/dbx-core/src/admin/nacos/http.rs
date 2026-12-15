@@ -195,8 +195,9 @@ impl NacosOpenApiAdmin {
             builder = builder.danger_accept_invalid_certs(true);
         }
         if let Some(over) = cfg.connect_override.as_ref() {
-            // Keep the logical host in the URL (SNI, certificate, Host header) and only
-            // redirect the TCP connection to the forwarded local endpoint.
+            // Keep the logical host in the URL (SNI, certificate) and only redirect the TCP
+            // connection to the forwarded local endpoint. The Host header is pinned per request
+            // in `send_once`, so it never leaks onto requests to other addresses.
             let original_host = reqwest::Url::parse(&cfg.server_addr)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_string))
@@ -206,14 +207,6 @@ impl NacosOpenApiAdmin {
                 .parse::<std::net::IpAddr>()
                 .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
             builder = builder.resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
-            // URL 端口是本地转发端口，TCP 因此连到转发端点；`Host` 头保持用户配置的逻辑地址。
-            if let Some(authority) = over.logical_authority.as_deref() {
-                let host_value = reqwest::header::HeaderValue::from_str(authority)
-                    .map_err(|e| format!("Nacos server address is invalid: {e}"))?;
-                let mut headers = reqwest::header::HeaderMap::new();
-                headers.insert(reqwest::header::HOST, host_value);
-                builder = builder.default_headers(headers);
-            }
         }
         let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
@@ -318,6 +311,11 @@ impl NacosOpenApiAdmin {
     ) -> Result<reqwest::Response, String> {
         let endpoint = self.endpoint_with_context(path, context_path)?;
         let mut req = self.http.request(method, endpoint).query(query);
+        // URL 端口是本地转发端口，TCP 因此连到转发端点；`Host` 头保持用户配置的逻辑地址。
+        // 只对主服务器请求生效：r-nacos 控制台、Prometheus 等发往别的地址，保持各自的 Host。
+        if let Some(authority) = self.cfg.connect_override.as_ref().and_then(|over| over.logical_authority.as_deref()) {
+            req = req.header(reqwest::header::HOST, authority);
+        }
         if let Some(token) = auth_token {
             req = req.header("accessToken", token);
         }
@@ -4838,6 +4836,40 @@ mod tests {
         let (sni, host) = gateway.await.unwrap();
         assert_eq!(sni.as_deref(), Some("nacos.example.com"), "TLS must use the original domain as SNI");
         assert_eq!(host.as_deref(), Some(expected_host), "HTTP authority must stay the configured logical address");
+    }
+
+    /// r-nacos 控制台请求发往另一个地址，`Host` 必须是控制台自己的地址，不能被主服务器的逻辑地址覆盖。
+    #[tokio::test]
+    async fn forwarded_endpoint_keeps_rnacos_console_host() {
+        let console = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let console_address = console.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = console.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            write_json_response(&mut socket, r#"{"success":true,"data":{"value":"ok","configType":"TEXT"}}"#).await;
+            request
+        });
+        let mut config = test_admin_config("https://nacos.example.com".to_string());
+        config.rnacos_console_addr = format!("http://{console_address}");
+        let config = config.with_forwarded_endpoint("127.0.0.1", 1).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.detected_rnacos.store(true, Ordering::Relaxed);
+
+        admin
+            .get_config(NacosConfigKey {
+                namespace: Some("public".to_string()),
+                data_id: "a".to_string(),
+                group: "g".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let request = server.await.unwrap();
+        let host = request
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        assert_eq!(host.as_deref(), Some(console_address.to_string().as_str()));
     }
 
     #[tokio::test]

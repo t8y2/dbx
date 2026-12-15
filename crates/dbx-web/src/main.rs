@@ -708,6 +708,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/parameters", post(routes::connection::connection_parameters))
         .route("/connection/test-ssh-tunnel", post(routes::connection::test_ssh_tunnel))
         .route("/connection/connect", post(routes::connection::connect_db))
+        .route("/connection/connect-info", post(routes::connection::connect_db_with_info))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
@@ -978,6 +979,7 @@ async fn serve() -> Result<(), String> {
             "/query/build-executable-object-source-statements",
             post(routes::query::build_executable_object_source_statements),
         )
+        .route("/query/build-new-object-source-statements", post(routes::query::build_new_object_source_statements))
         .route(
             "/query/validate-oracle-executable-object-source",
             post(routes::query::validate_oracle_executable_object_source),

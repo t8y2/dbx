@@ -1742,3 +1742,130 @@ describe("Dameng job environment initialization", () => {
     expect(mocks.nativeJobList).toHaveBeenCalled();
   });
 });
+
+describe("Native job status badges and responsive detail loading", () => {
+  it("renders read-only outline status pills with distinct enabled/disabled/unknown states and localized labels", async () => {
+    const zhCn = (await import("@/i18n/locales/zh-CN")).default;
+    const zhTw = (await import("@/i18n/locales/zh-TW")).default;
+    expect(zhCn.damengJobAdmin.enabled).toBe("已启用");
+    expect(zhCn.damengJobAdmin.disabled).toBe("已禁用");
+    expect(zhCn.damengJobAdmin.enable).toBe("启用");
+    expect(zhTw.damengJobAdmin.enabled).toBe("已啟用");
+    expect(zhTw.damengJobAdmin.disabled).toBe("已停用");
+
+    const oracleConfig: ConnectionConfig = { ...connection, db_type: "oracle", port: 1521 };
+    mocks.nativeJobOpenContext.mockResolvedValue({ scope, engine: "oracle", sessionUser: "APP", actualDatabase: "ORCL", productVersion: "11.2.0.4.0" });
+    const enabledRef = { kind: "scheduler" as const, scope, owner: "APP", name: "JOB_ENABLED" };
+    const disabledRef = { kind: "scheduler" as const, scope, owner: "APP", name: "JOB_DISABLED" };
+    const unknownRef = { kind: "scheduler" as const, scope, owner: "APP", name: "JOB_UNKNOWN" };
+    mocks.nativeJobList.mockResolvedValue({
+      jobs: {
+        status: "available",
+        value: [
+          { ref: enabledRef, name: "JOB_ENABLED", owner: "APP", enabled: true, jobType: "PLSQL_BLOCK", state: "SCHEDULED", nextRun: "2026-12-14 00:00:00", comments: "Nightly rollup", aliases: [], logUser: null, privUser: null, schemaUser: null },
+          { ref: disabledRef, name: "JOB_DISABLED", owner: "APP", enabled: false, jobType: "STORED_PROCEDURE", state: "DISABLED", nextRun: null, comments: null, aliases: [], logUser: null, privUser: null, schemaUser: null },
+          { ref: unknownRef, name: "JOB_UNKNOWN", owner: "APP", enabled: null, jobType: "PLSQL_BLOCK", state: null, nextRun: null, comments: null, aliases: [], logUser: null, privUser: null, schemaUser: null },
+        ],
+      },
+      source: { source: "SYS.ALL_SCHEDULER_JOBS", coverage: "accessible" },
+      offset: 0,
+      limit: 100,
+    });
+    mocks.nativeJobRead.mockImplementation(async (requested) => ({
+      ...structuredClone(details),
+      snapshot: {
+        ref: requested,
+        revision: `rev-${requested.name}`,
+        definition: { status: "available", value: { OWNER: "APP", JOB_NAME: requested.name, ENABLED: requested.name === "JOB_ENABLED" ? "TRUE" : "FALSE", JOB_ACTION: "BEGIN NULL; END;", NUMBER_OF_ARGUMENTS: 0 } },
+        arguments: { status: "empty" },
+      },
+    }));
+
+    const root = await mount(oracleConfig);
+    const badges = [...root.querySelectorAll<HTMLElement>("[data-job-status-badge]")];
+    expect(badges).toHaveLength(3);
+    expect(badges.map((badge) => badge.getAttribute("data-job-status"))).toEqual(["enabled", "disabled", "unknown"]);
+    for (const badge of badges) {
+      expect(badge.getAttribute("variant")).toBe("outline");
+      expect(badge.className).toContain("pointer-events-none");
+    }
+    expect(badges[0]!.textContent?.trim()).toBe("damengJobAdmin.enabled");
+    expect(badges[0]!.className).toContain("emerald");
+    expect(badges[1]!.textContent?.trim()).toBe("damengJobAdmin.disabled");
+    expect(badges[2]!.textContent?.trim()).toBe("nativeJobs.unknown");
+  });
+
+  it("shows list-known summary while loading uncached jobs and cached read-only details on revisit without enabling writes early", async () => {
+    const oracleConfig: ConnectionConfig = { ...connection, db_type: "oracle", port: 1521 };
+    mocks.nativeJobOpenContext.mockResolvedValue({ scope, engine: "oracle", sessionUser: "APP", actualDatabase: "ORCL", productVersion: "11.2.0.4.0" });
+    const jobA = { kind: "scheduler" as const, scope, owner: "APP", name: "JOB_A" };
+    const jobB = { kind: "scheduler" as const, scope, owner: "APP", name: "JOB_B" };
+    mocks.nativeJobList.mockResolvedValue({
+      jobs: {
+        status: "available",
+        value: [
+          { ref: jobA, name: "JOB_A", owner: "APP", enabled: true, jobType: "PLSQL_BLOCK", state: "SCHEDULED", nextRun: "2026-12-14 01:00:00", comments: "Job A comment", aliases: [], logUser: null, privUser: null, schemaUser: null },
+          { ref: jobB, name: "JOB_B", owner: "APP", enabled: false, jobType: "STORED_PROCEDURE", state: "DISABLED", nextRun: null, comments: "Job B comment", aliases: [], logUser: null, privUser: null, schemaUser: null },
+        ],
+      },
+      source: { source: "SYS.ALL_SCHEDULER_JOBS", coverage: "accessible" },
+      offset: 0,
+      limit: 100,
+    });
+    const detailFor = (ref: typeof jobA, action: string): NativeJobDetails => ({
+      ...structuredClone(details),
+      snapshot: {
+        ref,
+        revision: `rev-${ref.name}`,
+        definition: { status: "available", value: { OWNER: ref.owner, JOB_NAME: ref.name, JOB_ACTION: action, NUMBER_OF_ARGUMENTS: 0, ENABLED: ref.name === "JOB_A" ? "TRUE" : "FALSE" } },
+        arguments: { status: "empty" },
+      },
+      nativeIdentity: { status: "available", value: { DBX_JOB_ID: ref.name === "JOB_A" ? "101" : "102", DBX_CREATED_AT: "2026-01-01 00:00:00" } },
+      consistency: { status: "available", value: null },
+    });
+
+    let resolveB!: (value: NativeJobDetails) => void;
+    let resolveARevisit!: (value: NativeJobDetails) => void;
+    let callIndex = 0;
+    mocks.nativeJobRead.mockImplementation((requested) => {
+      callIndex++;
+      if (callIndex === 1) return Promise.resolve(detailFor(requested, "BEGIN job_a_initial; END;"));
+      if (callIndex === 2) return new Promise<NativeJobDetails>((resolve) => (resolveB = resolve));
+      return new Promise<NativeJobDetails>((resolve) => (resolveARevisit = resolve));
+    });
+
+    const root = await mount(oracleConfig);
+    expect(root.textContent).toContain("BEGIN job_a_initial; END;");
+    expect(button(root, "nativeJobs.editJob").disabled).toBe(false);
+
+    // Select uncached Job B: summary preview & loading indicator appear immediately while writes stay disabled.
+    const jobButtons = [...root.querySelectorAll<HTMLButtonElement>("aside button")].filter((el) => el.textContent?.includes("JOB_"));
+    jobButtons[1]!.click();
+    await flush();
+    expect(root.querySelector("[data-job-details-loading]")).not.toBeNull();
+    const preview = root.querySelector("[data-job-summary-preview]");
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain("JOB_B");
+    expect(preview?.textContent).toContain("STORED_PROCEDURE");
+    expect(button(root, "nativeJobs.editJob").disabled).toBe(true);
+
+    resolveB(detailFor(jobB, "BEGIN job_b_loaded; END;"));
+    await flush();
+    expect(root.querySelector("[data-job-summary-preview]")).toBeNull();
+    expect(root.textContent).toContain("BEGIN job_b_loaded; END;");
+    expect(button(root, "nativeJobs.editJob").disabled).toBe(false);
+
+    // Revisit Job A: cached full definition displays immediately while refreshing in the background,
+    // and write buttons stay disabled until the live baseline arrives.
+    jobButtons[0]!.click();
+    await flush();
+    expect(root.textContent).toContain("BEGIN job_a_initial; END;");
+    expect(root.querySelector("[data-job-summary-preview]")).toBeNull();
+    expect(button(root, "nativeJobs.editJob").disabled).toBe(true);
+
+    resolveARevisit(detailFor(jobA, "BEGIN job_a_refreshed; END;"));
+    await flush();
+    expect(root.textContent).toContain("BEGIN job_a_refreshed; END;");
+    expect(button(root, "nativeJobs.editJob").disabled).toBe(false);
+  });
+});

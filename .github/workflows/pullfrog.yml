@@ -1,0 +1,37 @@
+# PULLFROG ACTION — DO NOT EDIT EXCEPT WHERE INDICATED
+# Pullfrog dispatches this workflow from the Pullfrog console or an @pullfrog
+# mention. It does nothing on its own: Pullfrog needs the GitHub App installed
+# and this repository set up at https://pullfrog.com/console.
+# t8y2/dbx is accepted into Pullfrog for OSS, so runs use a funded model
+# (DeepSeek Flash by default) and add no model cost.
+name: Pullfrog
+run-name: ${{ inputs.name || github.workflow }}
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        type: string
+        description: Agent prompt
+      name:
+        type: string
+        description: Run name
+
+permissions:
+  contents: read
+
+jobs:
+  pullfrog:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Run agent
+        uses: pullfrog/pullfrog@v0
+        with:
+          prompt: ${{ inputs.prompt }}

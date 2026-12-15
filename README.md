@@ -15,7 +15,7 @@
   <p>
 		<a href="https://trendshift.io/repositories/26775?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-26775" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/26775" alt="t8y2%2Fdbx | Trendshift" width="250" height="55"/></a>
     <a href="https://hellogithub.com/repository/t8y2/dbx" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=7f74ffda697241bf996e17e1b0900a21&claim_uid=p0UjnC1TLtyvWSx" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>
-	<a href="https://www.producthunt.com/products/dbx/launches/dbx?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-dbx" target="_blank" rel="noopener noreferrer"><img alt="DBX - Lightweight open-source database manager built with Rust | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1136811&amp;theme=light&amp;t=1780979717555"></a>
+	<a href="https://atomgit.com/t8y2/dbx" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/dbx/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
 	  </p>
 	  <p>
     <img src="https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white" />
@@ -147,6 +147,17 @@
     <td>
       PackyCode is a stable, efficient API relay for mainstream AI models. Access them with one API endpoint and one API key — automatic failover keeps access fast and reliable, with dedicated high-speed routes for Codex and Claude Code. Get started with $1 in free credits, a first top-up discount, and up to 80% off eligible routes; pay in RMB with no currency conversion markups or extra top-up fees.
       <a href="https://www.packyapi.ai/register?aff=wyDA" target="_blank">Visit PackyCode</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
+        <img src="docs/public/sponsors/shengsuanyun-card.png" alt="Shengsuanyun" width="175" />
+      </a>
+    </td>
+    <td>
+      Shengsuanyun is an AI-scale execution platform whose enterprise gateway provides unified access to 300+ mainstream models, compatible with the OpenAI, Anthropic, and Gemini protocols. Sign up through the DBX channel link to get a ¥7 new-user trial credit.
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">Visit Shengsuanyun</a>
     </td>
   </tr>
   <tr>

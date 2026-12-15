@@ -227,6 +227,11 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const updateCheckFailed = ref(false);
   const showUpdateDialog = ref(false);
   const downloadProgress = ref<number | null>(null);
+  const downloadRoute = ref<UpdateDownloadProgress["route"]>();
+  function applyDownloadProgress(progress: UpdateDownloadProgress | null) {
+    downloadProgress.value = updateProgressPercent(progress);
+    downloadRoute.value = progress?.route;
+  }
   const observedDownload = ref<RunningUpdateDownload | null>(null);
   const downloadVersion = computed(() => observedDownload.value?.version ?? updateInfo.value?.latest_version);
   const isIgnoringUpdate = ref(false);
@@ -319,6 +324,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       is_promoted: cache.is_promoted ?? cache.channel !== "beta",
     };
     phase.value = nextPhase;
+    downloadRoute.value = undefined;
     downloadProgress.value = 100;
     retries = 0;
     clearRetry();
@@ -465,7 +471,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       await api.discardDownloadedUpdate(cache.cache_id);
       if (downloaded.value?.cache_id === cache.cache_id) {
         downloaded.value = null;
-        downloadProgress.value = null;
+        applyDownloadProgress(null);
         if (phase.value === "ready" || phase.value === "checking") phase.value = "idle";
       }
       return true;
@@ -493,7 +499,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     try {
       while (state.state === "downloading") {
         observedDownload.value = state;
-        downloadProgress.value = updateProgressPercent(state.progress);
+        applyDownloadProgress(state.progress);
         await new Promise<void>((resolve) => setTimeout(resolve, UPDATE_DOWNLOAD_POLL_MS));
         if (token !== generation || disposed) return;
         state = await api.getUpdateDownloadState();
@@ -507,7 +513,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         observedDownload.value = null;
         if (phase.value === "downloading") {
           phase.value = "idle";
-          downloadProgress.value = null;
+          applyDownloadProgress(null);
         }
       }
     }
@@ -527,7 +533,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     const attemptId = uuid();
     ownedDownloadAttemptId = attemptId;
     phase.value = "downloading";
-    downloadProgress.value = null;
+    applyDownloadProgress(null);
     clearError();
     clearRetry();
     const run = async () => {
@@ -538,7 +544,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const { listen } = await import("@tauri-apps/api/event");
         unlisten = await listen<UpdateDownloadProgress>("update-download-progress", ({ payload }) => {
           if (token !== generation || payload.attempt_id !== attemptId || payload.version !== version) return;
-          downloadProgress.value = updateProgressPercent(payload);
+          applyDownloadProgress(payload);
         });
         if (token !== generation || disposed) return;
         const source = normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource);
@@ -569,6 +575,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
           return;
         }
         phase.value = "idle";
+        applyDownloadProgress(null);
         if (isDownloadCancellationError(message)) {
           // Another window can cancel this attempt, so this window's generation
           // is unchanged. Treat the backend cancellation as terminal instead of
@@ -628,7 +635,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       if (cancellation === pending) cancellation = undefined;
       if (token === generation && phase.value === "downloading") {
         phase.value = "idle";
-        downloadProgress.value = null;
+        applyDownloadProgress(null);
       }
     }
     if (cancelObserved && observed && token === generation && !disposed && !updateInfo.value) {
@@ -863,6 +870,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     showUpdateDialog,
     isDownloadingUpdate,
     downloadProgress,
+    downloadRoute,
     downloadVersion,
     updateDownloaded,
     updateDownloadedVersion,

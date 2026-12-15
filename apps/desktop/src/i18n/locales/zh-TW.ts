@@ -1192,6 +1192,10 @@ export default withEnglishFallback({
     source: "更新來源",
     sourceOfficial: "官方來源",
     sourceCnb: "CNB",
+    sourceActive: "目前下載來源為{source}",
+    sourceRetry: "{source} 暫時限制請求，{seconds} 秒後重試（{attempt}/{limit}）",
+    sourceRateLimited: "{from} 暫時限制請求，已自動切換至{source}",
+    sourceSwitched: "從{from}下載失敗，已自動切換至{source}",
   },
   pluginDock: {
     close: "關閉終端",

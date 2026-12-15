@@ -1213,6 +1213,10 @@ export default withEnglishFallback({
     source: "업데이트 소스",
     sourceOfficial: "공식 소스",
     sourceCnb: "CNB",
+    sourceActive: "{source}에서 다운로드 중",
+    sourceRetry: "{source} 요청 한도에 도달했습니다. {seconds}초 후 재시도합니다({attempt}/{limit}).",
+    sourceRateLimited: "{from} 요청 한도에 도달하여 {source}로 전환했습니다.",
+    sourceSwitched: "{from}에서 다운로드하지 못해 {source}로 전환했습니다.",
   },
   pluginDock: {
     close: "터미널 닫기",

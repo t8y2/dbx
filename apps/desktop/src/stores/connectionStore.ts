@@ -5237,6 +5237,19 @@ export const useConnectionStore = defineStore("connection", () => {
     completionCacheRevisions.value[key] = (completionCacheRevisions.value[key] ?? 0) + 1;
   }
 
+  /**
+   * Invalidate completion caches after server-side DDL in one database (or the
+   * whole connection). The store caches the altered database's columns/tables
+   * directly, so they must be cleared synchronously; scoped invalidation only
+   * bumps that database's revision, so also bump the connection-level revision
+   * to make editors on other databases drop locally cached cross-database
+   * columns before any persisted cache deletion is awaited.
+   */
+  function invalidateCompletionCachesAfterDdl(connectionId: string, database?: string) {
+    invalidateCompletionCache(connectionId, database);
+    if (database != null) bumpCompletionCacheRevision(connectionId);
+  }
+
   function invalidateCompletionCache(connectionId: string, database?: string) {
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
@@ -10187,7 +10200,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function refreshObjectListTreeNode(connectionId: string, database: string, schema?: string, catalog?: string, schemaOnly = false) {
     const match = { connectionId, database, schema };
     invalidateMetadataCaches(match);
-    void invalidateObjectDdlCache(match);
+    await invalidateObjectDdlCache(match);
     const shouldRefreshSchemaNode = !!schema && !catalog;
     const node = shouldRefreshSchemaNode ? findNode(treeNodes.value, `${connectionId}:${database}:${schema}`) : null;
     if (node) {
@@ -13449,6 +13462,7 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    invalidateCompletionCachesAfterDdl,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,
     syncOracleTriggerNodeState,

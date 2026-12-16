@@ -321,6 +321,75 @@ describe("QueryEditor completion metadata ownership", () => {
     expect(metadata.cachedTables).toEqual([{ name: "remote", schema: "public", database: "demo", catalog: "catalog" }]);
   });
 
+  it("does not cache columns from a lookup that crossed a completion refresh", async () => {
+    const { metadata, store } = createHarness();
+    let resolve!: (value: SqlCompletionColumn[]) => void;
+    store.listCompletionColumns.mockReturnValue(
+      new Promise((complete) => {
+        resolve = complete;
+      }),
+    );
+    const loading = metadata.ensureColumnsForTable({ name: "users" });
+    await vi.waitFor(() => expect(store.listCompletionColumns).toHaveBeenCalledOnce());
+
+    metadata.refreshCompletionCache();
+    resolve([{ name: "email", table: "users", dataType: "varchar" }]);
+
+    expect(await loading).toBe(false);
+    expect(metadata.cachedColumnsByTable.has("public.users")).toBe(false);
+    expect(metadata.loadedColumnsByTable.has("public.users")).toBe(false);
+  });
+
+  it("drops an exact-table lookup that crossed a completion refresh", async () => {
+    const { metadata, store } = createHarness({ databaseType: "oracle", schema: "APP" });
+    let resolve!: (value: SqlCompletionTable[]) => void;
+    store.listCompletionTables.mockReturnValueOnce(
+      new Promise((complete) => {
+        resolve = complete;
+      }),
+    );
+    const lookup = metadata.findExactSemanticDiagnosticTable(dual);
+    await vi.waitFor(() => expect(store.listCompletionTables).toHaveBeenCalledOnce());
+
+    metadata.refreshCompletionCache();
+    resolve([{ name: "DUAL", schema: "PUBLIC" }]);
+
+    expect(await lookup).toBeNull();
+    expect(metadata.cachedTables).toEqual([]);
+  });
+
+  it("allows a new INSERT value hint column load after a refresh while the old load is pending", async () => {
+    const { metadata, store } = createHarness({ databaseType: "mysql", dialect: "mysql", database: "demo" });
+    let resolveFirst!: (value: SqlCompletionColumn[]) => void;
+    let resolveSecond!: (value: SqlCompletionColumn[]) => void;
+    store.listCompletionColumns
+      .mockReturnValueOnce(
+        new Promise((complete) => {
+          resolveFirst = complete;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((complete) => {
+          resolveSecond = complete;
+        }),
+      );
+
+    metadata.requestInsertValueHintTableColumns("users");
+    await vi.waitFor(() => expect(store.listCompletionColumns).toHaveBeenCalledTimes(1));
+    metadata.refreshCompletionCache();
+    metadata.requestInsertValueHintTableColumns("users");
+    await vi.waitFor(() => expect(store.listCompletionColumns).toHaveBeenCalledTimes(2));
+
+    resolveFirst([{ name: "stale_col", table: "users", dataType: "int" }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(metadata.getInsertValueHintTableColumns("users")).toBeUndefined();
+    // The stale request's cleanup must not clear the new request's pending token.
+    metadata.requestInsertValueHintTableColumns("users");
+    expect(store.listCompletionColumns).toHaveBeenCalledTimes(2);
+    resolveSecond([{ name: "fresh_col", table: "users", dataType: "int" }]);
+    await vi.waitFor(() => expect(metadata.getInsertValueHintTableColumns("users")).toEqual(["fresh_col"]));
+  });
+
   it("clears shared maps in place and exposes replacement table arrays live", async () => {
     const { metadata, store } = createHarness();
     const cachedColumns = metadata.cachedColumnsByTable;

@@ -16,7 +16,7 @@ import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
 import { sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
-import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
+import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/query/queryResultDefaultView";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
@@ -662,6 +662,38 @@ export function useSqlExecution(deps: {
     return "proceed";
   }
 
+  /**
+   * Invalidate every metadata cache a successful DDL can stale. Completion
+   * caches and revisions are cleared synchronously before awaiting, then the
+   * DDL cache, object metadata facets, persisted copies and sidebar refresh
+   * are awaited together so a missing or collapsed sidebar node can never
+   * keep completion or hover on the pre-DDL structure.
+   */
+  async function refreshMetadataAfterSuccessfulDdl(sql: string, context: { connectionId: string; database?: string; schema?: string; databaseType?: DatabaseType }): Promise<void> {
+    const refreshTarget = sqlMetadataRefreshTarget(sql, {
+      databaseType: context.databaseType,
+      database: context.database,
+      schema: context.schema,
+    });
+    if (refreshTarget.scope === "none") return;
+    const connectionId = context.connectionId;
+    if (refreshTarget.scope === "connection") {
+      connectionStore.invalidateCompletionCachesAfterDdl(connectionId);
+      await Promise.all([invalidateObjectDdlCache({ connectionId }), connectionStore.loadDatabases(connectionId, { force: true })]);
+      return;
+    }
+    const database = refreshTarget.database ?? context.database ?? "";
+    const schema = refreshTarget.schema;
+    const match = { connectionId, database, ...(schema !== undefined ? { schema } : {}) };
+    // Clear the store's completion caches for the altered database and bump
+    // revisions synchronously; editors on other databases may hold cached
+    // cross-database columns for this table, so they must drop local caches
+    // before any persisted deletion or tree refresh awaits.
+    connectionStore.invalidateCompletionCachesAfterDdl(connectionId, database);
+    const invalidation = invalidateObjectDdlCache(match);
+    await Promise.all([invalidation, connectionStore.refreshObjectListTreeNode(connectionId, database, schema)]);
+  }
+
   async function doExecute(sql?: string, sourceOffset?: number, options: SqlExecutionOptions = {}): Promise<SqlExecutionOutcome> {
     if (sql === undefined) {
       const context = captureExecutionContext(options.tabId);
@@ -793,15 +825,12 @@ export function useSqlExecution(deps: {
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
     });
     if (success) {
-      const refreshTarget = sqlMetadataRefreshTarget(sql, currentTab.schema);
-      if (refreshTarget.scope === "connection") {
-        connectionStore.invalidateMetadataCache(currentTab.connectionId);
-        await invalidateObjectMetadataCache({ connectionId: currentTab.connectionId });
-        await connectionStore.loadDatabases(currentTab.connectionId, { force: true });
-      } else if (refreshTarget.scope === "database") {
-        await invalidateObjectMetadataCache({ connectionId: currentTab.connectionId, database: currentTab.database, schema: refreshTarget.schema });
-        await connectionStore.refreshObjectListTreeNode(currentTab.connectionId, currentTab.database, refreshTarget.schema);
-      }
+      await refreshMetadataAfterSuccessfulDdl(sql, {
+        connectionId: currentTab.connectionId,
+        database: currentTab.database,
+        schema: currentTab.schema,
+        databaseType: effectiveDatabaseTypeForConnection(executionConnection),
+      });
     }
     return {
       status: "started",
@@ -1095,15 +1124,12 @@ export function useSqlExecution(deps: {
           affected_rows: success ? latest.result?.affected_rows : undefined,
         });
         if (success) {
-          const refreshTarget = sqlMetadataRefreshTarget(sql, executionTab.schema);
-          if (refreshTarget.scope === "connection") {
-            connectionStore.invalidateMetadataCache(executionTab.connectionId);
-            await invalidateObjectMetadataCache({ connectionId: executionTab.connectionId });
-            await connectionStore.loadDatabases(executionTab.connectionId, { force: true });
-          } else if (refreshTarget.scope === "database") {
-            await invalidateObjectMetadataCache({ connectionId: executionTab.connectionId, database: executionTab.database, schema: refreshTarget.schema });
-            await connectionStore.refreshObjectListTreeNode(executionTab.connectionId, executionTab.database, refreshTarget.schema);
-          }
+          await refreshMetadataAfterSuccessfulDdl(sql, {
+            connectionId: executionTab.connectionId,
+            database: executionTab.database,
+            schema: executionTab.schema,
+            databaseType: effectiveDatabaseTypeForConnection(connection),
+          });
         }
       };
       if (input.manualTransaction && success) {

@@ -157,6 +157,11 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         tableName: tableLookupName,
         preferredSchema,
       });
+    const completionGeneration = completionMetadata.completionCacheGeneration;
+    const mergeRemoteHoverTablesIfCurrent = (remoteHoverTables: typeof completionMetadata.cachedTables) => {
+      if (completionGeneration !== completionMetadata.completionCacheGeneration) return;
+      completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
+    };
 
     try {
       const searchLocal = (schema?: string) => {
@@ -190,14 +195,14 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       if (!table && !usesLocalOnlyCompletionMetadata() && !lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(hoverScope.schema, false);
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
-        completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
+        mergeRemoteHoverTablesIfCurrent(remoteHoverTables);
         table = matchHoverTable(hoverTables);
       }
 
       if (!table && !usesLocalOnlyCompletionMetadata() && lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(undefined, true);
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
-        completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
+        mergeRemoteHoverTablesIfCurrent(remoteHoverTables);
         table = matchHoverTable(hoverTables);
       }
 
@@ -209,7 +214,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         if (!table && !usesLocalOnlyCompletionMetadata()) {
           const remoteHoverTables = await searchRemote(undefined, true);
           hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
-          completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
+          mergeRemoteHoverTablesIfCurrent(remoteHoverTables);
           table = matchHoverTable(hoverTables);
         }
       }

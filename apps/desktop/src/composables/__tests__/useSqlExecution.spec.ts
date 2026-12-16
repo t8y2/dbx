@@ -483,7 +483,7 @@ describe("useSqlExecution", () => {
       if (activeTab.value) activeTab.value.result = { columns: [], rows: [], affected_rows: 1, execution_time_ms: 1 };
     });
     vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
-    const invalidateMetadata = vi.spyOn(connectionStore, "invalidateMetadataCache");
+    const invalidateCompletion = vi.spyOn(connectionStore, "invalidateCompletionCachesAfterDdl");
     const loadDatabases = vi.spyOn(connectionStore, "loadDatabases").mockResolvedValue(undefined);
 
     const execution = useSqlExecution({
@@ -495,7 +495,7 @@ describe("useSqlExecution", () => {
 
     await execution.tryExecute();
 
-    expect(invalidateMetadata).toHaveBeenCalledWith("conn-1");
+    expect(invalidateCompletion).toHaveBeenCalledWith("conn-1");
     expect(loadDatabases).toHaveBeenCalledWith("conn-1", { force: true });
   });
 
@@ -524,8 +524,43 @@ describe("useSqlExecution", () => {
 
     await execution.tryExecute();
 
-    expect(invalidateObjectMetadata).toHaveBeenCalledWith({ connectionId: "conn-1", database: "app", schema: "public" });
+    expect(invalidateObjectMetadata).toHaveBeenCalledWith({ connectionId: "conn-1", database: "app", schema: "public" }, undefined);
     expect(refreshObjects).toHaveBeenCalledWith("conn-1", "app", "public");
+  });
+
+  it.each([
+    { label: "unqualified MySQL DDL", sql: "ALTER TABLE users ADD COLUMN email varchar(255)", schema: undefined, database: "app" },
+    { label: "unqualified MySQL DDL on a tab carrying schema=database", sql: "ALTER TABLE users ADD COLUMN email varchar(255)", schema: "app", database: "app" },
+    { label: "database-qualified MySQL DDL", sql: "ALTER TABLE db2.users ADD COLUMN email varchar(255)", schema: undefined, database: "db2" },
+    { label: "MySQL DDL after USE", sql: "USE db2;\nALTER TABLE users ADD COLUMN email varchar(255);", schema: undefined, database: "db2" },
+  ])("invalidates DDL and metadata caches for $label", async ({ sql, schema, database }) => {
+    const activeTab = ref<QueryTab | undefined>({ ...queryTab("app"), schema, sql });
+    const activeConnection = ref<ConnectionConfig | undefined>(connection("mysql"));
+    const activeOutputView = ref<"result" | "summary" | "explain" | "chart">("result");
+    const queryStore = useQueryStore();
+    const connectionStore = useConnectionStore();
+    useSettingsStore().editorSettings.confirmDangerousSqlExecution = false;
+    vi.spyOn(queryStore, "executeCurrentSql").mockImplementation(async () => {
+      if (activeTab.value) activeTab.value.result = { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 };
+    });
+    vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+    const invalidateObjectMetadata = vi.mocked(objectMetadataCache.invalidateObjectMetadataCache).mockResolvedValue(undefined);
+    const refreshObjects = vi.spyOn(connectionStore, "refreshObjectListTreeNode").mockResolvedValue(undefined);
+    const invalidateCompletion = vi.spyOn(connectionStore, "invalidateCompletionCachesAfterDdl");
+
+    const execution = useSqlExecution({
+      activeTab: computed(() => activeTab.value),
+      activeConnection: computed(() => activeConnection.value),
+      executableSql: computed(() => sql),
+      activeOutputView,
+      requestDangerConfirmation: async () => true,
+    });
+
+    await execution.tryExecute();
+
+    expect(invalidateObjectMetadata).toHaveBeenCalledWith({ connectionId: "conn-1", database }, undefined);
+    expect(refreshObjects).toHaveBeenCalledWith("conn-1", database, undefined);
+    expect(invalidateCompletion).toHaveBeenCalledWith("conn-1", database);
   });
 
   it("rejects execution when the target tab is already executing", async () => {

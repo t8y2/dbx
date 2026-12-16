@@ -82,6 +82,15 @@ const taggedAiCliErrorKeys: Record<string, string> = {
 };
 
 const exactMessageKeys: Record<string, string> = {
+  KEY_PROVIDER_UNAVAILABLE: "backendErrors.secretStore.keyProviderUnavailable",
+  MISSING_MANAGED_KEY: "backendErrors.secretStore.missingManagedKey",
+  MISSING_EXTERNAL_KEY: "backendErrors.secretStore.missingExternalKey",
+  ENCRYPTED_DATA_KEY_MISSING: "backendErrors.secretStore.encryptedDataKeyMissing",
+  SECRET_KEY_MISMATCH: "backendErrors.secretStore.secretKeyMismatch",
+  SECRET_KEY_INVALID: "backendErrors.secretStore.secretKeyInvalid",
+  KEY_FILE_UNAVAILABLE: "backendErrors.secretStore.keyFileUnavailable",
+  KEYRING_ACCESS_FAILED: "backendErrors.secretStore.keyringAccessFailed",
+  KEYRING_WRITE_FAILED: "backendErrors.secretStore.keyringWriteFailed",
   MYSQL_DATA_CHARSET_READ_ONLY: "connection.mysqlDataCharsetReadOnly",
   MYSQL_DATA_CHARSET_EXPORT_UNSUPPORTED: "connection.mysqlDataCharsetExportHint",
   MYSQL_DATA_CHARSET_TRANSFER_UNSUPPORTED: "connection.mysqlDataCharsetExportHint",
@@ -100,6 +109,8 @@ const exactMessageKeys: Record<string, string> = {
 };
 
 const patterns: [RegExp, string][] = [
+  [/^KEYRING_ACCESS_FAILED:\s*([\s\S]+)$/, "backendErrors.secretStore.keyringAccessFailedDetail"],
+  [/^KEYRING_WRITE_FAILED:\s*([\s\S]+)$/, "backendErrors.secretStore.keyringWriteFailedDetail"],
   [/^MYSQL_DATA_CHARSET_READ_ONLY(?::[\s\S]*)?$/, "connection.mysqlDataCharsetReadOnly"],
   [/^MYSQL_DATA_CHARSET_EXPORT_UNSUPPORTED(?::[\s\S]*)?$/, "connection.mysqlDataCharsetExportHint"],
   [/^MYSQL_DATA_CHARSET_TRANSFER_UNSUPPORTED(?::[\s\S]*)?$/, "connection.mysqlDataCharsetExportHint"],
@@ -227,6 +238,8 @@ const patterns: [RegExp, string][] = [
 // Named placeholders for each pattern's capture groups, in capture order.
 // A bare string is shorthand for a single capture group.
 const paramNames: Record<string, string | string[]> = {
+  "backendErrors.secretStore.keyringAccessFailedDetail": "detail",
+  "backendErrors.secretStore.keyringWriteFailedDetail": "detail",
   "pluginPlatform.updateBlockedByConnections": "labels",
   "pluginPlatform.uninstallBlockedByConnections": ["plugin", "labels"],
   "pluginPlatform.updateBlockedByNewerDbx": ["requirement", "current"],

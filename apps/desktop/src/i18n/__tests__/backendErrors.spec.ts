@@ -708,6 +708,23 @@ describe("backend error translation", () => {
       }),
     ).toBe("DBX-JDBC-5001");
   });
+  test("translates local secret-store error codes into localized guidance", () => {
+    for (const locale of ["en", "zh-CN"] as const) {
+      const t = translatorFor(locale);
+      expect(translateBackendError(t, "KEY_PROVIDER_UNAVAILABLE")).toBe(t("backendErrors.secretStore.keyProviderUnavailable"));
+      expect(translateBackendError(t, new BackendErrorException("KEY_PROVIDER_UNAVAILABLE"))).toBe(t("backendErrors.secretStore.keyProviderUnavailable"));
+      expect(translateBackendError(t, "MISSING_MANAGED_KEY")).toBe(t("backendErrors.secretStore.missingManagedKey"));
+      expect(translateBackendError(t, "MISSING_EXTERNAL_KEY")).toBe(t("backendErrors.secretStore.missingExternalKey"));
+      expect(translateBackendError(t, "ENCRYPTED_DATA_KEY_MISSING")).toBe(t("backendErrors.secretStore.encryptedDataKeyMissing"));
+      expect(translateBackendError(t, "SECRET_KEY_MISMATCH")).toBe(t("backendErrors.secretStore.secretKeyMismatch"));
+      expect(translateBackendError(t, "SECRET_KEY_INVALID")).toBe(t("backendErrors.secretStore.secretKeyInvalid"));
+      expect(translateBackendError(t, "KEY_FILE_UNAVAILABLE")).toBe(t("backendErrors.secretStore.keyFileUnavailable"));
+      expect(translateBackendError(t, "KEYRING_ACCESS_FAILED")).toBe(t("backendErrors.secretStore.keyringAccessFailed"));
+      expect(translateBackendError(t, "KEYRING_ACCESS_FAILED: User interaction is not allowed")).toBe(t("backendErrors.secretStore.keyringAccessFailedDetail", { detail: "User interaction is not allowed" }));
+      expect(translateBackendError(t, "KEYRING_WRITE_FAILED")).toBe(t("backendErrors.secretStore.keyringWriteFailed"));
+      expect(translateBackendError(t, "KEYRING_WRITE_FAILED: Access denied")).toBe(t("backendErrors.secretStore.keyringWriteFailedDetail", { detail: "Access denied" }));
+    }
+  });
 });
 
 // Matching on message text only works while both sides agree on the wording, so
@@ -717,6 +734,15 @@ describe("backend error wording is pinned to the Rust sources", () => {
   const rust = (path: string) => readFileSync(new URL(`../../../../../${path}`, import.meta.url), "utf8");
 
   test.each([
+    ["crates/dbx-core/src/persistence/secret_codec.rs", '"KEY_PROVIDER_UNAVAILABLE"'],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", '"MISSING_MANAGED_KEY"'],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", '"MISSING_EXTERNAL_KEY"'],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", '"KEY_FILE_UNAVAILABLE"'],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", '"SECRET_KEY_INVALID"'],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", "KEYRING_ACCESS_FAILED: "],
+    ["crates/dbx-core/src/persistence/secret_codec.rs", "KEYRING_WRITE_FAILED: "],
+    ["crates/dbx-core/src/persistence/storage.rs", '"ENCRYPTED_DATA_KEY_MISSING"'],
+    ["crates/dbx-core/src/persistence/storage.rs", '"SECRET_KEY_MISMATCH"'],
     ["crates/dbx-core/src/data/query_result_export.rs", "Streaming export cannot page through this query. Export a single SELECT statement, or load the full result first and export the loaded rows."],
     ["crates/dbx-core/src/data/query_result_export.rs", "A manual transaction cannot use a result cursor, and this query cannot be split into pages. Commit or roll back the transaction, then export again."],
     ["crates/dbx-sql-data/src/query_result_sql.rs", "This query requires an Agent result session for offset pagination"],

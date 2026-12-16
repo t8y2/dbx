@@ -1,5 +1,6 @@
 use dbx_core::{
     connection::AppState,
+    persistence::secret_codec::{managed_key_path, SecretKeyPolicy},
     scheduled_backup::{BackupCommand, BackupService},
     storage::Storage,
 };
@@ -365,6 +366,31 @@ fn unregister(data_dir: &Path) -> Result<(), String> {
     run(Command::new("systemctl").args(["--user", "daemon-reload"]))
 }
 
+fn same_directory_path(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn has_managed_data_dir_key(data_dir: &Path) -> bool {
+    std::fs::symlink_metadata(managed_key_path(data_dir)).is_ok_and(|metadata| metadata.is_file())
+}
+
+async fn open_worker_storage(data_dir: &Path, portable_data_dir: Option<&Path>) -> Result<Storage, String> {
+    let mut storage = Storage::open_unmigrated(&data_dir.join("dbx.db")).await?;
+    let is_portable_dir = portable_data_dir.is_some_and(|portable| same_directory_path(data_dir, portable));
+    if is_portable_dir || has_managed_data_dir_key(data_dir) {
+        storage = storage.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+        if is_portable_dir {
+            if let Err(error) = storage.prepare_portable_secret_key().await {
+                log::warn!("[database-backup] portable key preparation failed: {error}");
+            }
+        }
+    }
+    Ok(storage)
+}
+
 /// This entrypoint runs before Tauri's single-instance plugin or any WebView initialization.
 pub fn run_if_requested() -> bool {
     let args: Vec<_> = std::env::args_os().collect();
@@ -391,7 +417,10 @@ pub fn run_if_requested() -> bool {
         let result = runtime.block_on(async {
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             dbx_core::sql_dialect::dialect_loader::register_core_dialects();
-            let storage = Storage::open_unmigrated(&dir.join("dbx.db")).await?;
+            let data_dir_resolution = crate::data_dir::resolve_data_dir_with_mode(PathBuf::new());
+            let portable_data_dir =
+                data_dir_resolution.is_portable_mode().then_some(data_dir_resolution.data_dir.as_path());
+            let storage = open_worker_storage(&dir, portable_data_dir).await?;
             let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
             let stop = CancellationToken::new();
             let drain = CancellationToken::new();
@@ -538,5 +567,59 @@ mod tests {
         assert!(backup.worker.lock().await.is_none());
         assert!(!lease.exists());
         assert!(marker(directory.path()).exists());
+    }
+
+    #[tokio::test]
+    async fn worker_storage_uses_managed_key_policy_for_portable_data_dirs_even_before_first_secret() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let ui_storage = Storage::open_unmigrated(&data_dir.join("dbx.db"))
+            .await
+            .unwrap()
+            .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+
+        // Worker starts before any secret or managed key file exists.
+        let worker_storage = open_worker_storage(&data_dir, Some(&data_dir.join("."))).await.unwrap();
+        assert!(worker_storage.inspect_data_migration().await.unwrap().is_ready());
+
+        // UI process later saves credentials, creating `<data_dir>/.dbx/secret.key`.
+        ui_storage.set_secret("mariadb-conn", "password", "portable-mariadb-pass").await.unwrap();
+        assert!(managed_key_path(&data_dir).is_file());
+
+        // Worker decrypts the credentials using the managed data-dir key without KEY_PROVIDER_UNAVAILABLE.
+        assert_eq!(
+            worker_storage.get_secret("mariadb-conn", "password").await.unwrap().as_deref(),
+            Some("portable-mariadb-pass")
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_storage_uses_existing_managed_key_file_when_present() {
+        let directory = tempfile::tempdir().unwrap();
+        let ui_storage = Storage::open_unmigrated(&directory.path().join("dbx.db"))
+            .await
+            .unwrap()
+            .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+        ui_storage.set_secret("mariadb-conn", "password", "managed-mariadb-pass").await.unwrap();
+
+        let worker_storage = open_worker_storage(directory.path(), None).await.unwrap();
+        assert!(worker_storage.inspect_data_migration().await.unwrap().is_ready());
+        assert_eq!(
+            worker_storage.get_secret("mariadb-conn", "password").await.unwrap().as_deref(),
+            Some("managed-mariadb-pass")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_key_file_probe_rejects_symlinks() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = directory.path().join("outside.key");
+        std::fs::write(&outside, "ab".repeat(32)).unwrap();
+        let key_path = managed_key_path(directory.path());
+        std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &key_path).unwrap();
+        assert!(!has_managed_data_dir_key(directory.path()));
     }
 }

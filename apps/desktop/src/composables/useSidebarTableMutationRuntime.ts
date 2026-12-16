@@ -27,6 +27,7 @@ import { connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
 import { isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
+import { CANCEL_QUERY_TIMEOUT_MS, confirmMysqlDisconnect, mysqlDisconnectToken } from "@/lib/query/queryCancellation";
 import { normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
 import { recordTableMutationHistory, type TableMutationHistoryStore } from "@/lib/history/tableMutationHistory";
 import {
@@ -296,14 +297,16 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   // alone would never settle, which would permanently disable every future
   // danger dialog's Cancel Query button (sidebarDangerDialogCancelling is a
   // shared singleton — see ConnectionTree.vue).
-  const CANCEL_QUERY_OVERALL_TIMEOUT_MS = 10_000;
   // Each attempt gets an even share of the overall budget, so a single hung
   // api.cancelQuery call can't block the remaining retries — it can only
   // ever stop *waiting* on that attempt, not actually abort it (neither
   // backend transport plumbs an AbortSignal through cancelQuery).
-  const CANCEL_QUERY_PER_ATTEMPT_TIMEOUT_MS = Math.floor(CANCEL_QUERY_OVERALL_TIMEOUT_MS / CANCEL_QUERY_MAX_ATTEMPTS);
+  const CANCEL_QUERY_PER_ATTEMPT_TIMEOUT_MS = Math.floor(CANCEL_QUERY_TIMEOUT_MS / CANCEL_QUERY_MAX_ATTEMPTS);
 
-  async function confirmCancelWithRetry(executionId: string): Promise<boolean> {
+  // A MySQL challenge ends retries. Only a positive acknowledgement means cancellation.
+  type CancelResult = boolean | string;
+
+  async function confirmCancelWithRetry(executionId: string): Promise<CancelResult> {
     // Once an attempt's own per-attempt timeout elapses, the loop below
     // moves on to firing the next attempt without waiting for it — but it
     // must keep observing that attempt's eventual result instead of just
@@ -313,22 +316,22 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     // ever return false; discarding the first attempt's own (eventually
     // `true`) result would make the whole call report an unconfirmed
     // cancel even though the backend did cancel it.
-    let confirmed = false;
+    let confirmed: CancelResult = false;
     let settledAttempts = 0;
     let totalAttempts = 0;
     let notifyNextSettle: (() => void) | undefined;
 
-    function trackAttempt(attemptPromise: Promise<boolean>) {
+    function trackAttempt(attemptPromise: Promise<CancelResult>) {
       totalAttempts += 1;
       void attemptPromise.then((result) => {
         settledAttempts += 1;
-        if (result) confirmed = true;
+        if (result && confirmed !== true) confirmed = result;
         notifyNextSettle?.();
       });
     }
 
     for (let attempt = 0; attempt < CANCEL_QUERY_MAX_ATTEMPTS && !confirmed; attempt++) {
-      trackAttempt(api.cancelQuery(executionId).catch(() => false));
+      trackAttempt(api.cancelQuery(executionId).catch((error) => mysqlDisconnectToken(error) ?? false));
       await new Promise<void>((resolve) => {
         const timeoutId = setTimeout(resolve, CANCEL_QUERY_PER_ATTEMPT_TIMEOUT_MS);
         notifyNextSettle = () => {
@@ -354,15 +357,15 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   // retry loop's own promise so a caller can keep observing it after the
   // race settles — otherwise a retry that is still running when the timeout
   // wins would have its eventual result silently discarded.
-  function confirmCancelWithRetryAndTimeout(executionId: string): { confirmedWithinTimeout: Promise<boolean>; retryPromise: Promise<boolean> } {
+  function confirmCancelWithRetryAndTimeout(executionId: string): { confirmedWithinTimeout: Promise<CancelResult>; retryPromise: Promise<CancelResult> } {
     const retryPromise = confirmCancelWithRetry(executionId);
     let timeoutId: ReturnType<typeof setTimeout>;
-    const timeout = new Promise<boolean>((resolve) => {
-      timeoutId = setTimeout(() => resolve(false), CANCEL_QUERY_OVERALL_TIMEOUT_MS);
+    const timeout = new Promise<CancelResult>((resolve) => {
+      timeoutId = setTimeout(() => resolve(false), CANCEL_QUERY_TIMEOUT_MS);
     });
     // Once the retry loop itself settles, the timeout has nothing left to
     // race against — clear it instead of leaving it to fire (and resolve an
-    // already-settled promise) up to CANCEL_QUERY_OVERALL_TIMEOUT_MS later.
+    // already-settled promise) up to CANCEL_QUERY_TIMEOUT_MS later.
     void retryPromise.finally(() => clearTimeout(timeoutId));
     return { confirmedWithinTimeout: Promise.race([retryPromise, timeout]), retryPromise };
   }
@@ -375,6 +378,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     markDispatched: () => void;
     wasCancelled: () => boolean;
     cancelConfirmed: () => boolean;
+    wasDisconnected: () => boolean;
     waitForCancelConfirmation: () => Promise<boolean>;
     markHandedOff: () => void;
   }
@@ -384,6 +388,8 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     let dispatched = false;
     let cancelledByUser = false;
     let cancelConfirmedFlag = false;
+    let disconnected = false;
+    const isCurrent = () => sidebarDangerRunningExecutionId.value === executionId;
     let cancelConfirmationPromise: Promise<boolean> | null = null;
     // Set once the owning confirm*Table() call has already given up waiting
     // (a client-observed timeout) and deferred final cleanup to a later
@@ -395,7 +401,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     // late it arrives.
     function finalizeConfirmedCancel() {
       cancelConfirmedFlag = true;
-      if (handedOff && sidebarDangerRunningExecutionId.value === executionId) {
+      if (handedOff && isCurrent()) {
         toast(t("contextMenu.tableOperationCancelled", { name: nodeLabel }), 3000);
         endDangerRunningExecution();
       }
@@ -418,12 +424,27 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
           // still going when the UI timeout wins below and it later succeeds,
           // still finalize the confirmed cancel instead of dropping the result.
           void retryPromise.then((eventuallyConfirmed) => {
-            if (eventuallyConfirmed) finalizeConfirmedCancel();
+            if (eventuallyConfirmed === true) finalizeConfirmedCancel();
           });
           const confirmed = await confirmedWithinTimeout;
-          if (confirmed) {
+          if (typeof confirmed === "string") {
+            // The operation is still running. A disconnect can leave a write
+            // committed, so never turn its acknowledgement into "cancelled".
+            cancelledByUser = false;
+            const accepted = await confirmMysqlDisconnect(executionId, confirmed, isCurrent, t).catch(() => false);
+            if (accepted === undefined) return false;
+            if (accepted) {
+              disconnected = true;
+              if (handedOff && isCurrent()) {
+                toast(t("connection.mysqlUnknownOutcome"), { persistent: true });
+                endDangerRunningExecution();
+              }
+              return false;
+            }
+          }
+          if (confirmed === true) {
             finalizeConfirmedCancel();
-          } else if (sidebarDangerRunningExecutionId.value === executionId) {
+          } else if (isCurrent()) {
             // The confirmation window elapsed with no answer from the database.
             // The operation may genuinely still be running server-side, so leave
             // sidebarDangerRunningExecutionId / the running-execution state
@@ -438,7 +459,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
             // would contradict the outcome the user already saw.
             toast(t("contextMenu.tableOperationCancelPending", { name: nodeLabel }), 6000);
           }
-          return confirmed;
+          return confirmed === true;
         })();
       }
       const currentConfirmation = cancelConfirmationPromise;
@@ -459,6 +480,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       },
       wasCancelled: () => cancelledByUser,
       cancelConfirmed: () => cancelConfirmedFlag,
+      wasDisconnected: () => disconnected,
       waitForCancelConfirmation: () => cancelConfirmationPromise ?? Promise.resolve(cancelConfirmedFlag),
       markHandedOff: () => {
         handedOff = true;
@@ -492,7 +514,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   async function runDangerOperation(config: DangerOperationConfig) {
     const { node, buildSql, onSuccess } = config;
     if (!node.connectionId || node.database == null) return;
-    const { executionId, isCancelledBeforeDispatch, markDispatched, wasCancelled, cancelConfirmed, waitForCancelConfirmation, markHandedOff } = beginDangerRunningExecution(node.label);
+    const { executionId, isCancelledBeforeDispatch, markDispatched, wasCancelled, cancelConfirmed, wasDisconnected, waitForCancelConfirmation, markHandedOff } = beginDangerRunningExecution(node.label);
     const start = Date.now();
     let executedSql = "";
     let successRecorded = false;
@@ -527,6 +549,12 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       const backendError = normalizeBackendError(error) ?? undefined;
       const cancellationWasRequested = wasCancelled();
       const cancellationWasConfirmed = cancelConfirmed() || (cancellationWasRequested && (await waitForCancelConfirmation()));
+      // The execution error and the confirmation response can arrive in either order.
+      if (wasDisconnected() || message.includes("MySQL session disconnected by request.")) {
+        toast(t("connection.mysqlUnknownOutcome"), { persistent: true });
+        endDangerRunningExecution();
+        return;
+      }
       if (executedSql && !successRecorded && options.historyStore && !cancellationWasRequested && !cancellationWasConfirmed && !isCancelledBeforeDispatch()) {
         await recordTableMutationHistory(options.historyStore, {
           connectionId: node.connectionId,

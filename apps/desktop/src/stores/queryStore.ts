@@ -186,6 +186,7 @@ import {
 } from "@/lib/app/savedSqlEditorPosition";
 import { isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
 import { normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
+import { confirmMysqlDisconnect, mysqlDisconnectToken, withCancelQueryTimeout } from "@/lib/query/queryCancellation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { resolveSavedSqlExecutionTarget, savedSqlExecutionTargetFromFile, savedSqlExecutionTargetFromTab, type SavedSqlExecutionTarget, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
@@ -232,7 +233,6 @@ const UPPERCASE_FOLDED_METADATA_TYPES = new Set<string>([...ORACLE_LIKE_METADATA
 const HIDDEN_QUERY_KEY_DATABASE_TYPES = new Set<DatabaseType>(["mysql", "postgres", "sqlserver", "oracle", "xugu", "dameng", "highgo", "oceanbase-oracle", "db2"]);
 const QUERY_RESULT_EXPORT_UNSUPPORTED_ERROR = "Streaming export is unsupported for this query. Simplify it or use a supported driver.";
 const BACKGROUND_CLIENT_SESSION_SUFFIXES = ["count", "explain", "export"] as const;
-const CANCEL_QUERY_TIMEOUT_MS = 10_000;
 const CANCEL_ACK_SETTLE_TIMEOUT_MS = 2_000;
 const QUERY_METADATA_PREFLIGHT_BUDGET_MS = 1_000;
 const QUERY_METADATA_PREFLIGHT_TIMEOUT = Symbol("query-metadata-preflight-timeout");
@@ -932,20 +932,6 @@ async function withFrontendQueryTimeout<T>(promise: Promise<T>, timeoutSecs: num
           onTimeout?.();
           reject(new Error(message));
         }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function withCancelQueryTimeout<T>(promise: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Cancel request timed out after 10s.")), CANCEL_QUERY_TIMEOUT_MS);
       }),
     ]);
   } finally {
@@ -11269,6 +11255,8 @@ export const useQueryStore = defineStore("query", () => {
     });
   }
 
+  const mysqlExplainRequests = new Map<string, { cancelling: boolean }>();
+
   async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
     assertUpdateAllowsInteraction();
     const tab = tabs.value.find((t) => t.id === id);
@@ -11434,6 +11422,8 @@ export const useQueryStore = defineStore("query", () => {
       // Keep the two EXPLAIN statements on the same one-connection MySQL session.
       const clientSessionId = `${tabClientSessionId(tab, "explain")}:${executionId}`;
       tab.explainClientSessionId = clientSessionId;
+      const request = { cancelling: false };
+      mysqlExplainRequests.set(executionId, request);
       try {
         let tableResult: QueryResult | undefined;
         let tableError: unknown;
@@ -11446,7 +11436,7 @@ export const useQueryStore = defineStore("query", () => {
         } catch (error: unknown) {
           const compatibility = mysqlExplainCompatibilityHint(error, tableSql);
           jsonSupportedByServer = compatibility?.supportsJson;
-          if (compatibility?.fallbackSql && tabs.value.find((t) => t.id === id)?.explainExecutionId === executionId) {
+          if (!request.cancelling && compatibility?.fallbackSql && tabs.value.find((t) => t.id === id)?.explainExecutionId === executionId) {
             tableSql = compatibility.fallbackSql;
             tab.explainTableSql = tableSql;
             try {
@@ -11474,7 +11464,7 @@ export const useQueryStore = defineStore("query", () => {
         }
 
         // A canceled or superseded standard request must not start a fallback or JSON request.
-        if (tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) {
+        if (request.cancelling || tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) {
           return { ok: true as const, sql: tableSql };
         }
 
@@ -11511,6 +11501,7 @@ export const useQueryStore = defineStore("query", () => {
           }
         }
       } finally {
+        mysqlExplainRequests.delete(executionId);
         const current = tabs.value.find((t) => t.id === id);
         if (current?.explainExecutionId === executionId) {
           current.isExplaining = false;
@@ -11686,16 +11677,10 @@ export const useQueryStore = defineStore("query", () => {
       try {
         canceled = await withCancelQueryTimeout(api.cancelQuery(executionId));
       } catch (error) {
-        const token = /MYSQL_DISCONNECT_REQUIRED:(\d+)/.exec(String(error))?.[1];
+        const token = mysqlDisconnectToken(error);
         if (!token) throw error;
-        // The original request is still live. Do not run the normal cancel
-        // timeout or invalidate its result while the user decides.
-        if (findExecutionTab(id)?.executionId !== executionId) return false;
         try {
-          const message = i18n.global.t("connection.mysqlDisconnectWarning");
-          const confirmed = isTauriRuntime() ? await import("@tauri-apps/plugin-dialog").then(({ ask }) => ask(message, { kind: "warning", okLabel: i18n.global.t("connection.mysqlDisconnect"), cancelLabel: i18n.global.t("connection.mysqlKeepWaiting") })) : window.confirm(message);
-          if (!confirmed || findExecutionTab(id)?.executionId !== executionId) return false;
-          const disconnected = await withCancelQueryTimeout(api.cancelQuery(executionId, token));
+          const disconnected = await confirmMysqlDisconnect(executionId, token, () => findExecutionTab(id)?.executionId === executionId, i18n.global.t);
           const active = findExecutionTab(id);
           if (disconnected && active?.executionId === executionId) {
             clearAutoCommitOpenTransaction(active);
@@ -11710,7 +11695,7 @@ export const useQueryStore = defineStore("query", () => {
             clearLiveBatchSqlExecution(active, executionId);
             setErrorResult(id, new Error(i18n.global.t("connection.mysqlUnknownOutcome")));
           }
-          return disconnected;
+          return disconnected === true;
         } catch (confirmationError) {
           // A failed dialog or confirmation transport does not settle the SQL.
           if (findExecutionTab(id)?.executionId === executionId) useToast().toast(String(confirmationError), 5000);
@@ -11763,18 +11748,46 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function cancelTabExplain(id: string) {
+  async function cancelTabExplain(id: string, interactive = false) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab?.isExplaining || !tab.explainExecutionId) return false;
 
     const executionId = tab.explainExecutionId;
-    // Invalidate locally before the remote cancellation call so no later stage can start.
-    tab.isExplaining = false;
-    tab.explainExecutionId = undefined;
+    const request = interactive && mysqlExplainRequests.get(executionId);
+    const isCurrent = () => tabs.value.find((t) => t.id === id)?.explainExecutionId === executionId;
+    const invalidate = () => {
+      if (!isCurrent()) return;
+      tab.isExplaining = false;
+      tab.explainExecutionId = undefined;
+    };
+    // Pause follow-up statements while a manual MySQL stop is pending. Keep
+    // the current result and stop button live if the user chooses to wait.
+    if (request) {
+      if (request.cancelling) return false;
+      request.cancelling = true;
+    } else {
+      invalidate();
+    }
     try {
-      return await api.cancelQuery(executionId);
-    } catch {
-      return false;
+      const cancelled = await withCancelQueryTimeout(api.cancelQuery(executionId));
+      invalidate();
+      return cancelled;
+    } catch (error) {
+      const token = mysqlDisconnectToken(error);
+      if (!request || !token) {
+        invalidate();
+        return false;
+      }
+      try {
+        const disconnected = await confirmMysqlDisconnect(executionId, token, isCurrent, i18n.global.t);
+        if (disconnected) invalidate();
+        return disconnected === true;
+      } catch (confirmationError) {
+        if (isCurrent()) useToast().toast(String(confirmationError), 5000);
+        return false;
+      }
+    } finally {
+      if (request) request.cancelling = false;
     }
   }
 
@@ -13206,7 +13219,7 @@ export const useQueryStore = defineStore("query", () => {
     sortTabResultLocally,
     explainTabSql,
     cancelTabExecution,
-    cancelTabExplain,
+    cancelTabExplain: (id: string) => cancelTabExplain(id, true),
     reloadEvictedTab,
     exportResultArchive,
     importResultArchive,

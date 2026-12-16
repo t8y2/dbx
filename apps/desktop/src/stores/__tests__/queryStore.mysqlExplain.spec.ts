@@ -126,7 +126,7 @@ describe("queryStore MySQL dual explain", () => {
       db_type: "mysql",
       query_timeout_secs: 45,
     });
-    mocks.cancelQuery.mockResolvedValue(true);
+    mocks.cancelQuery.mockReset().mockResolvedValue(true);
     mocks.closeClientConnectionSession.mockResolvedValue(undefined);
     mocks.saveOpenTabsState.mockResolvedValue(undefined);
     mocks.parseExplainResult.mockReturnValue(visualPlan);
@@ -373,6 +373,67 @@ describe("queryStore MySQL dual explain", () => {
     expect(tab.explainTableSql).toBe(textSql);
     expect(tab.explainPlan).toEqual(visualPlan);
     expect(tab.explainError).toBeUndefined();
+  });
+
+  async function startPendingMysqlExplain() {
+    const standard = deferred<QueryResult>();
+    mocks.executeQuery.mockImplementationOnce(() => standard.promise);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("window", { confirm, dispatchEvent: vi.fn() });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+    const explain = store.explainTabSql(tabId, sourceSql, "mysql");
+    await vi.waitFor(() => expect(mocks.executeQuery).toHaveBeenCalledOnce());
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    return { store, tabId, tab, confirm, standard, explain };
+  }
+
+  it("keeps a MySQL EXPLAIN cancellable after declining a disconnect and confirms only the current attempt", async () => {
+    const { store, tabId, tab, confirm, standard, explain } = await startPendingMysqlExplain();
+    confirm.mockReturnValueOnce(false);
+    mocks.cancelQuery.mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:42")).mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:43")).mockResolvedValueOnce(true);
+    const executionId = tab.explainExecutionId;
+
+    await expect(store.cancelTabExplain(tabId)).resolves.toBe(false);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(mocks.cancelQuery).toHaveBeenCalledExactlyOnceWith(executionId);
+    expect(tab.isExplaining).toBe(true);
+    expect(tab.explainExecutionId).toBe(executionId);
+
+    await expect(store.cancelTabExplain(tabId)).resolves.toBe(true);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(mocks.cancelQuery.mock.calls).toEqual([[executionId], [executionId], [executionId, "43"]]);
+    standard.resolve(tableResult);
+    await explain;
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(tab.isExplaining).toBe(false);
+  });
+
+  it("ignores a MySQL disconnect request that arrived after EXPLAIN finished", async () => {
+    const { store, tabId, confirm, standard, explain } = await startPendingMysqlExplain();
+    const cancellation = deferred<boolean>();
+    mocks.cancelQuery.mockImplementationOnce(() => cancellation.promise);
+    const cancel = store.cancelTabExplain(tabId);
+    standard.resolve(tableResult);
+    await explain;
+    cancellation.reject(new Error("MYSQL_DISCONNECT_REQUIRED:42"));
+    await expect(cancel).resolves.toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.cancelQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+  });
+
+  it("does not ask to disconnect an old EXPLAIN when changing databases", async () => {
+    const { store, tabId, confirm, standard, explain } = await startPendingMysqlExplain();
+    mocks.cancelQuery.mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:42"));
+    store.updateDatabase(tabId, "archive");
+    standard.resolve(tableResult);
+    await explain;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.cancelQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(store.tabs.find((item) => item.id === tabId)).toMatchObject({ database: "archive", isExplaining: false });
   });
 
   it.each([

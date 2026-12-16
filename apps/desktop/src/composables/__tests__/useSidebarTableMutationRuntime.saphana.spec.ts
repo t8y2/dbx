@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shallowRef } from "vue";
 import type { ConnectionConfig, DatabaseType, TreeNode } from "@/types/database";
 import { dropTableCascade, dropTablePreviewSql, emptyTablePreviewSql, sidebarDangerRunningCancel, sidebarDangerRunningExecutionId, sidebarDangerTarget, truncateTableCascade, truncateTablePreviewSql } from "@/components/sidebar/sidebarTreeDialogState";
@@ -93,6 +93,68 @@ describe("useSidebarTableMutationRuntime SAP HANA schema-scoped actions", () => 
     mocks.buildDropTableSql.mockResolvedValue('DROP TABLE "APP"."ORDERS";');
     mocks.buildEmptyTableSql.mockResolvedValue('DELETE FROM "APP"."ORDERS";');
     mocks.buildTruncateTableSql.mockResolvedValue('TRUNCATE TABLE "APP"."ORDERS";');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("stops retries on a MySQL disconnect request and lets the user keep waiting", async () => {
+    const { feature } = runtime("app", { db_type: "mysql" }, "mysql");
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("window", { confirm });
+    mocks.cancelQuery.mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:42")).mockResolvedValue(false);
+    mocks.executeWithProductionGuard.mockImplementationOnce(async (_node, _sql, options) => {
+      options.markDispatched();
+      await sidebarDangerRunningCancel.value?.();
+      return {};
+    });
+
+    await feature.confirmEmptyTable();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(mocks.cancelQuery).toHaveBeenCalledOnce();
+    expect(mocks.toast.mock.calls.map(([key]) => key)).toEqual(["contextMenu.emptyTableSuccess"]);
+  });
+
+  it("reports an unknown write outcome when the user confirms a MySQL disconnect", async () => {
+    const { feature } = runtime("app", { db_type: "mysql" }, "mysql");
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("window", { confirm });
+    mocks.cancelQuery.mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:42")).mockResolvedValueOnce(true);
+    let executionId = "";
+    mocks.executeWithProductionGuard.mockImplementationOnce(async (_node, _sql, options) => {
+      options.markDispatched();
+      executionId = options.executionId;
+      await sidebarDangerRunningCancel.value?.();
+      throw new Error("MySQL session disconnected by request.");
+    });
+
+    await feature.confirmEmptyTable();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(mocks.cancelQuery.mock.calls).toEqual([[executionId], [executionId, "42"]]);
+    expect(mocks.toast.mock.calls).toEqual([["connection.mysqlUnknownOutcome", { persistent: true }]]);
+    expect(sidebarDangerRunningExecutionId.value).toBe("");
+  });
+
+  it("does not disconnect a replacement operation after a MySQL timeout", async () => {
+    const { feature } = runtime("app", { db_type: "mysql" }, "mysql");
+    mocks.executeWithProductionGuard.mockImplementationOnce(async (_node, _sql, options) => {
+      options.markDispatched();
+      throw new Error("Query timed out after 60 seconds");
+    });
+    await feature.confirmEmptyTable();
+    const executionId = sidebarDangerRunningExecutionId.value;
+    expect(executionId).not.toBe("");
+    mocks.cancelQuery.mockRejectedValueOnce(new Error("MYSQL_DISCONNECT_REQUIRED:42"));
+    vi.stubGlobal("window", {
+      confirm: () => {
+        sidebarDangerRunningExecutionId.value = "replacement";
+        return true;
+      },
+    });
+    await sidebarDangerRunningCancel.value?.();
+    expect(mocks.cancelQuery.mock.calls).toEqual([[executionId]]);
+    expect(sidebarDangerRunningExecutionId.value).toBe("replacement");
   });
 
   it.each(actions)("executes $action with an empty database context", async ({ action, builder, sql }) => {
@@ -394,7 +456,7 @@ describe("useSidebarTableMutationRuntime SAP HANA schema-scoped actions", () => 
       // A wedged connection: cancelQuery never settles at all.
       mocks.cancelQuery.mockImplementation(() => new Promise(() => {}));
       const cancelPromise = sidebarDangerRunningCancel.value?.();
-      // CANCEL_QUERY_OVERALL_TIMEOUT_MS is 10s; advance past it.
+      // Advance past the 10s cancellation deadline.
       await vi.advanceTimersByTimeAsync(11_000);
       await cancelPromise;
     } finally {

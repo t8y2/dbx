@@ -2595,7 +2595,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
   if (!last) return null;
 
   const lastWord = last.kind === "word" ? last.normalized : "";
-  if (lastWord === "from" && active.from && (active.select || active.delete || active.update) && tokens.at(-2)?.normalized !== "distinct") return "from";
+  const previousWord = tokens[tokens.length - 2]?.normalized;
+  if (lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct") return "from";
   if (lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update)) return "where";
   if (active.boundary) return null;
 

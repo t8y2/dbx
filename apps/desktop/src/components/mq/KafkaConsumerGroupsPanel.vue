@@ -207,6 +207,7 @@ onBeforeUnmount(() => {
               <tr>
                 <th>{{ t("mqKafkaConsumerGroups.topic") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.partition") }}</th>
+                <th>{{ t("mqKafkaConsumerGroups.consumerHost") }}</th>
                 <th>{{ t("mqKafkaConsumerGroups.leaderHost") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.committedOffset") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.logEndOffset") }}</th>
@@ -228,7 +229,8 @@ onBeforeUnmount(() => {
                   </button>
                 </td>
                 <td class="number-cell">{{ partition.partition }}</td>
-                <td :title="partition.leaderHost || undefined">{{ partition.leaderHost || "-" }}</td>
+                <td class="host-cell" :title="partition.consumerHost || undefined">{{ partition.consumerHost || "-" }}</td>
+                <td class="host-cell" :title="partition.leaderHost || undefined">{{ partition.leaderHost || "-" }}</td>
                 <td class="number-cell">{{ formatNumber(partition.currentOffset) }}</td>
                 <td class="number-cell">{{ formatNumber(partition.endOffset) }}</td>
                 <td class="number-cell" :class="{ 'lag-positive': (partition.lag ?? 0) > 0 }">{{ formatNumber(partition.lag) }}</td>
@@ -339,7 +341,8 @@ th {
 }
 
 .group-id-cell > span:first-child,
-.topics-cell {
+.topics-cell,
+.host-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

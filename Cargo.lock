@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.79"
+version = "0.6.82"
 dependencies = [
  "anyhow",
  "axum",
@@ -2193,6 +2193,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "object",
  "percent-encoding",
  "portpicker",
  "redis",
@@ -2226,11 +2227,15 @@ dependencies = [
  "tokio-postgres",
  "tokio-util",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "winreg",
+ "wl-clipboard-rs",
  "wry",
+ "x11rb",
  "zip",
 ]
 
@@ -2254,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.151"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2608,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.151"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "axum",
@@ -2795,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.79"
+version = "0.6.82"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -12114,9 +12119,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wl-clipboard-rs"
-version = "0.9.3"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9651471a32e87d96ef3a127715382b2d11cc7c8bb9822ded8a7cc94072eb0a3"
+checksum = "959c7ac3b8afde864f7a7448ac16f29b2b83350b7eccbf77fb781c3999aa6848"
 dependencies = [
  "libc",
  "log",

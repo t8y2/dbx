@@ -35,6 +35,7 @@ export const contentSurfaceEventNames = [
   "viewTableData",
   "viewTableDdl",
   "editTableStructure",
+  "importTableData",
   "openObjectSource",
   "openDependencyObject",
   "openObjectTable",

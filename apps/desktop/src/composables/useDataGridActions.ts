@@ -513,6 +513,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             tab.resultSortedSql = undefined;
             tab.resultLocalSortOriginalRows = undefined;
             tab.resultLocalSortOriginalLargeValueCells = undefined;
+            tab.resultLocalSortOriginalRawBlobCells = undefined;
             tab.resultLocalSortOriginalMongoDocuments = undefined;
             tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
           }

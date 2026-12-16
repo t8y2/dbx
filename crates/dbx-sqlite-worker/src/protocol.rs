@@ -25,6 +25,16 @@ pub struct WorkerResponse {
     pub body: WorkerBody,
 }
 
+pub const MAX_SQLITE_BLOB_LOCATOR_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SqliteBlobCell {
+    pub row_index: usize,
+    pub column_index: usize,
+    /// Absent when the cell exceeded the worker's BLOB size limit.
+    pub hex: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum WorkerBody {
@@ -40,6 +50,8 @@ pub enum WorkerBody {
         column_types: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<Vec<Vec<serde_json::Value>>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blob_cells: Vec<SqliteBlobCell>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affected_rows: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,7 +63,15 @@ pub enum WorkerBody {
 
 impl WorkerBody {
     pub fn ok() -> Self {
-        Self::Ok { columns: None, column_types: None, rows: None, affected_rows: None, truncated: None, pong: None }
+        Self::Ok {
+            columns: None,
+            column_types: None,
+            rows: None,
+            blob_cells: Vec::new(),
+            affected_rows: None,
+            truncated: None,
+            pong: None,
+        }
     }
 
     pub fn pong() -> Self {
@@ -59,6 +79,7 @@ impl WorkerBody {
             columns: None,
             column_types: None,
             rows: None,
+            blob_cells: Vec::new(),
             affected_rows: None,
             truncated: None,
             pong: Some(true),
@@ -69,6 +90,7 @@ impl WorkerBody {
         columns: Vec<String>,
         column_types: Vec<String>,
         rows: Vec<Vec<serde_json::Value>>,
+        blob_cells: Vec<SqliteBlobCell>,
         affected_rows: u64,
         truncated: bool,
     ) -> Self {
@@ -76,6 +98,7 @@ impl WorkerBody {
             columns: Some(columns),
             column_types: if column_types.iter().any(|ty| !ty.is_empty()) { Some(column_types) } else { None },
             rows: Some(rows),
+            blob_cells,
             affected_rows: Some(affected_rows),
             truncated: Some(truncated),
             pong: None,
@@ -105,7 +128,15 @@ mod tests {
         for body in [
             WorkerBody::err("no such table: t"),
             WorkerBody::ok(),
-            WorkerBody::query(vec!["id".into()], Vec::new(), vec![vec![serde_json::json!(1)]], 0, false),
+            WorkerBody::query(vec!["id".into()], Vec::new(), vec![vec![serde_json::json!(1)]], Vec::new(), 0, false),
+            WorkerBody::query(
+                vec!["bin".into()],
+                Vec::new(),
+                vec![vec![serde_json::json!("0x00")]],
+                vec![SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("00".into()) }],
+                0,
+                false,
+            ),
         ] {
             let encoded = serde_json::to_string(&WorkerResponse { id: 7, body: body.clone() }).unwrap();
             let decoded: WorkerResponse = serde_json::from_str(&encoded).unwrap();

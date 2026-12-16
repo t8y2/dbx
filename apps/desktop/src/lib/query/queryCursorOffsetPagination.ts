@@ -58,7 +58,7 @@ export async function executeCursorOffsetPage(options: {
       skipped += page.rows.length;
       if (!page.has_more) {
         await discardPending();
-        return [{ ...result, rows: [], large_value_cells: [], large_value_refs: [] }];
+        return [{ ...result, rows: [], large_value_cells: [], large_value_refs: [], raw_blob_cells: [] }];
       }
       await discardPending();
       // Cassandra can return empty intermediate pages with a valid next cursor.

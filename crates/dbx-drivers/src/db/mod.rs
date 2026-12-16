@@ -57,3 +57,11 @@ pub use dbx_driver_support::wkb;
 
 pub use crate::mysql_event_sql::MysqlEventInfo;
 pub use dbx_driver_support::db::*;
+
+fn sqlite_blob_locator_hex(bytes: &[u8]) -> Option<String> {
+    (bytes.len() <= dbx_sqlite_worker::protocol::MAX_SQLITE_BLOB_LOCATOR_BYTES).then(|| hex_encode(bytes))
+}
+
+fn sqlite_blob_bytes_from_json(value: &serde_json::Value) -> Option<Vec<u8>> {
+    value.as_array()?.iter().map(|byte| u8::try_from(byte.as_u64()?).ok()).collect()
+}

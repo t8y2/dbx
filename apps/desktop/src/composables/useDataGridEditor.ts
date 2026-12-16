@@ -6,7 +6,7 @@ import type { DataGridSaveGuard } from "@/lib/backend/tauri";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { coerceDataGridCellValue, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { focusDataGridEditorWithoutScrolling, preserveDataGridScrollPosition } from "@/lib/dataGrid/dataGridEditorFocus";
-import { normalizeDataGridSaveError } from "@/lib/dataGrid/dataGridSql";
+import { normalizeDataGridSaveError, type GridCellValue } from "@/lib/dataGrid/dataGridSql";
 import { isOpaqueAggregateStateColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { findColumnIndexByName, findColumnMetadata } from "@/lib/dataGrid/columnNameMatch";
 import { rowStatusFilterAfterAddingRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
@@ -19,7 +19,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { assessProductionSql, productionContextForDatabase } from "@/lib/database/productionSafety";
 import { ensureReadOnlyWriteAccess, isWriteUnlockActive } from "@/lib/database/readOnlyWriteAccess";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import type { ColumnInfo, DatabaseType } from "@/types/database";
+import type { ColumnInfo, DatabaseType, QueryResult } from "@/types/database";
 import { DBX_NEO4J_ELEMENT_ID_COLUMN, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
@@ -118,7 +118,7 @@ export interface DataGridSaveConfirmationRequest {
 }
 
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<{ columns: string[]; rows: CellValue[][]; column_types?: string[] }>;
+  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "raw_blob_cells">>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -2067,10 +2067,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   }
 
   function applyDirtyRowsToResult(snapshot: PendingSaveSnapshot) {
+    // Don't replace displays that still have an original BLOB locator until the result reloads.
+    const blobCells = new Set(result.value.raw_blob_cells?.map((cell) => `${cell.row_index}:${cell.column_index}`));
     for (const [sourceIndex, changes] of snapshot.dirtyRows) {
       const row = result.value.rows[sourceIndex];
       if (row) {
         for (const [colIdx, value] of changes) {
+          if (blobCells.has(`${sourceIndex}:${colIdx}`)) continue;
           row[colIdx] = value;
         }
       }
@@ -2153,6 +2156,16 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
             ),
           }
         : meta;
+    const rows: GridCellValue[][] = result.value.rows;
+    let saveRows = rows;
+    for (const { row_index, column_index, hex } of result.value.raw_blob_cells ?? []) {
+      if (!snapshot.dirtyRows.has(row_index) && !snapshot.deletedRows.has(row_index)) continue;
+      const row = rows[row_index];
+      if (!row || column_index < 0 || column_index >= row.length) continue;
+      if (saveRows === rows) saveRows = [...rows];
+      if (saveRows[row_index] === row) saveRows[row_index] = [...row];
+      saveRows[row_index]![column_index] = { $dbxSqliteBlob: hex };
+    }
     return {
       databaseType: resolvedDatabaseType.value,
       serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,
@@ -2160,7 +2173,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       tableMeta: saveMeta,
       columns: result.value.columns,
       sourceColumns: sourceColumns.value,
-      rows: result.value.rows,
+      rows: saveRows,
       dirtyRows: [...snapshot.dirtyRows.entries()].map(([rowIndex, changes]) => [rowIndex, [...changes.entries()]] as [number, Array<[number, CellValue]>]),
       deletedRows: [...snapshot.deletedRows],
       newRows: snapshot.newRows,

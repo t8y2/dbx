@@ -752,6 +752,7 @@ async fn fetch_table_export_batch(
     if *table_read_completed {
         return Ok(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             columns: col_names.to_vec(),
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),

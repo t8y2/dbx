@@ -92,12 +92,46 @@ public final class Db2Agent extends AbstractJdbcAgent {
      */
     private static final String ZOS_TABLE_TYPES = "'T','V','A','M','X','G','P','H','R','C','D'";
     /**
-     * SYSIBM.SYSINDEXES.UNIQUERULE values that make an index unique, verified
-     * against a live z/OS catalog: P (unique, no nullable key), U (unique),
-     * C (unique constraint), X (XML column index). D/N/G are not unique.
-     * Note that P does not imply a primary key; use SYSTABCONST for that.
+     * SYSIBM.SYSINDEXES.UNIQUERULE values that make an index unique.
+     *
+     * <p>Verified against a live catalog, where the rule and the constraint it
+     * carries line up as follows:
+     * <pre>
+     *   rule  constraint      count
+     *   C     UNIQUE           15
+     *   R     UNIQUE            2
+     *   P     PRIMARY KEY   11376
+     *   P     (none)         2078
+     *   U     (none)         2607
+     *   N     (none)            7
+     *   G     (none)            1
+     *   X     (none)            1
+     *   D     (none)         4386
+     * </pre>
+     *
+     * <p>R and G are included. R is a unique index kept in random order - both
+     * of its rows carry a UNIQUE constraint - so omitting it reported two real
+     * unique indexes as non-unique. G is the index DB2 generates for a ROWID or
+     * identity column and is unique by construction.
+     *
+     * <p>N is deliberately <b>not</b> included. It was reported as a missing
+     * unique rule on the theory that N indexes are "unique but allow NULL", but
+     * the catalog does not support that: measured on the 4.7M-row
+     * CNVENDOR.SAMS_PO_MGMT, the N index XSMPOMG4 has FULLKEYCARDF 4738229
+     * against 4738354 rows and a COUNT(DISTINCT) of every key column returns
+     * 4738354 - one distinct key per row, no duplicates at all - yet the rule is
+     * still N and there is no constraint. That is the opposite of what a
+     * uniqueness claim needs: N is the code DB2 uses for an index that is
+     * declared non-unique, and this one happens to hold unique values because
+     * the data does. Encoding N as unique would report other N indexes as
+     * unique when their data is not, which is the error a catalog-driven UI must
+     * not make.
+     *
+     * <p>Note that P does not imply a primary key: 2078 primary indexes have no
+     * SYSTABCONST row, because P only means "unique with no nullable key".
+     * Use SYSTABCONST for the primary-key flag.
      */
-    private static final Set<String> ZOS_UNIQUE_INDEX_RULES = Set.of("P", "U", "C", "X");
+    private static final Set<String> ZOS_UNIQUE_INDEX_RULES = Set.of("P", "U", "C", "X", "R", "G");
     /**
      * SYSIBM.SYSCOLUMNS.DEFAULT source codes understood by
      * {@link #zosDefaultLiteral}: the constant codes (1, 3, 4) whose text is in

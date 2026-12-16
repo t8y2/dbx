@@ -3,6 +3,7 @@ package com.dbx.agent.db2;
 import com.dbx.agent.ColumnInfo;
 import com.dbx.agent.ConnectParams;
 import com.dbx.agent.ForeignKeyInfo;
+import com.dbx.agent.IndexInfo;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
@@ -692,6 +693,44 @@ class Db2ZosCatalogTest {
     }
 
     // --- helpers -----------------------------------------------------------
+
+    /**
+     * Every UNIQUERULE code that makes an index unique, and the one that must not.
+     *
+     * <p>Measured against a live catalog: C and R always carry a UNIQUE
+     * constraint, P carries a PRIMARY KEY one (or none, because P only means
+     * "unique with no nullable key"), and U/X/G carry none but are unique by
+     * construction. N is the code DB2 uses for a declared non-unique index - the
+     * 4.7M-row sample has one distinct key per row, yet the rule stays N and no
+     * constraint exists, so the data being unique is a coincidence of the data,
+     * not a property of the N code.
+     */
+    @Test
+    void zosUniqueIndexRulesCoverTheCodesThatAreActuallyUnique() {
+        Db2Agent agent = new Db2Agent();
+        zosCatalog(agent);
+        List<String> captured = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
+            rows(
+                row("NAME", "IX_P", "UNIQUERULE", "P", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", "P"),
+                row("NAME", "IX_U", "UNIQUERULE", "U", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", null),
+                row("NAME", "IX_C", "UNIQUERULE", "C", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", "U"),
+                row("NAME", "IX_X", "UNIQUERULE", "X", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", null),
+                row("NAME", "IX_R", "UNIQUERULE", "R", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", "U"),
+                row("NAME", "IX_G", "UNIQUERULE", "G", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", null),
+                row("NAME", "IX_N", "UNIQUERULE", "N", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", null),
+                row("NAME", "IX_D", "UNIQUERULE", "D", "COLNAME", "A", "COLSEQ", 1, "ORDERING", "A", "TYPE", null))));
+
+        List<IndexInfo> indexes = agent.listIndexes("APP", "ITEM");
+
+        for (IndexInfo index : indexes) {
+            boolean expectedUnique = switch (index.getName()) {
+                case "IX_N", "IX_D" -> false;
+                default -> true;
+            };
+            assertEquals(expectedUnique, index.getIs_unique(), index.getName());
+        }
+    }
 
     private static void zosCatalog(Db2Agent agent) {
         try {

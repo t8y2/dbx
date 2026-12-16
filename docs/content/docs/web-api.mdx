@@ -90,6 +90,7 @@ Cookie: dbx_session=...
 | `DBX_DATA_DIR` | Data directory containing `dbx.db` |
 | `DBX_PUBLIC_BASE_PATH` | Serve DBX under a subpath such as `/dbx` |
 | `DBX_MAX_UPLOAD_MB` | Override the general request and uploaded-file limit; default 1024 MB. Multipart routes reserve fixed protocol overhead (set at least `4096` for a 4 GiB file) |
+| `DBX_SQL_FILE_UPLOAD_MAX_MB` | Override the Web SQL file upload limit in MiB (`1`–`4096`, default `1024`, matching the Settings value). Server-side backup restores stream directly and bypass this HTTP upload cap |
 | `DBX_AGENT_DIR` | Override the Web Agent/driver directory; defaults to `agents` under the data directory |
 | `DBX_STATIC_DIR` | Override the Web static asset directory |
 | `RUST_LOG` | Configure Rust backend log filtering; the default is `dbx_web=info,tower_http=info` |

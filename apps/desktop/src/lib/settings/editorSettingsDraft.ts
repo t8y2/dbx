@@ -50,6 +50,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "snippetTriggerKey",
   "sortCompletionColumnsAlphabetically",
   "selectFirstCompletionOnOpen",
+  "completionEnterMode",
   "completionAutoActivationDelayMs",
   "wordWrap",
   "showWhitespace",

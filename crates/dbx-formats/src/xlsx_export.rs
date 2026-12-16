@@ -7,6 +7,8 @@ use crate::temporal_format::{excel_temporal_serial, ExcelTemporalKind};
 use crate::xlsx_pictures::{picture_row_height, SheetPictures, WORKSHEET_DRAWING};
 
 pub const XLSX_MAX_DATA_ROWS: usize = 1_048_575;
+/// Excel's hard limit on rows per worksheet, header rows included.
+const XLSX_MAX_SHEET_ROWS: usize = 1_048_576;
 const XLSX_DATE_STYLE: usize = 2;
 const XLSX_DATETIME_STYLE: usize = 3;
 const NUMERIC_RIGHT_ALIGN_STYLE: usize = 4;
@@ -413,6 +415,12 @@ struct XlsxSheetRenderOptions {
 /// ([Content_Types].xml, workbook.xml, styles.xml, etc.) are deferred to
 /// [`StreamingXlsxWriter::finish`] so that the final sheet count is known
 /// — this supports automatic multi-sheet splitting.
+/// Data rows that fit on one sheet once the header rows are counted, so a second
+/// (comment) header row does not push the last data row past Excel's limit.
+pub fn clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet: usize, header_rows: usize) -> usize {
+    max_data_rows_per_sheet.min(XLSX_MAX_SHEET_ROWS.saturating_sub(header_rows))
+}
+
 fn start_xlsx_writer_inner<W: Write + Seek>(
     writer: W,
     sheet_name: Option<&str>,
@@ -432,6 +440,8 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
     // The comment row only renders when at least one comment is non-empty; an
     // all-empty second row would shift the data down for nothing.
     let header_comment_rows = header_comment_rows && header_row_count(column_comments, true) > 1;
+    let max_data_rows_per_sheet =
+        clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet, header_row_count(column_comments, header_comment_rows));
     let width_cache = estimate_header_widths(columns, column_comments, header_comment_rows);
     let sheet_name_allocator = SheetNameAllocator::new(sheet_name, trailing_sheets);
 

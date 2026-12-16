@@ -74,6 +74,46 @@ describe("useSqlExecution", () => {
     vi.mocked(objectMetadataCache.invalidateObjectMetadataCache).mockClear();
   });
 
+  it("preserves the scope of an explicit Explain snapshot", async () => {
+    const sql = "SELECT :id";
+    const fullSql = sql + "; SELECT :other";
+    const execution = useSqlExecution({
+      activeTab: computed(() => ({ ...queryTab("app"), sql: fullSql })),
+      activeConnection: computed(() => connection("mysql")),
+      executableSql: computed(() => fullSql),
+      activeOutputView: ref("result"),
+    });
+    await execution.tryExplain({ fullSql, selectedSql: sql, selectionFrom: 0, selectionTo: sql.length, cursorPos: 0, executionScope: "selection" });
+    expect(execution.showSqlParameterDialog.value).toBe(true);
+    expect(execution.sqlParameterSourceSql.value).toBe(sql);
+    expect(execution.sqlParameterExecutionScope.value).toBe("selection");
+  });
+
+  it.each(["selection", "cursor", "all"] as const)("keeps the resolved %s scope for Explain and multi-database requests", async (executionScope) => {
+    const sql = "SELECT :id";
+    const tab = queryTab("app");
+    tab.sql = sql;
+    const execution = useSqlExecution({
+      activeTab: computed(() => tab),
+      activeConnection: computed(() => connection("mysql")),
+      executableSql: computed(() => tab.sql),
+      resolveExecutableSql: async () => ({ sql, executionScope }),
+      activeOutputView: ref("result"),
+    });
+    const onReady = vi.fn();
+    expect(await execution.prepareMultiExecute(onReady)).toBe(true);
+    expect(execution.sqlParameterExecutionScope.value).toBe(executionScope);
+    expect(execution.sqlParameterSourceSql.value).toBe(sql);
+    expect(onReady).not.toHaveBeenCalled();
+    await execution.onSqlParametersConfirm("SELECT 7");
+    expect(onReady).toHaveBeenCalledWith("SELECT 7", undefined);
+
+    await execution.tryExplain();
+    expect(execution.showSqlParameterDialog.value).toBe(true);
+    expect(execution.sqlParameterSourceSql.value).toBe(sql);
+    expect(execution.sqlParameterExecutionScope.value).toBe(executionScope);
+  });
+
   it("refuses a second parameterized run while a parameter request is pending", async () => {
     const firstSql = "SELECT * FROM users WHERE id = :id";
     const secondSql = "SELECT * FROM orders WHERE id = :id";

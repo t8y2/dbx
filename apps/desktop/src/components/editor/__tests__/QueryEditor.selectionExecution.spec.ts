@@ -13,7 +13,8 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { setActiveTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
-vi.mock("@/lib/common/clipboard", () => ({
+vi.mock("@/lib/common/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/common/clipboard")>()),
   copyToClipboard: vi.fn().mockResolvedValue(undefined),
   readTextFromClipboard: vi.fn().mockResolvedValue("alice\nbob"),
 }));
@@ -75,6 +76,35 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}, vimEnabled
 }
 
 describe("QueryEditor component split integration", () => {
+  it("only advertises the script shortcut for Execute All when every range is empty", async () => {
+    const { host, view, settingsStore } = await mountEditor();
+    settingsStore.editorSettings.sidebarMenuLayout = "full";
+    vi.spyOn(view, "posAtCoords").mockReturnValue(null);
+    async function openMenu() {
+      host.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await nextTick();
+      const executeAll = document.querySelector('[data-menu-action="toolbar.executeAllSql"]');
+      expect(executeAll).not.toBeNull();
+      return executeAll!;
+    }
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect((await openMenu()).querySelector("kbd")).not.toBeNull();
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(10, 18)], 0) });
+    expect((await openMenu()).querySelector("kbd")).toBeNull();
+  });
+
+  it.each([
+    { from: 12, to: 25, executionScope: "cursor", selectedSql: "SELECT :id" },
+    { from: 7, to: 10, executionScope: "selection", selectedSql: ":id" },
+  ])("labels a gutter run as $executionScope according to the overlapping range", async ({ from, to, executionScope, selectedSql }) => {
+    const { host, view, onExecute, settingsStore } = await mountEditor({ modelValue: "SELECT :id;\nSELECT :other;" });
+    settingsStore.editorSettings.showStatementRunButtons = true;
+    await vi.waitFor(() => expect(host.querySelector(".cm-run-statement-marker")).not.toBeNull());
+    view.dispatch({ selection: EditorSelection.range(from, to) });
+    host.querySelector(".cm-run-statement-marker")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ executionScope, selectedSql }));
+  });
+
   it.each(["current", "all"] as const)("keeps selection priority in %s mode and immutable toolbar snapshots", async (executeMode) => {
     const { editor, props, view, settingsStore, onExecute } = await mountEditor();
     settingsStore.editorSettings.executeMode = executeMode;

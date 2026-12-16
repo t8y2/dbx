@@ -320,6 +320,15 @@ describe("extractSqlParameters", () => {
     expect(extractSqlParameters("select @amount/2, @total / 4")).toEqual(["amount", "total"]);
   });
 
+  it("leaves embedded at-sign assignments in pasted data intact even when a real parameter has the same name", () => {
+    const sql = "tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region=@region AND @active=1";
+    const options = { databaseType: "oracle" } as const;
+    expect(extractSqlParameters("tag=demo@region=west", options)).toEqual([]);
+    expect(extractSqlParameters("SELECT * FROM orders WHERE@id=1 AND@active=1", options)).toEqual(["id", "active"]);
+    expect(extractSqlParameters(sql, options)).toEqual(["region", "active"]);
+    expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" }, active: { kind: "number", value: "1" } }, options)).toBe("tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region='north' AND 1=1");
+  });
+
   it("does not treat the Dameng DBLink in issue #11247 as a parameter", () => {
     const sql = "select * from test.table_name@dm1";
     expect(extractSqlParameterDescriptors(sql, { databaseType: "dameng" })).toEqual([]);

@@ -1,5 +1,6 @@
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
+import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
 import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sql/sqlBracedParameter";
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -630,7 +631,7 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
       i = skipLine(sql, i + 1);
       continue;
     }
-    if (ch === "@" && isSyntaxEnabled("sqlserver")) {
+    if (ch === "@" && isSyntaxEnabled("sqlserver") && !isEmbeddedAtAssignment(sql, i)) {
       const name = readParameterName(sql, i + 1);
       while (sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].to) sqlServerModuleIndex += 1;
       const insideSqlServerModule = sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].from;
@@ -1760,6 +1761,17 @@ function matchesWord(sql: string, start: number, word: string): boolean {
   const value = sql.slice(start, start + word.length);
   if (value.toLowerCase() !== word) return false;
   return !PARAMETER_NAME_CHAR_RE.test(sql[start - 1] ?? "") && !PARAMETER_NAME_CHAR_RE.test(sql[start + word.length] ?? "");
+}
+
+// Pasted fields can contain prefix@key=value. Keep compact SQL such as
+// WHERE@id=1 and CONTENT@value, as well as standalone comparisons like @id=1.
+function isEmbeddedAtAssignment(sql: string, at: number): boolean {
+  if (!PARAMETER_NAME_CHAR_RE.test(sql[at - 1] ?? "")) return false;
+  const name = readParameterName(sql, at + 1);
+  if (!name || sql[at + 1 + name.length] !== "=") return false;
+  let start = at - 1;
+  while (start > 0 && PARAMETER_NAME_CHAR_RE.test(sql[start - 1])) start -= 1;
+  return !isSqlKeyword(sql.slice(start, at));
 }
 
 function readParameterName(sql: string, start: number): string {

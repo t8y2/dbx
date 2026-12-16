@@ -174,7 +174,8 @@ async fn oracle_public_object_entry_applies_index_filter_and_offset_once() {
 async fn oracle_exact_object_listing_loads_table_comments() {
     let fixture = AgentFixture::new(DatabaseType::Oracle).await;
     let types = vec!["TABLE".to_string()];
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
     let objects = list_objects_core_with_options(
         &fixture.state,
         "conn",
@@ -216,7 +217,8 @@ async fn oracle_exact_object_list_fills_table_and_view_comments_for_that_exact_o
         json!([["ORDERS", "Upper orders"], ["ACTIVE_ORDERS", "Open orders"]]).to_string(),
     )
     .unwrap();
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
 
     let objects = list_objects_core_with_options(
         &fixture.state,
@@ -253,7 +255,8 @@ async fn oracle_exact_object_list_survives_a_failed_comment_lookup() {
     )
     .unwrap();
     std::fs::write(fixture.control_path("statistics"), "sql").unwrap();
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
 
     let objects = list_objects_core_with_options(
         &fixture.state,
@@ -281,7 +284,8 @@ async fn oracle_default_agent_filtered_second_page_applies_paging_after_comments
     let fixture = AgentFixture::new(DatabaseType::Oracle).await;
     std::fs::write(fixture.control_path("paged-tables"), "").unwrap();
     let types = vec!["TABLE".to_string()];
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
     let objects = list_objects_core_with_options(
         &fixture.state,
         "conn",
@@ -315,7 +319,8 @@ async fn oracle_legacy_filtered_second_page_preserves_paging_and_does_not_page_t
     let fixture = AgentFixture::with_profile(DatabaseType::Oracle, Some("oracle-legacy")).await;
     std::fs::write(fixture.control_path("paged-tables"), "").unwrap();
     let types = vec!["TABLE".to_string()];
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
     let objects = list_objects_core_with_options(
         &fixture.state,
         "conn",
@@ -350,7 +355,8 @@ async fn oracle_10g_filtered_second_page_preserves_paging_and_does_not_page_twic
     let fixture = AgentFixture::with_profile(DatabaseType::Oracle, Some("oracle-10g")).await;
     std::fs::write(fixture.control_path("paged-tables"), "").unwrap();
     let types = vec!["TABLE".to_string()];
-    let options = MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None };
+    let options =
+        MetadataReadOptions { identity_mode: Some(MetadataIdentityMode::Exact), catalog: None, ..Default::default() };
     let objects = list_objects_core_with_options(
         &fixture.state,
         "conn",

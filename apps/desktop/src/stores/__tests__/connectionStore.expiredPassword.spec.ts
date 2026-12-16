@@ -137,4 +137,28 @@ describe("connectionStore MySQL expired password flow", () => {
     expect(changeExpiredPassword).not.toHaveBeenCalled();
     expect(connectDb).toHaveBeenCalledTimes(1);
   });
+
+  it("prompts for a new password on Oracle ORA-28001, resets it, updates saved credentials, and reconnects", async () => {
+    const { connectDb, changeExpiredPassword, saveConnections, requestPasswordReset } = installBaseMocks();
+    connectDb.mockRejectedValueOnce(new Error("ORA-28001: The account has expired. The password must be changed.")).mockResolvedValueOnce("ora-exp-1");
+    requestPasswordReset.mockImplementation(async (request: { onSubmit: (password: string) => Promise<void> }) => {
+      await request.onSubmit("NewOraPass#2026!");
+      return { newPassword: "NewOraPass#2026!", updateSavedPassword: true };
+    });
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mysqlConnection({ id: "ora-exp-1", name: "Oracle 23", db_type: "oracle", port: 1521, database: "FREEPDB1" });
+    store.connections = [config];
+
+    const connectedId = await store.connect(config);
+
+    expect(connectedId).toBe("ora-exp-1");
+    expect(requestPasswordReset).toHaveBeenCalledTimes(1);
+    expect(changeExpiredPassword).toHaveBeenCalledWith(expect.objectContaining({ id: "ora-exp-1", db_type: "oracle" }), "NewOraPass#2026!");
+    expect(connectDb).toHaveBeenCalledTimes(2);
+    expect(connectDb).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "ora-exp-1", password: "NewOraPass#2026!" }), expect.any(Number));
+    expect(saveConnections).toHaveBeenCalled();
+    expect(store.getConfig("ora-exp-1")?.password).toBe("NewOraPass#2026!");
+  });
 });

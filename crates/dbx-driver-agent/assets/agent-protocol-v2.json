@@ -56,6 +56,7 @@
     "validate_session",
     "cancel_session",
     "test_connection",
+    "change_expired_password",
     "validate_connection",
     "connection_info",
     "list_databases",

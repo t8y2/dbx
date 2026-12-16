@@ -446,7 +446,6 @@ function scheduleCollapse() {
   }, 0);
 }
 
-// Selection is captured before v-model updates the text and can swap the focused textarea.
 function onInput() {
   resizeEditor(true);
   updateSuggestionPosition();
@@ -599,6 +598,12 @@ function hideHistoryPreview() {
 }
 
 watch(modelValue, (value) => {
+  // Read the native caret after v-model accepts the edit but before resize can
+  // swap textareas. Updating reactive selection during input capture can render
+  // the old value over the keystroke when the suggestions close.
+  const target = activeEditor.value;
+  if (target && target === document.activeElement && target.value === value) syncSelection(target);
+
   if (value !== conditionLastValue) {
     const now = Date.now();
     const continuesTypingRun = conditionUndoGroupOpen && now - conditionUndoGroupAt <= CONDITION_TYPING_UNDO_GROUP_MS;
@@ -690,7 +695,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="onSelectionChange"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop
@@ -730,7 +734,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="onSelectionChange"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop

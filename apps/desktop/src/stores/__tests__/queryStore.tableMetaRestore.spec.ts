@@ -1,6 +1,13 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ColumnInfo, QueryResult } from "@/types/database";
+import { useQueryStore } from "@/stores/queryStore";
+import { readTabResultSnapshot } from "@/lib/tabs/tabResultCache";
+
+vi.mock("@/lib/tabs/tabResultCache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tabs/tabResultCache")>()),
+  readTabResultSnapshot: vi.fn(),
+}));
 
 function sampleResult(): QueryResult {
   return { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
@@ -12,13 +19,12 @@ function column(name: string): ColumnInfo {
 
 describe("data tab snapshot restore vs tableMetaPending", () => {
   beforeEach(() => {
-    vi.resetModules();
+    vi.mocked(readTabResultSnapshot).mockReset();
     vi.unstubAllGlobals();
     setActivePinia(createPinia());
   });
 
-  it("keeps projection-only metadata pending until complete identity metadata arrives", async () => {
-    const { useQueryStore } = await import("@/stores/queryStore");
+  it("keeps projection-only metadata pending until complete identity metadata arrives", () => {
     const store = useQueryStore();
     const tabId = store.createTab("pg-1", "app", "users", "data", "public");
     const tab = store.tabs.find((item) => item.id === tabId)!;
@@ -37,15 +43,7 @@ describe("data tab snapshot restore vs tableMetaPending", () => {
   });
 
   it("does not roll back real metadata to a placeholder snapshot and re-pends placeholder restores", async () => {
-    vi.doMock("@/lib/tabs/tabResultCache", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("@/lib/tabs/tabResultCache")>();
-      return {
-        ...actual,
-        // 延迟元数据期间落盘的快照：空列占位身份
-        readTabResultSnapshot: vi.fn(async () => ({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [], primaryKeys: [] } }) as any),
-      };
-    });
-    const { useQueryStore } = await import("@/stores/queryStore");
+    vi.mocked(readTabResultSnapshot).mockResolvedValueOnce({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [], primaryKeys: [] } });
     const store = useQueryStore();
 
     const tabId = store.createTab("pg-1", "app", "users", "data", "public");
@@ -68,14 +66,7 @@ describe("data tab snapshot restore vs tableMetaPending", () => {
   });
 
   it("re-pends the edit gate when a restore leaves only placeholder metadata", async () => {
-    vi.doMock("@/lib/tabs/tabResultCache", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("@/lib/tabs/tabResultCache")>();
-      return {
-        ...actual,
-        readTabResultSnapshot: vi.fn(async () => ({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [], primaryKeys: [] } }) as any),
-      };
-    });
-    const { useQueryStore } = await import("@/stores/queryStore");
+    vi.mocked(readTabResultSnapshot).mockResolvedValueOnce({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [], primaryKeys: [] } });
     const store = useQueryStore();
 
     const tabId = store.createTab("pg-1", "app", "users", "data", "public");
@@ -94,14 +85,7 @@ describe("data tab snapshot restore vs tableMetaPending", () => {
   });
 
   it("does not replace current data-tab metadata with an older non-empty result snapshot", async () => {
-    vi.doMock("@/lib/tabs/tabResultCache", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("@/lib/tabs/tabResultCache")>();
-      return {
-        ...actual,
-        readTabResultSnapshot: vi.fn(async () => ({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [column("old_name")], primaryKeys: [] } }) as any),
-      };
-    });
-    const { useQueryStore } = await import("@/stores/queryStore");
+    vi.mocked(readTabResultSnapshot).mockResolvedValueOnce({ result: sampleResult(), tableMeta: { tableName: "users", schema: "public", columns: [column("old_name")], primaryKeys: [] } });
     const store = useQueryStore();
 
     const tabId = store.createTab("pg-1", "app", "users", "data", "public");

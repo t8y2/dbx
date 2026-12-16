@@ -10,8 +10,8 @@ function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" =
     doc,
     extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName) }), folding],
   });
-  ensureSyntaxTree(state, doc.length, 5_000);
-  return state;
+  expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+  return state.update({}).state;
 }
 
 function foldedTextAtLine(state: EditorState, lineNumber: number): string | null {

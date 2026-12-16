@@ -858,12 +858,13 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
   return results.flat();
 }
 
-function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches: TreeNode[] = []): TreeNode[] {
+function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches: TreeNode[] = [], database?: TreeNode): TreeNode[] {
   if (!deferredSearchQuery.value) return nodes;
   const qualified = qualifiedGlobalSearch.value;
   const matcher = createSidebarLabelMatcher(qualified?.name ?? deferredSearchQuery.value, { regexMode: regexMode.value, matchMode: searchMatchMode.value });
   const includeComment = regexMode.value || searchMatchMode.value !== "exact";
   const matchingScopes = globalTableSearchScopes.value
+    .filter((scope) => !database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))
     .map((scope) => ({
       ...scope,
       entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name) || (includeComment && !!matcher(entry.comment || "")))),
@@ -992,11 +993,13 @@ const filteredNodes = computed(() => {
     searchExpandedIds: searchExpandedIds.value,
     resolveLabel: (node: TreeNode) => (node.type === "nacos-access-control" ? t("nacos.accessControlSidebarLabel") : node.label),
   };
+  // Restrict the live tree before a qualified search projects only matching scope nodes.
+  const database = deferredSearchQuery.value ? activeSearchDatabase.value : undefined;
+  if (database) nodes = restrictSidebarSearchTreeToDatabase(nodes, database);
   // Dotted text can also be a literal part of a connection name, such as an IP address.
   const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
-  nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches);
+  nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches, database);
   nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
-  if (deferredSearchQuery.value && activeSearchDatabase.value) nodes = restrictSidebarSearchTreeToDatabase(nodes, activeSearchDatabase.value);
   if (settingsStore.editorSettings.hideCommonColumns) {
     nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
       const config = store.getConfig(connectionId);

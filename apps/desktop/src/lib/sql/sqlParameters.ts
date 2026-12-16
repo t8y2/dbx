@@ -1771,7 +1771,10 @@ function isEmbeddedAtAssignment(sql: string, at: number): boolean {
   if (!name || sql[at + 1 + name.length] !== "=") return false;
   let start = at - 1;
   while (start > 0 && PARAMETER_NAME_CHAR_RE.test(sql[start - 1])) start -= 1;
-  return !isSqlKeyword(sql.slice(start, at));
+  // In field=prefix@key=value, prefix is data even if it spells a keyword.
+  if (sql[start - 1] === "=") return true;
+  const prefix = sql.slice(start, at);
+  return !isSqlKeyword(prefix) && !/^(?:if|while|declare|return|exec(?:ute)?)$/i.test(prefix);
 }
 
 function readParameterName(sql: string, start: number): string {

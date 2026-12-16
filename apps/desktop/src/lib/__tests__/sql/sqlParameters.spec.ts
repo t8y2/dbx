@@ -329,6 +329,18 @@ describe("extractSqlParameters", () => {
     expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" }, active: { kind: "number", value: "1" } }, options)).toBe("tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region='north' AND 1=1");
   });
 
+  it("distinguishes compact control flow from keyword-like values in pasted fields", () => {
+    const sql = "tag=key@flag=west;tag=if@flag=east;tag=where@flag=north";
+    expect(extractSqlParameters(sql, { databaseType: "oracle" })).toEqual([]);
+    expect(substituteSqlParameters(sql, { flag: { kind: "number", value: "2" } }, { databaseType: "oracle" })).toBe(sql);
+    for (const keyword of ["IF", "while"]) {
+      const comparison = `${keyword}@flag=1`;
+      expect(extractSqlParameters(comparison, { databaseType: "sqlserver" })).toEqual(["flag"]);
+      expect(substituteSqlParameters(comparison, { flag: { kind: "raw", value: "(2)" } }, { databaseType: "sqlserver" })).toBe(`${keyword}(2)=1`);
+    }
+    expect(extractSqlParameters("DECLARE@flag int = 1; IF@flag=1 SELECT 1", { databaseType: "sqlserver" })).toEqual([]);
+  });
+
   it("does not treat the Dameng DBLink in issue #11247 as a parameter", () => {
     const sql = "select * from test.table_name@dm1";
     expect(extractSqlParameterDescriptors(sql, { databaseType: "dameng" })).toEqual([]);

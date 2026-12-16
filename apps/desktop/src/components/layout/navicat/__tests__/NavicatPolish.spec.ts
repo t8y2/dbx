@@ -25,6 +25,8 @@ vi.mock("@/composables/useSqlHighlighter", () => ({
 import NavicatRightInspector from "../NavicatRightInspector.vue";
 import DataGridColumnHeader from "@/components/grid/DataGridColumnHeader.vue";
 import { useUiShell } from "@/composables/useUiShell";
+import zhCN from "@/i18n/locales/zh-CN";
+import en from "@/i18n/locales/en";
 
 const mountedApps: Array<{ app: App; host: HTMLElement }> = [];
 
@@ -39,7 +41,7 @@ function createTestI18n(locale: "zh-CN" | "en" = "zh-CN") {
   return createI18n({
     legacy: false,
     locale,
-    messages: { "zh-CN": {}, en: {} },
+    messages: { "zh-CN": zhCN, en },
   });
 }
 
@@ -176,14 +178,14 @@ describe("NavicatRightInspector resize & formatted DDL", () => {
     expect(codeRoot).not.toBeNull();
     expect(codeRoot!.querySelectorAll("code").length).toBeGreaterThanOrEqual(4);
     expect(codeRoot!.innerHTML).toContain('<span class="hl">');
-    expect(codeRoot!.textContent).toContain("CHARACTER SET utf8mb4");
+    expect(codeRoot!.textContent).toMatch(/CHARACTER SET utf8mb4/i);
 
     // Toggle Compact -> strips verbose inline CHARACTER SET / COLLATE noise on MySQL
     const compactBtn = [...host.querySelectorAll("button")].find((btn) => btn.textContent?.includes("精简"));
     expect(compactBtn).toBeDefined();
     compactBtn!.click();
     await flushPromises();
-    expect(codeRoot!.textContent).not.toContain("CHARACTER SET utf8mb4");
+    expect(codeRoot!.textContent).not.toMatch(/CHARACTER SET utf8mb4/i);
     expect(codeRoot!.textContent).toContain("主键");
 
     // Toggle Word Wrap -> switches code class from whitespace-pre to whitespace-pre-wrap
@@ -217,6 +219,46 @@ describe("NavicatRightInspector resize & formatted DDL", () => {
     expect(host.querySelector("[data-navicat-ddl-code]")?.textContent).not.toContain("equip_ledger_attachment");
   });
 
+  it("defers metadata fetches while collapsed and loads lazily when expanded", async () => {
+    localStorage.setItem("dbx-navicat-right-inspector-collapsed", "1");
+    const host = mountInspector(() => ({
+      activeTab: {
+        id: "tab-lazy",
+        mode: "data",
+        connectionId: "conn-1",
+        database: "jincheng",
+        schema: "",
+        tableMeta: { tableName: "equip_ledger_attachment" },
+      },
+      activeConnection: {
+        id: "conn-1",
+        name: "MySQL_8bxe",
+        db_type: "mysql",
+        host: "127.0.0.1",
+        port: 13306,
+      },
+    }));
+    await flushPromises();
+
+    expect(apiMocks.listObjectStatistics).not.toHaveBeenCalled();
+    expect(apiMocks.getColumns).not.toHaveBeenCalled();
+    expect(apiMocks.listIndexes).not.toHaveBeenCalled();
+    expect(apiMocks.getTableComment).not.toHaveBeenCalled();
+    expect(apiMocks.getTableDdl).not.toHaveBeenCalled();
+
+    // Expanding inspector triggers metadata fetch once
+    const expandBtn = host.querySelector<HTMLButtonElement>('button[title="展开信息面板"]');
+    expect(expandBtn).not.toBeNull();
+    expandBtn!.click();
+    await flushPromises();
+
+    expect(apiMocks.listObjectStatistics).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getColumns).toHaveBeenCalledTimes(1);
+    expect(apiMocks.listIndexes).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getTableComment).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getTableDdl).not.toHaveBeenCalled();
+  });
+
   it("redacts credentials from URL-style connection hosts in Info view", async () => {
     const host = mountInspector(() => ({
       activeConnection: {
@@ -237,15 +279,15 @@ describe("NavicatRightInspector resize & formatted DDL", () => {
 });
 
 describe("DataGridColumnHeader Navicat inline Chinese comment", () => {
-  it("displays column type and Chinese comment inline on one truncated line in Navicat shell", async () => {
+  it("displays column type and Chinese comment inline on one truncated line in Navicat shell when header comments are enabled", async () => {
     const { setUiShell } = useUiShell();
     setUiShell("navicat");
     const host = mountHeader(() => ({
       columnType: "varchar(20)",
-      columnComment: "",
+      columnComment: "主键标识超长中文注释用于测试自动收起",
       tooltipColumnComment: "主键标识超长中文注释用于测试自动收起",
       showTypeLine: true,
-      showCommentLine: false,
+      showCommentLine: true,
     }));
     await nextTick();
 
@@ -260,9 +302,9 @@ describe("DataGridColumnHeader Navicat inline Chinese comment", () => {
     expect(typeLine?.parentElement?.className).toContain("flex");
   });
 
-  it("keeps native DBX stacked behavior when switched back to DBX shell", async () => {
+  it("respects showCommentLine=false even in Navicat shell", async () => {
     const { setUiShell } = useUiShell();
-    setUiShell("dbx");
+    setUiShell("navicat");
     const host = mountHeader(() => ({
       columnType: "varchar(20)",
       columnComment: "",
@@ -276,6 +318,24 @@ describe("DataGridColumnHeader Navicat inline Chinese comment", () => {
     const commentLine = host.querySelector<HTMLElement>("[data-grid-header-comment-line]");
     expect(typeLine?.textContent).toBe("varchar(20)");
     expect(commentLine).toBeNull();
+  });
+
+  it("keeps native DBX stacked behavior when switched back to DBX shell", async () => {
+    const { setUiShell } = useUiShell();
+    setUiShell("dbx");
+    const host = mountHeader(() => ({
+      columnType: "varchar(20)",
+      columnComment: "主键",
+      tooltipColumnComment: "主键",
+      showTypeLine: true,
+      showCommentLine: true,
+    }));
+    await nextTick();
+
+    const typeLine = host.querySelector<HTMLElement>("[data-grid-header-type-line]");
+    const commentLine = host.querySelector<HTMLElement>("[data-grid-header-comment-line]");
+    expect(typeLine?.textContent).toBe("varchar(20)");
+    expect(commentLine?.textContent).toBe("主键");
     expect(typeLine?.parentElement?.className).toContain("block");
   });
 });

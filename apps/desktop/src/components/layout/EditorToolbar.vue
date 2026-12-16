@@ -35,6 +35,7 @@ import {
 } from "@lucide/vue";
 import { supportsInsertValueHints } from "@/lib/sql/insertValueHints";
 import { useUiShell } from "@/composables/useUiShell";
+import { resolveNavicatText } from "@/components/layout/navicat/navicatToolbarContract";
 import { Button } from "@/components/ui/button";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -147,9 +148,11 @@ const emit = defineEmits<{
   dismissAutoCommitSessionTxnRolledBack: [];
 }>();
 
-const { t, locale } = useI18n();
+const { t, te } = useI18n();
 const { isNavicatShell } = useUiShell();
-const navicatToolbarZh = computed(() => locale.value.toLowerCase().startsWith("zh"));
+function navicatLabel(key: string, fallback: string): string {
+  return resolveNavicatText(t, te, key, fallback);
+}
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -684,7 +687,7 @@ defineExpose({
             <Loader2 v-if="activeTab.isCancelling" class="h-3.5 w-3.5 animate-spin" />
             <Square v-else-if="activeTab.isExecuting" class="h-3.5 w-3.5 fill-current" />
             <Play v-else class="h-3.5 w-3.5" />
-            <span v-if="isNavicatShell">{{ activeTab.isExecuting ? (navicatToolbarZh ? "停止" : "Stop") : navicatToolbarZh ? "运行" : "Run" }}</span>
+            <span v-if="isNavicatShell">{{ activeTab.isExecuting ? navicatLabel("navicat.stop", "Stop") : navicatLabel("navicat.run", "Run") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExecuting ? t("toolbar.stopQuery") : executeShortcutTooltip }}</TooltipContent>
@@ -748,7 +751,7 @@ defineExpose({
           >
             <Square v-if="activeTab.isExplaining" class="h-3.5 w-3.5 fill-current" />
             <GitBranch v-else class="h-3.5 w-3.5" />
-            <span v-if="isNavicatShell">{{ activeTab.isExplaining ? (navicatToolbarZh ? "停止" : "Stop") : navicatToolbarZh ? "解释" : "Explain" }}</span>
+            <span v-if="isNavicatShell">{{ activeTab.isExplaining ? navicatLabel("navicat.stop", "Stop") : navicatLabel("navicat.explain", "Explain") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExplaining ? t("toolbar.stopExplain") : explainPlanTooltip }}</TooltipContent>
@@ -797,7 +800,7 @@ defineExpose({
             @click="emit('formatSql')"
           >
             <AlignLeft class="h-3.5 w-3.5" />
-            <span v-if="isNavicatShell">{{ navicatToolbarZh ? "美化 SQL" : "Beautify" }}</span>
+            <span v-if="isNavicatShell">{{ navicatLabel("navicat.beautify", "Beautify") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ formatSqlTooltip }}</TooltipContent>
@@ -927,7 +930,7 @@ defineExpose({
             @click="emit('saveSql', props.activeTab.id)"
           >
             <Save class="h-3.5 w-3.5" />
-            <span v-if="isNavicatShell">{{ navicatToolbarZh ? "保存" : "Save" }}</span>
+            <span v-if="isNavicatShell">{{ navicatLabel("navicat.save", "Save") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>

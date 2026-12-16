@@ -7,23 +7,23 @@ vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 
 describe("UI shell storage values", () => {
   it.each([
-    [null, null, "navicat"],
+    [null, null, "dbx"],
     [null, "vscode", "dbx"],
     [null, "pearl", "dbx"],
     [null, "navicat", "navicat"],
-    [null, " \t", "navicat"],
+    [null, " \t", "dbx"],
     ["navicat", "pearl", "navicat"],
     ["dbx", "navicat", "dbx"],
     ["dbx", null, "dbx"],
-    ["unexpected", "navicat", "navicat"],
-    ["", null, "navicat"],
-    ["DBX", null, "navicat"],
+    ["unexpected", "navicat", "dbx"],
+    ["", null, "dbx"],
+    ["DBX", null, "dbx"],
   ] as const)("resolves stored shell %j and palette %j to %j", (shell, palette, expected) => {
     expect(resolveInitialUiShell(shell, palette)).toBe(expected);
   });
 
-  it.each([null, undefined, {}, false, 1, "native"])("normalizes an invalid shell %j to Navicat", (value) => {
-    expect(normalizeAppUiShell(value)).toBe("navicat");
+  it.each([null, undefined, {}, false, 1, "native"])("normalizes an invalid shell %j to DBX", (value) => {
+    expect(normalizeAppUiShell(value)).toBe("dbx");
   });
 
   it.each([
@@ -67,11 +67,24 @@ describe("useUiShell", () => {
     delete document.documentElement.dataset.cornerStyle;
   });
 
-  it("applies the Navicat shell and palette on a fresh startup", async () => {
+  it("keeps native DBX shell and palette on fresh or untouched startups without eagerly writing storage", async () => {
+    const { shell, theme } = await loadShell();
+    expect(shell.uiShell.value).toBe("dbx");
+    expect(shell.isNavicatShell.value).toBe(false);
+    expect(shell.menuBarCollapsed.value).toBe(false);
+    expect(document.documentElement.dataset.uiShell).toBe("dbx");
+    expect(localStorage.getItem(APP_UI_SHELL_STORAGE_KEY)).toBeNull();
+
+    theme.applyTheme();
+    expect(theme.themePalette.value).toBe("pearl");
+    expect(document.documentElement.classList.contains("theme-navicat")).toBe(false);
+  });
+
+  it("restores Navicat shell when backend-hydrated palette is navicat and localStorage shell key is missing", async () => {
+    localStorage.setItem(APP_THEME_PALETTE_STORAGE_KEY, "navicat");
     const { shell, theme } = await loadShell();
     expect(shell.uiShell.value).toBe("navicat");
     expect(shell.isNavicatShell.value).toBe(true);
-    expect(shell.menuBarCollapsed.value).toBe(false);
     expect(document.documentElement.dataset.uiShell).toBe("navicat");
 
     theme.applyTheme();
@@ -109,6 +122,7 @@ describe("useUiShell", () => {
   });
 
   it.each([null, "navicat", "invalid", ""])("restores Pearl when the previous palette is %j", async (previous) => {
+    localStorage.setItem(APP_UI_SHELL_STORAGE_KEY, "navicat");
     if (previous !== null) localStorage.setItem(APP_NAVICAT_PREV_PALETTE_STORAGE_KEY, previous);
     const { shell, theme } = await loadShell();
 
@@ -200,19 +214,19 @@ describe("useUiShell", () => {
     vi.stubGlobal("localStorage", { getItem, setItem });
 
     const { shell, theme } = await loadShell();
-    expect(shell.uiShell.value).toBe("navicat");
-    expect(shell.menuBarCollapsed.value).toBe(false);
-    expect(document.documentElement.dataset.uiShell).toBe("navicat");
-
-    shell.setUiShell("dbx");
-    shell.toggleMenuBarCollapsed();
     expect(shell.uiShell.value).toBe("dbx");
-    expect(shell.isNavicatShell.value).toBe(false);
-    expect(shell.menuBarCollapsed.value).toBe(true);
-    expect(theme.themePalette.value).toBe("pearl");
+    expect(shell.menuBarCollapsed.value).toBe(false);
     expect(document.documentElement.dataset.uiShell).toBe("dbx");
+
+    shell.setUiShell("navicat");
+    shell.toggleMenuBarCollapsed();
+    expect(shell.uiShell.value).toBe("navicat");
+    expect(shell.isNavicatShell.value).toBe(true);
+    expect(shell.menuBarCollapsed.value).toBe(true);
+    expect(theme.themePalette.value).toBe("navicat");
+    expect(document.documentElement.dataset.uiShell).toBe("navicat");
     expect(getItem).toHaveBeenCalledWith(APP_UI_SHELL_STORAGE_KEY);
-    expect(setItem).toHaveBeenCalledWith(APP_UI_SHELL_STORAGE_KEY, "dbx");
+    expect(setItem).toHaveBeenCalledWith(APP_UI_SHELL_STORAGE_KEY, "navicat");
     expect(setItem).toHaveBeenCalledWith(APP_NAVICAT_MENUBAR_COLLAPSED_STORAGE_KEY, "true");
     expect(warn).toHaveBeenCalledWith("[DBX][storage:get] dbx-ui-shell", expect.objectContaining({ name: "SecurityError" }));
   });

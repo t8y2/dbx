@@ -75,7 +75,7 @@ function columnIndexTooltip(kind: ColumnIndexKind): string {
 }
 
 const { isNavicatShell } = useUiShell();
-const navicatInlineComment = computed(() => (props.columnComment || props.tooltipColumnComment || "").trim());
+const navicatInlineComment = computed(() => (props.showCommentLine ? (props.columnComment || "").trim() : ""));
 
 const emit = defineEmits<{
   pointerdown: [event: PointerEvent];
@@ -174,7 +174,7 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine || showCommentLine || (isNavicatShell && navicatInlineComment)" class="relative min-w-0" :class="isNavicatShell ? 'flex h-3.5 items-center gap-1 overflow-hidden' : 'block'">
+    <span v-if="showTypeLine || showCommentLine" class="relative min-w-0" :class="isNavicatShell ? 'flex h-3.5 items-center gap-1 overflow-hidden' : 'block'">
       <span
         v-if="showTypeLine && (!isNavicatShell || columnType || !navicatInlineComment)"
         data-grid-header-type-line
@@ -185,13 +185,13 @@ const emit = defineEmits<{
         >{{ columnType }}</span
       >
       <span
-        v-if="showCommentLine || (isNavicatShell && navicatInlineComment)"
+        v-if="showCommentLine"
         data-grid-header-comment-line
         class="relative block truncate text-[10px] font-normal text-muted-foreground"
-        :class="[isNavicatShell ? 'min-w-0 flex-1 leading-3.5 opacity-85' : 'h-3 leading-3', { invisible: !(isNavicatShell ? navicatInlineComment : columnComment) }]"
-        :title="(isNavicatShell ? navicatInlineComment : columnComment) || undefined"
-        :aria-hidden="(isNavicatShell ? navicatInlineComment : columnComment) ? undefined : true"
-        >{{ isNavicatShell ? navicatInlineComment : columnComment }}</span
+        :class="[isNavicatShell ? 'min-w-0 flex-1 leading-3.5 opacity-85' : 'h-3 leading-3', { invisible: !columnComment }]"
+        :title="columnComment || undefined"
+        :aria-hidden="columnComment ? undefined : true"
+        >{{ columnComment }}</span
       >
     </span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />

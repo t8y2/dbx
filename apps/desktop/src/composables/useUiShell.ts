@@ -16,9 +16,6 @@ export const UI_SHELL_CHANGED_EVENT = "dbx:ui-shell-changed";
 
 const storedUiShell = safeLocalStorageGet(APP_UI_SHELL_STORAGE_KEY);
 const uiShell = ref<AppUiShell>(resolveInitialUiShell(storedUiShell, safeLocalStorageGet(APP_THEME_PALETTE_STORAGE_KEY)));
-if (storedUiShell === null) {
-  safeLocalStorageSet(APP_UI_SHELL_STORAGE_KEY, uiShell.value);
-}
 const isNavicatShell = computed(() => uiShell.value === "navicat");
 const menuBarCollapsed = ref<boolean>(parseNavicatMenuBarCollapsed(safeLocalStorageGet(APP_NAVICAT_MENUBAR_COLLAPSED_STORAGE_KEY)));
 

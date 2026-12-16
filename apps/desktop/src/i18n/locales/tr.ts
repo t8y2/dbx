@@ -5338,6 +5338,8 @@ export default withEnglishFallback({
     indexName: "Dizin",
     indexColumns: "Sütunlar",
     indexColumnsPlaceholder: "Sütunları seçin...",
+    toggleKeyOrder: "{name}: {order}. Dizinin sıralama yönünü değiştirin",
+    indexOrderUnavailable: "Dizinin sıralama yönü güvenle korunamıyor. Dizinleri yenileyin, MySQL 8 InnoDB desteğini ve istemci ile sunucu sürümlerini kontrol edin.",
     unique: "Benzersiz",
     indexType: "Tür",
     includedColumns: "Dâhil edilen",

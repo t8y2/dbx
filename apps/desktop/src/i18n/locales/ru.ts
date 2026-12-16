@@ -7422,6 +7422,8 @@ export default withEnglishFallback({
     manageIndexes: "Редактировать индексы",
     regenerateIndexName: "Сгенерировать имя индекса заново",
     indexSelectedColumns: "Выбрано столбцов: {count}",
+    toggleKeyOrder: "{name}: {order}. Изменить направление сортировки индекса",
+    indexOrderUnavailable: "Невозможно безопасно сохранить порядок индекса. Обновите индексы и проверьте поддержку MySQL 8 InnoDB и версии клиента и сервера.",
     noMatchingIndexColumns: "Нет подходящих столбцов",
     clearColumnSearch: "Очистить поиск столбцов",
     specialIndexUnique: "Полнотекстовые и пространственные индексы не могут быть уникальными.",

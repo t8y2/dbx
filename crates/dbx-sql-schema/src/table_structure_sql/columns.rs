@@ -17,7 +17,7 @@ use super::column_format::{
 };
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, is_oracle_like, supports_named_primary_key, StructureDialect};
-use super::indexes::has_existing_index_change;
+use super::indexes::has_existing_index_change_for_database;
 use super::types::{ColumnInfo, EditableStructureColumn, TableStructureSqlOptions};
 use super::util::{
     clean, is_protected_manticore_id_column, normalize_default, original_comment, original_default,
@@ -540,7 +540,7 @@ fn mysql_column_leads_kept_index(options: &TableStructureSqlOptions, column: &Ed
     };
     options.indexes.iter().any(|index| {
         !index.marked_for_drop
-            && !has_existing_index_change(index)
+            && !has_existing_index_change_for_database(index, options.database_type)
             && index.original.as_ref().is_some_and(|original| {
                 !original.is_primary
                     && original.columns.first().is_some_and(|first| clean(first).eq_ignore_ascii_case(original_name))

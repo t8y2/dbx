@@ -7089,6 +7089,8 @@ export default withEnglishFallback({
     manageIndexes: "Modifier les index",
     regenerateIndexName: "Régénérer le nom de l'index",
     indexSelectedColumns: "{count} colonnes sélectionnées",
+    toggleKeyOrder: "{name} : {order}. Inverser le sens de tri de l’index",
+    indexOrderUnavailable: "Impossible de conserver l’ordre de l’index en toute sécurité. Actualisez les index et vérifiez la compatibilité MySQL 8 InnoDB et les versions du client et du serveur.",
     noMatchingIndexColumns: "Aucune colonne correspondante",
     clearColumnSearch: "Effacer la recherche de colonne",
     specialIndexUnique: "Les index de texte intégral et spatiaux ne peuvent pas être uniques.",

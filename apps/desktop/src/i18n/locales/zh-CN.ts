@@ -7804,6 +7804,8 @@ export default withEnglishFallback({
     manageIndexes: "编辑索引",
     regenerateIndexName: "重新生成名称",
     indexSelectedColumns: "已选 {count} 个字段",
+    toggleKeyOrder: "{name} 当前为 {order}，点击切换索引排序方向",
+    indexOrderUnavailable: "无法安全保留索引排序方向。请刷新索引，确认使用支持该定义的 MySQL 8 InnoDB 和最新客户端及服务端。",
     noMatchingIndexColumns: "没有匹配的字段",
     clearColumnSearch: "清除字段搜索",
     specialIndexUnique: "全文索引和空间索引不支持唯一约束。",

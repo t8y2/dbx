@@ -1713,6 +1713,8 @@ mod tests {
             concurrently: false,
             original: None,
             oracle_original_missing: false,
+            key_directions: None,
+            mysql_order_context: None,
             marked_for_drop: false,
         });
         let preview = preview_sqlite_table_structure_change_with_pool(pool.clone(), options.clone()).await.unwrap();
@@ -2049,6 +2051,8 @@ mod tests {
                 constraint_backed: false,
             }),
             oracle_original_missing: false,
+            key_directions: None,
+            mysql_order_context: None,
             marked_for_drop: true,
         });
         let preview = preview_sqlite_table_structure_change_with_pool(pool.clone(), options.clone()).await.unwrap();

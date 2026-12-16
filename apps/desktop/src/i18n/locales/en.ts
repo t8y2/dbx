@@ -7837,6 +7837,8 @@ export default {
     manageIndexes: "Edit indexes",
     regenerateIndexName: "Regenerate index name",
     indexSelectedColumns: "{count} columns selected",
+    toggleKeyOrder: "{name}: {order}. Toggle index sort direction",
+    indexOrderUnavailable: "Cannot safely preserve index order. Refresh the indexes and check MySQL 8 InnoDB support and your client and server versions.",
     noMatchingIndexColumns: "No matching columns",
     clearColumnSearch: "Clear column search",
     specialIndexUnique: "Full-text and spatial indexes cannot be unique.",

@@ -12,6 +12,7 @@ mod existing_primary_key;
 mod foreign_keys;
 mod indexes;
 mod mysql_engine;
+mod mysql_index_order;
 mod mysql_table_charset;
 mod oracle_constraints;
 mod oracle_foreign_keys;
@@ -86,6 +87,10 @@ pub fn build_table_structure_change_sql_plan(
     if alter_dialect::is_starrocks(&options) {
         return alter_dialect::build(&options, starrocks).into();
     }
+    let mysql_index_order_contract = match mysql_index_order::prepare_mysql_index_order(&mut options, false) {
+        Ok(contract) => contract,
+        Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
+    };
     let mysql_engine_errors = validate_mysql_engine(&options);
     if !mysql_engine_errors.is_empty() {
         return TableStructureSqlResult { statements: Vec::new(), warnings: mysql_engine_errors }.into();
@@ -132,6 +137,7 @@ pub fn build_table_structure_change_sql_plan(
         sql: TableStructureSqlResult { statements, warnings },
         trigger_operations,
         oracle_trigger_contract,
+        mysql_index_order_contract,
     }
 }
 

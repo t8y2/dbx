@@ -7683,6 +7683,8 @@ export default withEnglishFallback({
     manageIndexes: "แก้ไข Index",
     regenerateIndexName: "สร้างชื่อ Index ใหม่",
     indexSelectedColumns: "เลือกแล้ว {count} Columns",
+    toggleKeyOrder: "{name}: {order} สลับทิศทางการเรียงลำดับดัชนี",
+    indexOrderUnavailable: "ไม่สามารถรักษาลำดับดัชนีได้อย่างปลอดภัย โปรดรีเฟรชดัชนีและตรวจสอบการรองรับ MySQL 8 InnoDB รวมถึงเวอร์ชันของไคลเอนต์และเซิร์ฟเวอร์",
     noMatchingIndexColumns: "ไม่มีคอลัมน์ที่ตรงกัน",
     clearColumnSearch: "ล้างการค้นหา Column",
     specialIndexUnique: "Full-text และ Spatial Index ตั้งเป็น Unique ไม่ได้",

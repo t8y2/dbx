@@ -5433,6 +5433,8 @@ export default withEnglishFallback({
     indexName: "İndeks",
     indexColumns: "Sütunlar",
     indexColumnsPlaceholder: "Sütunları seçin...",
+    toggleKeyOrder: "{name}: {order}. İndeksin sıralama istiqamətini dəyişin",
+    indexOrderUnavailable: "İndeksin sıralama istiqamətini təhlükəsiz saxlamaq mümkün deyil. İndeksləri yeniləyin, MySQL 8 InnoDB dəstəyini və müştəri ilə serverin versiyalarını yoxlayın.",
     unique: "Unikal",
     indexType: "Növ",
     includedColumns: "Daxil edilmiş",

@@ -10,6 +10,7 @@ const props = defineProps<{
   visibleColumnIndex: number;
   selected?: boolean;
   searchMatch?: boolean;
+  searchCurrentMatch?: boolean;
   dark?: boolean;
   frozen?: boolean;
   frozenSeparator?: boolean;
@@ -40,6 +41,9 @@ const props = defineProps<{
   columnPrimaryIndexLabel: string;
   columnUniqueIndexLabel: string;
   columnRegularIndexLabel: string;
+  columnPrimaryIndexHint?: string;
+  columnUniqueIndexHint?: string;
+  columnRegularIndexHint?: string;
   /** 该列的索引类型，undefined 时不显示标识 */
   columnIndexKind?: ColumnIndexKind;
   /** 该列当前展示值应用了格式化规则。 */
@@ -62,6 +66,13 @@ function columnIndexText(kind: ColumnIndexKind): string {
   return "";
 }
 
+function columnIndexTooltip(kind: ColumnIndexKind): string {
+  if (kind === "primary") return props.columnPrimaryIndexHint ?? props.columnPrimaryIndexLabel;
+  if (kind === "unique") return props.columnUniqueIndexHint ?? props.columnUniqueIndexLabel;
+  if (kind === "index") return props.columnRegularIndexHint ?? props.columnRegularIndexLabel;
+  return "";
+}
+
 const emit = defineEmits<{
   pointerdown: [event: PointerEvent];
   clickCapture: [event: MouseEvent];
@@ -77,10 +88,19 @@ const emit = defineEmits<{
 <template>
   <div
     class="data-grid-header-cell shrink-0 px-2 py-1.5 border-r border-border whitespace-nowrap hover:bg-gray-200 dark:hover:bg-gray-800 select-none relative overflow-hidden"
-    :class="[dark && 'data-grid-header-cell--dark', selected && 'data-grid-header-cell--selected', searchMatch && 'bg-amber-500/20 ring-1 ring-inset ring-amber-500/40', frozen && 'data-grid-header-cell--frozen', frozenSeparator && 'data-grid-header-cell--frozen-separator', dragClass]"
+    :class="[
+      dark && 'data-grid-header-cell--dark',
+      selected && 'data-grid-header-cell--selected',
+      frozen && 'data-grid-header-cell--frozen',
+      frozenSeparator && 'data-grid-header-cell--frozen-separator',
+      searchMatch && 'data-grid-header-cell--search-match',
+      searchCurrentMatch && 'data-grid-header-cell--search-current-match',
+      dragClass,
+    ]"
     :style="columnStyle"
     :data-grid-column-index="actualColumnIndex"
     :data-visible-col-index="visibleColumnIndex"
+    :data-search-match="searchCurrentMatch ? 'current' : searchMatch ? 'match' : undefined"
     @pointerdown="emit('pointerdown', $event)"
     @click.capture="emit('clickCapture', $event)"
     @click="emit('click', $event)"
@@ -91,8 +111,12 @@ const emit = defineEmits<{
     <span v-if="columnColor && !selected && !searchMatch" data-column-color-tint aria-hidden="true" class="pointer-events-none absolute inset-0" :style="{ backgroundColor: columnColor }" />
     <span class="relative flex min-w-0 items-center gap-1 overflow-hidden">
       <!-- 索引标识：显示在列名左侧 -->
-      <KeyRound v-if="columnIndexKind === 'primary'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
-      <Hash v-else-if="columnIndexKind && columnIndexKind !== 'none'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
+      <LightTooltip v-if="columnIndexKind && columnIndexKind !== 'none'" :text="columnIndexTooltip(columnIndexKind)" side="bottom" :side-offset="4" :delay="150" :disabled="tooltipDisabled">
+        <span class="inline-flex shrink-0 cursor-help items-center justify-center">
+          <KeyRound v-if="columnIndexKind === 'primary'" data-column-index-icon :data-index-kind="columnIndexKind" class="h-3 w-3" :class="columnIndexColorClass(columnIndexKind)" :aria-label="columnIndexTooltip(columnIndexKind)" />
+          <Hash v-else data-column-index-icon :data-index-kind="columnIndexKind" class="h-3 w-3" :class="columnIndexColorClass(columnIndexKind)" :aria-label="columnIndexTooltip(columnIndexKind)" />
+        </span>
+      </LightTooltip>
       <LightTooltip :text="name" side="bottom" :side-offset="4" :disabled="tooltipDisabled" surface="popover" content-class="border border-border shadow-md">
         <span data-column-tooltip-trigger class="min-w-0 flex-1 truncate leading-4">{{ name }}</span>
         <template #content>
@@ -190,6 +214,27 @@ const emit = defineEmits<{
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen-separator {
   border-right: 2px solid rgb(100, 116, 139) !important;
+}
+
+.data-grid-header-cell--search-match {
+  background-color: var(--data-grid-cell-search-bg, rgb(253, 245, 184)) !important;
+  box-shadow: inset 0 0 0 1px rgba(234, 179, 8, 0.45);
+}
+
+.data-grid-header-cell--dark.data-grid-header-cell--search-match {
+  background-color: var(--data-grid-cell-search-bg, rgb(72, 57, 8)) !important;
+  box-shadow: inset 0 0 0 1px rgba(239, 177, 0, 0.45);
+}
+
+.data-grid-header-cell--search-current-match {
+  background-color: var(--data-grid-cell-current-search-bg, rgb(254, 240, 138)) !important;
+  box-shadow: inset 0 0 0 2px var(--data-grid-cell-current-search-border, rgba(234, 179, 8, 0.9));
+}
+
+.data-grid-header-cell--dark.data-grid-header-cell--search-current-match {
+  background-color: var(--data-grid-cell-current-search-bg, rgb(116, 87, 0)) !important;
+  box-shadow: inset 0 0 0 2px var(--data-grid-cell-current-search-border, rgb(239, 177, 0));
+  color: rgb(254, 249, 195);
 }
 </style>
 

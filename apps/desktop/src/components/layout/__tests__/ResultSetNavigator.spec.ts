@@ -10,9 +10,10 @@ let app: App | undefined;
 afterEach(() => {
   app?.unmount();
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
-async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true, displayMode: "tabs" | "list" = "tabs", activeIndex = 1, hasSiblingRunTabs = false, connectionColor?: string) {
+async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true, displayMode: "tabs" | "list" = "tabs", activeIndex = 1, hasSiblingRunTabs = false, connectionColor?: string, tooltipSide?: "top" | "right" | "bottom" | "left") {
   // Include a non-tabular result so ordinal and storage index are different.
   const results = inputResults ?? ([{ columns: [], rows: [] }, ...Array.from({ length: 100 }, (_, i) => ({ columns: ["value"], rows: [[i + 1]], sourceStatement: `SELECT ${i + 1} AS value` }))] as QueryResult[]);
   const select = vi.fn();
@@ -21,7 +22,7 @@ async function mountNavigator(inputResults?: QueryResult[], canExportXlsx = true
   const exportXlsx = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);
-  app = createApp(ResultSetNavigator, { items: tabularResultItems(results), activeIndex, active: true, canExportXlsx, displayMode, hasSiblingRunTabs, connectionColor, onSelect: select, onCopySql: copySql, onCopyQuerySql: copyQuerySql, onExportXlsx: exportXlsx });
+  app = createApp(ResultSetNavigator, { items: tabularResultItems(results), activeIndex, active: true, canExportXlsx, displayMode, hasSiblingRunTabs, connectionColor, tooltipSide, onSelect: select, onCopySql: copySql, onCopyQuerySql: copyQuerySql, onExportXlsx: exportXlsx });
   app.use(
     createI18n({
       legacy: false,
@@ -68,6 +69,37 @@ async function openBatchMenu(container: HTMLElement) {
 }
 
 describe("large result-set navigation", () => {
+  it("moves focus and selects adjacent visible results across messages and both ends", async () => {
+    const data: QueryResult = { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const message = { ...data, server_message: true };
+    const { container, select } = await mountNavigator([message, data, message, data, data]);
+    const tabs = container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button");
+    tabs[0]!.focus();
+    function move(key: string, position: number, index: number) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(tabs[position]);
+      expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ index }));
+    }
+    move("ArrowRight", 1, 3);
+    move("ArrowLeft", 0, 1);
+    move("ArrowLeft", 2, 4);
+    move("ArrowRight", 0, 1);
+    expect(select).toHaveBeenCalledTimes(4);
+  });
+
+  it("leaves modified arrows, IME input and unrelated keys alone", async () => {
+    const { container, select } = await mountNavigator();
+    const tab = container.querySelector(".result-set-scroll button")!;
+    for (const options of [{ altKey: true }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { isComposing: true }, { key: "ArrowDown" }]) {
+      const event = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true, ...options });
+      tab.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it("renders three data sets rather than five tabs when messages are interleaved", async () => {
     const message: QueryResult = { columns: ["Message"], rows: [["notice"]], affected_rows: 0, execution_time_ms: 1, server_message: true };
     const data: QueryResult = { columns: ["Message"], rows: [["real data"]], affected_rows: 0, execution_time_ms: 1 };
@@ -268,5 +300,89 @@ describe("large result-set navigation", () => {
     expect(region.classList.contains("shrink-0")).toBe(true);
     expect(region.classList.contains("max-w-[50%]")).toBe(true);
     expect(region.classList.contains("flex-1")).toBe(false);
+  });
+
+  it("renders table-name tooltips below result tabs with pointer-events-none when tooltipSide is bottom (#15645)", async () => {
+    vi.useFakeTimers();
+    const results: QueryResult[] = [
+      { columns: ["id"], rows: [[1]], sourceName: "users", sourceLabel: "app.users", sourceStatement: "SELECT * FROM users" },
+      { columns: ["id"], rows: [[2]], sourceName: "orders", sourceLabel: "app.orders", sourceStatement: "SELECT * FROM orders" },
+    ];
+    const { container, select } = await mountNavigator(results, true, "tabs", 0, false, undefined, "bottom");
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button")];
+    expect(buttons).toHaveLength(2);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === buttons[1]) return { left: 120, right: 200, top: 8, bottom: 32, width: 80, height: 24 } as DOMRect;
+      if (this.getAttribute("role") === "tooltip") {
+        const top = Number.parseFloat(this.style.top || "0");
+        const left = Number.parseFloat(this.style.left || "0");
+        const width = 96;
+        const height = 28;
+        const surfaceTop = this.className.includes("translate-y-full") ? top - height : top;
+        const surfaceLeft = this.className.includes("translate-x-1/2") ? left - width / 2 : left;
+        return { left: surfaceLeft, right: surfaceLeft + width, top: surfaceTop, bottom: surfaceTop + height, width, height } as DOMRect;
+      }
+      return { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 } as DOMRect;
+    });
+
+    try {
+      vi.spyOn(buttons[1]!, "matches").mockImplementation((selector) => selector === ":hover");
+      buttons[1]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await vi.runAllTimersAsync();
+      await nextTick();
+
+      const tooltip = document.querySelector<HTMLElement>("[role=tooltip]");
+      expect(tooltip).toBeTruthy();
+      expect(tooltip!.textContent).toBe("orders");
+      expect(tooltip!.style.top).toBe("40px");
+      expect(tooltip!.className).not.toContain("translate-y-full");
+      expect(tooltip!.classList.contains("pointer-events-none")).toBe(true);
+
+      buttons[1]!.click();
+      expect(select).toHaveBeenCalledOnce();
+      expect(select.mock.calls[0]?.[0]).toMatchObject({ index: 1, n: 2, label: "orders" });
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("keeps result-tab tooltips above tabs by default when not in fullscreen", async () => {
+    vi.useFakeTimers();
+    const results: QueryResult[] = [
+      { columns: ["id"], rows: [[1]], sourceName: "users", sourceLabel: "app.users", sourceStatement: "SELECT * FROM users" },
+      { columns: ["id"], rows: [[2]], sourceName: "orders", sourceLabel: "app.orders", sourceStatement: "SELECT * FROM orders" },
+    ];
+    const { container } = await mountNavigator(results, true, "tabs", 0);
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button")];
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === buttons[1]) return { left: 120, right: 200, top: 320, bottom: 344, width: 80, height: 24 } as DOMRect;
+      if (this.getAttribute("role") === "tooltip") {
+        const top = Number.parseFloat(this.style.top || "0");
+        const left = Number.parseFloat(this.style.left || "0");
+        const width = 96;
+        const height = 28;
+        const surfaceTop = this.className.includes("translate-y-full") ? top - height : top;
+        const surfaceLeft = this.className.includes("translate-x-1/2") ? left - width / 2 : left;
+        return { left: surfaceLeft, right: surfaceLeft + width, top: surfaceTop, bottom: surfaceTop + height, width, height } as DOMRect;
+      }
+      return { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 } as DOMRect;
+    });
+
+    try {
+      vi.spyOn(buttons[1]!, "matches").mockImplementation((selector) => selector === ":hover");
+      buttons[1]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await vi.runAllTimersAsync();
+      await nextTick();
+
+      const tooltip = document.querySelector<HTMLElement>("[role=tooltip]");
+      expect(tooltip).toBeTruthy();
+      expect(tooltip!.style.top).toBe("312px");
+      expect(tooltip!.className).toContain("translate-y-full");
+      expect(tooltip!.classList.contains("pointer-events-none")).toBe(true);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

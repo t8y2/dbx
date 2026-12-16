@@ -103,6 +103,7 @@ import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupportedForError, q
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
+import { matchOpenTableViewKind, type BatchStructureRefreshTableTarget, type OpenTableViewDescriptor, type OpenTableViewSyncSummary } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
@@ -1933,6 +1934,95 @@ export const useQueryStore = defineStore("query", () => {
 
   function tableStructureRefreshVersion(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): number {
     return tableStructureRefreshVersions.value[tableStructureKey(connectionId, database, schema, tableName, exactIdentity, catalog)] ?? 0;
+  }
+
+  function findMatchingOpenTableViews(targets: readonly BatchStructureRefreshTableTarget[]): OpenTableViewDescriptor[] {
+    if (!targets.length) return [];
+    const connectionStore = useConnectionStore();
+    const matches: OpenTableViewDescriptor[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      matches.push({
+        tabId: tab.id,
+        title: tab.title,
+        kind,
+        tableName: kind === "structure" ? tab.structureTableName || "" : tab.ddlViewer?.tableName || "",
+        schema: kind === "structure" ? tab.schema : (tab.ddlViewer?.schema ?? tab.schema),
+        dirty: kind === "structure" ? isTabDirty(tab) : false,
+      });
+    }
+    return matches;
+  }
+
+  /**
+   * Sync already-open Table Structure and DDL viewer tabs belonging to refreshed
+   * tables. Dirty Table Structure tabs are never overwritten; they are skipped
+   * and returned in `skippedDirtyTabs` so unsaved drafts stay intact.
+   */
+  async function syncRefreshedTableViews(targets: readonly BatchStructureRefreshTableTarget[]): Promise<OpenTableViewSyncSummary> {
+    const summary: OpenTableViewSyncSummary = {
+      syncedStructureCount: 0,
+      syncedDdlCount: 0,
+      skippedDirtyTabs: [],
+      failedCount: 0,
+    };
+    if (!targets.length) return summary;
+
+    const connectionStore = useConnectionStore();
+    const activeIds = new Set(groups.value.map((group) => group.activeTabId).filter((id): id is string => !!id));
+    if (activeTabId.value) activeIds.add(activeTabId.value);
+
+    const completionScopes = new Set<string>();
+    for (const target of targets) {
+      completionScopes.add(`${target.connectionId}\u0000${target.database}`);
+    }
+    for (const tab of tabs.value) {
+      if (tab.mode === "query" && completionScopes.has(`${tab.connectionId}\u0000${tab.database}`)) {
+        tab.completionContextVersion = (tab.completionContextVersion ?? 0) + 1;
+      }
+    }
+
+    const ddlTabsToRefresh: QueryTab[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      if (kind === "structure") {
+        if (isTabDirty(tab)) {
+          summary.skippedDirtyTabs.push({
+            tabId: tab.id,
+            title: tab.title,
+            tableName: tab.structureTableName || tab.title,
+          });
+          continue;
+        }
+        if (activeIds.has(tab.id)) {
+          tab.structureForceSyncVersion = (tab.structureForceSyncVersion ?? 0) + 1;
+        } else {
+          if (tab.structureDraft?.activeTab) tab.structureInitialTab = tab.structureDraft.activeTab;
+          tab.structureDraft = undefined;
+        }
+        summary.syncedStructureCount++;
+      } else {
+        ddlTabsToRefresh.push(tab);
+      }
+    }
+
+    for (const tab of ddlTabsToRefresh) {
+      const hadLoadedSql = !tab.ddlLoad && !!tab.sql;
+      tab.ddlLoad = { startedAt: Date.now() };
+      await loadDdlViewerTab(tab.id, false);
+      if (tab.ddlLoad?.error) {
+        summary.failedCount++;
+        if (hadLoadedSql) tab.ddlLoad = undefined;
+      } else {
+        summary.syncedDdlCount++;
+      }
+    }
+
+    return summary;
   }
   const MAX_CACHED_RESULTS = 5;
   const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
@@ -13129,6 +13219,8 @@ export const useQueryStore = defineStore("query", () => {
     clearInvalidDataTabSort,
     invalidateTableStructure,
     tableStructureRefreshVersion,
+    findMatchingOpenTableViews,
+    syncRefreshedTableViews,
     setObjectSource,
     getObjectSourceIdentitySnapshot,
     oracleTriggerSourceState,

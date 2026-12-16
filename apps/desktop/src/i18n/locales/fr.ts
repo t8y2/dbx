@@ -1,3 +1,4 @@
+import { batchStructureRefreshFr as batchStructureRefresh } from "./batchStructureRefresh";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -65,6 +66,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -5299,6 +5301,7 @@ export default withEnglishFallback({
     editColumn: "Modifier la colonne",
     editIndex: "Modifier l'index",
     refreshChildren: "Actualiser",
+    forceRefreshTableStructures: "Forcer l’actualisation des structures de tables",
     collapseAll: "Tout réduire",
     expandAll: "Tout développer",
     tableNameFilters: "Filtres...",

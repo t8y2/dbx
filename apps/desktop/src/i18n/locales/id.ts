@@ -1,3 +1,4 @@
+import { batchStructureRefreshId as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuId as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -8,6 +9,7 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Dependensi",
@@ -4414,6 +4416,7 @@ export default withEnglishFallback({
     editColumn: "Edit Kolom",
     editIndex: "Edit Indeks",
     refreshChildren: "Segarkan",
+    forceRefreshTableStructures: "Paksa Segarkan Struktur Tabel",
     collapseAll: "Ciutkan Semua",
     expandAll: "Perluas Semua",
     tableNameFilters: "Filter...",

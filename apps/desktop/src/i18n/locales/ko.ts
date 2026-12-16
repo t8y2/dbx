@@ -1,3 +1,4 @@
+import { batchStructureRefreshKo as batchStructureRefresh } from "./batchStructureRefresh";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   oracleTrigger: {
     errorPositionUnavailable: "소스를 열었습니다. 오류 위치를 확인할 수 없으므로 표시된 행과 열을 확인하세요.",
     reconcileStructure: "적용된 변경 사항 대조",
@@ -5164,6 +5166,7 @@ export default withEnglishFallback({
     editColumn: "컬럼 편집",
     editIndex: "인덱스 편집",
     refreshChildren: "새로고침",
+    forceRefreshTableStructures: "테이블 구조 강제 새로고침",
     collapseAll: "모두 접기",
     expandAll: "모두 펼치기",
     tableNameFilters: "필터...",

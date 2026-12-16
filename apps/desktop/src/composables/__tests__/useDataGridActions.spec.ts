@@ -1715,6 +1715,82 @@ describe("useDataGridActions", () => {
     expect(tab.orderByInput).toBeUndefined();
   });
 
+  it("reapplies the active local sort after refreshing table data", async () => {
+    const tab = tableDataTab({
+      result: {
+        columns: ["id", "created_at"],
+        rows: [
+          [1, "2026-01-02"],
+          [2, "2026-01-01"],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+      resultSortColumn: "created_at",
+      resultSortColumnIndex: 1,
+      resultSortDirection: "asc",
+      resultSortMode: "local",
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [
+          { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+          { name: "created_at", data_type: "timestamp", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+        ],
+        primaryKeys: ["id"],
+      },
+    });
+    mocks.tabs.push(tab);
+    mocks.executeTabSql.mockResolvedValue(true);
+    mocks.getColumns.mockResolvedValue(tab.tableMeta!.columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.executeTabSql).toHaveBeenCalledTimes(1);
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("tab-1", "created_at", 1, "asc");
+    expect(tab.resultSortColumn).toBe("created_at");
+    expect(tab.resultSortMode).toBe("local");
+  });
+
+  it("reapplies the active local sort after refreshing a SQL query result", async () => {
+    const tab = {
+      id: "query-tab",
+      connectionId: "postgres-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT id, created_at FROM sales",
+      resultBaseSql: "SELECT id, created_at FROM sales",
+      result: {
+        columns: ["id", "created_at"],
+        rows: [
+          [1, "2026-01-02"],
+          [2, "2026-01-01"],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+      resultSortColumn: "created_at",
+      resultSortColumnIndex: 1,
+      resultSortDirection: "desc",
+      resultSortMode: "local",
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as unknown as QueryTab;
+    mocks.executeTabSql.mockResolvedValue(true);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.executeTabSql).toHaveBeenCalledWith("query-tab", "SELECT id, created_at FROM sales", expect.objectContaining({ refreshActiveResultRun: true }));
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("query-tab", "created_at", 1, "desc");
+    expect(tab.resultSortMode).toBe("local");
+  });
+
   it("adds the result's primary key as a tie-breaker when sorting a SQL query result in the database", async () => {
     const tab = {
       id: "tab-1",

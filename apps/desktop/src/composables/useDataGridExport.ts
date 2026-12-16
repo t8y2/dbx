@@ -866,6 +866,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (hasRowSelection.value && selectedRowIds.value.size > 0) {
       return displayItems.value.filter((item) => selectedRowIds.value.has(item.id) && !item.isDraft);
     }
+    if (hasColumnSelection.value) {
+      return displayItems.value.filter((item) => !item.isDraft);
+    }
     const range = selectedRange.value;
     if (range && range.startRow !== range.endRow) {
       return displayItems.value.slice(range.startRow, range.endRow + 1).filter((item) => !item.isDraft);
@@ -1166,7 +1169,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       return request.rows.length > 0 && insertableCopyColumnCount(request.options.sql.primaryKeyMode, selectedColumns, request.options) > 0;
     },
     buildMongoInsert: buildMongoExtractorInsert,
-    buildMongoUpdate: buildMongoExtractorUpdate,
+    captureMongoUpdateRows: () => updateEligibleRows(),
+    buildMongoUpdate: (request, rowLimit, capturedRows) => buildMongoExtractorUpdate(request, rowLimit, capturedRows as RowItem[] | undefined),
     partialLoadInfo: partialLoadCopyInfo,
     canBuildMongoUpdate: canBuildMongoExtractorUpdate,
     displayValue: options.displayValue,

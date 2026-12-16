@@ -777,6 +777,19 @@ pub enum ProxyType {
 
 include!(concat!(env!("OUT_DIR"), "/database_type.rs"));
 
+impl DatabaseType {
+    /// Profiles that share PostgreSQL's catalog and SQL semantics. Other
+    /// engines may use the same wire protocol with different dialects.
+    pub fn is_native_postgres_profile(self, driver_profile: Option<&str>) -> bool {
+        self == Self::Postgres
+            && driver_profile.is_none_or(|profile| {
+                profile.is_empty()
+                    || profile.eq_ignore_ascii_case("postgres")
+                    || profile.eq_ignore_ascii_case("polardb-postgres")
+            })
+    }
+}
+
 /// A dialect fact that is safe to retain on a connection response after its URL is redacted.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]

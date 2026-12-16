@@ -5144,7 +5144,7 @@ func TestNormalizeValueKingbaseTimezoneLessDateTime(t *testing.T) {
 	// the process-local zone, which is not a real UTC instant.
 	wallClock := time.Date(2026, time.January, 30, 10, 0, 3, 0, time.UTC)
 
-	for _, columnType := range []string{"TIMESTAMP", "timestamp", "DATE"} {
+	for _, columnType := range []string{"TIMESTAMP", "timestamp", "DATE", "DATETIME", "datetime", "datetime(6)", "timestamp without time zone", "timestamp(3) without time zone"} {
 		got := normalizeValue(wallClock, columnType)
 		want := "2026-01-30T10:00:03"
 		gotStr, ok := got.(string)

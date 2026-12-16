@@ -17,22 +17,41 @@ import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion"
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
 
+describe("SQL clause whitespace completion", () => {
+  it.each([
+    ["SELECT * FROM  ", "from"],
+    ["WITH c AS (SELECT * FROM orders) SELECT * FROM ", "from"],
+    ["SELECT * FROM orders WHERE  ", "where"],
+    ["UPDATE orders SET id = 1 WHERE ", "where"],
+    ["DELETE FROM orders WHERE ", "where"],
+  ])("recognizes %j", (sql, context) => {
+    expect(sqlWhitespaceCompletionContext(sql, sql.length)).toBe(context);
+  });
+
+  it.each(["SELECT * FROM |orders", "SELECT * FROM orders WHERE |id = 1", "SELECT EXTRACT(YEAR FROM |)", "SELECT a IS DISTINCT FROM |", "SELECT * FROM t -- WHERE |", "SELECT 'FROM |'"])("ignores whitespace in %j", (markedSql) => {
+    const cursor = markedSql.indexOf("|");
+    expect(sqlWhitespaceCompletionContext(markedSql.replace("|", ""), cursor)).toBeNull();
+  });
+});
+
 describe("SHOW CREATE TABLE completion", () => {
   const tables = [{ name: "orders_2026", schema: "sales", type: "table" as const, comment: "Archived orders" }];
   const metadata = { tables, schemas: ["sales"], columnsByTable: new Map() };
 
-  it.each([
-    ["SHOW CREATE TABLE ", "mysql", undefined],
-    ["SHOW CREATE TABLE sales.", "starrocks", "sales"],
-    ["SHOW CREATE TABLE `sales`.ord", "starrocks", "sales"],
-    ["SELECT 1;\nSHOW /* structure */ CREATE TABLE `sales`.", "mysql", "sales"],
-  ] as const)("only completes table names for %s", (sql, databaseType, qualifier) => {
-    const options = { databaseType };
-    const base = getSqlCompletionContext(sql, sql.length, options);
-    const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), base);
-    expect(context).toMatchObject({ qualifier, suggestTables: true, exclusiveTableSuggestions: true, suggestColumns: false });
-    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options, context)).toBe(true);
-    expect(buildSqlCompletionItemsFromContext(context, { ...metadata, ...options })).toEqual([expect.objectContaining({ label: "orders_2026", type: "table", comment: "Archived orders" })]);
+  it("only completes table names for %s", () => {
+    for (const [sql, databaseType, qualifier] of [
+      ["SHOW CREATE TABLE ", "mysql", undefined],
+      ["SHOW CREATE TABLE sales.", "starrocks", "sales"],
+      ["SHOW CREATE TABLE `sales`.ord", "starrocks", "sales"],
+      ["SELECT 1;\nSHOW /* structure */ CREATE TABLE `sales`.", "mysql", "sales"],
+    ] as const) {
+      const options = { databaseType };
+      const base = getSqlCompletionContext(sql, sql.length, options);
+      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), base);
+      expect(context).toMatchObject({ qualifier, suggestTables: true, exclusiveTableSuggestions: true, suggestColumns: false });
+      expect(shouldAutoOpenSqlCompletion(sql, sql.length, options, context)).toBe(true);
+      expect(buildSqlCompletionItemsFromContext(context, { ...metadata, ...options })).toEqual([expect.objectContaining({ label: "orders_2026", type: "table", comment: "Archived orders" })]);
+    }
   });
 
   it("opens after the TABLE space, then stops after the completed target", () => {
@@ -60,24 +79,28 @@ describe("OceanBase quoted routine lookup context", () => {
     expect(items.some((item) => item.label === "RUN")).toBe(false);
   });
 
-  it.each([
-    ["CALL PKG.R", "APP", "APP.PKG.RUN"],
-    ["CALL OTHER.PKG.R", "APP", "OTHER.PKG.RUN"],
-    ["CALL OTHER.R", "APP", "OTHER.RUN"],
-    ["CALL PKG.R", "OTHER", "OTHER.PKG.RUN"],
-  ])("keeps cached package owners scoped for %s in %s", (sql, currentSchema, expected) => {
-    const objects = [
-      { name: "RUN", schema: "APP", parentSchema: "APP", parentName: "PKG", type: "procedure" as const, signature: "P VARCHAR2", routineId: "app-run" },
-      { name: "RUN", schema: "OTHER", parentSchema: "OTHER", parentName: "PKG", type: "procedure" as const, signature: "P NUMBER", routineId: "other-run" },
-      { name: "RUN", schema: "OTHER", type: "procedure" as const, signature: "P DATE", routineId: "standalone-run" },
-    ];
-    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "oceanbase-oracle", dialect: "oracle", currentSchema, tables: [], columnsByTable: new Map(), objects });
-    expect(items.filter((item) => item.label === "RUN").map((item) => item.info?.split("\n")[0])).toEqual([expected]);
+  it("keeps cached package owners scoped for %s in %s", () => {
+    for (const [sql, currentSchema, expected] of [
+      ["CALL PKG.R", "APP", "APP.PKG.RUN"],
+      ["CALL OTHER.PKG.R", "APP", "OTHER.PKG.RUN"],
+      ["CALL OTHER.R", "APP", "OTHER.RUN"],
+      ["CALL PKG.R", "OTHER", "OTHER.PKG.RUN"],
+    ]) {
+      const objects = [
+        { name: "RUN", schema: "APP", parentSchema: "APP", parentName: "PKG", type: "procedure" as const, signature: "P VARCHAR2", routineId: "app-run" },
+        { name: "RUN", schema: "OTHER", parentSchema: "OTHER", parentName: "PKG", type: "procedure" as const, signature: "P NUMBER", routineId: "other-run" },
+        { name: "RUN", schema: "OTHER", type: "procedure" as const, signature: "P DATE", routineId: "standalone-run" },
+      ];
+      const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "oceanbase-oracle", dialect: "oracle", currentSchema, tables: [], columnsByTable: new Map(), objects });
+      expect(items.filter((item) => item.label === "RUN").map((item) => item.info?.split("\n")[0])).toEqual([expected]);
+    }
   });
 
-  it.each(['CALL "Mixed.Owner"."Do', 'CALL "Mixed.Owner"."Do"'])("preserves quoted prefixes in %s", (sql) => {
-    const context = getSqlCompletionContext(sql, sql.length, { databaseType: "oceanbase-oracle" });
-    expect(context).toMatchObject({ prefix: "Do", prefixQuoted: true, qualifierParts: ["Mixed.Owner"], qualifierQuoted: [true] });
+  it("preserves quoted prefixes in %s", () => {
+    for (const sql of ['CALL "Mixed.Owner"."Do', 'CALL "Mixed.Owner"."Do"']) {
+      const context = getSqlCompletionContext(sql, sql.length, { databaseType: "oceanbase-oracle" });
+      expect(context).toMatchObject({ prefix: "Do", prefixQuoted: true, qualifierParts: ["Mixed.Owner"], qualifierQuoted: [true] });
+    }
   });
 });
 
@@ -118,11 +141,13 @@ describe("SQL completion replacement", () => {
 });
 
 describe("sqlCompletion keyword snippets", () => {
-  it.each(["mysql", "postgres", "oracle"] as const)("offers the REPLACE keyword in %s CREATE OR statements", (databaseType) => {
-    for (const text of ["CREATE OR ", "CREATE OR r", "CREATE OR repla", "-- heading\nCREATE /* comment */ OR repla"]) {
-      const items = buildSqlCompletionItems(text, text.length, { tables: [], columnsByTable: new Map(), databaseType });
-      expect(items[0], text).toMatchObject({ label: "REPLACE", type: "keyword" });
-      expect(items[0].apply ?? items[0].label).toBe("REPLACE");
+  it("offers the REPLACE keyword in %s CREATE OR statements", () => {
+    for (const databaseType of ["mysql", "postgres", "oracle"] as const) {
+      for (const text of ["CREATE OR ", "CREATE OR r", "CREATE OR repla", "-- heading\nCREATE /* comment */ OR repla"]) {
+        const items = buildSqlCompletionItems(text, text.length, { tables: [], columnsByTable: new Map(), databaseType });
+        expect(items[0], text).toMatchObject({ label: "REPLACE", type: "keyword" });
+        expect(items[0].apply ?? items[0].label).toBe("REPLACE");
+      }
     }
   });
 
@@ -133,10 +158,12 @@ describe("sqlCompletion keyword snippets", () => {
     expect(items[0]?.apply).toMatch(/^REPLACE\(/);
   });
 
-  it.each(["sqlserver", "sqlite"] as const)("does not suggest unsupported CREATE OR REPLACE syntax on %s", (databaseType) => {
-    const text = "CREATE OR repla";
-    const items = buildSqlCompletionItems(text, text.length, { tables: [], columnsByTable: new Map(), databaseType });
-    expect(items.some((item) => item.type === "keyword" && item.label === "REPLACE")).toBe(false);
+  it("does not suggest unsupported CREATE OR REPLACE syntax on %s", () => {
+    for (const databaseType of ["sqlserver", "sqlite"] as const) {
+      const text = "CREATE OR repla";
+      const items = buildSqlCompletionItems(text, text.length, { tables: [], columnsByTable: new Map(), databaseType });
+      expect(items.some((item) => item.type === "keyword" && item.label === "REPLACE")).toBe(false);
+    }
   });
 
   it("honors lower-case keyword preferences for CREATE OR REPLACE", () => {
@@ -344,22 +371,24 @@ describe("sqlCompletion keyword snippets", () => {
       });
     }
 
-    it.each([
-      ["SELECT * FROM users w", "WHERE"],
-      ["SELECT * FROM users wh", "WHERE"],
-      ["SELECT * FROM users whe", "WHERE"],
-      ["SELECT * FROM users wher", "WHERE"],
-      ["SELECT * FROM users u wh", "WHERE"],
-      ["SELECT * FROM users AS u gr", "GROUP"],
-      ["SELECT * FROM users ord", "ORDER"],
-    ])("ranks the clause keyword above routines for %s", (sql, keyword) => {
-      for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
-        const items = rankedItems(sql, databaseType);
-        const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === keyword);
-        const firstRoutineIndex = items.findIndex((item) => item.type === "function");
-        expect(keywordIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
-        expect(items[0]?.type, `${databaseType} ${sql}`).toBe("keyword");
-        if (firstRoutineIndex >= 0) expect(keywordIndex, `${databaseType} ${sql}`).toBeLessThan(firstRoutineIndex);
+    it("ranks the clause keyword above routines for %s", () => {
+      for (const [sql, keyword] of [
+        ["SELECT * FROM users w", "WHERE"],
+        ["SELECT * FROM users wh", "WHERE"],
+        ["SELECT * FROM users whe", "WHERE"],
+        ["SELECT * FROM users wher", "WHERE"],
+        ["SELECT * FROM users u wh", "WHERE"],
+        ["SELECT * FROM users AS u gr", "GROUP"],
+        ["SELECT * FROM users ord", "ORDER"],
+      ]) {
+        for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
+          const items = rankedItems(sql, databaseType);
+          const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === keyword);
+          const firstRoutineIndex = items.findIndex((item) => item.type === "function");
+          expect(keywordIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
+          expect(items[0]?.type, `${databaseType} ${sql}`).toBe("keyword");
+          if (firstRoutineIndex >= 0) expect(keywordIndex, `${databaseType} ${sql}`).toBeLessThan(firstRoutineIndex);
+        }
       }
     });
 
@@ -369,46 +398,48 @@ describe("sqlCompletion keyword snippets", () => {
       expect(items[0]?.type).toBe("function");
     });
 
-    it.each([
-      ["mysql", "SELECT * FROM users w", "WHERE"],
-      ["mysql", "SELECT * FROM users o", "ORDER"],
-      ["mysql", "SELECT * FROM users or", "ORDER"],
-      ["mysql", "SELECT * FROM users ord", "ORDER"],
-      ["mysql", "SELECT * FROM users g", "GROUP"],
-      ["mysql", "SELECT * FROM users le", "LEFT JOIN"],
-      ["mysql", "SELECT * FROM users left", "LEFT"],
-      ["mysql", "SELECT * FROM users ri", "RIGHT JOIN"],
-      ["mysql", "SELECT * FROM users right", "RIGHT"],
-      ["mysql", "SELECT * FROM users j", "JOIN"],
-      ["mysql", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
-      ["mysql", "SELECT * FROM users WHERE id = 1 h", "HAVING"],
-      ["mysql", "SELECT * FROM users WHERE id = 1 ord", "ORDER"],
-      ["saphana", "SELECT * FROM users w", "WHERE"],
-      ["saphana", "SELECT * FROM users o", "ORDER"],
-      ["saphana", "SELECT * FROM users g", "GROUP"],
-      ["saphana", "SELECT * FROM users le", "LEFT JOIN"],
-      ["saphana", "SELECT * FROM users left", "LEFT"],
-      ["saphana", "SELECT * FROM users right", "RIGHT"],
-      ["saphana", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
-    ] as const)("ranks SQL clause keyword %s ahead of built-in functions for %s (#16951)", (databaseType, sql, expectedKeyword) => {
-      const legacy = getSqlCompletionContext(sql, sql.length, { databaseType });
-      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType }), legacy);
-      const items = buildSqlCompletionItemsFromContext(context, {
-        databaseType,
-        tables: [{ name: "users" }],
-        columnsByTable: new Map([["users", [{ name: "id", table: "users" }]]]),
-        keywordCase: "upper",
-      });
-      const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
-      const firstFunctionIndex = items.findIndex((item) => item.type === "function");
-      expect(keywordIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
-      if (firstFunctionIndex >= 0) {
-        expect(keywordIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
-      }
-      if (expectedKeyword === "LEFT" || expectedKeyword === "RIGHT") {
-        const joinIndex = items.findIndex((item) => item.type === "keyword" && item.label === `${expectedKeyword} JOIN`);
-        expect(joinIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
-        if (firstFunctionIndex >= 0) expect(joinIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
+    it("ranks SQL clause keyword %s ahead of built-in functions for %s (#16951)", () => {
+      for (const [databaseType, sql, expectedKeyword] of [
+        ["mysql", "SELECT * FROM users w", "WHERE"],
+        ["mysql", "SELECT * FROM users o", "ORDER"],
+        ["mysql", "SELECT * FROM users or", "ORDER"],
+        ["mysql", "SELECT * FROM users ord", "ORDER"],
+        ["mysql", "SELECT * FROM users g", "GROUP"],
+        ["mysql", "SELECT * FROM users le", "LEFT JOIN"],
+        ["mysql", "SELECT * FROM users left", "LEFT"],
+        ["mysql", "SELECT * FROM users ri", "RIGHT JOIN"],
+        ["mysql", "SELECT * FROM users right", "RIGHT"],
+        ["mysql", "SELECT * FROM users j", "JOIN"],
+        ["mysql", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
+        ["mysql", "SELECT * FROM users WHERE id = 1 h", "HAVING"],
+        ["mysql", "SELECT * FROM users WHERE id = 1 ord", "ORDER"],
+        ["saphana", "SELECT * FROM users w", "WHERE"],
+        ["saphana", "SELECT * FROM users o", "ORDER"],
+        ["saphana", "SELECT * FROM users g", "GROUP"],
+        ["saphana", "SELECT * FROM users le", "LEFT JOIN"],
+        ["saphana", "SELECT * FROM users left", "LEFT"],
+        ["saphana", "SELECT * FROM users right", "RIGHT"],
+        ["saphana", "SELECT * FROM users WHERE id = 1 g", "GROUP"],
+      ] as const) {
+        const legacy = getSqlCompletionContext(sql, sql.length, { databaseType });
+        const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType }), legacy);
+        const items = buildSqlCompletionItemsFromContext(context, {
+          databaseType,
+          tables: [{ name: "users" }],
+          columnsByTable: new Map([["users", [{ name: "id", table: "users" }]]]),
+          keywordCase: "upper",
+        });
+        const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
+        const firstFunctionIndex = items.findIndex((item) => item.type === "function");
+        expect(keywordIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
+        if (firstFunctionIndex >= 0) {
+          expect(keywordIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
+        }
+        if (expectedKeyword === "LEFT" || expectedKeyword === "RIGHT") {
+          const joinIndex = items.findIndex((item) => item.type === "keyword" && item.label === `${expectedKeyword} JOIN`);
+          expect(joinIndex, `${databaseType} ${sql}`).toBeGreaterThanOrEqual(0);
+          if (firstFunctionIndex >= 0) expect(joinIndex, `${databaseType} ${sql}`).toBeLessThan(firstFunctionIndex);
+        }
       }
     });
 
@@ -457,16 +488,18 @@ describe("sqlCompletion keyword snippets", () => {
       });
     }
 
-    it.each([
-      ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id w", "WHERE"],
-      ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id wh", "WHERE"],
-      ["SELECT * FROM orders JOIN users ON users.id = orders.user_id AND users.id > 0 w", "WHERE"],
-      ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id gr", "GROUP"],
-    ])("ranks the clause keyword first for %s", (sql, keyword) => {
-      for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
-        const items = rankedItems(sql, databaseType);
-        expect(items[0]?.type, `${databaseType} ${sql}`).toBe("keyword");
-        expect(items[0]?.label, `${databaseType} ${sql}`).toBe(keyword);
+    it("ranks the clause keyword first for %s", () => {
+      for (const [sql, keyword] of [
+        ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id w", "WHERE"],
+        ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id wh", "WHERE"],
+        ["SELECT * FROM orders JOIN users ON users.id = orders.user_id AND users.id > 0 w", "WHERE"],
+        ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id gr", "GROUP"],
+      ]) {
+        for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
+          const items = rankedItems(sql, databaseType);
+          expect(items[0]?.type, `${databaseType} ${sql}`).toBe("keyword");
+          expect(items[0]?.label, `${databaseType} ${sql}`).toBe(keyword);
+        }
       }
     });
 
@@ -476,43 +509,49 @@ describe("sqlCompletion keyword snippets", () => {
       expect(items[0]?.label).toBe("user_id");
     });
 
-    it.each([
-      ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id GROUP BY w", "orders.warehouse_id"],
-      ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id ORDER BY w", "orders.warehouse_id"],
-    ])("keeps the typed column first after a later clause boundary for %s", (sql, expected) => {
-      for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
-        const items = rankedItems(sql, databaseType);
-        expect(items[0]?.label, `${databaseType} ${sql}`).toBe(expected);
+    it("keeps the typed column first after a later clause boundary for %s", () => {
+      for (const [sql, expected] of [
+        ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id GROUP BY w", "orders.warehouse_id"],
+        ["SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id ORDER BY w", "orders.warehouse_id"],
+      ]) {
+        for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
+          const items = rankedItems(sql, databaseType);
+          expect(items[0]?.label, `${databaseType} ${sql}`).toBe(expected);
+        }
       }
     });
 
-    it.each([
-      ["... LIMIT 10 w", "SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id LIMIT 10 w", "SELECT * FROM orders LIMIT 10 w"],
-      ["... UNION w", "SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id UNION w", "SELECT * FROM orders UNION w"],
-    ])("ranks the same items with and without a preceding join predicate for %s", (_label, withJoin, withoutJoin) => {
-      for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
-        const joined = rankedItems(withJoin, databaseType);
-        const plain = rankedItems(withoutJoin, databaseType);
-        expect(joined[0]?.label, `${databaseType} ${withJoin}`).toBe(plain[0]?.label);
-        expect(joined[0]?.type, `${databaseType} ${withJoin}`).toBe(plain[0]?.type);
+    it("ranks the same items with and without a preceding join predicate for %s", () => {
+      for (const [_label, withJoin, withoutJoin] of [
+        ["... LIMIT 10 w", "SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id LIMIT 10 w", "SELECT * FROM orders LIMIT 10 w"],
+        ["... UNION w", "SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id UNION w", "SELECT * FROM orders UNION w"],
+      ]) {
+        for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
+          const joined = rankedItems(withJoin, databaseType);
+          const plain = rankedItems(withoutJoin, databaseType);
+          expect(joined[0]?.label, `${databaseType} ${withJoin}`).toBe(plain[0]?.label);
+          expect(joined[0]?.type, `${databaseType} ${withJoin}`).toBe(plain[0]?.type);
+        }
       }
     });
   });
 });
 
 describe("SQL Server datepart completion", () => {
-  it.each(["DATEADD", "DATEDIFF", "DATEPART", "DATENAME"])("suggests datepart values for the first %s argument", (functionName) => {
-    const sql = `SELECT ${functionName}(d`;
-    const items = buildSqlCompletionItems(sql, sql.length, {
-      tables: [],
-      columnsByTable: new Map(),
-      databaseType: "sqlserver",
-      dialect: "sqlserver",
-      keywordCase: "lower",
-    });
+  it("suggests datepart values for the first %s argument", () => {
+    for (const functionName of ["DATEADD", "DATEDIFF", "DATEPART", "DATENAME"]) {
+      const sql = `SELECT ${functionName}(d`;
+      const items = buildSqlCompletionItems(sql, sql.length, {
+        tables: [],
+        columnsByTable: new Map(),
+        databaseType: "sqlserver",
+        dialect: "sqlserver",
+        keywordCase: "lower",
+      });
 
-    expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: "day", type: "keyword" }), expect.objectContaining({ label: "dayofyear", type: "keyword" })]));
-    expect(items.some((item) => item.label === "deadlock_priority")).toBe(false);
+      expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: "day", type: "keyword" }), expect.objectContaining({ label: "dayofyear", type: "keyword" })]));
+      expect(items.some((item) => item.label === "deadlock_priority")).toBe(false);
+    }
   });
 
   it("auto-opens the datepart list immediately after the opening parenthesis", () => {
@@ -621,19 +660,21 @@ SELECT @`;
 });
 
 describe("MySQL DESCRIBE table completion", () => {
-  it.each(["DESC", "DESCRIBE"])("treats %s as a table-name context", (keyword) => {
-    const sql = `${keyword} ord`;
-    const options = { databaseType: "mysql", dialect: "mysql" } as const;
-    const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), getSqlCompletionContext(sql, sql.length, options));
-    expect(context.suggestTables).toBe(true);
-    expect(shouldAutoOpenSqlCompletion(sql, sql.length, options)).toBe(true);
-    expect(
-      buildSqlCompletionItemsFromContext(context, {
-        tables: [{ name: "orders" }],
-        columnsByTable: new Map(),
-        ...options,
-      }),
-    ).toEqual(expect.arrayContaining([expect.objectContaining({ label: "orders", type: "table" })]));
+  it("treats %s as a table-name context", () => {
+    for (const keyword of ["DESC", "DESCRIBE"]) {
+      const sql = `${keyword} ord`;
+      const options = { databaseType: "mysql", dialect: "mysql" } as const;
+      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, options), getSqlCompletionContext(sql, sql.length, options));
+      expect(context.suggestTables).toBe(true);
+      expect(shouldAutoOpenSqlCompletion(sql, sql.length, options)).toBe(true);
+      expect(
+        buildSqlCompletionItemsFromContext(context, {
+          tables: [{ name: "orders" }],
+          columnsByTable: new Map(),
+          ...options,
+        }),
+      ).toEqual(expect.arrayContaining([expect.objectContaining({ label: "orders", type: "table" })]));
+    }
   });
 
   it("does not treat PostgreSQL ORDER BY DESC as a table-name context", () => {
@@ -653,20 +694,22 @@ describe("MySQL DESCRIBE table completion", () => {
 });
 
 describe("PostgreSQL sequence literal completion", () => {
-  it.each(["nextval", "currval", "setval"])("recognizes the first %s regclass literal", (functionName) => {
-    const sql = `SELECT ${functionName}('public.order_`;
-    const context = getPostgresSequenceLiteralCompletionContext(sql, sql.length, "postgres");
+  it("recognizes the first %s regclass literal", () => {
+    for (const functionName of ["nextval", "currval", "setval"]) {
+      const sql = `SELECT ${functionName}('public.order_`;
+      const context = getPostgresSequenceLiteralCompletionContext(sql, sql.length, "postgres");
 
-    expect(context).toEqual(
-      expect.objectContaining({
-        prefix: "order_",
-        schema: "public",
-        schemaQuoted: false,
-        nameQuoted: false,
-      }),
-    );
-    expect(context?.from).toBe(sql.lastIndexOf("order_"));
-    expect(shouldAutoOpenSqlCompletion(sql, sql.length, { databaseType: "postgres" })).toBe(true);
+      expect(context).toEqual(
+        expect.objectContaining({
+          prefix: "order_",
+          schema: "public",
+          schemaQuoted: false,
+          nameQuoted: false,
+        }),
+      );
+      expect(context?.from).toBe(sql.lastIndexOf("order_"));
+      expect(shouldAutoOpenSqlCompletion(sql, sql.length, { databaseType: "postgres" })).toBe(true);
+    }
   });
 
   it("preserves quoted mixed-case schema and sequence identifiers", () => {
@@ -1136,20 +1179,22 @@ describe("PostgreSQL sequence literal completion", () => {
     );
   });
 
-  it.each([
-    ["SELECT 'order_", "postgres"],
-    ["SELECT nextval('order_", "mysql"],
-    ["SELECT nextval('order_') || 'suffix", "postgres"],
-    ["SELECT setval(42, 'order_", "postgres"],
-    ["SELECT app.nextval('order_", "postgres"],
-    ["SELECT app. nextval('order_", "postgres"],
-    ["SELECT app.pg_catalog.nextval('order_", "postgres"],
-    [`SELECT "PG_CATALOG".nextval('order_`, "postgres"],
-    ["SELECT $$ nextval('order_", "postgres"],
-    ["SELECT $body$ nextval('order_", "postgres"],
-  ] as const)("does not enable sequence completion for unrelated literals: %s (%s)", (sql, databaseType) => {
-    expect(getPostgresSequenceLiteralCompletionContext(sql, sql.length, databaseType)).toBeNull();
-    expect(shouldAutoOpenSqlCompletion(sql, sql.length, { databaseType })).toBe(false);
+  it("does not enable sequence completion for unrelated literals: %s (%s)", () => {
+    for (const [sql, databaseType] of [
+      ["SELECT 'order_", "postgres"],
+      ["SELECT nextval('order_", "mysql"],
+      ["SELECT nextval('order_') || 'suffix", "postgres"],
+      ["SELECT setval(42, 'order_", "postgres"],
+      ["SELECT app.nextval('order_", "postgres"],
+      ["SELECT app. nextval('order_", "postgres"],
+      ["SELECT app.pg_catalog.nextval('order_", "postgres"],
+      [`SELECT "PG_CATALOG".nextval('order_`, "postgres"],
+      ["SELECT $$ nextval('order_", "postgres"],
+      ["SELECT $body$ nextval('order_", "postgres"],
+    ] as const) {
+      expect(getPostgresSequenceLiteralCompletionContext(sql, sql.length, databaseType)).toBeNull();
+      expect(shouldAutoOpenSqlCompletion(sql, sql.length, { databaseType })).toBe(false);
+    }
   });
 });
 
@@ -1252,33 +1297,35 @@ describe("SELECT star expansion", () => {
     ).toBe("id, ap.created_at");
   });
 
-  it.each([
-    ["postgres", "postgres", '"Order Alias"', '"created at"'],
-    ["mysql", "mysql", "`Order Alias`", "`created at`"],
-    ["sqlserver", "sqlserver", "[Order Alias]", "[created at]"],
-    ["oracle", "mysql", '"Order Alias"', '"created at"'],
-  ] as const)("preserves a quoted %s alias for every expanded column", (databaseType, dialect, qualifierSql, quotedColumn) => {
-    const sql = `SELECT ${qualifierSql}.* FROM orders AS ${qualifierSql}`;
-    const cursor = sql.indexOf("*") + 1;
-    const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, cursor, { databaseType, dialect }), getSqlCompletionContext(sql, cursor, { databaseType, dialect }));
+  it("preserves a quoted %s alias for every expanded column", () => {
+    for (const [databaseType, dialect, qualifierSql, quotedColumn] of [
+      ["postgres", "postgres", '"Order Alias"', '"created at"'],
+      ["mysql", "mysql", "`Order Alias`", "`created at`"],
+      ["sqlserver", "sqlserver", "[Order Alias]", "[created at]"],
+      ["oracle", "mysql", '"Order Alias"', '"created at"'],
+    ] as const) {
+      const sql = `SELECT ${qualifierSql}.* FROM orders AS ${qualifierSql}`;
+      const cursor = sql.indexOf("*") + 1;
+      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, cursor, { databaseType, dialect }), getSqlCompletionContext(sql, cursor, { databaseType, dialect }));
 
-    expect(
-      buildSelectStarExpansion(
-        context,
-        new Map([
-          [
-            "orders",
+      expect(
+        buildSelectStarExpansion(
+          context,
+          new Map([
             [
-              { name: "id", table: "orders" },
-              { name: "created at", table: "orders" },
+              "orders",
+              [
+                { name: "id", table: "orders" },
+                { name: "created at", table: "orders" },
+              ],
             ],
-          ],
-        ]),
-        dialect,
-        qualifierSql,
-        databaseType,
-      ),
-    ).toBe(`${databaseType === "oracle" ? '"id"' : "id"}, ${qualifierSql}.${quotedColumn}`);
+          ]),
+          dialect,
+          qualifierSql,
+          databaseType,
+        ),
+      ).toBe(`${databaseType === "oracle" ? '"id"' : "id"}, ${qualifierSql}.${quotedColumn}`);
+    }
   });
 
   it("does not quote all-uppercase Oracle columns when expanding alias.* (regression #9163)", () => {
@@ -1330,25 +1377,27 @@ describe("SELECT star expansion", () => {
     ).toBe("AGENT_NAME, SPARE1");
   });
 
-  it.each([
-    ["oracle", "mysql"],
-    ["oracle", undefined],
-    ["oceanbase-oracle", "mysql"],
-    ["oceanbase-oracle", undefined],
-    [undefined, "oracle"],
-  ] as const)("preserves required Oracle column quotes with databaseType %s and dialect %s", (databaseType, dialect) => {
-    const columnsByTable = new Map([["orders", ["OrderId", "order_id", "AGENT_NAME", "SELECT", "created at", "ACCOUNT$SYS"].map((name) => ({ name, table: "orders" }))]]);
-    const contextOptions = { databaseType, dialect: "mysql" as const };
+  it("preserves required Oracle column quotes with databaseType %s and dialect %s", () => {
+    for (const [databaseType, dialect] of [
+      ["oracle", "mysql"],
+      ["oracle", undefined],
+      ["oceanbase-oracle", "mysql"],
+      ["oceanbase-oracle", undefined],
+      [undefined, "oracle"],
+    ] as const) {
+      const columnsByTable = new Map([["orders", ["OrderId", "order_id", "AGENT_NAME", "SELECT", "created at", "ACCOUNT$SYS"].map((name) => ({ name, table: "orders" }))]]);
+      const contextOptions = { databaseType, dialect: "mysql" as const };
 
-    for (const [sql, expected] of [
-      ["SELECT o.* FROM orders o", '"OrderId", o."order_id", o.AGENT_NAME, o."SELECT", o."created at", o.ACCOUNT$SYS'],
-      ["SELECT * FROM orders", '"OrderId", "order_id", AGENT_NAME, "SELECT", "created at", ACCOUNT$SYS'],
-    ]) {
-      const cursor = sql.indexOf("*") + 1;
-      const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, cursor, contextOptions), getSqlCompletionContext(sql, cursor, contextOptions));
+      for (const [sql, expected] of [
+        ["SELECT o.* FROM orders o", '"OrderId", o."order_id", o.AGENT_NAME, o."SELECT", o."created at", o.ACCOUNT$SYS'],
+        ["SELECT * FROM orders", '"OrderId", "order_id", AGENT_NAME, "SELECT", "created at", ACCOUNT$SYS'],
+      ]) {
+        const cursor = sql.indexOf("*") + 1;
+        const context = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, cursor, contextOptions), getSqlCompletionContext(sql, cursor, contextOptions));
 
-      expect(buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType)).toBe(expected);
-      expect(buildSelectStarExpansion(context, new Map(), dialect, context.qualifier, databaseType)).toBeNull();
+        expect(buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType)).toBe(expected);
+        expect(buildSelectStarExpansion(context, new Map(), dialect, context.qualifier, databaseType)).toBeNull();
+      }
     }
   });
 
@@ -2197,13 +2246,15 @@ describe("sqlCompletion scoped context classification", () => {
 
   // dbx#14144: re-indenting an existing select list with spaces or Tab must not
   // pop up column suggestions that Tab would then insert in front of the text.
-  it.each([
-    ["spaces", "    "],
-    ["tab", "\t"],
-  ])("does not auto-open completion when %s are typed in front of existing text", (_label, indent) => {
-    const before = `WITH RECURSIVE menu_tree AS (\n  SELECT\n${indent}`;
-    const sql = `${before}r.id, r.permission_name FROM os_system_resource r\n)\nSELECT * FROM menu_tree`;
-    expect(shouldAutoOpenSqlCompletion(sql, before.length, { databaseType: "mysql" })).toBe(false);
+  it("does not auto-open completion when %s are typed in front of existing text", () => {
+    for (const [_label, indent] of [
+      ["spaces", "    "],
+      ["tab", "\t"],
+    ]) {
+      const before = `WITH RECURSIVE menu_tree AS (\n  SELECT\n${indent}`;
+      const sql = `${before}r.id, r.permission_name FROM os_system_resource r\n)\nSELECT * FROM menu_tree`;
+      expect(shouldAutoOpenSqlCompletion(sql, before.length, { databaseType: "mysql" })).toBe(false);
+    }
   });
 
   it("does not auto-open completion for whitespace typed right before the next column of a select list", () => {
@@ -2256,16 +2307,18 @@ describe("sqlCompletion scoped context classification", () => {
   });
 
   // #14637
-  it.each([
-    ["INSERT IGNORE INTO orders (", undefined, "orders"],
-    ["insert ignore into `shop`.`orders` (id, ", "shop", "orders"],
-  ])("classifies MySQL INSERT IGNORE column-list contexts: %s", (sql, schema, table) => {
-    const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql" });
+  it("classifies MySQL INSERT IGNORE column-list contexts: %s", () => {
+    for (const [sql, schema, table] of [
+      ["INSERT IGNORE INTO orders (", undefined, "orders"],
+      ["insert ignore into `shop`.`orders` (id, ", "shop", "orders"],
+    ]) {
+      const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql" });
 
-    expect(context.contextKind).toBe("column");
-    expect(context.insertSchema).toBe(schema);
-    expect(context.insertTable).toBe(table);
-    expect(context.exclusiveColumnSuggestions).toBe(true);
+      expect(context.contextKind).toBe("column");
+      expect(context.insertSchema).toBe(schema);
+      expect(context.insertTable).toBe(table);
+      expect(context.exclusiveColumnSuggestions).toBe(true);
+    }
   });
 
   it("classifies UPDATE SET column contexts", () => {
@@ -2419,15 +2472,17 @@ describe("sqlCompletion scoped context classification", () => {
       );
     };
 
-    it.each([
-      ["the select list", "with t as (\nselect serial_no, al from pos_detail\n)", "al from", 2],
-      ["the select list with an outer query", "with t as (\nselect serial_no, al from pos_detail\n)\nselect * from t", "al from", 2],
-      ["the where clause", "with t as (\nselect serial_no from pos_detail where al\n)", "where al", "where al".length],
-    ])("suggests bare columns of the body's single table in %s", (_place, sql, marker, offset) => {
-      const cursor = sql.indexOf(marker) + offset;
-      for (const applies of columnApplies(sql, cursor)) {
-        expect(applies).toEqual(expect.arrayContaining(["alipay", "serial_no"]));
-        expect(applies.some((apply) => apply.startsWith("pos_detail.") || apply.startsWith("t."))).toBe(false);
+    it("suggests bare columns of the body's single table in %s", () => {
+      for (const [_place, sql, marker, offset] of [
+        ["the select list", "with t as (\nselect serial_no, al from pos_detail\n)", "al from", 2],
+        ["the select list with an outer query", "with t as (\nselect serial_no, al from pos_detail\n)\nselect * from t", "al from", 2],
+        ["the where clause", "with t as (\nselect serial_no from pos_detail where al\n)", "where al", "where al".length],
+      ]) {
+        const cursor = sql.indexOf(marker) + offset;
+        for (const applies of columnApplies(sql, cursor)) {
+          expect(applies).toEqual(expect.arrayContaining(["alipay", "serial_no"]));
+          expect(applies.some((apply) => apply.startsWith("pos_detail.") || apply.startsWith("t."))).toBe(false);
+        }
       }
     });
 
@@ -2687,27 +2742,29 @@ describe("sqlCompletion scoped metadata ranking", () => {
     expect(items.find((item) => item.label === "scratch")?.apply).toBe("scratch");
   });
 
-  it.each([
-    ["never", "customers"],
-    ["always", "sales.customers"],
-  ] as const)("applies the %s policy to foreign-key table suggestions", (tableCompletionSchemaQualification, expectedApply) => {
-    const sql = "SELECT * FROM sales.orders o JOIN cus";
-    const items = buildSqlCompletionItems(sql, sql.length, {
-      databaseType: "postgres",
-      dialect: "postgres",
-      tables: [
-        { name: "orders", schema: "sales", type: "table" },
-        { name: "customers", schema: "sales", type: "table" },
-      ],
-      columnsByTable: new Map(),
-      foreignKeysByTable: new Map([["sales.orders", [{ name: "orders_customer_id_fkey", column: "customer_id", ref_table: "customers", ref_schema: "sales", ref_column: "id" }]]]),
-      tableCompletionSchemaQualification,
-    });
-    const customers = items.filter((item) => item.type === "table" && item.label === "customers");
+  it("applies the %s policy to foreign-key table suggestions", () => {
+    for (const [tableCompletionSchemaQualification, expectedApply] of [
+      ["never", "customers"],
+      ["always", "sales.customers"],
+    ] as const) {
+      const sql = "SELECT * FROM sales.orders o JOIN cus";
+      const items = buildSqlCompletionItems(sql, sql.length, {
+        databaseType: "postgres",
+        dialect: "postgres",
+        tables: [
+          { name: "orders", schema: "sales", type: "table" },
+          { name: "customers", schema: "sales", type: "table" },
+        ],
+        columnsByTable: new Map(),
+        foreignKeysByTable: new Map([["sales.orders", [{ name: "orders_customer_id_fkey", column: "customer_id", ref_table: "customers", ref_schema: "sales", ref_column: "id" }]]]),
+        tableCompletionSchemaQualification,
+      });
+      const customers = items.filter((item) => item.type === "table" && item.label === "customers");
 
-    expect(customers).toHaveLength(1);
-    expect(customers[0]?.apply).toBe(expectedApply);
-    expect(customers[0]?.detail).toContain("related by");
+      expect(customers).toHaveLength(1);
+      expect(customers[0]?.apply).toBe(expectedApply);
+      expect(customers[0]?.detail).toContain("related by");
+    }
   });
 
   it("does not repeat an already typed quoted schema or SQL Server database/schema qualifier", () => {
@@ -2963,18 +3020,20 @@ describe("select alias visibility", () => {
 });
 
 describe("line block statement boundary", () => {
-  it.each(["-- explanatory comment", "/* explanatory comment */", "/*\n explanatory comment\n*/"])("keeps column sources after %s", (comment) => {
-    const sql = `select na\n${comment}\nfrom users`;
-    const cursor = "select na".length;
-    const context = getSqlCompletionContext(sql, cursor, { databaseType: "iris" });
+  it("keeps column sources after %s", () => {
+    for (const comment of ["-- explanatory comment", "/* explanatory comment */", "/*\n explanatory comment\n*/"]) {
+      const sql = `select na\n${comment}\nfrom users`;
+      const cursor = "select na".length;
+      const context = getSqlCompletionContext(sql, cursor, { databaseType: "iris" });
 
-    expect(context.referencedTables.map((table) => table.name)).toEqual(["users"]);
-    const items = buildSqlCompletionItems(sql, cursor, {
-      databaseType: "iris",
-      tables: [{ name: "users", type: "table" }],
-      columnsByTable: new Map([["users", [{ name: "name", table: "users", key: "name" } as never]]]),
-    });
-    expect(items.some((item) => item.label === "name")).toBe(true);
+      expect(context.referencedTables.map((table) => table.name)).toEqual(["users"]);
+      const items = buildSqlCompletionItems(sql, cursor, {
+        databaseType: "iris",
+        tables: [{ name: "users", type: "table" }],
+        columnsByTable: new Map([["users", [{ name: "name", table: "users", key: "name" } as never]]]),
+      });
+      expect(items.some((item) => item.label === "name")).toBe(true);
+    }
   });
 
   it("still ends the block at a blank line before a new statement", () => {
@@ -3059,12 +3118,14 @@ describe("select-list function argument completion", () => {
 
   const aggregateTemplates = ["SELECT\n  SUM(CNKI_CITATIONS) AS cnkiCitations,\n  SUM(CNKI_DOW|) AS cnkiDownloads\nFROM\n  daily_statistic", "SELECT stat_date, CNKI_CITATIONS, COUNT(CNKI_DOW|) FROM daily_statistic", "SELECT stat_date, CNKI_CITATIONS, ROUND(AVG(CNKI_DOW|), 2) FROM daily_statistic"];
 
-  it.each(aggregateTemplates)("suggests columns inside an aggregate after earlier projections: %s", (template) => {
-    const cursor = template.indexOf("|");
-    const sql = template.replace("|", "");
-    const items = buildSqlCompletionItems(sql, cursor, options);
+  it("suggests columns inside an aggregate after earlier projections: %s", () => {
+    for (const template of aggregateTemplates) {
+      const cursor = template.indexOf("|");
+      const sql = template.replace("|", "");
+      const items = buildSqlCompletionItems(sql, cursor, options);
 
-    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toContain("CNKI_DOWNLOADS");
+      expect(items.filter((item) => item.type === "column").map((item) => item.label)).toContain("CNKI_DOWNLOADS");
+    }
   });
 
   it("does not offer select-list-only items inside an aggregate", () => {
@@ -3209,55 +3270,61 @@ describe("quoted identifier completion filtering (issue #12008)", () => {
   // completion result's `from` to the cursor. A quoted-identifier completion
   // replaces the opening quote too, so that span starts with `` ` ``/`"`/`[`
   // and no identifier label can ever match it, leaving the menu empty.
-  it.each([
-    ["`test_", "test_", "test_"],
-    ['"test_', "test_", "test_"],
-    ["[test_", "test_", "test_"],
-    ["`test_`", "test_", "test_"],
-    ['"test_"', "test_", "test_"],
-    ["[test_]", "test_", "test_"],
-  ])("maps the quoted span %s with prefix %s back to %s", (query, prefix, expected) => {
-    expect(quotedCompletionFilterPrefix(query, prefix)).toBe(expected);
+  it("maps the quoted span %s with prefix %s back to %s", () => {
+    for (const [query, prefix, expected] of [
+      ["`test_", "test_", "test_"],
+      ['"test_', "test_", "test_"],
+      ["[test_", "test_", "test_"],
+      ["`test_`", "test_", "test_"],
+      ['"test_"', "test_", "test_"],
+      ["[test_]", "test_", "test_"],
+    ]) {
+      expect(quotedCompletionFilterPrefix(query, prefix)).toBe(expected);
+    }
   });
 
-  it.each([
-    ["test_", "test_"],
-    ["`other_", "test_"],
-    ["`test", "test_"],
-    ["tes", "test_"],
-    ["", "test_"],
-  ])("leaves %s (prefix %s) to CodeMirror's own matcher", (query, prefix) => {
-    expect(quotedCompletionFilterPrefix(query, prefix)).toBeUndefined();
+  it("leaves %s (prefix %s) to CodeMirror's own matcher", () => {
+    for (const [query, prefix] of [
+      ["test_", "test_"],
+      ["`other_", "test_"],
+      ["`test", "test_"],
+      ["tes", "test_"],
+      ["", "test_"],
+    ]) {
+      expect(quotedCompletionFilterPrefix(query, prefix)).toBeUndefined();
+    }
   });
 });
 
 describe("Spanner keyword completion (issue #13129)", () => {
-  it.each([
-    "CREATE CHANGE STREAM",
-    "CREATE SEARCH INDEX",
-    "CREATE VECTOR INDEX",
-    "CREATE PROPERTY GRAPH",
-    "INTERLEAVE IN PARENT",
-    "STORING",
-    "PENDING_COMMIT_TIMESTAMP",
-    "GENERATE_UUID",
-    // Ported from the overlapping #13138 (row-deletion policies, DML exits,
-    // scalar types, sequence options) so one list carries the full dialect.
-    "ROW DELETION POLICY",
-    "THEN RETURN",
-    "INSERT OR UPDATE",
-    "SQL SECURITY INVOKER",
-    "BIT_REVERSED_POSITIVE",
-    "INT64",
-  ])("offers %s", (label) => {
-    const sql = "CREATE ";
-    const items = buildSqlCompletionItems(sql, sql.length, {
-      databaseType: "spanner",
-      tables: [],
-      columnsByTable: new Map(),
-    });
+  it("offers %s", () => {
+    for (const label of [
+      "CREATE CHANGE STREAM",
+      "CREATE SEARCH INDEX",
+      "CREATE VECTOR INDEX",
+      "CREATE PROPERTY GRAPH",
+      "INTERLEAVE IN PARENT",
+      "STORING",
+      "PENDING_COMMIT_TIMESTAMP",
+      "GENERATE_UUID",
+      // Ported from the overlapping #13138 (row-deletion policies, DML exits,
+      // scalar types, sequence options) so one list carries the full dialect.
+      "ROW DELETION POLICY",
+      "THEN RETURN",
+      "INSERT OR UPDATE",
+      "SQL SECURITY INVOKER",
+      "BIT_REVERSED_POSITIVE",
+      "INT64",
+    ]) {
+      const sql = "CREATE ";
+      const items = buildSqlCompletionItems(sql, sql.length, {
+        databaseType: "spanner",
+        tables: [],
+        columnsByTable: new Map(),
+      });
 
-    expect(items.some((item) => item.label === label)).toBe(true);
+      expect(items.some((item) => item.label === label)).toBe(true);
+    }
   });
 
   it("keeps BigQuery-only syntax out of the Spanner keyword list", () => {
@@ -3455,36 +3522,38 @@ describe("SQL completion across statement-ending placeholders (#16436)", () => {
     ]),
   };
 
-  it.each([
-    ["mysql", "SELECT * FROM users WHERE id = #{id};\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = #{占位符};\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = #{params.user.id};\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = #{ id };\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id IN (#{id});\nsel"],
-    ["mysql", "SELECT * FROM users WHERE a = #{a} AND b = #{b};\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = #{id}; sel"],
-    ["mysql", "SELECT * FROM users WHERE id = #{id};\r\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = ${id};\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = [${id}];\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = :id;\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = ?;\nsel"],
-    ["mysql", "SELECT * FROM users WHERE id = @id;\nsel"],
-    ["mysql", "SELECT * FROM users WHERE name = '#{id}';\nsel"],
-    ["doris", "SELECT * FROM users WHERE id = #{id};\nsel"],
-    ["doris", "SELECT * FROM users WHERE id = ${id};\nsel"],
-  ] as const)("resets statement scope after placeholder-terminated %s SQL when parameter syntax is enabled: %s", (databaseType, sql) => {
-    const context = getSqlCompletionContext(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled });
-    const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
-    const standaloneItems = buildSqlCompletionItems("sel", 3, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
-    const semanticContext = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled }), context);
+  it("resets statement scope after placeholder-terminated %s SQL when parameter syntax is enabled: %s", () => {
+    for (const [databaseType, sql] of [
+      ["mysql", "SELECT * FROM users WHERE id = #{id};\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = #{占位符};\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = #{params.user.id};\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = #{ id };\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id IN (#{id});\nsel"],
+      ["mysql", "SELECT * FROM users WHERE a = #{a} AND b = #{b};\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = #{id}; sel"],
+      ["mysql", "SELECT * FROM users WHERE id = #{id};\r\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = ${id};\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = [${id}];\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = :id;\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = ?;\nsel"],
+      ["mysql", "SELECT * FROM users WHERE id = @id;\nsel"],
+      ["mysql", "SELECT * FROM users WHERE name = '#{id}';\nsel"],
+      ["doris", "SELECT * FROM users WHERE id = #{id};\nsel"],
+      ["doris", "SELECT * FROM users WHERE id = ${id};\nsel"],
+    ] as const) {
+      const context = getSqlCompletionContext(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled });
+      const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
+      const standaloneItems = buildSqlCompletionItems("sel", 3, { ...usersMetadata, databaseType, parameterOptions: mybatisEnabled });
+      const semanticContext = sqlCompletionContextFromSemantic(buildSqlSemanticModel(sql, sql.length, { databaseType, parameterOptions: mybatisEnabled }), context);
 
-    expect(context).toMatchObject({ prefix: "sel", referencedTables: [], suggestColumns: false, suggestKeywords: true, statementKind: "unknown" });
-    expect(semanticContext.referencedTables).toEqual([]);
-    expect(semanticContext.suggestColumns).toBe(false);
-    expect(items).toEqual(standaloneItems);
-    expect(items.some((item) => item.type === "column")).toBe(false);
-    expect(items.some((item) => item.type === "snippet" && item.label === "select *")).toBe(true);
-    expect(items.some((item) => item.type === "keyword" && item.label === "SELECT")).toBe(true);
+      expect(context).toMatchObject({ prefix: "sel", referencedTables: [], suggestColumns: false, suggestKeywords: true, statementKind: "unknown" });
+      expect(semanticContext.referencedTables).toEqual([]);
+      expect(semanticContext.suggestColumns).toBe(false);
+      expect(items).toEqual(standaloneItems);
+      expect(items.some((item) => item.type === "column")).toBe(false);
+      expect(items.some((item) => item.type === "snippet" && item.label === "select *")).toBe(true);
+      expect(items.some((item) => item.type === "keyword" && item.label === "SELECT")).toBe(true);
+    }
   });
 
   it("contrasts MyBatis enabled vs disabled/default completion on next statement and leading #{tag} comment lines", () => {
@@ -3531,20 +3600,22 @@ describe("SQL completion across statement-ending placeholders (#16436)", () => {
     expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
   });
 
-  it.each([
-    ["real hash comment", "SELECT * FROM users WHERE id = 1 # comment;\nAND sel", mybatisEnabled],
-    ["real hash comment after placeholder", "SELECT * FROM users WHERE id = #{id} # comment;\nAND sel", mybatisEnabled],
-    ["malformed placeholder", "SELECT * FROM users WHERE id = #{1bad};\nAND sel", mybatisEnabled],
-    ["empty braces", "SELECT * FROM users WHERE id = #{};\nAND sel", mybatisEnabled],
-    ["spaces in placeholder name", "SELECT * FROM users WHERE id = #{not a name};\nAND sel", mybatisEnabled],
-    ["omitted parameterOptions", "SELECT * FROM users WHERE id = #{id};\nAND sel", undefined],
-    ["disabled MyBatis syntax", "SELECT * FROM users WHERE id = #{id};\nAND sel", { enabledSyntaxes: ["shell"] as const }],
-  ] as const)("keeps semicolons inside MySQL hash comments from splitting the statement: %s", (_label, sql, parameterOptions) => {
-    const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql", parameterOptions });
-    const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions });
+  it("keeps semicolons inside MySQL hash comments from splitting the statement: %s", () => {
+    for (const [_label, sql, parameterOptions] of [
+      ["real hash comment", "SELECT * FROM users WHERE id = 1 # comment;\nAND sel", mybatisEnabled],
+      ["real hash comment after placeholder", "SELECT * FROM users WHERE id = #{id} # comment;\nAND sel", mybatisEnabled],
+      ["malformed placeholder", "SELECT * FROM users WHERE id = #{1bad};\nAND sel", mybatisEnabled],
+      ["empty braces", "SELECT * FROM users WHERE id = #{};\nAND sel", mybatisEnabled],
+      ["spaces in placeholder name", "SELECT * FROM users WHERE id = #{not a name};\nAND sel", mybatisEnabled],
+      ["omitted parameterOptions", "SELECT * FROM users WHERE id = #{id};\nAND sel", undefined],
+      ["disabled MyBatis syntax", "SELECT * FROM users WHERE id = #{id};\nAND sel", { enabledSyntaxes: ["shell"] as const }],
+    ] as const) {
+      const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql", parameterOptions });
+      const items = buildSqlCompletionItems(sql, sql.length, { ...usersMetadata, databaseType: "mysql", parameterOptions });
 
-    expect(context.referencedTables.map((table) => table.name)).toEqual(["users"]);
-    expect(context.suggestColumns).toBe(true);
-    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
+      expect(context.referencedTables.map((table) => table.name)).toEqual(["users"]);
+      expect(context.suggestColumns).toBe(true);
+      expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(expect.arrayContaining(["seller_id", "selected_at"]));
+    }
   });
 });

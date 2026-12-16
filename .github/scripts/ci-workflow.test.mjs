@@ -137,11 +137,11 @@ test("stable Rust, Agent and overall gates always inspect selected upstream resu
   }
 });
 
-test("frontend tests use two shards on separate runners", () => {
+test("frontend tests use four shards on separate runners", () => {
   const content = job("frontend-test");
   assert.match(content, /fail-fast: false/);
-  assert.match(content, /shard: \[1, 2\]/);
-  assert.ok(content.includes("--shard=${{ matrix.shard }}/2"));
+  assert.match(content, /shard: \[1, 2, 3, 4\]/);
+  assert.ok(content.includes("--shard=${{ matrix.shard }}/4"));
   assert.ok(content.includes("--reporter=github-actions"));
   assert.ok(content.includes("ci-vitest-file-timing-reporter.mjs"));
   assert.doesNotMatch(job("frontend-typecheck"), /vitest|oxfmt|oxlint/);

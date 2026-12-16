@@ -6,23 +6,29 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
-import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
+import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
-import { editablePrimaryKeys, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
+import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
 import type { ColumnInfo, QueryTab } from "@/types/database";
 import { useToast } from "@/composables/useToast";
+import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
+import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { invalidateTableMetadataCache, loadTableColumns, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS } from "@/lib/metadata/tableMetadataCache";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import { applyMongoFindSort } from "@/lib/mongo/mongoShellCommand";
 import { uuid } from "@/lib/common/utils";
-import { simpleDataGridOrderByReferencesMissingColumn, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
-import { continuousQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
+import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
 
@@ -41,7 +47,11 @@ function visibleQuerySortColumns(columns: string[], hiddenColumnIndexes: number[
   return { resultColumns, columnIndex: visibleColumnIndex };
 }
 
-export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>) {
+export interface UseDataGridActionsOptions {
+  confirmReplacePendingResultChanges?: (tab: QueryTab, options?: { allowPrompt?: boolean }) => Promise<"proceed" | "cancelled" | "busy">;
+}
+
+export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>, options: UseDataGridActionsOptions = {}) {
   const { t } = useI18n();
   const { toast } = useToast();
   const connectionStore = useConnectionStore();
@@ -49,6 +59,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   const settingsStore = useSettingsStore();
   const pendingDataReloads = new Set<QueryTab>();
   const metadataRequests = new WeakMap<QueryTab, object>();
+
+  async function allowResultGroupReload(tab: QueryTab, intent?: DataGridReloadIntent): Promise<boolean> {
+    const allowPrompt = intent !== "auto-refresh";
+    if (options.confirmReplacePendingResultChanges) {
+      return (await options.confirmReplacePendingResultChanges(tab, { allowPrompt })) === "proceed";
+    }
+    const state = tabResultGroupPendingChangesState(tab);
+    if (!allowPrompt) return state === undefined;
+    if (state === "saving") {
+      toast(t("grid.queryWhileSaving"), 5000);
+      return false;
+    }
+    return state === undefined;
+  }
 
   // A data-grid action names the tab that emitted the event, so a queued
   // or late-routed event cannot fall back to whichever tab is active now.
@@ -63,6 +87,21 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     // Hosts may hold the acting tab outside the store array; identity comes
     // from the captured id either way.
     return activeTab.value?.id === tabId ? activeTab.value : undefined;
+  }
+
+  function refreshActiveResultRunOptions(tab: QueryTab): { refreshActiveResultRun?: boolean } {
+    // Reloads/pagination/sorting re-run the displayed SQL; they are result-view
+    // operations and must not capture another result run when auto-keep is on.
+    return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
+  }
+
+  // A local sort is applied to the rows already fetched in the browser. Re-running
+  // the underlying query replaces those rows with the connection's natural order,
+  // so the header sort icon would stay lit while the data is no longer sorted.
+  function reapplyLocalSortAfterRefresh(tab: QueryTab): void {
+    if (tab.resultSortMode !== "local" || !tab.resultSortColumn || !tab.resultSortDirection || tab.resultSortColumnIndex === undefined) return;
+    if (!tab.result) return;
+    queryStore.sortTabResultLocally(tab.id, tab.resultSortColumn, tab.resultSortColumnIndex, tab.resultSortDirection);
   }
 
   function activeQueryTargetOptions(tab: QueryTab) {
@@ -107,20 +146,27 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     return typeof limit === "number" && limit > 0 ? { limit, offset: 0 } : undefined;
   }
 
-  function buildTableSql(tab: QueryTab, options: { orderBy?: string; limit?: number; offset?: number; whereInput?: string } = {}): Promise<string> {
+  function buildTableSql(tab: QueryTab, options: { orderBy?: string; limit?: number; offset?: number; whereInput?: string; previewPageSize?: number; includeRowId?: boolean } = {}): Promise<string> {
+    const { previewPageSize, includeRowId, ...sqlOptions } = options;
     const config = connectionStore.getConfig(tab.connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
     const tableMeta = tableMetaForDataTab(tab);
     const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : (tableMeta?.primaryKeys ?? []);
-    const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType);
+    // 已确认该连接拒绝合成行定位器（如 Hologres 拒绝 tableoid，#12647）时不再注入，
+    // 避免无主键表每次打开都报错。
+    const locatorTableKey = tableMeta ? rowIdLocatorTableKey(tab.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName) : undefined;
+    const useRowId = includeRowId ?? (shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta?.tableType, tableMeta?.accessMethod) && !rowIdLocatorUnsupported(tab.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config));
     // 列投影只信任真实元数据列：tableMetaForDataTab 的 fallback 列来自查询
     // 结果（可能是失败结果的 ["Error"]），进入 SQL 会生成非法投影；
     // 真实列缺失时省略 columns 让 builder 生成 SELECT *
     const realColumns = tab.tableMeta?.columns.length ? tab.tableMeta.columns : undefined;
-    const limit = options.limit ?? tableDataPageLimit(tab);
+    const limit = sqlOptions.limit ?? tableDataPageLimit(tab);
+    // The preview budget is a per-fetch byte budget, so it has to be spread over
+    // the rows this fetch returns rather than over the rows it asks for.
     return buildTableSelectSql({
       databaseType: effectiveDbType,
       driverProfile: config?.driver_profile,
+      serverVersion: config?.database_info?.productVersion,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId),
       database: tableMeta?.database,
       schema: tableMeta?.schema,
@@ -129,13 +175,37 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       catalog: tableMeta?.catalog,
       columns: realColumns?.map((column) => column.name),
       primaryKeys,
-      ...tableDataLargeValuePreviewOptions(effectiveDbType, realColumns ?? [], primaryKeys, limit),
+      ...tableDataLargeValuePreviewOptions(effectiveDbType, realColumns ?? [], primaryKeys, previewPageSize ?? limit, config?.db_type === "jdbc"),
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       includeRowId: useRowId,
       limit,
-      injectDefaultTimeSeriesWhere: true,
-      ...options,
+      guardUnboundedScan: true,
+      ...sqlOptions,
     });
+  }
+
+  // 行定位器被服务端拒绝时的降级执行（#12647）：首次带定位器的加载失败后，
+  // 去掉定位器重试一次；重试成功才记住该连接，之后由 buildTableSql 直接跳过
+  // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
+  async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
+    await queryStore.executeTabSql(tab.id, sql, executeOptions);
+    const failedResult = tabResultFor(tab);
+    if (!shouldRetryWithoutRowIdLocator(sql, failedResult)) return;
+    try {
+      const fallbackSql = await rebuildSql();
+      queryStore.updateSql(tab.id, fallbackSql);
+      await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
+      const fallbackMeta = tableMetaForDataTab(tab);
+      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) {
+        markRowIdLocatorUnsupportedForError(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined, queryResultErrorText(failedResult));
+      }
+    } catch {
+      // Keep the fallback/build error visible without changing shared capability memory.
+    }
+  }
+
+  function tabResultFor(tab: QueryTab) {
+    return queryStore.tabs.find((entry) => entry.id === tab.id)?.result;
   }
 
   async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
@@ -155,24 +225,36 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     // still receive its result. Only the latest request may update this tab.
     const requestToken = {};
     metadataRequests.set(tab, requestToken);
-    tab.tableMetaPending = true;
     const metadataGenerationAtStart = connectionStore.metadataGenerationFor(target.connectionId, target.database);
     const trace = options.trace;
 
     console.info("[DBX][reloadData:metadata:ensure-connected:start]", { traceId: trace?.traceId, elapsed: trace?.elapsed() });
-    await connectionStore.ensureConnected(target.connectionId);
+    await connectionStore.ensureConnected(target.connectionId, { skipIfClosedByUser: true });
     console.info("[DBX][reloadData:metadata:ensure-connected:done]", { traceId: trace?.traceId, elapsed: trace?.elapsed() });
     if (metadataRequests.get(tab) !== requestToken || connectionStore.metadataGenerationFor(target.connectionId, target.database) !== metadataGenerationAtStart) {
       console.info("[DBX][reloadData:metadata:superseded-by-connection-generation]", { traceId: trace?.traceId, elapsed: trace?.elapsed(), table: target.tableName });
       return false;
     }
     const config = connectionStore.getConfig(target.connectionId);
+    const effectiveDbType = effectiveDatabaseTypeForConnection(config);
     const querySchema = metadataSchemaForConnection(config, target.database, target.schema);
+    // MySQL owns its row identity across a refresh (see below). Every other
+    // database keeps the existing behavior: the edit gate is closed while the
+    // fresh metadata load runs.
+    if (effectiveDbType !== "mysql") tab.tableMetaPending = true;
+    // MySQL columns do not always report the key that the table loader found
+    // through index discovery (for example unique-key identities). A manual
+    // refresh must not replace that known row identity with an empty set while
+    // the background index load is still running, otherwise `tableMetaPending`
+    // turns the data grid read-only and hides all edit controls (#13503).
+    const preserveMysqlRowIdentity = effectiveDbType === "mysql" && tableMeta.columns.length > 0;
     console.info("[DBX][reloadData:metadata:get-columns:start]", { traceId: trace?.traceId, elapsed: trace?.elapsed(), schema: querySchema, table: target.tableName, columnsOnly: options.columnsOnly === true });
     // 复用共享表元数据缓存（30s TTL + in-flight 去重），多个入口对同一张表
     // 不再各自往返 getColumns/listIndexes。跨连接生命周期的强制重建走 force，
     // 避免同一共享缓存把断链前的旧列再次交回本次 reload。
-    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; rowIdentityResolved: boolean } = options.columnsOnly
+    // StarRocks may expose its key only through the DDL-backed index lookup.
+    const columnsOnly = options.columnsOnly && effectiveDbType !== "starrocks";
+    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = columnsOnly
       ? await (async () => {
           const { columns } = await loadTableColumns({
             connectionId: target.connectionId,
@@ -185,8 +267,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             catalog: target.catalog,
             force: options.force === true,
           });
-          const primaryKeys = editablePrimaryKeys(effectiveDatabaseTypeForConnection(config), columns, target.tableType);
-          return { columns, primaryKeys, rowIdentityResolved: false };
+          const declaredPrimaryKeys = editablePrimaryKeys(effectiveDatabaseTypeForConnection(config), columns, target.tableType);
+          const virtualPrimaryKeys = declaredPrimaryKeys.length > 0 ? [] : loadVirtualRowIdentifier({ connectionId: target.connectionId, database: target.database, catalog: target.catalog, schema: querySchema, tableName: target.tableName }, columns);
+          const primaryKeys = declaredPrimaryKeys.length > 0 ? declaredPrimaryKeys : virtualPrimaryKeys.length > 0 ? virtualPrimaryKeys : preserveMysqlRowIdentity ? tableMeta.primaryKeys : [];
+          return {
+            columns,
+            primaryKeys,
+            ...(virtualPrimaryKeys.length ? { virtualPrimaryKeys } : {}),
+            rowIdentityResolved: primaryKeys.length > 0 || virtualPrimaryKeys.length > 0 || (preserveMysqlRowIdentity && columns.length > 0),
+          };
         })()
       : await (async () => {
           const { metadata } = await loadTableMetadata({
@@ -200,7 +289,21 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             catalog: target.catalog,
             force: options.force === true,
           });
-          return { columns: metadata.columns, primaryKeys: metadata.primaryKeys, rowIdentityResolved: metadata.rowIdentityResolved !== false };
+          // If index discovery failed, columns alone cannot recover a MySQL
+          // key that was already known; keep the previous identity instead of
+          // leaving the tab read-only (#13473, #13503). A successful discovery
+          // that reports no keys still clears it.
+          const preservedMysqlPrimaryKeys = preserveMysqlRowIdentity && metadata.rowIdentityResolved === false && metadata.primaryKeys.length === 0 ? tableMeta.primaryKeys : [];
+          const primaryKeys = metadata.primaryKeys.length > 0 ? metadata.primaryKeys : preservedMysqlPrimaryKeys;
+          return {
+            columns: metadata.columns,
+            primaryKeys,
+            ...(metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: metadata.virtualPrimaryKeys } : {}),
+            // A failed index load leaves rowIdentityResolved false (and uncached), but keys the
+            // columns already declare still identify rows. Preserved MySQL keys or a table that
+            // was already resolved as keyless need no unique-index fallback to keep editing.
+            rowIdentityResolved: metadata.rowIdentityResolved !== false || primaryKeys.length > 0 || (preserveMysqlRowIdentity && metadata.columns.length > 0),
+          };
         })();
     const columns = loaded.columns;
     console.info("[DBX][reloadData:metadata:get-columns:done]", { traceId: trace?.traceId, elapsed: trace?.elapsed(), columnCount: columns.length });
@@ -233,6 +336,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       tableType: target.tableType,
       columns,
       primaryKeys,
+      ...(loaded.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: loaded.virtualPrimaryKeys } : {}),
     };
     if (loaded.rowIdentityResolved) {
       queryStore.setTableMeta(target.tabId, refreshedMeta);
@@ -246,7 +350,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const tab = resolveActionTab(tabId);
     if (!tab) return;
     queryStore.updateSql(tab.id, sql);
-    await queryStore.executeTabSql(tab.id, sql, { preserveResultDuringExecution: true });
+    const executeOptions = { preserveResultDuringExecution: true };
+    if (tab.mode === "data" && sql.includes(DBX_ROWID_COLUMN) && tableMetaForDataTab(tab)) {
+      await executeTableDataSqlWithRowIdFallback(tab, sql, executeOptions, () =>
+        buildTableSql(tab, {
+          whereInput: tab.whereInput,
+          orderBy: combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput),
+          limit: tableDataPageLimit(tab),
+          offset: 0,
+          includeRowId: false,
+        }),
+      );
+      return;
+    }
+    await queryStore.executeTabSql(tab.id, sql, executeOptions);
   }
 
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
@@ -256,6 +373,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     if (tab.mode === "data" && tableMetaForDataTab(tab)) {
+      if (intent === "auto-refresh" && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration)) return;
       if (pendingDataReloads.has(tab)) return;
       pendingDataReloads.add(tab);
       const registered = queryStore.tabs.includes(tab);
@@ -321,10 +439,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         const connectionGeneration = connectionStore.metadataGenerationFor(tab.connectionId, tab.database);
         const lifecycleStale = isDataTabMetadataLifecycleStale(tab, connectionGeneration);
         const shouldRefreshMetadata = lifecycleStale || tab.tableMetaPending || !hasRealTableMetaColumns || metadataAgeMs > DATA_TAB_METADATA_TTL_MS;
+        const effectiveDbType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
         // Dameng 元数据必须与数据查询串行（同 useSidebarDataOpenRuntime），
         // 延后到查询完成后再启动。主动刷新和跨生命周期重建除外：必须先拿到新列再
         // 构建 SQL，否则第一次 toolbar reload 仍会沿用断链前的显式列列表。
-        const deferMetadataRefresh = intent !== "refresh" && !lifecycleStale && effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId)) === "dameng";
+        const deferMetadataRefresh = intent !== "refresh" && !lifecycleStale && effectiveDbType === "dameng";
         const startMetadataRefresh = () => {
           console.info("[DBX][reloadData:metadata:background:start]", { traceId, elapsed: elapsed(), reason: hasRealTableMetaColumns ? "stale" : "missing", metadataAgeMs });
           void refreshDataTabTableMeta(tab, { force: lifecycleStale, trace: { traceId, elapsed } })
@@ -336,7 +455,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
               toast(e?.message || String(e), 5000);
             });
         };
-        if (lifecycleStale || intent === "refresh") {
+        if (lifecycleStale || intent === "refresh" || intent === "row-identifier-change") {
           tab.tableMetaPending = true;
           console.info("[DBX][reloadData:metadata:await:start]", { traceId, elapsed: elapsed(), reason: intent === "refresh" ? "manual-refresh" : "lifecycle-stale", metadataAgeMs });
           try {
@@ -365,7 +484,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
             // 手动刷新等待段只拉列（getColumns），不等 listIndexes：列投影决定
             // 本次 SELECT 的正确性；主键/索引用旧值与新列求交，PK 名不进 SQL
             // 文本（仅作大值预览保护集合），查询本身不受索引元数据延迟影响。
-            const rebuilt = await refreshDataTabTableMeta(tab, { force: true, columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns, trace: { traceId, elapsed } });
+            const rebuilt = await refreshDataTabTableMeta(tab, { force: intent === "refresh" || lifecycleStale, columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns, trace: { traceId, elapsed } });
             console.info("[DBX][reloadData:metadata:await:done]", { traceId, elapsed: elapsed(), rebuilt });
             if (!rebuilt) {
               stopPreparing();
@@ -380,7 +499,23 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           queryStore.clearInvalidDataTabSort(tab.id);
           const rebuiltColumnNames = tab.tableMeta?.columns.map((column) => column.name) ?? [];
           incomingSortMissing = rebuiltColumnNames.length > 0 && simpleDataGridOrderByReferencesMissingColumn(orderBy, rebuiltColumnNames);
-          if (incomingSortMissing) tab.orderByInput = undefined;
+          if (incomingSortMissing) {
+            // 移除 ORDER BY 时必须同步熄灭列头排序图标（issue #13350）：这里的
+            // 清理发生在元数据重建之后，clearInvalidDataTabSort 早已用旧列清单
+            // 判定过一次；若排序状态仍指向存活的列，它不会被前者清掉，只清
+            // orderByInput 会留下「图标亮、数据无序」的错位。字段集合与
+            // queryStore.clearInvalidDataTabSortState 的失效排序清理保持一致。
+            tab.orderByInput = undefined;
+            tab.resultSortColumn = undefined;
+            tab.resultSortColumnIndex = undefined;
+            tab.resultSortDirection = undefined;
+            tab.resultSortMode = undefined;
+            tab.resultSortedSql = undefined;
+            tab.resultLocalSortOriginalRows = undefined;
+            tab.resultLocalSortOriginalLargeValueCells = undefined;
+            tab.resultLocalSortOriginalMongoDocuments = undefined;
+            tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+          }
           if (intent === "refresh" && !lifecycleStale) {
             void refreshDataTabTableMeta(tab, { force: false, trace: { traceId, elapsed } })
               .then(() => {
@@ -395,7 +530,28 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           // 挂起等待，防止数据查询先返回后编辑/保存以空 primaryKeys 短暂可用，
           // 走整行 WHERE 保存路径（#3727）。真实元数据经 setTableMeta 落地后解除
           if (!hasRealTableMetaColumns) tab.tableMetaPending = true;
-          if (!deferMetadataRefresh) startMetadataRefresh();
+          // Oracle 的 LOB 预览投影依赖列清单：缺失时先等元数据落地再构建 SQL，
+          // 否则恢复 tab 的翻页会退回无截断的 SELECT *。MySQL/PostgreSQL 维持
+          // 既有语义——reload 先执行、元数据后台补（app-test
+          // "data reload executes before slow metadata refresh completes"）。
+          if (!hasRealTableMetaColumns && effectiveDbType === "oracle") {
+            console.info("[DBX][reloadData:metadata:await:missing]", { traceId, elapsed: elapsed() });
+            try {
+              const rebuilt = await refreshDataTabTableMeta(tab, { force: false, trace: { traceId, elapsed } });
+              console.info("[DBX][reloadData:metadata:await:done]", { traceId, elapsed: elapsed(), rebuilt });
+              if (!rebuilt) {
+                stopPreparing();
+                return;
+              }
+            } catch (e: any) {
+              console.warn("[DBX][reloadData:metadata:await:error]", { traceId, elapsed: elapsed(), error: e });
+              stopPreparing();
+              toast(e?.message || String(e), 5000);
+              throw e;
+            }
+          } else if (!deferMetadataRefresh) {
+            startMetadataRefresh();
+          }
         } else {
           console.info("[DBX][reloadData:metadata:skip]", { traceId, elapsed: elapsed(), columnCount: tab.tableMeta!.columns.length, metadataAgeMs });
         }
@@ -409,10 +565,24 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
           }
           queryStore.updateSql(tab.id, nextSql);
           console.info("[DBX][reloadData:execute:start]", { traceId, elapsed: elapsed() });
-          await queryStore.executeTabSql(tab.id, nextSql, {
-            pagination: { limit: pageLimit, offset: pageOffset },
-            preserveResultDuringExecution: true,
-          });
+          // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
+          if (nextSql.includes("__DBX_ROWID")) {
+            await executeTableDataSqlWithRowIdFallback(
+              tab,
+              nextSql,
+              {
+                pagination: { limit: pageLimit, offset: pageOffset },
+                preserveResultDuringExecution: true,
+              },
+              () => buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset, includeRowId: false }),
+            );
+          } else {
+            await queryStore.executeTabSql(tab.id, nextSql, {
+              pagination: { limit: pageLimit, offset: pageOffset },
+              preserveResultDuringExecution: true,
+            });
+          }
+          reapplyLocalSortAfterRefresh(tab);
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {
           console.error("[DBX][reloadData:error]", { traceId, elapsed: elapsed(), error: e });
@@ -426,9 +596,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         pendingDataReloads.delete(tab);
       }
     }
-    if ((intent === "refresh" || intent === "auto-refresh") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
+    const refreshOptions = {
+      ...refreshActiveResultRunOptions(tab),
+      ...(tab.mode === "query" && (intent === "refresh" || intent === "auto-refresh") ? { publicationOrigin: "refresh" as const } : {}),
+    };
+    if ((intent === "refresh" || intent === "auto-refresh" || intent === "row-identifier-change") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
       const resultGroupSql = tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
       if (!resultGroupSql.trim()) return;
+      if (!(await allowResultGroupReload(tab, intent))) return;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
@@ -436,6 +611,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       tab.resultSortedSql = undefined;
       await queryStore.executeTabSql(tab.id, resultGroupSql, {
         ...activeQueryTargetOptions(tab),
+        ...refreshOptions,
         resultBaseSql: resultGroupSql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
@@ -443,11 +619,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       });
       return;
     }
+    if (tab.mode === "query" && intent === "auto-refresh" && !(await allowResultGroupReload(tab, intent))) {
+      return;
+    }
     if (tab.resultSortedSql) {
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
       await queryStore.executeTabSql(tab.id, rebuildHiddenKeySort ? (tab.resultBaseSql ?? tab.sql) : tab.resultSortedSql, {
         ...activeQueryTargetOptions(tab),
+        ...refreshOptions,
         resultBaseSql: tab.resultBaseSql ?? tab.sql,
         ...(rebuildHiddenKeySort
           ? {
@@ -468,24 +648,29 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
       await queryStore.executeTabSql(tab.id, sql, {
         ...(tab.mode === "query" ? activeQueryTargetOptions(tab) : {}),
+        ...refreshOptions,
         resultBaseSql: sql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
+      reapplyLocalSortAfterRefresh(tab);
+      return;
+    }
+    if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
     await queryStore.executeCurrentTab();
   }
 
-  async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string) {
+  async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false, queryResultMaxRowsOverride?: number) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
-    const appendResult = settingsStore.editorSettings.infiniteScroll && offset > 0 && offset === tab.result?.rows.length;
+    const appendResult = (appendRequested || settingsStore.editorSettings.infiniteScroll) && offset > 0 && offset === tab.result?.rows.length;
     const appendOptions = appendResult
       ? {
           appendResult: {
-            maxRows: continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows),
+            maxRows: appendRequested ? MAX_QUERY_RESULT_MAX_ROWS : continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows),
           },
         }
       : {};
@@ -501,6 +686,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       const executePage = (pageOffset: number, pageSessionId?: string, retainDisplayedResult = false) =>
         queryStore.executeTabSql(tab.id, baseSql, {
           ...activeQueryTargetOptions(tab),
+          ...refreshActiveResultRunOptions(tab),
           resultBaseSql,
           resultSortedSql: tab.resultSortedSql,
           ...(hasDatabaseSort
@@ -514,6 +700,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
               }
             : {}),
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
+          ...(queryResultMaxRowsOverride !== undefined ? { queryResultMaxRowsOverride } : {}),
           ...appendOptions,
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,
@@ -597,22 +784,53 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
 
     if (!tableMetaForDataTab(tab)) return;
     tab.whereInput = whereInput ?? "";
-    const sql = await buildTableSql(tab, { limit, offset, whereInput, orderBy: orderBy ?? tab.orderByInput });
+    const resolvedOrderBy = orderBy ?? combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput);
+    const sql = await buildTableSql(tab, {
+      limit,
+      offset,
+      whereInput,
+      orderBy: resolvedOrderBy,
+      previewPageSize: tableDataPreviewRowBudget({
+        limit,
+        offset,
+        expectedTotalRows: tab.resultTotalRowCount,
+        loadedRowCount: tab.result?.rows.length ?? 0,
+      }),
+    });
     queryStore.updateSql(tab.id, sql);
     const expectedNextOffset = appendResult ? tab.result?.rows.length : (tab.resultPageOffset ?? 0) + (tab.resultPageLimit ?? limit);
     const continuesResultSession = offset === expectedNextOffset && limit === tab.resultPageLimit;
     const connection = useConnectionStore().getConfig(tab.connectionId);
-    const isSqlServerLegacy = connection?.db_type === "sqlserver" && connection.driver_profile?.trim().toLowerCase() === "sqlserver-legacy";
-    const sessionId = isSqlServerLegacy && tab.result?.has_more && tab.result.session_id && continuesResultSession ? tab.result.session_id : undefined;
-    await queryStore.executeTabSql(tab.id, sql, {
+    const sessionId = usesAgentCursorForTableData(connection?.db_type, connection?.driver_profile) && tab.result?.has_more && tab.result.session_id && continuesResultSession ? tab.result.session_id : undefined;
+    const reloadOptions = {
       pagination: { offset, limit, sessionId, clientSessionId: sessionId ? tab.resultClientSessionId : undefined },
       ...appendOptions,
       preserveResultDuringExecution: true,
       preserveTotalRowCountDuringExecution: true,
-    });
+    };
+    // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
+    if (sql.includes("__DBX_ROWID")) {
+      await executeTableDataSqlWithRowIdFallback(tab, sql, reloadOptions, () =>
+        buildTableSql(tab, {
+          limit,
+          offset,
+          whereInput,
+          orderBy: resolvedOrderBy,
+          includeRowId: false,
+          previewPageSize: tableDataPreviewRowBudget({
+            limit,
+            offset,
+            expectedTotalRows: tab.resultTotalRowCount,
+            loadedRowCount: tab.result?.rows.length ?? 0,
+          }),
+        }),
+      );
+    } else {
+      await queryStore.executeTabSql(tab.id, sql, reloadOptions);
+    }
   }
 
-  async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database") {
+  async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database", effectiveOrderBy?: string) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
     tab.resultSortColumn = direction ? column : undefined;
@@ -624,6 +842,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       if (tab.mode === "data") {
         tab.whereInput = whereInput ?? "";
         tab.orderByInput = undefined;
+        tab.structuredOrderByInput = undefined;
       }
       queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
       return;
@@ -634,17 +853,29 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       tab.whereInput = whereInput ?? "";
       const config = connectionStore.getConfig(tab.connectionId);
       const quotedColumn = quoteIdent(tab, column);
-      const orderBy = direction ? `${config?.db_type === "neo4j" ? `n.${quotedColumn}` : quotedColumn} ${direction.toUpperCase()}` : undefined;
+      const headerOrderBy = direction ? `${config?.db_type === "neo4j" ? `n.${quotedColumn}` : quotedColumn} ${direction.toUpperCase()}` : undefined;
+      const orderBy = effectiveOrderBy === undefined ? headerOrderBy : effectiveOrderBy.trim() || undefined;
       const limit = tableDataPageLimit(tab);
       const pagination = { limit, offset: 0 };
-      tab.orderByInput = orderBy;
+      // DataGrid 已在 emit("sort") 之前通过 update:orderByInput/update:structuredOrderByInput
+      // 把排序写回 tab；这里再写 headerOrderBy 会让同一排序同时存在于两个字段，
+      // 刷新/页签恢复合并时重复（#16782/#16758）。只有未携带排序状态的旧调用才回退。
+      if (effectiveOrderBy === undefined) tab.orderByInput = headerOrderBy;
       const sql = await buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset });
       queryStore.updateSql(tab.id, sql);
-      await queryStore.executeTabSql(tab.id, sql, {
+      const sortOptions = {
         pagination,
         preserveResultDuringExecution: true,
         preserveTotalRowCountDuringExecution: true,
-      });
+      };
+      // 行定位器被服务端拒绝时的降级（Greenplum AO 表 / 视图，#14922）：
+      // 与重载/翻页同一降级契约——带定位器的排序失败后去掉定位器重试一次，
+      // 表仍可排序浏览（只读）；成功后才记住该连接。
+      if (sql.includes("__DBX_ROWID")) {
+        await executeTableDataSqlWithRowIdFallback(tab, sql, sortOptions, () => buildTableSql(tab, { orderBy, whereInput, limit, offset: pagination.offset, includeRowId: false }));
+      } else {
+        await queryStore.executeTabSql(tab.id, sql, sortOptions);
+      }
       return;
     }
 
@@ -655,6 +886,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     if (!direction) {
       await queryStore.executeTabSql(tab.id, baseSql, {
         ...activeQueryTargetOptions(tab),
+        ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: undefined,
         ...(pagination ? { pagination } : {}),
@@ -673,9 +905,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         toast(t("grid.sortUnsupported"), 5000);
         return;
       }
-      queryStore.updateSql(tab.id, sortedSql);
+      // 排序只作用于当前结果集，经 resultSortedSql 传给翻页/刷新/导出；
+      // 不得写回编辑器，否则会覆盖 SQL Library 中的多语句脚本（#16040）。
       await queryStore.executeTabSql(tab.id, sortedSql, {
         ...activeQueryTargetOptions(tab),
+        ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: sortedSql,
         ...(pagination ? { pagination } : {}),
@@ -699,6 +933,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         columnIndex: sortColumns.columnIndex,
         column,
         direction,
+        tieBreakerColumnIndexes: primaryKeyTieBreakerIndexes(tab.querySourceColumns?.length === sortColumns.resultColumns.length ? tab.querySourceColumns : sortColumns.resultColumns, tab.tableMeta?.primaryKeys),
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(executionTarget?.connectionId ?? tab.connectionId),
       });
       if (!built.ok || !built.sql) {
         toast(t("grid.sortUnsupported"), 5000);
@@ -706,6 +942,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       }
       await queryStore.executeTabSql(tab.id, built.sql, {
         ...activeQueryTargetOptions(tab),
+        ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: built.sql,
         ...(pagination ? { pagination } : {}),
@@ -717,6 +954,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     }
     await queryStore.executeTabSql(tab.id, baseSql, {
       ...activeQueryTargetOptions(tab),
+      ...refreshActiveResultRunOptions(tab),
       resultBaseSql: baseSql,
       querySort: {
         resultColumns: sortColumns.resultColumns,

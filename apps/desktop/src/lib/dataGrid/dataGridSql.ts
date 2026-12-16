@@ -1,4 +1,4 @@
-import type { DatabaseType } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 
@@ -21,10 +21,14 @@ export interface DataGridColumnInfo {
   column_default?: string | null;
   extra?: string | null;
   comment?: string | null;
+  collation?: string | null;
 }
 
 export interface DataGridSaveStatementOptions {
   databaseType?: DatabaseType;
+  /** Server version reported by the connection (see `BuildTableSelectSqlOptions.serverVersion`).
+   * The saved statements must address rows the same way the grid read them. */
+  serverVersion?: string;
   identifierQuote?: string;
   tableMeta: DataGridTableMeta;
   columns: string[];
@@ -56,13 +60,39 @@ export interface DataGridCopyInsertStatementOptions {
   columnTypes?: Array<string | null | undefined>;
   sourceColumns?: Array<string | undefined>;
   rows: GridCellValue[][];
-  excludePrimaryKeys?: boolean;
+  primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
   includeComputedColumns?: boolean;
   includeDatabaseName?: boolean;
   insertMode?: DataGridCopyInsertMode;
+  spatialColumns?: QueryResult["spatial_columns"];
+  spatialValues?: QueryResult["spatial_values"];
 }
 
-export type DataGridContextFilterMode = "equals" | "not-equals" | "is-null" | "is-not-null" | "is-blank" | "is-not-blank" | "like" | "not-like" | "begins-with" | "ends-with" | "less-than" | "less-than-or-equal" | "greater-than" | "greater-than-or-equal" | "in" | "not-in" | "between" | "not-between";
+export type DataGridContextFilterMode =
+  | "equals"
+  | "not-equals"
+  | "is-null"
+  | "is-not-null"
+  | "is-blank"
+  | "is-not-blank"
+  | "like"
+  | "not-like"
+  | "like-pattern"
+  | "not-like-pattern"
+  | "ilike"
+  | "not-ilike"
+  | "begins-with"
+  | "ends-with"
+  | "not-begins-with"
+  | "not-ends-with"
+  | "less-than"
+  | "less-than-or-equal"
+  | "greater-than"
+  | "greater-than-or-equal"
+  | "in"
+  | "not-in"
+  | "between"
+  | "not-between";
 
 export interface DataGridContextFilterConditionOptions {
   databaseType?: DatabaseType;
@@ -105,6 +135,7 @@ export interface DataGridColumnDistinctValuesSqlOptions {
   searchValue?: string;
   limit?: number;
   includeCounts?: boolean;
+  excludeNulls?: boolean;
 }
 
 export interface DataGridCountSqlOptions {
@@ -130,6 +161,7 @@ export interface DataGridConditionalUpdateSqlOptions {
 }
 
 export interface HiveTablePropertiesSqlOptions {
+  databaseType?: DatabaseType;
   schema?: string;
   tableName: string;
   propertyName: string;

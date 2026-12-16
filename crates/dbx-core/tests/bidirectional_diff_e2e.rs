@@ -18,6 +18,8 @@ fn col(name: &str, data_type: &str) -> ColumnInfo {
         name: name.to_string(),
         data_type: data_type.to_string(),
         resolved_schema: None,
+        resolved_table: None,
+        resolved_object_type: None,
         is_nullable: false,
         column_default: None,
         is_primary_key: false,
@@ -27,6 +29,7 @@ fn col(name: &str, data_type: &str) -> ColumnInfo {
         numeric_precision: None,
         numeric_scale: None,
         character_maximum_length: None,
+        metadata_capabilities: None,
         enum_values: None,
         character_set: None,
         collation: None,
@@ -264,6 +267,7 @@ fn rollback_graph_direct_consistency_check() {
         target_ddl: None,
         source_table_comment: None,
         target_table_comment: None,
+        table_charset: None,
         sync_sql: None,
     };
 

@@ -12,7 +12,7 @@ use mongodb::bson::{oid::ObjectId, Bson, DateTime, Decimal128, Document};
 use serde::{Deserialize, Serialize};
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
-use crate::csv_export::{push_csv_field, CsvQuoteMode};
+use crate::csv_export::{push_csv_field, strip_formula_guard, CsvQuoteMode};
 use crate::db::agent_driver::{AgentCapability, PooledAgentClient};
 use crate::db::mongo_driver::{
     self, document_to_canonical_extended_json, for_each_find_document, insert_bson_documents,
@@ -416,6 +416,7 @@ fn normalize_cell(value: &str, trim: bool) -> &str {
 
 fn csv_cell_text(value: &str, config: &CsvParseConfig) -> Option<String> {
     let value = normalize_cell(value, config.trim).trim_start_matches('\u{feff}');
+    let value = strip_formula_guard(value);
     if value.is_empty() {
         None
     } else {
@@ -427,7 +428,8 @@ fn unique_headers(headers: &[String]) -> Result<Vec<String>, MongoImportIssue> {
     let mut seen = HashSet::new();
     let mut names = Vec::with_capacity(headers.len());
     for (index, header) in headers.iter().enumerate() {
-        let name = header.trim().trim_start_matches('\u{feff}').to_string();
+        // 表头也走导出侧的公式中和（'-total 之类），剥离后才还原字段名
+        let name = strip_formula_guard(header.trim().trim_start_matches('\u{feff}')).to_string();
         if name.is_empty() {
             return Err(MongoImportIssue::new("EMPTY_HEADER", format!("CSV header at column {} is empty", index + 1))
                 .with_row(1));
@@ -1669,6 +1671,22 @@ fn progress(
     }
 }
 
+/// Resolve the pool that serves `database` on this connection.
+///
+/// MongoDB pools are keyed `<connection id>:<database>`, so looking one up by the bare
+/// connection id misses the pool `get_or_create_pool` just returned. Depending on what else the
+/// app has opened, the bare key is either absent — "Not a MongoDB connection" on a perfectly good
+/// connection — or holds a *different*, possibly already closed, pool, which surfaces later as
+/// "Agent stdin not available". Always resolve through the key the pool was created under.
+pub(crate) async fn mongo_pool_for_database(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+) -> Result<PoolKind, String> {
+    let pool_key = state.get_or_create_pool(connection_id, Some(database)).await?;
+    state.pool_handle(&pool_key).await.ok_or_else(|| "Not found".to_string())
+}
+
 async fn insert_documents_batch(
     state: &AppState,
     connection_id: &str,
@@ -1676,8 +1694,9 @@ async fn insert_documents_batch(
     collection: &str,
     documents: Vec<Document>,
 ) -> Result<MongoInsertOutcome, MongoImportIssue> {
-    let pool =
-        state.pool_handle(connection_id).await.ok_or_else(|| MongoImportIssue::new("CONNECTION", "Not found"))?;
+    let pool = mongo_pool_for_database(state, connection_id, database)
+        .await
+        .map_err(|error| MongoImportIssue::new("CONNECTION", error))?;
     match &pool {
         PoolKind::MongoDb(client) => {
             insert_bson_documents(client, database, collection, documents).await.map_err(bulk_write_issue)
@@ -2036,6 +2055,7 @@ pub enum MongoExportFormat {
     Csv,
     Ndjson,
     Bson,
+    Js,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2153,6 +2173,40 @@ fn unwrap_extended_json_csv_scalar(value: &serde_json::Value) -> Option<String> 
     }
 }
 
+fn is_extended_json_wrapper(value: &serde_json::Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match object.len() {
+        1 => {
+            let Some(key) = object.keys().next() else {
+                return false;
+            };
+            matches!(
+                key.as_str(),
+                "$binary"
+                    | "$uuid"
+                    | "$timestamp"
+                    | "$regularExpression"
+                    | "$minKey"
+                    | "$maxKey"
+                    | "$symbol"
+                    | "$code"
+                    | "$dbPointer"
+                    | "$undefined"
+                    | "$oid"
+                    | "$date"
+                    | "$numberInt"
+                    | "$numberLong"
+                    | "$numberDouble"
+                    | "$numberDecimal"
+            )
+        }
+        2 => object.contains_key("$code") && object.contains_key("$scope"),
+        _ => false,
+    }
+}
+
 /// Resolves an export header back to its value, understanding the same grammar the import
 /// side parses, so `tags[0]` and `address.city` both round-trip.
 fn json_at_field_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
@@ -2169,8 +2223,9 @@ fn json_at_field_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'
 fn push_csv_json_value(out: &mut String, value: Option<&serde_json::Value>) {
     match value {
         None | Some(serde_json::Value::Null) => {}
-        // Deliberately no spreadsheet formula guard: prefixing `'` to values starting with
-        // `= + - @` would make reimport see a different string than was exported.
+        // Spreadsheet formula guard applies in push_csv_field and is stripped back on
+        // import by strip_formula_guard (see csv_cell_text), so reimport still sees
+        // exactly the string that was exported.
         Some(serde_json::Value::String(value)) => push_csv_field(out, value, CsvQuoteMode::Necessary),
         Some(serde_json::Value::Bool(value)) => out.push_str(if *value { "true" } else { "false" }),
         Some(serde_json::Value::Number(value)) => out.push_str(&value.to_string()),
@@ -2226,7 +2281,7 @@ fn collect_csv_fields_at(
     fields: &mut Vec<String>,
     seen: &mut HashSet<String>,
 ) -> Result<(), String> {
-    if unwrap_extended_json_csv_scalar(value).is_none() {
+    if !is_extended_json_wrapper(value) {
         match value {
             serde_json::Value::Object(object) if !object.is_empty() => {
                 for (key, child) in object {
@@ -2311,11 +2366,75 @@ fn export_progress(
     }
 }
 
+#[derive(Default)]
+struct MongoExportEvidence {
+    unknown: std::sync::atomic::AtomicBool,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl MongoExportEvidence {
+    fn unknown(&self) {
+        self.unknown.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn cancelled(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum MongoExportOutcome {
+    Succeeded { value: MongoExportSummary },
+    Failed { message: String },
+    Cancelled { message: String },
+    Unknown { message: String },
+}
+
+pub async fn export_mongodb_query_reported<C, F>(
+    state: &AppState,
+    request: &MongoExportRequest,
+    is_cancelled: C,
+    on_progress: F,
+) -> MongoExportOutcome
+where
+    C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+    F: FnMut(MongoExportProgress),
+{
+    let evidence = MongoExportEvidence::default();
+    let result = export_mongodb_query_inner(state, request, is_cancelled, on_progress, Some(&evidence)).await;
+    if evidence.unknown.load(std::sync::atomic::Ordering::Relaxed) {
+        return MongoExportOutcome::Unknown {
+            message: result.err().unwrap_or_else(|| "MongoDB export cleanup was not confirmed".into()),
+        };
+    }
+    match result {
+        Ok(value) => MongoExportOutcome::Succeeded { value },
+        Err(message) if evidence.cancelled.load(std::sync::atomic::Ordering::Relaxed) => {
+            MongoExportOutcome::Cancelled { message }
+        }
+        Err(message) => MongoExportOutcome::Failed { message },
+    }
+}
+
 pub async fn export_mongodb_query_core<C, F>(
+    state: &AppState,
+    request: &MongoExportRequest,
+    is_cancelled: C,
+    on_progress: F,
+) -> Result<MongoExportSummary, String>
+where
+    C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+    F: FnMut(MongoExportProgress),
+{
+    export_mongodb_query_inner(state, request, is_cancelled, on_progress, None).await
+}
+
+async fn export_mongodb_query_inner<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
     mut is_cancelled: C,
     mut on_progress: F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<MongoExportSummary, String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
@@ -2327,6 +2446,9 @@ where
         return Err("Gzip compression is only supported for BSON dump exports".to_string());
     }
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         on_progress(export_progress(
             &request.export_id,
             MongoExportStatus::Cancelled,
@@ -2339,14 +2461,16 @@ where
         return Err("Export cancelled".to_string());
     }
 
-    state.get_or_create_pool(&request.connection_id, Some(&request.database)).await?;
-    let pool = state.pool_handle(&request.connection_id).await.ok_or_else(|| "Not found".to_string())?;
+    let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await?;
     match &pool {
         PoolKind::MongoDb(_) | PoolKind::Agent(_) => {}
         _ => return Err("Not a MongoDB connection".to_string()),
     }
 
-    let total_documents = count_export_documents(state, request).await;
+    let total_documents = count_export_documents(state, request, evidence).await;
+    if evidence.is_some_and(|evidence| evidence.unknown.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err("MongoDB export count completion was not confirmed".into());
+    }
 
     let target = PathBuf::from(&request.file_path);
     if let Some(parent) = target.parent() {
@@ -2356,21 +2480,54 @@ where
     cleanup_temp(&temp);
 
     let result = match request.format {
-        MongoExportFormat::Ndjson => {
-            export_ndjson(state, request, &temp, total_documents, started_at, &mut is_cancelled, &mut on_progress).await
+        MongoExportFormat::Ndjson | MongoExportFormat::Js => {
+            export_extended_json(
+                state,
+                request,
+                &temp,
+                total_documents,
+                started_at,
+                &mut is_cancelled,
+                &mut on_progress,
+                evidence,
+            )
+            .await
         }
         MongoExportFormat::Csv => {
-            export_csv(state, request, &temp, total_documents, started_at, &mut is_cancelled, &mut on_progress).await
+            export_csv(
+                state,
+                request,
+                &temp,
+                total_documents,
+                started_at,
+                &mut is_cancelled,
+                &mut on_progress,
+                evidence,
+            )
+            .await
         }
         MongoExportFormat::Bson => {
-            export_bson(state, request, &temp, total_documents, started_at, &mut is_cancelled, &mut on_progress).await
+            export_bson(
+                state,
+                request,
+                &temp,
+                total_documents,
+                started_at,
+                &mut is_cancelled,
+                &mut on_progress,
+                evidence,
+            )
+            .await
         }
     };
 
     match result {
         Ok((documents_read, _bytes_written)) => {
             if is_cancelled(&request.export_id).await {
-                cleanup_temp(&temp);
+                if let Some(evidence) = evidence {
+                    evidence.cancelled();
+                }
+                cleanup_export_temp(&temp, evidence)?;
                 on_progress(export_progress(
                     &request.export_id,
                     MongoExportStatus::Cancelled,
@@ -2382,7 +2539,16 @@ where
                 ));
                 return Err("Export cancelled".to_string());
             }
-            atomic_rename(&temp, &target)?;
+            if evidence.is_some_and(|evidence| evidence.unknown.load(std::sync::atomic::Ordering::Relaxed)) {
+                cleanup_export_temp(&temp, evidence)?;
+                return Err("MongoDB export completion was not confirmed".into());
+            }
+            if let Err(error) = atomic_rename(&temp, &target) {
+                return match cleanup_export_temp(&temp, evidence) {
+                    Ok(()) => Err(error),
+                    Err(cleanup) => Err(format!("{error}; {cleanup}")),
+                };
+            }
             on_progress(export_progress(
                 &request.export_id,
                 MongoExportStatus::Done,
@@ -2400,7 +2566,9 @@ where
             })
         }
         Err(error) => {
-            cleanup_temp(&temp);
+            if let Err(cleanup) = cleanup_export_temp(&temp, evidence) {
+                return Err(format!("{error}; {cleanup}"));
+            }
             let cancelled = error == "Export cancelled" || is_cancelled(&request.export_id).await;
             on_progress(export_progress(
                 &request.export_id,
@@ -2416,21 +2584,42 @@ where
     }
 }
 
-async fn count_export_documents(state: &AppState, request: &MongoExportRequest) -> Option<u64> {
+fn cleanup_export_temp(path: &Path, evidence: Option<&MongoExportEvidence>) -> Result<(), String> {
+    if let Some(evidence) = evidence {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => {
+                evidence.unknown();
+                Err(format!("MongoDB export temp cleanup failed: {error}"))
+            }
+        }
+    } else {
+        cleanup_temp(path);
+        Ok(())
+    }
+}
+
+async fn count_export_documents(
+    state: &AppState,
+    request: &MongoExportRequest,
+    evidence: Option<&MongoExportEvidence>,
+) -> Option<u64> {
     if request.filter.as_deref().is_some_and(|filter| !filter.trim().is_empty() && filter.trim() != "{}") {
         return None;
     }
-    let pool = state.pool_handle(&request.connection_id).await?;
-    match pool {
-        PoolKind::MongoDb(client) => mongo_driver::count_documents(
-            &client,
-            &request.database,
-            &request.collection,
-            request.filter.as_deref(),
-            false,
-        )
-        .await
-        .ok(),
+    let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await.ok()?;
+    let result = match pool {
+        PoolKind::MongoDb(client) => {
+            mongo_driver::count_documents(
+                &client,
+                &request.database,
+                &request.collection,
+                request.filter.as_deref(),
+                false,
+            )
+            .await
+        }
         PoolKind::Agent(client) => {
             let mut client = client.lock().await;
             client
@@ -2441,10 +2630,15 @@ async fn count_export_documents(state: &AppState, request: &MongoExportRequest) 
                     "accurate": false,
                 }))
                 .await
-                .ok()
         }
-        _ => None,
+        _ => return None,
+    };
+    if result.is_err() {
+        if let Some(evidence) = evidence {
+            evidence.unknown();
+        }
     }
+    result.ok()
 }
 
 async fn for_each_export_json_document<C, F>(
@@ -2452,15 +2646,16 @@ async fn for_each_export_json_document<C, F>(
     request: &MongoExportRequest,
     is_cancelled: &mut C,
     mut on_document: F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
     F: FnMut(serde_json::Value) -> Result<(), String>,
 {
-    let pool = state.pool_handle(&request.connection_id).await.ok_or_else(|| "Not found".to_string())?;
+    let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await?;
     match pool {
         PoolKind::MongoDb(client) => {
-            for_each_find_document(
+            let result = for_each_find_document(
                 &client,
                 &request.database,
                 &request.collection,
@@ -2471,9 +2666,17 @@ where
                 DEFAULT_EXPORT_BATCH_SIZE,
                 |document| on_document(document_to_canonical_extended_json(&document)),
             )
-            .await
+            .await;
+            if result.is_err() {
+                if let Some(evidence) = evidence {
+                    evidence.unknown();
+                }
+            }
+            result
         }
-        PoolKind::Agent(client) => for_each_agent_export_document(&client, request, is_cancelled, on_document).await,
+        PoolKind::Agent(client) => {
+            for_each_agent_export_document(&client, request, is_cancelled, on_document, evidence).await
+        }
         _ => Err("Not a MongoDB connection".to_string()),
     }
 }
@@ -2483,6 +2686,7 @@ async fn for_each_agent_export_document<C, F>(
     request: &MongoExportRequest,
     is_cancelled: &mut C,
     mut on_document: F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
@@ -2492,9 +2696,9 @@ where
     // other operation that shares this pooled agent connection.
     let supports_cursor = client.lock().await.supports_capability(AgentCapability::MongoFindCursor);
     if supports_cursor {
-        export_agent_find_cursor(client, request, is_cancelled, &mut on_document).await
+        export_agent_find_cursor(client, request, is_cancelled, &mut on_document, evidence).await
     } else {
-        export_agent_find_pages(client, request, is_cancelled, &mut on_document).await
+        export_agent_find_pages(client, request, is_cancelled, &mut on_document, evidence).await
     }
 }
 
@@ -2609,12 +2813,16 @@ async fn export_agent_find_cursor<C, F>(
     request: &MongoExportRequest,
     is_cancelled: &mut C,
     on_document: &mut F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
     F: FnMut(serde_json::Value) -> Result<(), String>,
 {
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
     let started: serde_json::Value = {
@@ -2622,21 +2830,37 @@ where
         match guard.mongo_start_find_cursor(agent_cursor_find_params(request)).await {
             Ok(started) => started,
             Err(error) if crate::mongo_ops::is_unknown_agent_method_error(&error, "start_find_cursor") => {
-                return export_agent_find_pages(client, request, is_cancelled, on_document).await;
+                return export_agent_find_pages(client, request, is_cancelled, on_document, evidence).await;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if let Some(evidence) = evidence {
+                    evidence.unknown();
+                }
+                return Err(error);
+            }
         }
     };
     let cursor_id = started
         .get("cursor_id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "MongoDB Legacy Agent returned an invalid find cursor".to_string())?
+        .ok_or_else(|| {
+            if let Some(evidence) = evidence {
+                evidence.unknown();
+            }
+            "MongoDB Legacy Agent returned an invalid find cursor".to_string()
+        })?
         .to_string();
-    let result = fetch_agent_find_cursor(client, request, &cursor_id, is_cancelled, on_document).await;
-    let _: Result<serde_json::Value, String> = {
+    let mut exhausted = false;
+    let result = fetch_agent_find_cursor(client, request, &cursor_id, is_cancelled, on_document, &mut exhausted).await;
+    let close: Result<serde_json::Value, String> = {
         let mut guard = client.lock().await;
         guard.mongo_close_find_cursor(serde_json::json!({ "cursor_id": cursor_id })).await
     };
+    if !exhausted || close.is_err() {
+        if let Some(evidence) = evidence {
+            evidence.unknown();
+        }
+    }
     result
 }
 
@@ -2646,6 +2870,7 @@ async fn fetch_agent_find_cursor<C, F>(
     cursor_id: &str,
     is_cancelled: &mut C,
     on_document: &mut F,
+    confirmed_exhausted: &mut bool,
 ) -> Result<(), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
@@ -2670,6 +2895,7 @@ where
             .map(std::mem::take)
             .ok_or_else(|| "MongoDB Legacy Agent returned an invalid find cursor page".to_string())?;
         let exhausted = page.get("exhausted").and_then(serde_json::Value::as_bool).unwrap_or(documents.is_empty());
+        *confirmed_exhausted = page.get("exhausted").and_then(serde_json::Value::as_bool) == Some(true);
         let empty = documents.is_empty();
         for document in documents {
             on_document(document)?;
@@ -2685,6 +2911,7 @@ async fn export_agent_find_pages<C, F>(
     request: &MongoExportRequest,
     is_cancelled: &mut C,
     on_document: &mut F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
@@ -2699,6 +2926,9 @@ where
     let mut last_id: Option<serde_json::Value> = None;
     loop {
         if is_cancelled(&request.export_id).await {
+            if let Some(evidence) = evidence {
+                evidence.cancelled();
+            }
             return Err("Export cancelled".to_string());
         }
         let params = match &keyset_base {
@@ -2717,7 +2947,12 @@ where
                             .to_string(),
                     );
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if let Some(evidence) = evidence {
+                        evidence.unknown();
+                    }
+                    return Err(error);
+                }
             }
         };
         // The shipped legacy agent answers this method with `documentQueryResult`, so
@@ -2757,7 +2992,7 @@ where
     }
 }
 
-async fn export_ndjson<C, F>(
+async fn export_extended_json<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
     temp: &Path,
@@ -2765,6 +3000,7 @@ async fn export_ndjson<C, F>(
     started_at: Instant,
     is_cancelled: &mut C,
     on_progress: &mut F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(u64, u64), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
@@ -2774,27 +3010,51 @@ where
     let mut writer = BufWriter::new(file);
     let mut documents_read = 0u64;
     let mut bytes_written = 0u64;
-    for_each_export_json_document(state, request, is_cancelled, |json| {
-        let mut line = json.to_string();
-        line.push('\n');
-        bytes_written += write_export_line(&mut writer, &line)?;
-        documents_read += 1;
-        if documents_read == 1 || documents_read.is_multiple_of(500) {
-            on_progress(export_progress(
-                &request.export_id,
-                MongoExportStatus::Running,
-                documents_read,
-                bytes_written,
-                total_documents,
-                None,
-                started_at,
-            ));
-        }
-        Ok(())
-    })
+    let javascript = request.format == MongoExportFormat::Js;
+    if javascript {
+        let database = serde_json::to_string(&request.database).map_err(|error| error.to_string())?;
+        let collection = serde_json::to_string(&request.collection).map_err(|error| error.to_string())?;
+        let header = format!("{{\n  const collection = db.getSiblingDB({database}).getCollection({collection});\n");
+        bytes_written += write_export_line(&mut writer, &header)?;
+    }
+    for_each_export_json_document(
+        state,
+        request,
+        is_cancelled,
+        |json| {
+            let line = if javascript {
+                // Quote the Extended JSON as data and retain its BSON numeric types on replay.
+                let document = serde_json::to_string(&json.to_string()).map_err(|error| error.to_string())?;
+                format!("  collection.insertOne(EJSON.parse({document}, {{ relaxed: false }}));\n")
+            } else {
+                format!("{json}\n")
+            };
+            bytes_written += write_export_line(&mut writer, &line)?;
+            documents_read += 1;
+            if documents_read == 1 || documents_read.is_multiple_of(500) {
+                on_progress(export_progress(
+                    &request.export_id,
+                    MongoExportStatus::Running,
+                    documents_read,
+                    bytes_written,
+                    total_documents,
+                    None,
+                    started_at,
+                ));
+            }
+            Ok(())
+        },
+        evidence,
+    )
     .await?;
+    if javascript {
+        bytes_written += write_export_line(&mut writer, "}\n")?;
+    }
     writer.flush().map_err(|error| error.to_string())?;
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
     Ok((documents_read, bytes_written))
@@ -2841,15 +3101,19 @@ async fn export_bson<C, F>(
     started_at: Instant,
     is_cancelled: &mut C,
     on_progress: &mut F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(u64, u64), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
     F: FnMut(MongoExportProgress),
 {
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
-    let pool = state.pool_handle(&request.connection_id).await.ok_or_else(|| "Not found".to_string())?;
+    let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await?;
     let file = File::create(temp).map_err(|error| error.to_string())?;
     let buffered = BufWriter::new(file);
     let mut writer = if request.gzip {
@@ -2895,9 +3159,13 @@ where
             let mut poll_cancel = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 tokio::select! {
-                    result = &mut export => { result?; break; }
+                    result = &mut export => {
+                        if result.is_err() { if let Some(evidence) = evidence { evidence.unknown(); } }
+                        result?; break;
+                    }
                     _ = poll_cancel.tick() => {
                         if is_cancelled(&request.export_id).await {
+                            if let Some(evidence) = evidence { evidence.unknown(); }
                             return Err("Export cancelled".to_string());
                         }
                     }
@@ -2911,15 +3179,22 @@ where
             if !client.lock().await.supports_capability(AgentCapability::MongoFindCursor) {
                 return Err("BSON export over the MongoDB Legacy Agent needs find-cursor support; upgrade or reinstall the MongoDB Legacy driver".into());
             }
-            for_each_agent_export_document(client, request, is_cancelled, |value| {
-                write_document(mongo_driver::json_object_to_document_extended_json(&value)?)
-            })
+            for_each_agent_export_document(
+                client,
+                request,
+                is_cancelled,
+                |value| write_document(mongo_driver::json_object_to_document_extended_json(&value)?),
+                evidence,
+            )
             .await?;
         }
         _ => return Err("Not a MongoDB connection".to_string()),
     }
     writer.finish()?;
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
     Ok((documents_read, bytes_written))
@@ -2935,12 +3210,16 @@ async fn export_csv<C, F>(
     started_at: Instant,
     is_cancelled: &mut C,
     on_progress: &mut F,
+    evidence: Option<&MongoExportEvidence>,
 ) -> Result<(u64, u64), String>
 where
     C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
     F: FnMut(MongoExportProgress),
 {
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
     let file = File::create(temp).map_err(|error| error.to_string())?;
@@ -2952,20 +3231,40 @@ where
     let mut documents_read = 0u64;
     let mut bytes_written = 0u64;
 
-    for_each_export_json_document(state, request, is_cancelled, |json| {
-        if !header_ready {
-            collect_csv_fields(&json, &mut fields, &mut seen)?;
-            buffered.push(json);
-            if buffered.len() >= CSV_FIELD_DISCOVERY_DOCS {
-                write_csv_header_and_buffer(
-                    request.include_header,
-                    &mut fields,
-                    &mut buffered,
-                    &mut writer,
-                    &mut bytes_written,
-                    &mut documents_read,
-                )?;
-                header_ready = true;
+    for_each_export_json_document(
+        state,
+        request,
+        is_cancelled,
+        |json| {
+            if !header_ready {
+                collect_csv_fields(&json, &mut fields, &mut seen)?;
+                buffered.push(json);
+                if buffered.len() >= CSV_FIELD_DISCOVERY_DOCS {
+                    write_csv_header_and_buffer(
+                        request.include_header,
+                        &mut fields,
+                        &mut buffered,
+                        &mut writer,
+                        &mut bytes_written,
+                        &mut documents_read,
+                    )?;
+                    header_ready = true;
+                    on_progress(export_progress(
+                        &request.export_id,
+                        MongoExportStatus::Running,
+                        documents_read,
+                        bytes_written,
+                        total_documents,
+                        None,
+                        started_at,
+                    ));
+                }
+                return Ok(());
+            }
+            let line = format_csv_document_line(&fields, &json);
+            bytes_written += write_export_line(&mut writer, &line)?;
+            documents_read += 1;
+            if documents_read.is_multiple_of(500) {
                 on_progress(export_progress(
                     &request.export_id,
                     MongoExportStatus::Running,
@@ -2976,24 +3275,10 @@ where
                     started_at,
                 ));
             }
-            return Ok(());
-        }
-        let line = format_csv_document_line(&fields, &json);
-        bytes_written += write_export_line(&mut writer, &line)?;
-        documents_read += 1;
-        if documents_read.is_multiple_of(500) {
-            on_progress(export_progress(
-                &request.export_id,
-                MongoExportStatus::Running,
-                documents_read,
-                bytes_written,
-                total_documents,
-                None,
-                started_at,
-            ));
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+        evidence,
+    )
     .await?;
     if !header_ready {
         write_csv_header_and_buffer(
@@ -3007,6 +3292,9 @@ where
     }
     writer.flush().map_err(|error| error.to_string())?;
     if is_cancelled(&request.export_id).await {
+        if let Some(evidence) = evidence {
+            evidence.cancelled();
+        }
         return Err("Export cancelled".to_string());
     }
     Ok((documents_read, bytes_written))
@@ -3030,6 +3318,124 @@ pub fn format_mongo_csv_row(fields: &[String], document: &serde_json::Value) -> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn reported_mongo_cursor_requires_explicit_exhaustion_and_actual_close() {
+        use super::*;
+        use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec, AgentRuntimeClient, PooledAgentClient};
+        use std::sync::Arc;
+        for mode in ["exhausted", "missing", "early", "close_error", "count_error"] {
+            let dir = std::env::temp_dir().join(format!("dbx-mongo-completion-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = dir.join("agent.py");
+            std::fs::write(&script, r#"import json,sys,time
+mode=sys.argv[1]
+print(json.dumps({'ready':True}),flush=True)
+for line in sys.stdin:
+ req=json.loads(line); method=req['method']; result={}
+ if method=='handshake': result={'protocolVersion':2,'agentProtocolVersion':2,'capabilities':['multi_session','mongo_find_cursor']}
+ elif method.endswith('count_documents'):
+  print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-1,'message':'count reply failed'}}),flush=True); continue
+ elif method.endswith('start_find_cursor'): result={'cursor_id':'cursor'}
+ elif method.endswith('fetch_find_cursor'):
+  result={'documents':[] if mode=='missing' else [{'x':1}]}
+  if mode!='missing': result['exhausted']=mode!='early'
+ elif method.endswith('close_find_cursor'):
+  time.sleep(0.05)
+  if mode=='close_error':
+   print(json.dumps({'jsonrpc':'2.0','id':req['id'],'error':{'code':-1,'message':'close failed'}}),flush=True); continue
+  result={'ok':True}
+ print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#).unwrap();
+            let runtime = AgentRuntimeClient::spawn(
+                AgentLaunchSpec::new(if cfg!(windows) { "python" } else { "python3" })
+                    .with_args([script.to_string_lossy().into_owned(), mode.to_string()]),
+                "test",
+            )
+            .await
+            .unwrap();
+            runtime.increment_session_count();
+            let client =
+                Arc::new(PooledAgentClient::new(AgentDriverClient::shared_session(runtime, "mongo-export".into())));
+            let request: MongoExportRequest = serde_json::from_value(serde_json::json!({"exportId":"completion", "connectionId":"conn", "database":"db", "collection":"docs", "format":"ndjson", "filePath":dir.join("out.json").to_string_lossy()})).unwrap();
+            let evidence = MongoExportEvidence::default();
+            if mode == "count_error" {
+                let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+                let state = AppState::new(storage);
+                let config = serde_json::from_value(serde_json::json!({
+                    "id":"conn", "name":"Mongo", "db_type":"mongodb", "host":"localhost",
+                    "port":27017, "username":"", "password":"", "database":"db"
+                }))
+                .unwrap();
+                state.configs.write().await.insert("conn".into(), config);
+                state
+                    .update_connection_pools(|pools| {
+                        pools.insert("conn:db".into(), PoolKind::Agent(client.clone()));
+                    })
+                    .await;
+                let mut progress = Vec::new();
+                let outcome = export_mongodb_query_reported(
+                    &state,
+                    &request,
+                    |_| Box::pin(std::future::ready(false)),
+                    |value| progress.push(value),
+                )
+                .await;
+                assert!(matches!(outcome, MongoExportOutcome::Unknown { .. }));
+                assert_eq!(progress.len(), 1, "count failure must not start the writer");
+                assert!(!std::path::Path::new(&request.file_path).exists());
+                assert!(!std::fs::read_dir(&dir).unwrap().any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("dbx-export.tmp")));
+                let old =
+                    export_mongodb_query_core(&state, &request, |_| Box::pin(std::future::ready(false)), |_| {}).await;
+                assert!(old.is_ok(), "default count tolerance must remain: {old:?}");
+                assert!(std::path::Path::new(&request.file_path).exists());
+                state.shutdown(std::time::Duration::from_secs(1)).await;
+                drop(client);
+                let _ = std::fs::remove_dir_all(dir);
+                continue;
+            }
+            let started = Instant::now();
+            let mut checks = 0;
+            let result = export_agent_find_cursor(
+                &client,
+                &request,
+                &mut |_| {
+                    checks += 1;
+                    Box::pin(std::future::ready(mode == "early" && checks > 2))
+                },
+                &mut |_| Ok(()),
+                Some(&evidence),
+            )
+            .await;
+            assert!(started.elapsed() >= std::time::Duration::from_millis(40));
+            assert_eq!(evidence.unknown.load(std::sync::atomic::Ordering::Relaxed), mode != "exhausted", "{mode}");
+            if mode == "exhausted" {
+                assert!(result.is_ok());
+            }
+            drop(client);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn reported_mongo_temp_cleanup_checks_actual_deletion() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("dbx-mongo-cleanup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let evidence = MongoExportEvidence::default();
+        let path = dir.join("temp");
+        std::fs::write(&path, "task data").unwrap();
+        cleanup_export_temp(&path, Some(&evidence)).unwrap();
+        assert!(!path.exists());
+        cleanup_export_temp(&path, Some(&evidence)).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(cleanup_export_temp(&path, Some(&evidence)).is_err());
+        assert!(evidence.unknown.load(std::sync::atomic::Ordering::Relaxed));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     use super::*;
     use mongodb::bson::{doc, Bson, Document};
     use std::io::Cursor;
@@ -3709,6 +4115,10 @@ mod tests {
             "timestamp": Bson::Timestamp(Timestamp { time: 1234567890, increment: 1 }),
             "phonePrefix": "+86",
             "formula": "=SUM(A1:A10)",
+            "phoneLiteral": "'+8613800000000",
+            "doubledApostrophe": "''-edge",
+            "spacedFormula": " =cmd",
+            "-note": "header round trip",
             "numericString": "12345",
             "dateString": "2021-01-01T00:00:00Z",
         }];
@@ -3745,6 +4155,13 @@ mod tests {
         assert_eq!(doc.get_str("name").unwrap(), "Alice");
         assert_eq!(doc.get_str("phonePrefix").unwrap(), "+86");
         assert_eq!(doc.get_str("formula").unwrap(), "=SUM(A1:A10)");
+
+        // Guard round-trips: guarded formula text, escaped literal apostrophes ('' on
+        // export, one stripped on import), and the leading-space OWASP bypass
+        assert_eq!(doc.get_str("phoneLiteral").unwrap(), "'+8613800000000");
+        assert_eq!(doc.get_str("doubledApostrophe").unwrap(), "''-edge");
+        assert_eq!(doc.get_str("spacedFormula").unwrap(), " =cmd");
+        assert_eq!(doc.get_str("-note").unwrap(), "header round trip");
 
         // Numbers: Int32 stable, Int64 may become Int64 or Decimal128 depending on value
         assert_eq!(doc.get_i32("age").unwrap(), 30);
@@ -3934,6 +4351,139 @@ mod tests {
     }
 
     #[test]
+    fn csv_fields_from_extended_documents_treats_all_wrappers_as_leaf_columns() {
+        let document = serde_json::json!({
+            "_id": {"$oid": "507f1f77bcf86cd799439011"},
+            "bin": {"$binary": {"base64": "AQID", "subType": "00"}},
+            "uuid": {"$uuid": "c45330e7-60e5-4e78-831e-450fdf5bbcfb"},
+            "ts": {"$timestamp": {"t": 1234567890, "i": 1}},
+            "re": {"$regularExpression": {"pattern": "^test$", "options": "i"}},
+            "lo": {"$minKey": 1},
+            "hi": {"$maxKey": 1},
+            "sym": {"$symbol": "symbol_val"},
+            "code": {"$code": "function() {}"},
+            "code_scoped": {"$code": "function() {}", "$scope": {"a": 1}},
+            "db_ptr": {"$dbPointer": {"$ref": "db.coll", "$id": {"$oid": "507f1f77bcf86cd799439011"}}},
+            "undef": {"$undefined": true},
+            "dt": {"$date": "2021-01-01T00:00:00Z"},
+            "num_int": {"$numberInt": "10"},
+            "num_long": {"$numberLong": "9223372036854775807"},
+            "num_double": {"$numberDouble": "3.14"},
+            "num_decimal": {"$numberDecimal": "123.45"},
+        });
+        let fields = csv_fields_from_extended_documents(std::slice::from_ref(&document)).unwrap();
+        assert_eq!(fields[0], "_id");
+        for expected in &[
+            "bin",
+            "uuid",
+            "ts",
+            "re",
+            "lo",
+            "hi",
+            "sym",
+            "code",
+            "code_scoped",
+            "db_ptr",
+            "undef",
+            "dt",
+            "num_int",
+            "num_long",
+            "num_double",
+            "num_decimal",
+        ] {
+            assert!(fields.iter().any(|f| f == expected), "expected field {expected} in {fields:?}");
+        }
+        for field in &fields {
+            assert!(!field.contains('$'), "field {field} should not contain extended JSON wrapper keys");
+        }
+    }
+
+    #[test]
+    fn csv_plain_nested_user_document_expands_to_dotted_paths() {
+        let document = serde_json::json!({
+            "address": { "city": "x" }
+        });
+        let fields = csv_fields_from_extended_documents(std::slice::from_ref(&document)).unwrap();
+        assert_eq!(fields, vec!["address.city"]);
+
+        // A user object whose key happens to start with $ is not a canonical wrapper and still expands
+        let doc_with_dollar = serde_json::json!({
+            "custom": { "$userKey": "val" }
+        });
+        let fields = csv_fields_from_extended_documents(std::slice::from_ref(&doc_with_dollar)).unwrap();
+        assert_eq!(fields, vec!["custom.$userKey"]);
+    }
+
+    #[test]
+    fn csv_export_import_round_trip_preserves_extended_json_wrapper_types() {
+        use mongodb::bson::oid::ObjectId;
+        use mongodb::bson::spec::BinarySubtype;
+        use mongodb::bson::{Binary, DateTime, Regex, Timestamp};
+
+        let original = doc! {
+            "_id": ObjectId::parse_str("507f1f77bcf86cd799439011").unwrap(),
+            "bin": Bson::Binary(Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2, 3] }),
+            "uuid": Bson::Binary(Binary {
+                subtype: BinarySubtype::Uuid,
+                bytes: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            }),
+            "ts": Bson::Timestamp(Timestamp { time: 1234567890, increment: 1 }),
+            "re": Bson::RegularExpression(Regex { pattern: "^test$".to_string(), options: "i".to_string() }),
+            "lo": Bson::MinKey,
+            "hi": Bson::MaxKey,
+            "dt": DateTime::from_millis(1609459200000),
+            "num": 9223372036854775807i64,
+        };
+
+        let extended = document_to_canonical_extended_json(&original);
+        let fields = csv_fields_from_extended_documents(std::slice::from_ref(&extended)).unwrap();
+        assert_eq!(fields, vec!["_id", "bin", "uuid", "ts", "re", "lo", "hi", "dt", "num"]);
+        let mut csv = fields.join(",");
+        csv.push('\n');
+        csv.push_str(&format_csv_document_line(&fields, &extended));
+
+        // Test with both Auto and ExtendedJson type modes
+        for mode in [MongoImportTypeMode::Auto, MongoImportTypeMode::ExtendedJson] {
+            let parse_options = MongoImportParseOptions {
+                type_mode: Some(mode),
+                recognize_object_id_hex: Some(true),
+                ..MongoImportParseOptions::default()
+            };
+
+            let dir = std::env::temp_dir().join(format!("dbx-mongo-test-round-trip-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("data.csv");
+            std::fs::write(&path, csv.as_bytes()).unwrap();
+
+            let mut reimported = Vec::new();
+            for_each_mongodb_import_document(
+                path.to_str().unwrap(),
+                MongoImportFormat::Csv,
+                &parse_options,
+                |parsed| {
+                    reimported.push(parsed?.document);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+
+            assert_eq!(reimported.len(), 1);
+            let doc = &reimported[0];
+            assert_eq!(doc.get("_id"), original.get("_id"));
+            assert_eq!(doc.get("bin"), original.get("bin"));
+            assert_eq!(doc.get("uuid"), original.get("uuid"));
+            assert_eq!(doc.get("ts"), original.get("ts"));
+            assert_eq!(doc.get("re"), original.get("re"));
+            assert_eq!(doc.get("lo"), original.get("lo"));
+            assert_eq!(doc.get("hi"), original.get("hi"));
+            assert_eq!(doc.get("dt"), original.get("dt"));
+            assert_eq!(doc.get("num"), original.get("num"));
+            assert_eq!(doc, &original);
+        }
+    }
+
+    #[test]
     fn ndjson_export_reimport_with_default_options_restores_objectid() {
         let line =
             r#"{"_id":{"$oid":"6a79d867ca9ee056337c36ed"},"scenario":"clone-all-bson-types","text":"ordinary text"}"#;
@@ -3998,7 +4548,6 @@ mod tests {
 
         use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec};
         use crate::models::connection::ConnectionConfig;
-        use crate::storage::Storage;
 
         let directory = tempfile::tempdir().unwrap();
         let mut file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
@@ -4031,7 +4580,7 @@ for line in sys.stdin:
         .await
         .unwrap();
         client.try_optional_handshake("test").await.unwrap();
-        let storage = Storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
         let state = crate::connection::AppState::new(storage);
         let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
             "id": "legacy",

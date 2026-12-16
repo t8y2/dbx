@@ -93,6 +93,45 @@ export function hiddenColumnIndexesAfterHiding(options: { columnIndexes: Iterabl
   return next;
 }
 
+/**
+ * Batch counterpart of {@link nextHiddenColumnIndexes} for showing columns:
+ * unhides every requested available column in one step. Duplicate or
+ * already-visible indexes are ignored, and an empty batch is a no-op. The
+ * input set is never mutated.
+ */
+export function hiddenColumnIndexesAfterShowing(options: { columnIndexes: Iterable<number>; hiddenIndexes: ReadonlySet<number>; availableIndexes: readonly number[] }): Set<number> {
+  const next = new Set(options.hiddenIndexes);
+  const available = new Set(options.availableIndexes);
+  for (const index of new Set(options.columnIndexes)) {
+    if (available.has(index)) next.delete(index);
+  }
+  return next;
+}
+
+/**
+ * Batch counterpart of {@link invertedHiddenColumnIndexes} restricted to a
+ * target set (e.g. the fields matching the column search): only the requested
+ * available columns flip visibility, everything else keeps its state.
+ * Keeps at least one column visible: when the flip would hide every column,
+ * the first target that was visible before the flip stays visible.
+ */
+export function hiddenColumnIndexesAfterInverting(options: { columnIndexes: Iterable<number>; hiddenIndexes: ReadonlySet<number>; availableIndexes: readonly number[] }): Set<number> {
+  const available = new Set(options.availableIndexes);
+  const targets = new Set([...options.columnIndexes].filter((index) => available.has(index)));
+  const next = new Set(options.hiddenIndexes);
+  for (const index of targets) {
+    if (next.has(index)) next.delete(index);
+    else next.add(index);
+  }
+
+  // 只有 targets 会由可见变为隐藏，所以“全部隐藏”时可从原本可见的 targets 中保留一列。
+  if (options.availableIndexes.length > 0 && options.availableIndexes.every((index) => next.has(index))) {
+    const retainedIndex = options.availableIndexes.find((index) => targets.has(index) && !options.hiddenIndexes.has(index));
+    if (retainedIndex !== undefined) next.delete(retainedIndex);
+  }
+  return next;
+}
+
 export function invertedHiddenColumnIndexes(availableIndexes: number[], hiddenIndexes: ReadonlySet<number>): Set<number> {
   const next = new Set(availableIndexes.filter((index) => !hiddenIndexes.has(index)));
   if (next.size === availableIndexes.length && availableIndexes.length > 0) {
@@ -101,7 +140,7 @@ export function invertedHiddenColumnIndexes(availableIndexes: number[], hiddenIn
   return next;
 }
 
-export function allNullColumnIndexes(rows: ReadonlyArray<ReadonlyArray<unknown>>, availableIndexes: number[]): number[] {
+export function allNullColumnIndexes(rows: ReadonlyArray<ReadonlyArray<unknown>>, availableIndexes: number[], includeEmptyStrings = false): number[] {
   if (rows.length === 0) return [];
   // 单遍行扫描 + 候选原地压缩：列一旦见到非 null 即永久剔除，候选清空提前
   // 返回。最坏复杂度同为 O(列×行)（全 null 时无法避免），改进在于常数项：
@@ -112,7 +151,8 @@ export function allNullColumnIndexes(rows: ReadonlyArray<ReadonlyArray<unknown>>
   for (const row of rows) {
     let write = 0;
     for (let read = 0; read < count; read++) {
-      if (row[candidates[read]!] === null) candidates[write++] = candidates[read]!;
+      const value = row[candidates[read]!];
+      if (value === null || (includeEmptyStrings && value === "")) candidates[write++] = candidates[read]!;
     }
     count = write;
     if (count === 0) return [];
@@ -148,4 +188,50 @@ export function removeAutoHiddenColumnIndexes(hiddenIndexes: ReadonlySet<number>
     next.delete(index);
   }
   return next;
+}
+
+export function areCellValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b)) return true;
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+  if (typeof a !== "object" || typeof b !== "object") return false;
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (a instanceof Uint8Array && b instanceof Uint8Array) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+export function identicalValueColumnIndexes(rows: ReadonlyArray<ReadonlyArray<unknown>>, candidateIndexes: readonly number[]): number[] {
+  if (rows.length < 2) return [];
+  const candidates = [...candidateIndexes];
+  let count = candidates.length;
+  if (count === 0) return [];
+
+  const firstRow = rows[0];
+  if (!firstRow) return [];
+
+  for (let rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (!row) continue;
+    let write = 0;
+    for (let read = 0; read < count; read++) {
+      const col = candidates[read]!;
+      if (areCellValuesEqual(row[col], firstRow[col])) {
+        candidates[write++] = col;
+      }
+    }
+    count = write;
+    if (count === 0) return [];
+  }
+  candidates.length = count;
+  return candidates;
 }

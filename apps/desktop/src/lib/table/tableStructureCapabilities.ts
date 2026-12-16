@@ -1,7 +1,9 @@
+import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
+import { getStarRocksCapabilities } from "./starrocksCapabilities";
 import type { DatabaseType } from "@/types/database";
 import type { EditableStructureIndex } from "@/lib/table/tableStructureEditorSql";
 
-export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "unsupported";
+export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "spark" | "unsupported";
 export type TableStructureAlterStrategy = "none" | "direct" | "sqlite-rebuild";
 
 export interface TableStructureCapabilities {
@@ -86,6 +88,30 @@ const mysqlCapabilities = capabilities({
   indexComment: true,
   alterPrimaryKey: true,
   foreignKey: true,
+});
+
+// Doris reuses the MySQL dialect for column/index SQL, but its index DDL is
+// narrower than MySQL's: an existing index cannot be rebuilt (no drop+create
+// flow), `CREATE INDEX` takes a single column and no index type/comment, and
+// there is no unique secondary index. Keep the flags in sync with the backend
+// `TableStructureCapabilities` for `DatabaseType::Doris`.
+const dorisCapabilities: TableStructureCapabilities = {
+  ...mysqlCapabilities,
+  rebuildIndex: false,
+  indexType: false,
+  indexComment: false,
+};
+
+const starrocksCapabilities = capabilities({
+  dialect: "mysql",
+  createTable: true,
+  addColumn: true,
+  dropColumn: true,
+  alterExistingColumn: true,
+  alterType: true,
+  alterNullability: true,
+  alterDefault: false,
+  comment: true,
 });
 
 const gbaseCapabilities = capabilities({
@@ -186,6 +212,10 @@ const sqlserverCapabilities = capabilities({
   indexInclude: true,
   indexFilter: true,
   indexComment: true,
+  // T-SQL: ALTER TABLE ... DROP CONSTRAINT <name> / ADD [CONSTRAINT name] PRIMARY KEY (...);
+  // the backend drops the persisted constraint by its index-metadata name (issue #10758).
+  alterPrimaryKey: true,
+  foreignKey: true,
 });
 
 const oracleCompatibleCapabilities = capabilities({
@@ -206,6 +236,11 @@ const oracleCompatibleCapabilities = capabilities({
 });
 
 const oracleCapabilities = capabilities({
+  ...oracleCompatibleCapabilities,
+  addPrimaryKey: true,
+});
+
+const oceanbaseOracleCapabilities = capabilities({
   ...oracleCompatibleCapabilities,
   addPrimaryKey: true,
 });
@@ -268,6 +303,34 @@ const informixCapabilities = capabilities({
   rebuildIndex: true,
 });
 
+const sapHanaCapabilities = capabilities({
+  dialect: "oracle",
+  createTable: true,
+  addColumn: true,
+  addPrimaryKey: true,
+  dropColumn: true,
+  renameColumn: true,
+  alterExistingColumn: true,
+  alterType: true,
+  alterNullability: true,
+  alterDefault: true,
+  comment: true,
+});
+
+// Inceptor accepts ADD COLUMNS and CHANGE. DROP COLUMN and index/constraint DDL
+// remain disabled until a safe server-supported form is verified.
+const transwarpCapabilities = capabilities({
+  dialect: "mysql",
+  createTable: true,
+  addColumn: true,
+  renameColumn: true,
+  alterExistingColumn: true,
+  alterType: true,
+  alterNullability: true,
+  alterDefault: true,
+  comment: true,
+});
+
 const accessCapabilities = capabilities({
   dialect: "h2",
   createTable: true,
@@ -318,6 +381,11 @@ const questdbCapabilities = capabilities({
   foreignKey: false,
 });
 
+const cnosdbCapabilities = capabilities({
+  dialect: "postgres",
+  createTable: true,
+});
+
 const firebirdCapabilities = capabilities({
   ...postgresCapabilities,
   foreignKey: false,
@@ -325,10 +393,10 @@ const firebirdCapabilities = capabilities({
 
 const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>> = {
   mysql: mysqlCapabilities,
-  doris: mysqlCapabilities,
-  starrocks: mysqlCapabilities,
+  doris: dorisCapabilities,
+  starrocks: starrocksCapabilities,
   goldendb: mysqlCapabilities,
-  sundb: mysqlCapabilities,
+  sundb: { ...mysqlCapabilities, reorderColumn: false, indexType: false },
   oscar: damengCapabilities,
   databend: mysqlCapabilities,
   gbase: gbaseCapabilities,
@@ -337,6 +405,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   kwdb: postgresCapabilities,
   opengauss: postgresCapabilities,
   questdb: questdbCapabilities,
+  cnosdb: cnosdbCapabilities,
   redshift: redshiftCapabilities,
   vertica: redshiftCapabilities,
   highgo: postgresCapabilities,
@@ -351,7 +420,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   sqlserver: sqlserverCapabilities,
   oracle: oracleCapabilities,
   dameng: damengCapabilities,
-  "oceanbase-oracle": oracleCompatibleCapabilities,
+  "oceanbase-oracle": oceanbaseOracleCapabilities,
   iris: irisCapabilities,
   yashandb: oracleCompatibleCapabilities,
   xugu: oracleCompatibleCapabilities,
@@ -359,6 +428,18 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   access: accessCapabilities,
   clickhouse: clickhouseCapabilities,
   informix: informixCapabilities,
+  saphana: sapHanaCapabilities,
+  transwarp: transwarpCapabilities,
+  spark: capabilities({
+    dialect: "spark",
+    createTable: true,
+    addColumn: true,
+    dropColumn: true,
+    renameColumn: true,
+    alterExistingColumn: true,
+    alterType: true,
+    comment: true,
+  }),
   influxdb: influxdbCapabilities,
   manticoresearch: manticoreSearchCapabilities,
 };
@@ -372,7 +453,11 @@ function postgresMajorVersion(productVersion?: string): number | undefined {
   return Number.isFinite(majorVersion) ? majorVersion : undefined;
 }
 
-export function getTableStructureCapabilities(dbType?: DatabaseType, connectionDbType?: DatabaseType, productVersion?: string): TableStructureCapabilities {
+export function getTableStructureCapabilities(dbType?: DatabaseType, connectionDbType?: DatabaseType, productVersion?: string, starRocksModel?: string): TableStructureCapabilities {
+  if (dbType === "starrocks") {
+    const product = getStarRocksCapabilities(productVersion);
+    return { ...starrocksCapabilities, renameColumn: product.renameColumn, reorderColumn: product.versionKnown && starRocksModel === "duplicate" };
+  }
   if (dbType === "sqlite" && connectionDbType === "sqlite") return nativeSqliteCapabilities;
   if (dbType === "postgres") {
     const majorVersion = postgresMajorVersion(productVersion);
@@ -391,20 +476,32 @@ export function canEditTableStructure(dbType?: DatabaseType): boolean {
   return caps.createTable || caps.addColumn || caps.alterExistingColumn || caps.createIndex || caps.dropIndex;
 }
 
+export function hasTableStructureDatabaseContext(dbType: DatabaseType | undefined, database?: string, schema?: string): database is string {
+  // Single-database engines (e.g. Dameng, Oracle) identify objects by schema/owner and may legitimately carry an empty tab database.
+  return !!database || (database === "" && ((!!dbType && SINGLE_DATABASE_TYPES.has(dbType)) || (dbType === "sundb" && !!schema?.trim())));
+}
+
 export function supportsLocalTableColumnReorder(dbType?: DatabaseType, connectionDbType?: DatabaseType): boolean {
   const caps = getTableStructureCapabilities(dbType, connectionDbType);
   return canEditTableStructure(dbType) && !caps.reorderColumn;
 }
 
-export function isPhysicalTableColumnOrderChange(dbType: DatabaseType | undefined, connectionDbType: DatabaseType | undefined, originalPosition: number | undefined, currentPosition: number): boolean {
-  return getTableStructureCapabilities(dbType, connectionDbType).reorderColumn && originalPosition !== currentPosition;
+export function isPhysicalTableColumnOrderChange(dbType: DatabaseType | undefined, connectionDbType: DatabaseType | undefined, originalPosition: number | undefined, currentPosition: number, starRocksModel?: string): boolean {
+  const reorderColumn = dbType === "starrocks" ? starRocksModel === "duplicate" : getTableStructureCapabilities(dbType, connectionDbType).reorderColumn;
+  return reorderColumn && originalPosition !== currentPosition;
+}
+
+/** Active columns in the order the database holds them once the draft is saved. */
+export function localTableColumnDatabaseOrder<T extends { originalPosition?: number; original?: unknown; markedForDrop?: boolean }>(columns: readonly T[]): T[] {
+  const activeColumns = columns.filter((column) => !column.markedForDrop);
+  // Databases without physical reorder support keep existing columns in ordinal order
+  // and append newly added columns, so compare against that post-save layout.
+  return [...activeColumns.filter((column) => column.original).sort((left, right) => (left.originalPosition ?? Number.MAX_SAFE_INTEGER) - (right.originalPosition ?? Number.MAX_SAFE_INTEGER)), ...activeColumns.filter((column) => !column.original)];
 }
 
 export function hasLocalTableColumnOrderChange(columns: readonly { originalPosition?: number; original?: unknown; markedForDrop?: boolean }[]): boolean {
   const activeColumns = columns.filter((column) => !column.markedForDrop);
-  // Databases without physical reorder support keep existing columns in ordinal order
-  // and append newly added columns, so compare against that post-save layout.
-  const databaseOrder = [...activeColumns.filter((column) => column.original).sort((left, right) => (left.originalPosition ?? Number.MAX_SAFE_INTEGER) - (right.originalPosition ?? Number.MAX_SAFE_INTEGER)), ...activeColumns.filter((column) => !column.original)];
+  const databaseOrder = localTableColumnDatabaseOrder(columns);
   return activeColumns.some((column, index) => column !== databaseOrder[index]);
 }
 

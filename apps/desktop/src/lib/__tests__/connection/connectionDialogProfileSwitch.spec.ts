@@ -33,7 +33,6 @@ function profileSwitchHarness(selectedProfile: string, editing = false) {
   };
   const editingId: { value: string | null } = { value: editing ? "connection-1" : null };
   const selectedType = { value: selectedProfile };
-  const selectedDbCategory = { value: "sql" };
   const customDriverName = { value: selectedProfile.startsWith("custom_") ? `Draft ${selectedProfile}` : "" };
   const events: string[] = [];
   const defaults: Record<string, ProfileDraft> = {
@@ -60,12 +59,11 @@ function profileSwitchHarness(selectedProfile: string, editing = false) {
   const javascript = ts.transpileModule(functionSource("onDbTypeChange"), {
     compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const selectProfile = new Function("editingId", "selectedType", "resetForm", "dbCategoryForOption", "selectedDbCategory", "customDriverName", "applyProfile", "resetTestState", "resetVisibleSchemasState", "parsePluginConnectionProviderOptionValue", `${javascript}\nreturn onDbTypeChange;`)(
+  const selectProfile = new Function("editingId", "selectedType", "resetForm", "syncSelectedDbCategoryForOption", "customDriverName", "applyProfile", "resetTestState", "resetVisibleSchemasState", "parsePluginConnectionProviderOptionValue", `${javascript}\nreturn onDbTypeChange;`)(
     editingId,
     selectedType,
     resetForm,
-    () => "sql",
-    selectedDbCategory,
+    () => {},
     customDriverName,
     applyProfile,
     () => events.push("reset-test"),
@@ -94,7 +92,6 @@ function igniteProfileSwitchHarness(selectedProfile: "ignite" | "ignite3") {
     },
   };
   const selectedType = { value: selectedProfile };
-  const selectedDbCategory = { value: "sql" };
   const customDriverName = { value: "" };
   const events: string[] = [];
 
@@ -119,11 +116,10 @@ function igniteProfileSwitchHarness(selectedProfile: "ignite" | "ignite3") {
   const javascript = ts.transpileModule(functionSource("selectIgniteConnectionProfile"), {
     compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const selectProfile = new Function("form", "selectedType", "dbCategoryForOption", "selectedDbCategory", "customDriverName", "applyProfile", "resetTestState", "resetVisibleSchemasState", `${javascript}\nreturn selectIgniteConnectionProfile;`)(
+  const selectProfile = new Function("form", "selectedType", "syncSelectedDbCategoryForOption", "customDriverName", "applyProfile", "resetTestState", "resetVisibleSchemasState", `${javascript}\nreturn selectIgniteConnectionProfile;`)(
     form,
     selectedType,
-    () => "sql",
-    selectedDbCategory,
+    () => {},
     customDriverName,
     applyProfile,
     () => events.push("reset-test"),

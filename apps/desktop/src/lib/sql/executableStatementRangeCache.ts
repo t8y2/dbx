@@ -1,7 +1,8 @@
-import type { ChangeSet, Text } from "@codemirror/state";
+import { sqlBlockCommentEnd } from "./sqlBlockComments";
+import { RangeSet, RangeValue, type ChangeSet, type Text } from "@codemirror/state";
 import type { DatabaseType } from "@/types/database";
-import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
-import { executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import type { SqlParameterOptions, SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
+import { executableStatementRanges, mysqlDelimiterAt, mysqlDelimiterPrefixAt, startsLineComment, statementParsingDatabaseType, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 
 export interface ExecutableStatementRangeCache {
@@ -12,6 +13,7 @@ export interface ExecutableStatementRangeCache {
   byStart: Map<number, SqlTextRange>;
   byExecutableLineStart: Map<number, SqlTextRange>;
   ranges: SqlTextRange[];
+  mysqlDelimiterCommands: MysqlDelimiterCommand[];
 }
 
 /**
@@ -22,26 +24,42 @@ export interface ExecutableStatementRangeCache {
  * the whole document synchronously per keystroke.
  */
 export interface StatementGutterStartIndex {
-  starts: ReadonlySet<number>;
-  executableLineStarts: ReadonlySet<number>;
+  starts: RangeSet<StatementGutterStartMarker>;
+  executableLineStarts: RangeSet<StatementGutterStartMarker>;
+}
+
+class StatementGutterStartMarker extends RangeValue {
+  startSide = 1;
+  endSide = 1;
+}
+
+const statementGutterStartMarker = new StatementGutterStartMarker();
+
+function statementGutterStartRangeSet(positions: Iterable<number>): RangeSet<StatementGutterStartMarker> {
+  return RangeSet.of(
+    Array.from(new Set(positions), (position) => statementGutterStartMarker.range(position)),
+    true,
+  );
 }
 
 export function statementGutterStartIndexForCache(cache: ExecutableStatementRangeCache): StatementGutterStartIndex {
-  return { starts: new Set(cache.byStart.keys()), executableLineStarts: new Set(cache.byExecutableLineStart.keys()) };
+  return {
+    starts: statementGutterStartRangeSet(cache.byStart.keys()),
+    executableLineStarts: statementGutterStartRangeSet(cache.byExecutableLineStart.keys()),
+  };
 }
 
 export function mapStatementGutterStartIndex(index: StatementGutterStartIndex, changes: ChangeSet): StatementGutterStartIndex {
-  return { starts: mapStartPositions(index.starts, changes), executableLineStarts: mapStartPositions(index.executableLineStarts, changes) };
-}
-
-function mapStartPositions(positions: ReadonlySet<number>, changes: ChangeSet): Set<number> {
-  const mapped = new Set<number>();
-  for (const position of positions) mapped.add(changes.mapPos(position, 1));
-  return mapped;
+  return { starts: index.starts.map(changes), executableLineStarts: index.executableLineStarts.map(changes) };
 }
 
 export function statementGutterStartIndexHasStartAt(index: StatementGutterStartIndex, lineFrom: number): boolean {
-  return index.starts.has(lineFrom) || index.executableLineStarts.has(lineFrom);
+  return rangeSetHasPointAt(index.starts, lineFrom) || rangeSetHasPointAt(index.executableLineStarts, lineFrom);
+}
+
+function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, position: number): boolean {
+  const cursor = ranges.iter(position);
+  return cursor.value !== null && cursor.from === position;
 }
 
 export type ExecutableStatementRangeParser = (sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) => SqlTextRange[];
@@ -55,52 +73,69 @@ export function executableStatementRangeCacheForDoc(
 ): ExecutableStatementRangeCache {
   const parameterOptions = typeof parameterOptionsOrParse === "function" ? undefined : parameterOptionsOrParse;
   const parse = typeof parameterOptionsOrParse === "function" ? parameterOptionsOrParse : customParse;
-  const parameterSyntaxKey = `${parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*"}|compat=${parameterOptions?.compatibilityMode?.trim().toUpperCase() ?? ""}`;
+  const parameterSyntaxKey = `${parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*"}|compat=${parameterOptions?.compatibilityMode?.trim().toUpperCase() ?? ""}|dialect=${parameterOptions?.syntaxDialect ?? ""}`;
   if (cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === parameterSyntaxKey) return cache;
 
   const byStart = new Map<number, SqlTextRange>();
   const byExecutableLineStart = new Map<number, SqlTextRange>();
   const sql = doc.toString();
-  const ranges = parse(sql, databaseType, parameterOptions);
+  const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
+  const ranges = parse === executableStatementRanges ? executableStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands) : parse(sql, databaseType, parameterOptions);
+  let currentLine = doc.lines > 0 ? doc.line(1) : null;
   for (const range of ranges) {
     byStart.set(range.from, range);
-    const line = doc.lineAt(range.from);
-    if (doc.sliceString(line.from, range.from).trim() === "") {
-      byExecutableLineStart.set(line.from, range);
+    if (!currentLine || currentLine.to < range.from || currentLine.from > range.from) {
+      currentLine = doc.lineAt(range.from);
     }
-    const executableStart = executableStartAfterLeadingDirective(sql, range, databaseType, parameterOptions);
+    if (doc.sliceString(currentLine.from, range.from).trim() === "") {
+      byExecutableLineStart.set(currentLine.from, range);
+    }
+    const executableStart = executableStartAfterLeadingComments(sql, range, databaseType, parameterOptions);
     if (executableStart !== null) {
       byExecutableLineStart.set(doc.lineAt(executableStart).from, range);
     }
   }
-  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges };
+  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, mysqlDelimiterCommands };
 }
 
-function executableStartAfterLeadingDirective(sql: string, range: SqlTextRange, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): number | null {
+export function executableScriptFromStatement(cache: ExecutableStatementRangeCache, startIndex: number, position: number): SqlTextRange | null {
+  const remaining = cache.ranges.slice(startIndex);
+  const first = remaining[0];
+  if (!first) return null;
+
+  const line = cache.doc.lineAt(position);
+  const clickedDirective = cache.mysqlDelimiterCommands.some((command) => command.from >= line.from && command.to <= line.to && command.to <= first.from);
+  let from = clickedDirective ? line.from : first.from;
+  const prefix = clickedDirective ? "" : mysqlDelimiterPrefixAt(cache.mysqlDelimiterCommands, first.from);
+  const sql = prefix + cache.doc.sliceString(from);
+  // Place the synthetic directive before the suffix so each executable
+  // statement still maps to its original editor offset.
+  from -= prefix.length;
+  const ranges = executableStatementRanges(sql, cache.databaseType, cache.parameterOptions);
+  if (ranges.length !== remaining.length || ranges.some((range, index) => from + range.from !== remaining[index].from || from + range.to !== remaining[index].to)) return null;
+  return { sql, from, to: cache.doc.length };
+}
+
+function executableStartAfterLeadingComments(sql: string, range: SqlTextRange, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): number | null {
+  databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   const text = range.sql;
   const hasExecutableDirective = text.startsWith("/*+") || text.startsWith("/*@") || text.startsWith("/*&") || (databaseType === "mysql" && text.startsWith("/*proxy*/"));
-  if (!hasExecutableDirective) return null;
+  const hasModuleComment = databaseType === "sqlserver" && (text.startsWith("--") || text.startsWith("/*"));
+  if (!hasExecutableDirective && !hasModuleComment) return null;
 
   let offset = 0;
   while (offset < text.length) {
     while (/\s/.test(text[offset] ?? "")) offset += 1;
 
     if (text.startsWith("/*", offset)) {
-      const close = text.indexOf("*/", offset + 2);
+      const close = sqlBlockCommentEnd(text, offset, databaseType, parameterOptions?.syntaxDialect);
       if (close < 0) return null;
       offset = close + 2;
       continue;
     }
 
-    if (text.startsWith("--", offset)) {
-      const newline = text.indexOf("\n", offset + 2);
-      if (newline < 0) return null;
-      offset = newline + 1;
-      continue;
-    }
-
-    if (databaseType !== "sqlserver" && text[offset] === "#" && readSqlBracedParameterAt(sql, range.from + offset, parameterOptions)?.syntax !== "mybatis") {
-      const newline = text.indexOf("\n", offset + 1);
+    if (startsLineComment(sql, range.from + offset, databaseType, parameterOptions)) {
+      const newline = text.indexOf("\n", offset);
       if (newline < 0) return null;
       offset = newline + 1;
       continue;
@@ -121,8 +156,13 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
   const line = cache.doc.lineAt(pos);
   const lineText = line.text.trim();
   const lineContentStart = line.from + line.text.search(/\S|$/);
-  const startsHashComment = lineText.startsWith("#") && readSqlBracedParameterAt(cache.doc.toString(), lineContentStart, cache.parameterOptions)?.syntax !== "mybatis";
-  if (!lineText || lineText.startsWith("--") || startsHashComment || isCursorOnLeadingBlockComment(line.text, pos - line.from)) return null;
+  // Only a potentially multiline MyBatis placeholder needs the whole document.
+  // Ordinary cursor movement must not flatten a large document on every lookup.
+  const databaseType = statementParsingDatabaseType(cache.databaseType, cache.parameterOptions);
+  const needsDocument = lineText.startsWith("#{");
+  const commentSource = needsDocument ? cache.doc.toString() : line.text;
+  const commentOffset = needsDocument ? lineContentStart : lineContentStart - line.from;
+  if (!lineText || startsLineComment(commentSource, commentOffset, databaseType, cache.parameterOptions) || isCursorOnLeadingBlockComment(line.text, pos - line.from, databaseType, cache.parameterOptions?.syntaxDialect)) return null;
 
   for (let index = 0; index < cache.ranges.length; index += 1) {
     const range = cache.ranges[index];
@@ -134,7 +174,8 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
 
     const next = cache.ranges[index + 1];
     if (pos > range.to && (!next || pos < next.from)) {
-      if (cursorBelongsToTrailingStatementDelimiter(cache.doc, range.to, pos)) return range;
+      const delimiter = mysqlDelimiterAt(cache.mysqlDelimiterCommands, range.from);
+      if (cursorBelongsToTrailingStatementDelimiter(cache.doc, range.to, pos, delimiter)) return range;
       if (isCursorOnRangeEndLine(cache.doc, pos, range.to)) return range;
     }
   }
@@ -142,11 +183,11 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
   return null;
 }
 
-function isCursorOnLeadingBlockComment(lineText: string, lineOffset: number): boolean {
+function isCursorOnLeadingBlockComment(lineText: string, lineOffset: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): boolean {
   const commentStart = lineText.search(/\S/);
   if (commentStart < 0 || !lineText.startsWith("/*", commentStart)) return false;
 
-  const commentEnd = lineText.indexOf("*/", commentStart + 2);
+  const commentEnd = sqlBlockCommentEnd(lineText, commentStart, databaseType, syntaxDialect);
   if (commentEnd < 0) return true;
   const afterComment = lineText.slice(commentEnd + 2);
   if (!afterComment.trim()) return true;

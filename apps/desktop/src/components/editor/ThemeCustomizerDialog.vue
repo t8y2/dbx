@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import type { CustomTheme, CustomThemeColors } from "@/stores/settingsStore";
-import { DEFAULT_CUSTOM_THEME_COLORS, DEFAULT_CUSTOM_THEME_DDL_COLORS } from "@/stores/settingsStore";
+import { DEFAULT_CUSTOM_THEMES, DEFAULT_CUSTOM_THEME_COLORS, DEFAULT_CUSTOM_THEME_DDL_COLORS, DEFAULT_CUSTOM_THEME_OPTIONAL_COLORS } from "@/stores/settingsStore";
 import { Plus, Trash2, Copy, Pencil, ChevronDown, Palette } from "@lucide/vue";
 import { useToast } from "@/composables/useToast";
 import { useI18n } from "vue-i18n";
@@ -32,12 +32,22 @@ const jsonText = ref("");
 const renamingId = ref<string | null>(null);
 const renamingName = ref("");
 
+function cloneCustomThemes(themes: CustomTheme[]): CustomTheme[] {
+  return themes.map((theme) => ({
+    id: theme.id,
+    name: theme.name,
+    colors: { ...theme.colors },
+    ddlColors: { ...theme.ddlColors },
+  }));
+}
+
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      localThemes.value = JSON.parse(JSON.stringify(props.themes));
-      activeEditId.value = props.activeThemeId;
+      localThemes.value = props.themes && props.themes.length > 0 ? cloneCustomThemes(props.themes) : cloneCustomThemes(DEFAULT_CUSTOM_THEMES);
+      const hasActive = localThemes.value.some((t) => t.id === props.activeThemeId);
+      activeEditId.value = hasActive ? props.activeThemeId : (localThemes.value[0]?.id ?? "default");
       syncJson();
     }
   },
@@ -60,6 +70,15 @@ const localColors = computed({
   },
 });
 
+function getDisplayColor(key: keyof CustomThemeColors): string {
+  const configured = localColors.value[key]?.trim();
+  if (configured) return configured;
+  if (key === "schema" || key === "alias") {
+    return localColors.value.field || DEFAULT_CUSTOM_THEME_COLORS.field;
+  }
+  return DEFAULT_CUSTOM_THEME_OPTIONAL_COLORS[key] ?? "#000000";
+}
+
 watch(
   localThemes,
   () => {
@@ -68,7 +87,7 @@ watch(
   { deep: true },
 );
 
-const colorItems = [
+const colorItems = computed(() => [
   { key: "keyword" as const, label: t("settings.customThemeKeyword"), example: "SELECT, WHERE, IF", num: "①" },
   { key: "field" as const, label: t("settings.customThemeField"), example: "id, name, _var", num: "②" },
   { key: "function" as const, label: t("settings.customThemeFunction"), example: "count, upper", num: "③" },
@@ -76,12 +95,20 @@ const colorItems = [
   { key: "number" as const, label: t("settings.customThemeNumber"), example: "100, 3.14", num: "⑤" },
   { key: "comment" as const, label: t("settings.customThemeComment"), example: "--, /* */", num: "⑥" },
   { key: "table" as const, label: t("settings.customThemeTable"), example: "users, orders", num: "⑦" },
-  { key: "operator" as const, label: t("settings.customThemeOperator"), example: "=, >, <>", num: "⑧" },
-  { key: "type" as const, label: t("settings.customThemeType"), example: "INTEGER, TEXT", num: "⑨" },
-  { key: "builtin" as const, label: t("settings.customThemeBuiltin"), example: "FOUND, SQLERRM", num: "⑩" },
-  { key: "background" as const, label: t("settings.customThemeBackground"), example: "Editor background", num: "⑪" },
-  { key: "foreground" as const, label: t("settings.customThemeForeground"), example: "Default text color", num: "⑫" },
-];
+  { key: "schema" as const, label: t("settings.customThemeSchema"), example: "public, pg_catalog", num: "⑧" },
+  { key: "alias" as const, label: t("settings.customThemeAlias"), example: "u, pga", num: "⑨" },
+  { key: "operator" as const, label: t("settings.customThemeOperator"), example: "=, >, <>", num: "⑩" },
+  { key: "type" as const, label: t("settings.customThemeType"), example: "INTEGER, TEXT", num: "⑪" },
+  { key: "builtin" as const, label: t("settings.customThemeBuiltin"), example: "FOUND, SQLERRM", num: "⑫" },
+  { key: "background" as const, label: t("settings.customThemeBackground"), example: "Editor background", num: "⑬" },
+  { key: "foreground" as const, label: t("settings.customThemeForeground"), example: "Default text color", num: "⑭" },
+  { key: "activeLine" as const, label: t("settings.customThemeActiveLine"), example: "Current line highlight", num: "⑮" },
+  { key: "selection" as const, label: t("settings.customThemeSelection"), example: "Selection background", num: "⑯" },
+  { key: "cursor" as const, label: t("settings.customThemeCursor"), example: "Cursor line/caret", num: "⑰" },
+  { key: "gutterBackground" as const, label: t("settings.customThemeGutterBackground"), example: "Gutter background", num: "⑱" },
+  { key: "lineNumber" as const, label: t("settings.customThemeLineNumber"), example: "Line numbers", num: "⑲" },
+  { key: "matchingBracket" as const, label: t("settings.customThemeMatchingBracket"), example: "Matching bracket highlight", num: "⑳" },
+]);
 
 // Preset color themes (including all built-in themes)
 const presetThemes = [
@@ -310,33 +337,50 @@ function applyBasicColor(key: keyof CustomThemeColors, color: string) {
 
 const previewCode = computed(() => {
   const c = localColors.value;
+  const schemaColor = c.schema?.trim() || c.field;
+  const aliasColor = c.alias?.trim() || c.field;
   return [
     { text: "SELECT ", color: c.keyword, num: "①" },
+    { text: "u", color: aliasColor, num: "⑨" },
+    { text: ".", color: c.operator, num: "" },
     { text: "id", color: c.field, num: "②" },
-    { text: ", ", color: c.operator, num: "⑧" },
+    { text: ", ", color: c.operator, num: "⑩" },
     { text: "count", color: c.function, num: "③" },
-    { text: "(*) ", color: c.operator, num: "⑧" },
+    { text: "(*) ", color: c.operator, num: "⑩" },
     { text: "FROM ", color: c.keyword, num: "①" },
+    { text: "public", color: schemaColor, num: "⑧" },
+    { text: ".", color: c.operator, num: "" },
     { text: "users", color: c.table, num: "⑦" },
     { text: " ", color: "", num: "" },
+    { text: "u", color: aliasColor, num: "⑨" },
+    { text: " ", color: "", num: "" },
     { text: "WHERE ", color: c.keyword, num: "①" },
+    { text: "u", color: aliasColor, num: "⑨" },
+    { text: ".", color: c.operator, num: "" },
     { text: "status", color: c.field, num: "②" },
-    { text: " = ", color: c.operator, num: "⑧" },
+    { text: " = ", color: c.operator, num: "⑩" },
     { text: "'active'", color: c.string, num: "④" },
     { text: " ", color: "", num: "" },
     { text: "AND ", color: c.keyword, num: "①" },
+    { text: "u", color: aliasColor, num: "⑨" },
+    { text: ".", color: c.operator, num: "" },
     { text: "id", color: c.field, num: "②" },
-    { text: " > ", color: c.operator, num: "⑧" },
+    { text: " > ", color: c.operator, num: "⑩" },
     { text: "100", color: c.number, num: "⑤" },
-    { text: ";", color: c.operator, num: "⑧" },
+    { text: ";", color: c.operator, num: "⑩" },
   ];
 });
 
 function handleColorChange(key: keyof CustomThemeColors, value: string) {
   const theme = localThemes.value.find((t) => t.id === activeEditId.value);
-  if (theme) {
-    theme.colors = { ...theme.colors, [key]: value };
+  if (!theme) return;
+  if ((key === "schema" || key === "alias") && !value.trim()) {
+    const next = { ...theme.colors };
+    delete next[key];
+    theme.colors = next;
+    return;
   }
+  theme.colors = { ...theme.colors, [key]: value };
 }
 
 function handleJsonChange() {
@@ -352,11 +396,9 @@ function handleJsonChange() {
 }
 
 function handleSave() {
-  emit(
-    "save",
-    localThemes.value.map((t) => ({ ...t })),
-    activeEditId.value,
-  );
+  const themesToSave = localThemes.value.length > 0 ? localThemes.value : cloneCustomThemes(DEFAULT_CUSTOM_THEMES);
+  const activeId = themesToSave.some((t) => t.id === activeEditId.value) ? activeEditId.value : (themesToSave[0]?.id ?? "default");
+  emit("save", cloneCustomThemes(themesToSave), activeId);
   emit("update:open", false);
 }
 
@@ -519,7 +561,7 @@ function handleImport() {
 
               <!-- Color configuration list -->
               <div class="grid grid-cols-2 gap-3">
-                <div v-for="item in colorItems" :key="item.key" class="relative flex items-center gap-3 rounded-lg border p-3">
+                <div v-for="item in colorItems" :key="item.key" :data-theme-color-key="item.key" class="relative flex items-center gap-3 rounded-lg border p-3">
                   <span class="text-xl font-bold w-8 text-center shrink-0">{{ item.num }}</span>
                   <div class="flex-1 min-w-0">
                     <div class="font-medium text-sm">{{ item.label }}</div>
@@ -529,7 +571,7 @@ function handleImport() {
                     <!-- Color square + dropdown arrow -->
                     <div class="relative">
                       <button type="button" class="flex items-center gap-0.5 rounded border p-0.5 hover:bg-muted transition-colors" @click.stop="togglePalette(item.key)">
-                        <div class="h-6 w-6 rounded-sm" :style="{ backgroundColor: localColors[item.key] }" />
+                        <div class="h-6 w-6 rounded-sm" :style="{ backgroundColor: getDisplayColor(item.key) }" />
                         <ChevronDown class="h-3 w-3 text-muted-foreground pointer-events-none" />
                       </button>
                       <!-- Palette popup -->
@@ -540,8 +582,8 @@ function handleImport() {
                           </div>
                         </div>
                         <div class="mt-2 pt-2 border-t flex items-center gap-2">
-                          <input type="color" :value="localColors[item.key]" @input="handleColorChange(item.key, ($event.target as HTMLInputElement).value)" class="h-6 w-6 cursor-pointer rounded border-0 p-0" />
-                          <input type="text" :value="localColors[item.key]" @input="handleColorChange(item.key, ($event.target as HTMLInputElement).value)" class="w-20 rounded border px-2 py-0.5 text-xs font-mono" />
+                          <input type="color" :value="getDisplayColor(item.key)" @input="handleColorChange(item.key, ($event.target as HTMLInputElement).value)" class="h-6 w-6 cursor-pointer rounded border-0 p-0" />
+                          <input type="text" :value="getDisplayColor(item.key)" @input="handleColorChange(item.key, ($event.target as HTMLInputElement).value)" class="w-20 rounded border px-2 py-0.5 text-xs font-mono" />
                         </div>
                       </div>
                     </div>

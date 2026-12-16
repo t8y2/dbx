@@ -16,9 +16,15 @@ export type DataGridStructuredFilterRule = {
 
 export type UseDataGridFilterBuilderOptions = {
   columns: MaybeRefOrGetter<readonly string[]>;
+  defaultMode?: MaybeRefOrGetter<DataGridContextFilterMode | undefined>;
+  commentByColumn?: MaybeRefOrGetter<ReadonlyMap<string, string>>;
   createId?: () => string;
   isComplete: (rule: DataGridStructuredFilterRule) => boolean;
   buildCondition: (rule: DataGridStructuredFilterRule) => Promise<string | undefined>;
+  /** Live WHERE text typed in the quick bar, for the builder-open import (#15320). */
+  currentWhere?: MaybeRefOrGetter<string>;
+  /** Parses the quick-bar WHERE into rules; null keeps the builder untouched. */
+  importFromWhere?: (where: string, columns: readonly string[]) => DataGridStructuredFilterRule[] | null;
 };
 
 export function buildDataGridStructuredWhere(items: Array<{ rule: DataGridStructuredFilterRule; condition: string }>): string {
@@ -74,21 +80,24 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
   const open = ref(false);
   const columnSearch = ref("");
   const appliedWhereInput = ref("");
+  const importedWhereInput = ref<string>();
   const filteredColumns = computed(() => {
     const query = columnSearch.value.trim();
-    return query ? toValue(options.columns).filter((column) => matchesIdentifierSearch(column, query)) : [...toValue(options.columns)];
+    const comments = toValue(options.commentByColumn);
+    return query ? toValue(options.columns).filter((column) => matchesIdentifierSearch(column, query) || matchesIdentifierSearch(comments?.get(column) ?? comments?.get(column.toLowerCase()) ?? "", query)) : [...toValue(options.columns)];
   });
   const activeCount = computed(() => rules.value.filter((rule) => !rule.disabled && rule.columnName && options.isComplete(rule)).length);
 
   function defaultRule(): DataGridStructuredFilterRule {
-    return { id: options.createId?.() ?? uuid(), columnName: "", mode: "equals", rawValue: "", rawEndValue: "", conjunction: "AND" };
+    return { id: options.createId?.() ?? uuid(), columnName: "", mode: toValue(options.defaultMode) ?? "equals", rawValue: "", rawEndValue: "", conjunction: "AND" };
   }
   function ensureRule() {
     if (!rules.value.length && toValue(options.columns).length) rules.value = [defaultRule()];
   }
-  function addRule() {
-    ensureRule();
-    rules.value = [...rules.value, defaultRule()];
+  function addRule(patch?: Partial<Omit<DataGridStructuredFilterRule, "id">>): DataGridStructuredFilterRule {
+    const rule = { ...defaultRule(), ...patch };
+    rules.value = [...rules.value, rule];
+    return rule;
   }
   function removeRule(id: string) {
     rules.value = rules.value.filter((rule) => rule.id !== id);
@@ -126,8 +135,32 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     return appliedWhereInput.value;
   }
 
+  function rulesArePristine(): boolean {
+    return rules.value.every((rule) => !rule.columnName && !rule.rawValue && !rule.rawEndValue && !rule.disabled);
+  }
+
+  function importTypedWhere(replaceRules = false): boolean {
+    if (!options.importFromWhere || (!replaceRules && !rulesArePristine())) return false;
+    const where = toValue(options.currentWhere)?.trim() ?? "";
+    if (!where) return false;
+    // An operator-only draft still owns the row when a cell filter changes WHERE.
+    if (!replaceRules && rules.value.length) {
+      const defaultMode = defaultRule().mode;
+      if (rules.value.some((rule) => rule.mode !== defaultMode)) return false;
+    }
+    const parsed = options.importFromWhere(where, toValue(options.columns));
+    if (!parsed?.length) return false;
+    importedWhereInput.value = where;
+    rules.value = parsed;
+    return true;
+  }
+
   watch(open, (value) => {
-    if (!value) columnSearch.value = "";
+    if (!value) {
+      columnSearch.value = "";
+      return;
+    }
+    if (!appliedWhereInput.value) importTypedWhere();
   });
   watch(
     () => [...toValue(options.columns)],
@@ -137,5 +170,5 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     },
   );
 
-  return { rules, open, columnSearch, appliedWhereInput, filteredColumns, activeCount, defaultRule, ensureRule, addRule, removeRule, updateRule, enableOnlyRule, moveRule, reset, buildWhere, apply };
+  return { rules, open, columnSearch, appliedWhereInput, filteredColumns, activeCount, defaultRule, ensureRule, addRule, removeRule, updateRule, enableOnlyRule, moveRule, reset, buildWhere, apply, rulesArePristine, importTypedWhere, importedWhereInput };
 }

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 
 import {
@@ -11,9 +10,15 @@ import {
   binaryCellTextPreview,
   canDownloadBinaryCellValue,
   formatBinaryCellByteSize,
+  formatBinaryColumnValue,
   isBinaryCellColumnType,
+  isBinaryFormattableColumnType,
   binaryCellUtf8Text,
   isBlobCellColumnType,
+  isBlobTextPreviewDatabase,
+  isByteaCellColumnType,
+  isBinaryCellTextEditable,
+  isBinaryCellTextPreviewColumn,
   MAX_BINARY_CELL_IMPORT_BYTES,
   parseBinaryCellBytes,
   parseBinaryCellHexValue,
@@ -51,13 +56,22 @@ test("TDengine BINARY text is not treated as unprefixed hex", () => {
   assert.equal(binaryCellDisplayText("0x3636", "BINARY(16)", undefined, "tdengine"), "66");
 });
 
-test("binary cell download detects common blob column types", () => {
+test("binary cell download detects common blob and bytea column types", () => {
   assert.equal(isBinaryCellColumnType("BLOB"), true);
   assert.equal(isBinaryCellColumnType("RAW(2000)"), true);
   assert.equal(isBinaryCellColumnType("long raw"), true);
+  assert.equal(isBinaryCellColumnType("bytea"), true);
   assert.equal(isBinaryCellColumnType("varchar"), false);
   assert.equal(isBlobCellColumnType("longblob"), true);
   assert.equal(isBlobCellColumnType("varbinary(255)"), false);
+  assert.equal(isBlobCellColumnType("bytea"), false);
+  assert.equal(isByteaCellColumnType("bytea"), true);
+  assert.equal(isByteaCellColumnType("BYTEA"), true);
+  assert.equal(isByteaCellColumnType("pg_catalog.bytea"), true);
+  assert.equal(isByteaCellColumnType("public.bytea"), true);
+  assert.equal(isByteaCellColumnType("bytea[]"), false);
+  assert.equal(isByteaCellColumnType("_bytea"), false);
+  assert.equal(isByteaCellColumnType("blob"), false);
 });
 
 test("binary cell download menu closes when hover moves to another cell", () => {
@@ -66,13 +80,6 @@ test("binary cell download menu closes when hover moves to another cell", () => 
   assert.equal(retainBinaryCellDownloadMenuForHover(openCell, { rowIndex: 3, col: 4 }), null);
   assert.equal(retainBinaryCellDownloadMenuForHover(openCell, { rowIndex: 2, col: 5 }), null);
   assert.equal(retainBinaryCellDownloadMenuForHover(openCell, { rowIndex: 2, col: 4 }), openCell);
-});
-
-test("transpose cell hover also clears a different binary download menu", () => {
-  const source = readFileSync("apps/desktop/src/components/grid/DataGrid.vue", "utf8");
-  const handler = source.match(/function onTransposeCellMouseenter\([^]*?\n\}/)?.[0] ?? "";
-
-  assert.match(handler, /retainBinaryCellDownloadMenuForHover\(quickDownloadMenuCell\.value, \{ rowIndex, col: actualColIdx \}\)/);
 });
 
 test("canDownloadBinaryCellValue allows displayed binary hex strings", () => {
@@ -242,11 +249,27 @@ test("binaryCellClipboardText decodes textual MySQL varbinary and preserves arbi
   assert.equal(binaryCellClipboardText(null, "VARBINARY(128)", "mysql"), null);
 
   // Case 7: 非目标类型 / 非 MySQL 一律不改写，回归保护。
-  assert.equal(binaryCellClipboardText("0x616263", "BLOB", "mysql"), null); // MySQL BLOB 不跟随
-  assert.equal(binaryCellClipboardText("0x616263", "LONGBLOB", "mysql"), null);
+  // MySQL BLOB 跟随（#12413）：网格对文本型 BLOB 显示文本预览，复制必须与显示一致；
+  // BLOB 与显示/编辑路径一样只解严格 UTF-8，不做 GBK 回退。
+  assert.equal(binaryCellClipboardText("0x616263", "BLOB", "mysql"), "abc");
+  assert.equal(binaryCellClipboardText("0x616263", "LONGBLOB", "mysql"), "abc");
+  assert.equal(binaryCellClipboardText("0xd6d0cec4", "LONGBLOB", "mysql"), null); // BLOB 不回退 GBK（与显示一致）
+  // Oracle 家族 BLOB 与内联显示预览共用同一闸门：文本型 BLOB 显示为文本，复制也必须
+  // 还原成同一份文本；只解严格 UTF-8（不回退 GBK），不可解码的 bytes 仍为 hex，
+  // 没有文本预览的库（如 sqlite）与 Oracle RAW 不受影响。
+  assert.equal(binaryCellClipboardText("0x616263", "BLOB", "oracle"), "abc");
+  assert.equal(binaryCellClipboardText("0x616263", "BLOB", "oceanbase-oracle"), "abc");
+  assert.equal(binaryCellClipboardText("0xd6d0cec4", "BLOB", "oracle"), null);
+  assert.equal(binaryCellClipboardText("0x00fffe", "BLOB", "oracle"), null);
+  assert.equal(binaryCellClipboardText("0x616263", "BLOB", "sqlite"), null);
+  assert.equal(binaryCellClipboardText("0x616263", "RAW", "oracle"), null);
   assert.equal(binaryCellClipboardText("0x616263", "BINARY(8)", "mysql"), null); // MySQL BINARY 不跟随
   assert.equal(binaryCellClipboardText("0x616263", "VARBINARY(128)", "sqlserver"), null); // SQL Server varbinary 不改
-  assert.equal(binaryCellClipboardText("0x616263", "bytea", "postgres"), null); // Postgres bytea 不改
+  // PostgreSQL bytea 文本复制（#11987）：与显示预览/编辑写回保持同一闸门
+  assert.equal(binaryCellClipboardText("0x616263", "bytea", "postgres"), "abc");
+  assert.equal(binaryCellClipboardText("\\x616263", "bytea", "postgres"), "abc");
+  assert.equal(binaryCellClipboardText("0x89504e47", "bytea", "postgres"), null);
+  assert.equal(binaryCellClipboardText("0x616263", "bytea", "sqlite"), null);
   assert.equal(binaryCellClipboardText("0x616263", "BINARY(16)", "tdengine"), null); // 非 MySQL BINARY 不改
   assert.equal(binaryCellClipboardText("0x616263", "varchar", "mysql"), null); // 非二进制列不改
   assert.equal(binaryCellClipboardText("abcd", "VARBINARY(4)", "mysql"), null); // 普通文本不猜测为裸 hex
@@ -254,7 +277,23 @@ test("binaryCellClipboardText decodes textual MySQL varbinary and preserves arbi
 
 // 回归：SQLite/DuckDB 等库同样有 `blob` 列，文本预览必须与编辑写回路径一样仅对 mysql 开启，
 // 否则出现“单元格/详情显示文本、编辑器却是十六进制”的不一致。
-test("BLOB text preview stays limited to MySQL connections", () => {
+test("BLOB and BYTEA text preview stays limited to supported database connections", () => {
+  assert.equal(isBlobTextPreviewDatabase("mysql"), true);
+  assert.equal(isBlobTextPreviewDatabase("oracle"), true);
+  assert.equal(isBlobTextPreviewDatabase("oceanbase-oracle"), true);
+  assert.equal(isBlobTextPreviewDatabase("sqlite"), false);
+  assert.equal(isBlobTextPreviewDatabase("duckdb"), false);
+  assert.equal(isBlobTextPreviewDatabase(undefined), false);
+
+  assert.equal(isBinaryCellTextEditable("blob", "mysql"), true);
+  assert.equal(isBinaryCellTextEditable("blob", "oracle"), true);
+  assert.equal(isBinaryCellTextEditable("bytea", "postgres"), true);
+  assert.equal(isBinaryCellTextEditable("bytea", "sqlite"), false);
+  assert.equal(isBinaryCellTextEditable("bytea[]", "postgres"), false);
+
+  assert.equal(isBinaryCellTextPreviewColumn("bytea", "postgres"), true);
+  assert.equal(isBinaryCellTextPreviewColumn("bytea", "sqlite"), false);
+
   assert.equal(binaryCellUtf8Text("0x2332303035383035", "LONGBLOB", "sqlite"), null);
   assert.equal(binaryCellUtf8Text("0x2332303035383035", "BLOB", "duckdb"), null);
   assert.equal(binaryCellUtf8Text("0x2332303035383035", "LONGBLOB", undefined), null);
@@ -262,6 +301,24 @@ test("BLOB text preview stays limited to MySQL connections", () => {
   assert.equal(binaryCellDisplayText("0x2332303035383035", "BLOB", undefined, "duckdb"), "BLOB [8 bytes]");
   assert.equal(binaryCellDisplayText("0x2332303035383035", "LONGBLOB", undefined), "BLOB [8 bytes]");
   assert.equal(binaryCellDisplayText("0x2332303035383035", "LONGBLOB", undefined, "mysql"), "#2005805");
+
+  // Oracle 及 OceanBase-Oracle 的 BLOB 文本预览
+  assert.equal(binaryCellUtf8Text("0x48656c6c6f", "BLOB", "oracle"), "Hello");
+  assert.equal(binaryCellUtf8Text("0x48656c6c6f", "BLOB", "oceanbase-oracle"), "Hello");
+  assert.equal(binaryCellDisplayText("0x48656c6c6f", "BLOB", undefined, "oracle"), "Hello");
+  assert.equal(binaryCellDisplayText("0x48656c6c6f", "BLOB", undefined, "oceanbase-oracle"), "Hello");
+  assert.equal(binaryCellDisplayText("0x89504e47", "BLOB", undefined, "oracle"), "BLOB [4 bytes]");
+
+  // PostgreSQL 的 BYTEA 文本预览（#11987）
+  assert.equal(binaryCellUtf8Text("0x48656c6c6f", "bytea", "postgres"), "Hello");
+  assert.equal(binaryCellUtf8Text("\\x48656c6c6f", "bytea", "postgres"), "Hello");
+  assert.equal(binaryCellDisplayText("0x48656c6c6f", "bytea", undefined, "postgres"), "Hello");
+  assert.equal(binaryCellDisplayText("\\x48656c6c6f", "bytea", undefined, "postgres"), "Hello");
+  assert.equal(binaryCellDisplayText("0x89504e47", "bytea", undefined, "postgres"), "BYTEA [4 bytes]");
+  assert.equal(binaryCellDisplayText("\\x89504e47", "bytea", undefined, "postgres"), "BYTEA [4 bytes]");
+  assert.equal(binaryCellUtf8Text("0x48656c6c6f", "bytea", "sqlite"), null);
+  assert.equal(binaryCellDisplayText("0x48656c6c6f", "bytea", undefined, "sqlite"), "BYTEA [5 bytes]");
+
   // binary/varbinary 的文本预览是既有行为（如 TDengine BINARY 文本），不受 mysql 闸门影响。
   assert.equal(binaryCellDisplayText("0x534e2d4130303031", "VARBINARY(8)", undefined, "sqlite"), "SN-A0001");
 });
@@ -282,13 +339,6 @@ test("binaryCellDownloadPayload builds raw and decoded payloads", () => {
 
   const emptyBinary = binaryCellDownloadPayload("0x", "binary", "VARBINARY(0)");
   assert.deepEqual(Array.from(emptyBinary.data as Uint8Array), []);
-});
-
-test("DataGrid binary preview prefers ResultSet column types when table metadata is unavailable", () => {
-  const source = readFileSync("apps/desktop/src/components/grid/DataGrid.vue", "utf8");
-  const formatter = source.match(/function formatCell\([^]*?\n\}/)?.[0] ?? "";
-
-  assert.match(formatter, /binaryCellDisplayText\(value, columnIndex === undefined \? undefined : allColumnTypes\.value\[columnIndex\], originalBytes, resolvedDatabaseType\.value\)/);
 });
 
 test("binaryCellDownloadPayload decodes GBK text bytes", () => {
@@ -320,13 +370,30 @@ test("formatBinaryCellByteSize formats human-readable sizes for the import toast
   assert.equal(formatBinaryCellByteSize(20 * 1024 * 1024), "20 MB");
 });
 
-test("DataGrid import handler surfaces a dedicated too-large toast instead of the generic failure", () => {
-  const source = readFileSync("apps/desktop/src/components/grid/DataGrid.vue", "utf8");
-  const handler = source.match(/async function importDetailBinaryValue\([^]*?\n\}/)?.[0] ?? "";
+test("isBinaryFormattableColumnType recognizes BINARY/VARBINARY and Oracle RAW columns", () => {
+  for (const type of ["BINARY(16)", "binary", "VARBINARY(16)", "varbinary(255)", "RAW(16)", "raw(16)", "RAW( 16 )", "RAW", "raw", "RAW(32)", "RAW(2000)"]) {
+    assert.equal(isBinaryFormattableColumnType(type), true, type);
+  }
+  for (const type of ["", undefined, "LONG RAW", "BLOB", "BYTEA", "VARCHAR2(32)", "BINARY_FLOAT", "BINARY_DOUBLE", "RAW_TEXT", "RAW(16)[]", "NUMBER"]) {
+    assert.equal(isBinaryFormattableColumnType(type), false, String(type));
+  }
+});
 
-  // 闸门错误必须走专门的文案，而非通用 binaryImportFailed。
-  assert.match(handler, /e instanceof BinaryCellImportTooLargeError/);
-  assert.match(handler, /grid\.binaryImportTooLarge/);
-  assert.match(handler, /formatBinaryCellByteSize\(e\.bytes\)/);
-  assert.match(handler, /formatBinaryCellByteSize\(e\.limit\)/);
+test("formatBinaryColumnValue converts 16-byte Oracle RAW hex values to UUID and preserves non-16-byte values", () => {
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0X2AA8E2903AB140C7B5889CED0009E8C1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2AA8E2903AB140C7B5889CED0009E8C1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid-swapped"), "3ab140c7-e290-2aa8-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2AA8E2903AB140C7B5889CED0009E8C1", "binary-hex"), "0x2aa8e2903ab140c7b5889ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0x48656c6c6f", "binary-text"), "Hello");
+  // Non-16-byte binary values stay hex instead of turning into invalid UUIDs.
+  assert.equal(formatBinaryColumnValue("0x1234", "binary-uuid"), "0x1234");
+  assert.equal(formatBinaryColumnValue(`0x${"ab".repeat(20)}`, "binary-uuid"), `0x${"ab".repeat(20)}`);
+  assert.equal(formatBinaryColumnValue("0x", "binary-uuid"), "0x");
+  // Null, truncated, odd-length, or non-hex inputs return undefined so callers keep their original display.
+  assert.equal(formatBinaryColumnValue(null, "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1...", "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("0x123", "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("not-hex", "binary-uuid"), undefined);
 });

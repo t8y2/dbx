@@ -18,6 +18,7 @@ import {
   resolveSqlObjectNavigationIdentity,
   splitQualifiedIdentifier,
   sqlObjectHoverDetail,
+  sqlObjectNavigationPackageMember,
   sqlObjectNavigationSourceKind,
   sqlObjectNavigationSourceName,
   sqlObjectNavigationSourceSchema,
@@ -201,6 +202,14 @@ describe("SQL object navigation metadata", () => {
     expect(isSqlObjectNavigationRoutineType("table")).toBe(false);
   });
 
+  it("names the package member a navigation target points at", () => {
+    // The package body is the source; the member is only where the cursor goes.
+    expect(sqlObjectNavigationPackageMember({ name: "calc_tax", type: "procedure", parentName: "payroll", signature: "p_id IN NUMBER" })).toEqual({ name: "calc_tax", kind: "procedure", signature: "p_id IN NUMBER" });
+    expect(sqlObjectNavigationPackageMember({ name: "get_version", type: "function", parentName: "payroll" })).toEqual({ name: "get_version", kind: "function" });
+    expect(sqlObjectNavigationPackageMember({ name: "calc_tax", type: "procedure" })).toBeNull();
+    expect(sqlObjectNavigationPackageMember({ name: "payroll", type: "package" })).toBeNull();
+  });
+
   it("normalizes relation metadata without collapsing materialized views", () => {
     expect(sqlObjectNavigationTypeFromTableType("BASE TABLE")).toBe("table");
     expect(sqlObjectNavigationTypeFromTableType("VIEW")).toBe("view");
@@ -355,11 +364,11 @@ describe("标识符提取的字符边界", () => {
     expect(extractIdentifierAt(sql, sql.indexOf("$col"))).toBe("$col");
   });
 
-  it("数字开头的片段不被当作标识符（只识别其后的字母段）", () => {
-    const sql = "select 1abc from t";
+  it("数字开头的标识符按 MySQL 规则识别，纯数字仍是字面量", () => {
+    const sql = "select 1abc, 123 from t";
 
-    expect(extractIdentifierAt(sql, sql.indexOf("1abc"))).toBeNull();
-    expect(extractIdentifierAt(sql, sql.indexOf("abc"))).toBe("abc");
+    expect(extractIdentifierAt(sql, sql.indexOf("1abc"))).toBe("1abc");
+    expect(extractIdentifierAt(sql, sql.indexOf("123"))).toBeNull();
   });
 
   it("引号包裹的中文标识符去掉引号并标记 quoted", () => {

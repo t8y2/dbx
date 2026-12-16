@@ -25,6 +25,12 @@ use crate::mq::types::*;
 /// production are supported through the agent; exchanges and bindings are
 /// managed through the agent.
 const RABBITMQ_CAPABILITIES: MqCapabilities = MqCapabilities {
+    supports_list_topics: true,
+    supports_create_topic: true,
+    supports_delete_topic: true,
+    supports_topic_stats: true,
+    supports_broker_admin: true,
+    supports_producer_listing: true,
     supports_tenants: false,
     supports_namespaces: true,
     supports_partitioned_topics: false,
@@ -186,6 +192,33 @@ impl MessageQueueAdmin for RabbitMqAdmin {
         Ok(topics.into_iter().map(|topic| topic_info_from_agent_value(&topic)).collect())
     }
 
+    async fn list_topics_page(
+        &self,
+        ns: &NamespaceRef,
+        _opts: ListTopicsOpts,
+        pagination: MqListPageRequest,
+    ) -> Result<MqListPage<TopicInfo>, String> {
+        let params = with_virtual_host(rabbitmq_page_params(&pagination), &ns.namespace);
+        let result: serde_json::Value = self.call("mq_list_topics", params).await?;
+        let topics = result
+            .get("topics")
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|topic| topic_info_from_agent_value(&topic))
+            .collect::<Vec<_>>();
+
+        if let Some(metadata) = agent_page_metadata(&result, &pagination) {
+            return Ok(metadata.with_items(topics));
+        }
+
+        // Older installed agents ignore the optional page fields and return
+        // the legacy full-list envelope. Keep that wire combination working
+        // and bound what crosses the command boundary after it arrives.
+        Ok(paginate_topic_infos(topics, &pagination))
+    }
+
     async fn create_topic(&self, topic: &TopicRef, _partitions: Option<u32>) -> Result<(), String> {
         require_specific_vhost(&topic.namespace)?;
         let params = with_virtual_host(
@@ -235,6 +268,32 @@ impl MessageQueueAdmin for RabbitMqAdmin {
                     .map_err(|err| format!("Invalid exchange entry from agent: {err}"))
             })
             .collect()
+    }
+
+    async fn list_exchanges_page(
+        &self,
+        ns: &NamespaceRef,
+        pagination: MqListPageRequest,
+    ) -> Result<MqListPage<MqExchangeInfo>, String> {
+        let params = with_virtual_host(rabbitmq_page_params(&pagination), &ns.namespace);
+        let result: serde_json::Value = self.call("mq_list_exchanges", params).await?;
+        let exchanges = result
+            .get("exchanges")
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|exchange| {
+                serde_json::from_value(map_item_namespace(exchange))
+                    .map_err(|err| format!("Invalid exchange entry from agent: {err}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some(metadata) = agent_page_metadata(&result, &pagination) {
+            return Ok(metadata.with_items(exchanges));
+        }
+
+        Ok(paginate_exchange_infos(exchanges, &pagination))
     }
 
     async fn create_exchange(
@@ -654,6 +713,9 @@ impl MessageQueueAdmin for RabbitMqAdmin {
             "payloadBase64": req.payload_base64,
             "headers": req.headers,
         });
+        if let Some(properties) = req.properties {
+            params["properties"] = serde_json::json!(properties);
+        }
         if let Some(exchange) = req.exchange.as_deref().filter(|e| !e.is_empty()) {
             params["exchange"] = serde_json::json!(exchange);
         }
@@ -668,7 +730,7 @@ impl MessageQueueAdmin for RabbitMqAdmin {
 
         Ok(SendMessageResponse {
             topic: result.get("topic").and_then(|v| v.as_str()).unwrap_or(&req.topic).to_string(),
-            partition: 0,
+            partition: Some(0),
             offset: result.get("offset").and_then(|v| v.as_i64()).unwrap_or(0),
             timestamp: result.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
         })
@@ -678,6 +740,119 @@ impl MessageQueueAdmin for RabbitMqAdmin {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+struct AgentPageMetadata {
+    page: u32,
+    page_size: u32,
+    total_count: u64,
+    has_more: bool,
+}
+
+impl AgentPageMetadata {
+    fn with_items<T>(self, items: Vec<T>) -> MqListPage<T> {
+        MqListPage {
+            items,
+            page: self.page,
+            page_size: self.page_size,
+            total_count: self.total_count,
+            has_more: self.has_more,
+        }
+    }
+}
+
+fn rabbitmq_page_params(pagination: &MqListPageRequest) -> serde_json::Value {
+    let sort = match pagination.sort {
+        MqListSort::Name => "name",
+        MqListSort::MessagesReady => "messages_ready",
+    };
+    let mut params = serde_json::json!({
+        "page": pagination.page,
+        "page_size": pagination.page_size,
+        "sort": sort,
+        "sort_reverse": pagination.sort_descending,
+    });
+    if let Some(search) = pagination.search.as_deref().map(str::trim).filter(|search| !search.is_empty()) {
+        params["search"] = serde_json::json!(search);
+    }
+    params
+}
+
+fn agent_page_metadata(result: &serde_json::Value, request: &MqListPageRequest) -> Option<AgentPageMetadata> {
+    // `totalCount` distinguishes the new bounded agent envelope from the
+    // legacy `{topics:[...]}` / `{exchanges:[...]}` response.
+    let total_count = result.get("totalCount")?.as_u64()?;
+    let page = result
+        .get("page")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(request.page);
+    let page_size = result
+        .get("pageSize")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(request.page_size);
+    let has_more = result
+        .get("hasMore")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| u64::from(page).saturating_mul(u64::from(page_size)) < total_count);
+    Some(AgentPageMetadata { page, page_size, total_count, has_more })
+}
+
+fn paginate_topic_infos(mut topics: Vec<TopicInfo>, request: &MqListPageRequest) -> MqListPage<TopicInfo> {
+    let search = request.search.as_deref().map(str::trim).unwrap_or_default().to_lowercase();
+    if !search.is_empty() {
+        topics.retain(|topic| {
+            topic.name.to_lowercase().contains(&search) || topic.short_name.to_lowercase().contains(&search)
+        });
+    }
+    topics.sort_by(|left, right| {
+        let primary = match request.sort {
+            MqListSort::Name => left.name.cmp(&right.name),
+            MqListSort::MessagesReady => left
+                .messages_ready
+                .or(left.message_count)
+                .unwrap_or_default()
+                .cmp(&right.messages_ready.or(right.message_count).unwrap_or_default()),
+        };
+        let primary = if request.sort_descending { primary.reverse() } else { primary };
+        primary.then_with(|| left.short_name.cmp(&right.short_name))
+    });
+    paginate_items(topics, request)
+}
+
+fn paginate_exchange_infos(
+    mut exchanges: Vec<MqExchangeInfo>,
+    request: &MqListPageRequest,
+) -> MqListPage<MqExchangeInfo> {
+    let search = request.search.as_deref().map(str::trim).unwrap_or_default().to_lowercase();
+    if !search.is_empty() {
+        exchanges.retain(|exchange| {
+            let display_name = if exchange.name.is_empty() { "(AMQP default)" } else { &exchange.name };
+            display_name.to_lowercase().contains(&search)
+        });
+    }
+    exchanges.sort_by(|left, right| {
+        let ordering = left.name.cmp(&right.name);
+        if request.sort_descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    paginate_items(exchanges, request)
+}
+
+fn paginate_items<T>(items: Vec<T>, request: &MqListPageRequest) -> MqListPage<T> {
+    let total_count = items.len() as u64;
+    let start = u64::from(request.page.saturating_sub(1)).saturating_mul(u64::from(request.page_size));
+    let page_items = if start >= total_count {
+        Vec::new()
+    } else {
+        items.into_iter().skip(start as usize).take(request.page_size as usize).collect()
+    };
+    let has_more = start.saturating_add(page_items.len() as u64) < total_count;
+    MqListPage { items: page_items, page: request.page, page_size: request.page_size, total_count, has_more }
+}
 
 /// Topic refs use flat queue names for RabbitMQ: the queue name is the short
 /// topic name, the tenant is ignored. The namespace maps to a virtual host
@@ -790,7 +965,7 @@ fn consumer_from_json(c: &serde_json::Value) -> ConsumerInfo {
         msg_rate_out: 0.0,
         msg_throughput_out: 0.0,
         available_permits: c.get("prefetch").and_then(|v| v.as_i64()).unwrap_or(0),
-        address: String::new(),
+        address: c.get("address").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
         client_version: String::new(),
     }
 }
@@ -911,14 +1086,13 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
     };
     let username = extra_str(extra, "username").or_else(|| basic_auth.map(|(username, _)| username));
     let password = extra_str(extra, "password").or_else(|| basic_auth.map(|(_, password)| password));
-    let virtual_host = extra_str(extra, "virtualHost").or_else(|| extra_str(extra, "virtual_host")).unwrap_or("/");
     let properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
 
     let mut params = serde_json::json!({
         "addresses": addresses(cfg),
         "port": extra_port(extra)?,
-        "virtual_host": virtual_host,
+        "virtual_host": cfg.rabbitmq_virtual_host(),
         "tls_skip_verify": cfg.tls_skip_verify,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
@@ -949,11 +1123,18 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
 
 /// Map one agent peek message JSON to a `PeekedMessage`.
 fn peeked_message_from_json(idx: usize, m: &serde_json::Value) -> PeekedMessage {
+    peeked_message_from_json_with_options(idx, m, false)
+}
+
+fn peeked_message_from_json_with_options(idx: usize, m: &serde_json::Value, decode_payload: bool) -> PeekedMessage {
     let properties = m
         .get("properties")
         .and_then(|v| v.as_object())
         .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
         .unwrap_or_default();
+    let payload_base64 = m.get("payloadBase64").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let payload_text =
+        resolve_rabbitmq_payload_text(m.get("payloadText").and_then(|v| v.as_str()), &payload_base64, decode_payload);
     PeekedMessage {
         position: (idx + 1) as u32,
         message_id: m
@@ -970,15 +1151,303 @@ fn peeked_message_from_json(idx: usize, m: &serde_json::Value) -> PeekedMessage 
         // `None` so the frontend does not render a 1970 date.
         publish_time: m.get("timestamp").and_then(|v| v.as_i64()).filter(|ts| *ts > 0).map(|v| v.to_string()),
         event_time: None,
+        exchange: m.get("exchange").and_then(|v| v.as_str()).map(String::from),
+        redelivered: m.get("redelivered").and_then(|v| v.as_bool()),
         properties,
         headers: m
             .get("headers")
             .and_then(|v| v.as_object())
             .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
             .unwrap_or_default(),
-        payload_base64: m.get("payloadBase64").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-        payload_text: m.get("payloadText").and_then(|v| v.as_str()).map(String::from),
+        payload_base64,
+        payload_text,
     }
+}
+
+fn is_printable_text(text: &str) -> bool {
+    text.chars().all(|c| (c >= ' ' || matches!(c, '\t' | '\n' | '\r')) && c != '\u{7f}')
+}
+
+fn resolve_rabbitmq_payload_text(raw_text: Option<&str>, payload_base64: &str, decode_payload: bool) -> Option<String> {
+    if !decode_payload {
+        return raw_text.map(String::from);
+    }
+    if let Some(text) = raw_text {
+        if !text.is_empty() && is_printable_text(text) {
+            return Some(text.to_string());
+        }
+    }
+    if !payload_base64.is_empty() {
+        use base64::Engine as _;
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload_base64.trim()) {
+            if let Some(decoded) = decode_thrift_binary_json(&bytes) {
+                return Some(decoded);
+            }
+        }
+    }
+    if let Some(text) = raw_text {
+        if let Some(decoded) = decode_thrift_binary_json(text.as_bytes()) {
+            return Some(decoded);
+        }
+    }
+    raw_text.map(String::from)
+}
+
+const THRIFT_VERSION_MASK: u32 = 0xffff_0000;
+const THRIFT_VERSION_1: u32 = 0x8001_0000;
+const THRIFT_MAX_DEPTH: usize = 32;
+const THRIFT_MAX_ITEMS: usize = 10_000;
+const THRIFT_MAX_METHOD_LEN: usize = 256;
+
+struct ThriftCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ThriftCursor<'a> {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        if end > self.data.len() {
+            return None;
+        }
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn i16(&mut self) -> Option<i16> {
+        Some(i16::from_be_bytes(self.take(2)?.try_into().ok()?))
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        Some(i32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_be_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn f64(&mut self) -> Option<f64> {
+        let val = f64::from_be_bytes(self.take(8)?.try_into().ok()?);
+        val.is_finite().then_some(val)
+    }
+}
+
+fn thrift_message_type(code: u8) -> Option<&'static str> {
+    match code {
+        1 => Some("CALL"),
+        2 => Some("REPLY"),
+        3 => Some("EXCEPTION"),
+        4 => Some("ONEWAY"),
+        _ => None,
+    }
+}
+
+fn is_valid_thrift_method(name: &str) -> bool {
+    !name.is_empty() && name.len() <= THRIFT_MAX_METHOD_LEN && name.bytes().all(|b| (0x21..0x7f).contains(&b))
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn read_thrift_value(cur: &mut ThriftCursor<'_>, field_type: u8, depth: usize) -> Option<serde_json::Value> {
+    if depth > THRIFT_MAX_DEPTH {
+        return None;
+    }
+    match field_type {
+        1 => Some(serde_json::Value::Null),
+        2 => match cur.u8()? {
+            0 => Some(serde_json::Value::Bool(false)),
+            1 => Some(serde_json::Value::Bool(true)),
+            _ => None,
+        },
+        3 => Some(serde_json::json!(cur.u8()? as i8)),
+        4 => Some(serde_json::json!(cur.f64()?)),
+        6 => Some(serde_json::json!(cur.i16()?)),
+        8 => Some(serde_json::json!(cur.i32()?)),
+        10 => Some(serde_json::json!(cur.i64()?)),
+        11 => {
+            let len = usize::try_from(cur.i32()?).ok()?;
+            let raw = cur.take(len)?;
+            if raw.is_empty() {
+                return Some(serde_json::Value::String(String::new()));
+            }
+            if let Ok(text) = std::str::from_utf8(raw) {
+                if is_printable_text(text) {
+                    return Some(serde_json::Value::String(text.to_string()));
+                }
+            }
+            if depth < THRIFT_MAX_DEPTH {
+                if let Some(nested) = decode_thrift_raw_struct(raw, depth + 1) {
+                    return Some(nested);
+                }
+            }
+            Some(serde_json::json!({ "$bytes": bytes_to_hex(raw) }))
+        }
+        12 => Some(serde_json::Value::Object(read_thrift_struct(cur, depth + 1)?)),
+        13 => {
+            let key_type = cur.u8()?;
+            let val_type = cur.u8()?;
+            let size = usize::try_from(cur.i32()?).ok()?;
+            if size > THRIFT_MAX_ITEMS || size > cur.remaining() {
+                return None;
+            }
+            let mut map = serde_json::Map::with_capacity(size);
+            for _ in 0..size {
+                let k = read_thrift_value(cur, key_type, depth + 1)?;
+                let v = read_thrift_value(cur, val_type, depth + 1)?;
+                let key_str = match k {
+                    serde_json::Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                map.insert(key_str, v);
+            }
+            Some(serde_json::Value::Object(map))
+        }
+        14 | 15 => {
+            let elem_type = cur.u8()?;
+            let size = usize::try_from(cur.i32()?).ok()?;
+            if size > THRIFT_MAX_ITEMS || size > cur.remaining() {
+                return None;
+            }
+            let mut items = Vec::with_capacity(size);
+            for _ in 0..size {
+                items.push(read_thrift_value(cur, elem_type, depth + 1)?);
+            }
+            Some(serde_json::Value::Array(items))
+        }
+        16 => {
+            let hex = bytes_to_hex(cur.take(16)?);
+            Some(serde_json::Value::String(format!(
+                "{}-{}-{}-{}-{}",
+                &hex[0..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..32]
+            )))
+        }
+        _ => None,
+    }
+}
+
+fn read_thrift_struct(cur: &mut ThriftCursor<'_>, depth: usize) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if depth > THRIFT_MAX_DEPTH {
+        return None;
+    }
+    let mut fields = serde_json::Map::new();
+    loop {
+        let field_type = cur.u8()?;
+        if field_type == 0 {
+            break;
+        }
+        let field_id = cur.i16()?;
+        if field_id < 0 {
+            return None;
+        }
+        let key = field_id.to_string();
+        if fields.contains_key(&key) {
+            return None;
+        }
+        let val = read_thrift_value(cur, field_type, depth)?;
+        fields.insert(key, val);
+    }
+    Some(fields)
+}
+
+fn decode_thrift_strict_message(bytes: &[u8]) -> Option<serde_json::Value> {
+    let mut cur = ThriftCursor { data: bytes, pos: 0 };
+    let version_and_type = cur.u32()?;
+    if (version_and_type & THRIFT_VERSION_MASK) != THRIFT_VERSION_1 || (version_and_type & 0x0000_ff00) != 0 {
+        return None;
+    }
+    let msg_type = thrift_message_type((version_and_type & 0xff) as u8)?;
+    let name_len = usize::try_from(cur.i32()?).ok()?;
+    let method = std::str::from_utf8(cur.take(name_len)?).ok()?;
+    if !is_valid_thrift_method(method) {
+        return None;
+    }
+    let seq_id = cur.i32()?;
+    let fields = read_thrift_struct(&mut cur, 0)?;
+    cur.at_end().then(|| {
+        serde_json::json!({
+            "method": method,
+            "type": msg_type,
+            "seqId": seq_id,
+            "fields": fields,
+        })
+    })
+}
+
+fn decode_thrift_non_strict_message(bytes: &[u8]) -> Option<serde_json::Value> {
+    let mut cur = ThriftCursor { data: bytes, pos: 0 };
+    let name_len = usize::try_from(cur.i32()?).ok()?;
+    let method = std::str::from_utf8(cur.take(name_len)?).ok()?;
+    if !is_valid_thrift_method(method) {
+        return None;
+    }
+    let msg_type = thrift_message_type(cur.u8()?)?;
+    let seq_id = cur.i32()?;
+    let fields = read_thrift_struct(&mut cur, 0)?;
+    cur.at_end().then(|| {
+        serde_json::json!({
+            "method": method,
+            "type": msg_type,
+            "seqId": seq_id,
+            "fields": fields,
+        })
+    })
+}
+
+fn decode_thrift_raw_struct(bytes: &[u8], depth: usize) -> Option<serde_json::Value> {
+    let mut cur = ThriftCursor { data: bytes, pos: 0 };
+    let fields = read_thrift_struct(&mut cur, depth)?;
+    (cur.at_end() && !fields.is_empty()).then_some(serde_json::Value::Object(fields))
+}
+
+fn decode_thrift_unframed(bytes: &[u8]) -> Option<serde_json::Value> {
+    if bytes.len() >= 4 && (u32::from_be_bytes(bytes[..4].try_into().ok()?) & THRIFT_VERSION_MASK) == THRIFT_VERSION_1 {
+        return decode_thrift_strict_message(bytes);
+    }
+    decode_thrift_non_strict_message(bytes).or_else(|| decode_thrift_raw_struct(bytes, 0))
+}
+
+fn decode_thrift_binary_json(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let value = decode_thrift_unframed(bytes).or_else(|| {
+        if bytes.len() > 4 {
+            let frame_len = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+            if frame_len > 0 && frame_len == bytes.len() - 4 {
+                return decode_thrift_unframed(&bytes[4..]);
+            }
+        }
+        None
+    })?;
+    serde_json::to_string_pretty(&value).ok()
 }
 
 /// Map an `mq_get_topic_stats` agent payload onto the UI-friendly TopicStats.
@@ -1051,12 +1520,59 @@ mod tests {
     use crate::mq::auth::MqAuth;
     use crate::mq::types::MqSystemKind;
 
+    #[tokio::test]
+    async fn send_message_forwards_properties_without_changing_headers_or_legacy_requests() {
+        let directory = tempfile::tempdir().expect("create fake RabbitMQ agent directory");
+        let script = directory.path().join("agent.py");
+        let calls = directory.path().join("calls.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "mq_send_message":
+        with open(sys.argv[1], "a") as calls:
+            calls.write(json.dumps(request["params"]) + "\n")
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}), flush=True)
+"#,
+        )
+        .expect("write fake RabbitMQ agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+        let config = rabbitmq_config(serde_json::json!({ "addresses": "broker:5672" }), MqAuth::None, false);
+        let admin = RabbitMqAdmin::new(config, launch).await.expect("connect fake RabbitMQ agent");
+        let properties = serde_json::json!({ "content_type": "application/json", "priority": "0" });
+        for expected in [None, Some(properties)] {
+            let mut value = serde_json::json!({
+                "topic": "orders", "payloadBase64": "e30=",
+                "headers": { "content_type": "custom-header" },
+                "exchange": "events", "routingKey": "orders.created", "namespace": "orders-vhost"
+            });
+            if let Some(properties) = expected.as_ref() {
+                value["properties"] = properties.clone();
+            }
+            admin.send_message(serde_json::from_value(value).unwrap()).await.expect("send message");
+            let calls = std::fs::read_to_string(&calls).expect("read agent calls");
+            let actual: serde_json::Value = serde_json::from_str(calls.lines().last().unwrap()).unwrap();
+            assert_eq!(actual.get("properties"), expected.as_ref());
+            assert_eq!(actual["headers"], serde_json::json!({ "content_type": "custom-header" }));
+            assert_eq!(actual["exchange"], "events");
+            assert_eq!(actual["routingKey"], "orders.created");
+            assert_eq!(actual["virtual_host"], "orders-vhost");
+        }
+    }
+
     fn rabbitmq_config(extra: serde_json::Value, auth: MqAuth, tls_skip_verify: bool) -> MqAdminConfig {
         MqAdminConfig {
             system_kind: MqSystemKind::RabbitMq,
             admin_url: String::new(),
             auth,
             tls_skip_verify,
+            tls: None,
             pinned_version: None,
             token_signing: None,
             connect_override: None,
@@ -1364,7 +1880,9 @@ mod tests {
     fn peeked_message_maps_agent_fields() {
         let msg = serde_json::json!({
             "deliveryTag": 42,
+            "exchange": "orders",
             "routingKey": "orders.new",
+            "redelivered": true,
             "timestamp": 1710000000000i64,
             "headers": { "x-trace": "abc" },
             "properties": { "contentType": "application/json" },
@@ -1377,6 +1895,8 @@ mod tests {
         assert_eq!(peeked.position, 1);
         assert_eq!(peeked.message_id.as_deref(), Some("42"));
         assert_eq!(peeked.key.as_deref(), Some("orders.new"));
+        assert_eq!(peeked.exchange.as_deref(), Some("orders"));
+        assert_eq!(peeked.redelivered, Some(true));
         assert_eq!(peeked.publish_time.as_deref(), Some("1710000000000"));
         assert_eq!(peeked.headers.get("x-trace").map(String::as_str), Some("abc"));
         assert_eq!(peeked.properties.get("contentType").map(String::as_str), Some("application/json"));
@@ -1398,6 +1918,30 @@ mod tests {
 
         assert_eq!(peeked.message_id.as_deref(), Some("7"));
         assert!(peeked.publish_time.is_none());
+    }
+
+    #[test]
+    fn peeked_message_decodes_thrift_binary_protocol_when_opted_in() {
+        use base64::Engine as _;
+        let strict_call = [
+            0x80u8, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, b'p', b'i', b'n', b'g', 0x00, 0x00, 0x00, 0x07, 0x0b,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x02, b'o', b'k', 0x08, 0x00, 0x02, 0x00, 0x00, 0x00, 0x2a, 0x00,
+        ];
+        let msg = serde_json::json!({
+            "deliveryTag": 9,
+            "payloadBase64": base64::engine::general_purpose::STANDARD.encode(strict_call),
+        });
+        let default_peeked = peeked_message_from_json(0, &msg);
+        assert!(default_peeked.payload_text.is_none());
+
+        let peeked = peeked_message_from_json_with_options(0, &msg, true);
+        let decoded: serde_json::Value =
+            serde_json::from_str(peeked.payload_text.as_deref().expect("decoded thrift")).expect("valid json");
+        assert_eq!(decoded["method"], "ping");
+        assert_eq!(decoded["type"], "CALL");
+        assert_eq!(decoded["seqId"], 7);
+        assert_eq!(decoded["fields"]["1"], "ok");
+        assert_eq!(decoded["fields"]["2"], 42);
     }
 
     #[test]
@@ -1687,6 +2231,61 @@ mod tests {
         let params = with_virtual_host(serde_json::json!({ "name": "q1" }), "*");
         assert_eq!(params.get("all_vhosts").and_then(|v| v.as_bool()), Some(true));
         assert!(params.get("virtual_host").is_none(), "all-vhosts listing must not scope to a vhost");
+    }
+
+    #[test]
+    fn rabbitmq_page_params_map_search_and_message_sort_for_the_agent() {
+        let params = rabbitmq_page_params(&MqListPageRequest {
+            page: 3,
+            page_size: 200,
+            search: Some("orders".to_string()),
+            sort: MqListSort::MessagesReady,
+            sort_descending: true,
+        });
+
+        assert_eq!(params.get("page").and_then(|value| value.as_u64()), Some(3));
+        assert_eq!(params.get("page_size").and_then(|value| value.as_u64()), Some(200));
+        assert_eq!(params.get("search").and_then(|value| value.as_str()), Some("orders"));
+        assert_eq!(params.get("sort").and_then(|value| value.as_str()), Some("messages_ready"));
+        assert_eq!(params.get("sort_reverse").and_then(|value| value.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn legacy_agent_topic_result_is_filtered_sorted_and_bounded_locally() {
+        let topics = vec![
+            TopicInfo {
+                name: "orders-low".to_string(),
+                short_name: "orders-low".to_string(),
+                messages_ready: Some(2),
+                ..TopicInfo::default()
+            },
+            TopicInfo {
+                name: "unrelated".to_string(),
+                short_name: "unrelated".to_string(),
+                messages_ready: Some(99),
+                ..TopicInfo::default()
+            },
+            TopicInfo {
+                name: "orders-high".to_string(),
+                short_name: "orders-high".to_string(),
+                messages_ready: Some(8),
+                ..TopicInfo::default()
+            },
+        ];
+        let page = paginate_topic_infos(
+            topics,
+            &MqListPageRequest {
+                page: 1,
+                page_size: 1,
+                search: Some("orders".to_string()),
+                sort: MqListSort::MessagesReady,
+                sort_descending: true,
+            },
+        );
+
+        assert_eq!(page.total_count, 2);
+        assert!(page.has_more);
+        assert_eq!(page.items[0].name, "orders-high");
     }
 
     #[test]

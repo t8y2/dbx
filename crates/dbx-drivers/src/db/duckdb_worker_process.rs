@@ -33,8 +33,26 @@ const DEFAULT_WORKER_KILL_WAIT: Duration = Duration::from_secs(3);
 /// `connection.rs` so pool close cancellation cannot cut the checkpoint short.
 const WORKER_SHUTDOWN_EXIT_WAIT: Duration = Duration::from_millis(2500);
 const DEFAULT_WORKER_START_WAIT: Duration = Duration::from_secs(5);
+/// Upper bound for the worker to acknowledge an interrupt-only cancel. The
+/// caller already reports its own timeout error, so waiting longer than this
+/// adds latency without improving the outcome.
+const WORKER_INTERRUPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DUCKDB_DRIVER_PATH_ENV: &str = "DBX_DUCKDB_DRIVER_PATH";
 type PendingRequests = Arc<Mutex<HashMap<String, PendingRequest>>>;
+
+#[path = "duckdb_query_sessions.rs"]
+mod query_sessions;
+use query_sessions::QuerySession;
+
+/// How a request reacts to cancellation or a timeout. Interactive queries
+/// restart the worker because a DuckDB connection stuck inside a statement
+/// cannot be reused. Statements whose caller shares the session (`:memory:`
+/// contents, temp tables, views) must not: they only interrupt.
+#[derive(Clone, Copy)]
+enum AbortPolicy {
+    KillWorker,
+    InterruptOnly,
+}
 
 struct PendingRequest {
     generation: u64,
@@ -51,6 +69,7 @@ struct DuckDbWorkerClientInner {
     pending: PendingRequests,
     connect_lock: Mutex<()>,
     query_lock: Mutex<()>,
+    query_sessions: Mutex<HashMap<String, QuerySession>>,
     process_limiter: Arc<Semaphore>,
     process_limit: usize,
     executable: PathBuf,
@@ -66,6 +85,7 @@ struct WorkerProcessState {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     connected: bool,
+    supports_execute_schema: bool,
     generation: u64,
 }
 
@@ -179,6 +199,7 @@ impl DuckDbWorkerClient {
                 pending: Arc::new(Mutex::new(HashMap::new())),
                 connect_lock: Mutex::new(()),
                 query_lock: Mutex::new(()),
+                query_sessions: Mutex::new(HashMap::new()),
                 process_limiter,
                 process_limit,
                 executable,
@@ -199,7 +220,21 @@ impl DuckDbWorkerClient {
         cancel_token: Option<CancellationToken>,
         query_timeout: Option<Duration>,
     ) -> Result<db::QueryResult, String> {
-        self.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await.map_err(|error| error.message)
+        self.execute_with_schema(database, None, sql, max_rows, cancel_token, query_timeout).await
+    }
+
+    pub async fn execute_with_schema(
+        &self,
+        database: Option<String>,
+        schema: Option<String>,
+        sql: String,
+        max_rows: Option<usize>,
+        cancel_token: Option<CancellationToken>,
+        query_timeout: Option<Duration>,
+    ) -> Result<db::QueryResult, String> {
+        self.execute_typed_with_schema(database, schema, sql, max_rows, cancel_token, query_timeout)
+            .await
+            .map_err(|error| error.message)
     }
 
     pub async fn execute_typed(
@@ -210,9 +245,124 @@ impl DuckDbWorkerClient {
         cancel_token: Option<CancellationToken>,
         query_timeout: Option<Duration>,
     ) -> Result<db::QueryResult, DuckDbWorkerError> {
-        let _query_guard = self.inner.query_lock.lock().await;
+        self.execute_typed_with_schema(database, None, sql, max_rows, cancel_token, query_timeout).await
+    }
+
+    pub async fn execute_typed_with_schema(
+        &self,
+        database: Option<String>,
+        schema: Option<String>,
+        sql: String,
+        max_rows: Option<usize>,
+        cancel_token: Option<CancellationToken>,
+        query_timeout: Option<Duration>,
+    ) -> Result<db::QueryResult, DuckDbWorkerError> {
+        self.execute_typed_with_options(
+            database,
+            schema,
+            sql,
+            max_rows,
+            cancel_token,
+            query_timeout,
+            false,
+            AbortPolicy::KillWorker,
+        )
+        .await
+    }
+
+    /// Executes a query with DuckDB insertion-order preservation enabled for
+    /// the duration of that request. This is used by Parquet pagination:
+    /// independent LIMIT/OFFSET scans must see the same source order even
+    /// when the connection's init script disabled `preserve_insertion_order`.
+    pub async fn execute_preserving_insertion_order(
+        &self,
+        database: Option<String>,
+        sql: String,
+        max_rows: Option<usize>,
+        cancel_token: Option<CancellationToken>,
+        query_timeout: Option<Duration>,
+    ) -> Result<db::QueryResult, String> {
+        self.execute_typed_with_options(
+            database,
+            None,
+            sql,
+            max_rows,
+            cancel_token,
+            query_timeout,
+            true,
+            AbortPolicy::KillWorker,
+        )
+        .await
+        .map_err(|error| error.message)
+    }
+
+    /// Executes a best-effort statement with a bounded wait that never restarts
+    /// the worker. On timeout the running statement is interrupted and a
+    /// timeout error is returned; the worker and its session stay alive. Used
+    /// where a SIGKILL would discard session state that outlives the statement
+    /// (e.g. dropping an export's temporary table on a shared connection).
+    pub async fn execute_interrupt_only(
+        &self,
+        database: Option<String>,
+        sql: String,
+        max_rows: Option<usize>,
+        timeout: Duration,
+    ) -> Result<db::QueryResult, String> {
+        self.execute_typed_with_options(
+            database,
+            None,
+            sql,
+            max_rows,
+            None,
+            Some(timeout),
+            false,
+            AbortPolicy::InterruptOnly,
+        )
+        .await
+        .map_err(|error| error.message)
+    }
+
+    #[doc(hidden)]
+    pub async fn set_supports_execute_schema_for_test(&self, supported: bool) {
+        self.inner.state.lock().await.supports_execute_schema = supported;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_typed_with_options(
+        &self,
+        database: Option<String>,
+        schema: Option<String>,
+        sql: String,
+        max_rows: Option<usize>,
+        cancel_token: Option<CancellationToken>,
+        query_timeout: Option<Duration>,
+        preserve_insertion_order: bool,
+        abort_policy: AbortPolicy,
+    ) -> Result<db::QueryResult, DuckDbWorkerError> {
+        // A queued request must remain cancellable. In particular, cancelling
+        // a grid read waiting behind an export must not kill that export.
+        let lock = self.inner.query_lock.lock();
+        tokio::pin!(lock);
+        let _query_guard = match (cancel_token.as_ref(), query_timeout) {
+            (Some(token), Some(duration)) => tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(crate::execution::canceled_error().into()),
+                guard = &mut lock => guard,
+                _ = tokio::time::sleep(duration) => return Err(crate::execution::timeout_error_for(duration).into()),
+            },
+            (Some(token), None) => tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(crate::execution::canceled_error().into()),
+                guard = &mut lock => guard,
+            },
+            (None, Some(duration)) => tokio::select! {
+                guard = &mut lock => guard,
+                _ = tokio::time::sleep(duration) => return Err(crate::execution::timeout_error_for(duration).into()),
+            },
+            (None, None) => lock.await,
+        };
         let client = self.clone();
-        // Cancellation and timeout restart the worker via cancel_or_kill below. An ordinary
+        // Cancellation and timeout apply `abort_policy` below. An ordinary
         // query error (parser/binder/catalog/runtime) leaves the worker healthy, so we keep it
         // alive to preserve session-local state (:memory: contents, temp tables, SET, raw ATTACH).
         // The one exception is a poisoned connection: duckdb-rs can leave the connection unusable
@@ -225,22 +375,30 @@ impl DuckDbWorkerClient {
                 .ensure_connected()
                 .await
                 .map_err(|message| DuckDbWorkerError::new("duckdb_worker_connect_failed", message))?;
-            match client
-                .send_request_structured::<db::QueryResult>(
-                    DuckDbWorkerMethod::Execute,
-                    DuckDbWorkerExecuteParams { sql, database, max_rows },
-                    None,
-                )
-                .await
-            {
-                Ok(result) => Ok(result),
-                Err(error) => {
-                    if error.code == DUCKDB_WORKER_POISONED_CODE {
-                        client.kill().await;
-                    }
-                    Err(error)
-                }
+            let database = database.filter(|value| !value.trim().is_empty());
+            let schema = schema.filter(|value| !value.trim().is_empty());
+            let supports_execute_schema = client.inner.state.lock().await.supports_execute_schema;
+            if let Some(target_schema) = schema.as_deref().filter(|_| !supports_execute_schema) {
+                client.sync_legacy_worker_schema(database.as_deref(), target_schema).await?;
+                return client
+                    .send_execute_request(DuckDbWorkerExecuteParams {
+                        sql,
+                        database: None,
+                        schema: None,
+                        max_rows,
+                        preserve_insertion_order,
+                    })
+                    .await;
             }
+            client
+                .send_execute_request(DuckDbWorkerExecuteParams {
+                    sql,
+                    database,
+                    schema,
+                    max_rows,
+                    preserve_insertion_order,
+                })
+                .await
         };
         tokio::pin!(future);
 
@@ -248,31 +406,107 @@ impl DuckDbWorkerClient {
             (Some(token), Some(duration)) => {
                 tokio::select! {
                     biased;
-                    _ = token.cancelled() => self.cancel_or_kill(crate::execution::canceled_error()).await,
+                    _ = token.cancelled() => self.abort(crate::execution::canceled_error(), abort_policy).await,
                     result = &mut future => result,
-                    _ = tokio::time::sleep(duration) => self.cancel_or_kill(crate::execution::timeout_error()).await,
+                    _ = tokio::time::sleep(duration) => {
+                        self.abort(crate::execution::timeout_error_for(duration), abort_policy).await
+                    },
                 }
             }
             (Some(token), None) => {
                 tokio::select! {
                     biased;
-                    _ = token.cancelled() => self.cancel_or_kill(crate::execution::canceled_error()).await,
+                    _ = token.cancelled() => self.abort(crate::execution::canceled_error(), abort_policy).await,
                     result = &mut future => result,
                 }
             }
             (None, Some(duration)) => {
                 tokio::select! {
                     result = &mut future => result,
-                    _ = tokio::time::sleep(duration) => self.cancel_or_kill(crate::execution::timeout_error()).await,
+                    _ = tokio::time::sleep(duration) => {
+                        self.abort(crate::execution::timeout_error_for(duration), abort_policy).await
+                    },
                 }
             }
             (None, None) => future.await,
         }
     }
 
-    async fn cancel_or_kill(&self, final_error: String) -> Result<db::QueryResult, DuckDbWorkerError> {
-        let _ = self.cancel().await;
+    async fn send_execute_request(
+        &self,
+        params: DuckDbWorkerExecuteParams,
+    ) -> Result<db::QueryResult, DuckDbWorkerError> {
+        match self.send_request_structured::<db::QueryResult>(DuckDbWorkerMethod::Execute, params, None).await {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                if error.code == DUCKDB_WORKER_POISONED_CODE {
+                    self.kill().await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Syncs catalog and schema on older `dbx-duckdb-driver` binaries whose
+    /// `Execute` handler ignores `params.schema`. Runs while `query_lock` is
+    /// held so the target statement cannot interleave with another request.
+    async fn sync_legacy_worker_schema(&self, database: Option<&str>, schema: &str) -> Result<(), DuckDbWorkerError> {
+        let current = self
+            .send_execute_request(DuckDbWorkerExecuteParams {
+                sql: "SELECT current_database()".to_string(),
+                database: database.map(str::to_string),
+                schema: None,
+                max_rows: Some(1),
+                preserve_insertion_order: false,
+            })
+            .await?;
+        let catalog = current
+            .rows
+            .first()
+            .and_then(|row| row.first())
+            .and_then(|cell| cell.as_str())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| DuckDbWorkerError::from("DuckDB worker returned empty current_database()"))?;
+        let use_sql = crate::db::duckdb_sql::use_catalog_schema_sql(catalog, Some(schema));
+        self.send_execute_request(DuckDbWorkerExecuteParams {
+            sql: use_sql,
+            database: None,
+            schema: None,
+            max_rows: Some(1),
+            preserve_insertion_order: false,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Applies the request's abort policy and reports the cancellation/timeout
+    /// as the operation's final error. Interactive queries restart the worker,
+    /// because an unresponsive DuckDB session cannot be reused; best-effort
+    /// statements only interrupt so a shared session survives.
+    async fn abort(&self, final_error: String, policy: AbortPolicy) -> Result<db::QueryResult, DuckDbWorkerError> {
+        match policy {
+            AbortPolicy::KillWorker => {
+                let _ = self.cancel().await;
+            }
+            AbortPolicy::InterruptOnly => {
+                let _ = self.interrupt().await;
+            }
+        }
         Err(DuckDbWorkerError::from(final_error))
+    }
+
+    /// Asks the worker to interrupt the statement it is running without
+    /// restarting it. Best effort: a worker that cannot acknowledge in time is
+    /// left running rather than escalated to SIGKILL.
+    async fn interrupt(&self) -> Result<(), String> {
+        self.send_request_structured::<serde_json::Value>(
+            DuckDbWorkerMethod::Cancel,
+            serde_json::json!({}),
+            Some(WORKER_INTERRUPT_ACK_TIMEOUT),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.message)
     }
 
     pub async fn list_databases(&self) -> Result<Vec<db::DatabaseInfo>, String> {
@@ -382,6 +616,7 @@ impl DuckDbWorkerClient {
             let generation = state.generation;
             state.stdin = None;
             state.connected = false;
+            state.supports_execute_schema = false;
             (child, generation)
         };
 
@@ -430,6 +665,7 @@ impl DuckDbWorkerClient {
             let generation = state.generation;
             state.stdin = None;
             state.connected = false;
+            state.supports_execute_schema = false;
             (child, generation)
         };
 
@@ -470,7 +706,7 @@ impl DuckDbWorkerClient {
         }
 
         let mut attempts = 0;
-        loop {
+        let connect_result = loop {
             match self
                 .send_request_structured::<serde_json::Value>(
                     DuckDbWorkerMethod::Connect,
@@ -479,7 +715,7 @@ impl DuckDbWorkerClient {
                 )
                 .await
             {
-                Ok(_) => break,
+                Ok(result) => break result,
                 Err(error) => {
                     let retry_delay = duckdb_connect_file_lock_retry_delay(attempts, &error.message);
                     // A failed Connect leaves this worker without a valid session. Keep no stale
@@ -500,10 +736,13 @@ impl DuckDbWorkerClient {
                     return Err(error.message);
                 }
             }
-        }
+        };
 
+        let supports_execute_schema =
+            connect_result.get("supportsExecuteSchema").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let mut state = self.inner.state.lock().await;
         state.connected = true;
+        state.supports_execute_schema = supports_execute_schema;
         Ok(())
     }
 
@@ -527,6 +766,7 @@ impl DuckDbWorkerClient {
             state.child = None;
             state.stdin = None;
             state.connected = false;
+            state.supports_execute_schema = false;
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
@@ -559,6 +799,7 @@ impl DuckDbWorkerClient {
         state.child = Some(child);
         state.stdin = Some(stdin);
         state.connected = false;
+        state.supports_execute_schema = false;
         Ok(())
     }
 

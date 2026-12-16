@@ -1,10 +1,16 @@
-import type { SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import type { EditorState } from "@codemirror/state";
+import type { SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import type { DatabaseType } from "@/types/database";
 
 export interface SqlSemanticSpan {
   start: number;
   end: number;
+}
+
+export type SqlSemanticHighlightTokenKind = "table" | "schema" | "alias";
+
+export interface SqlSemanticHighlightSpan extends SqlSemanticSpan {
+  kind: SqlSemanticHighlightTokenKind;
 }
 
 export type SqlSemanticConfidence = "high" | "medium" | "low";
@@ -172,10 +178,10 @@ export interface SqlSemanticModel {
 }
 
 export interface SqlSemanticBuildOptions {
-  /** Undefined keeps DBX's default enabled syntaxes; [] disables substitution. */
-  enabledSyntaxes?: readonly SqlParameterSyntax[];
   databaseType?: DatabaseType;
   dialect?: "mysql" | "postgres" | "sqlserver" | "clickhouse" | "doris";
+  /** Connection driver profile (for example `cockroachdb`), when the caller has one. */
+  driverProfile?: string;
   /**
    * Live CodeMirror state for the document being edited, when the caller has one (i.e. this is a
    * real editor completion request, not a pure-string test/utility call). When present and its
@@ -184,4 +190,6 @@ export interface SqlSemanticBuildOptions {
    * the bounded heuristic scanner in insertValueHints.ts, which remains the fallback.
    */
   editorState?: EditorState;
+  /** Enabled client-side SQL parameter syntaxes; omitting keeps default dialect comment rules. */
+  parameterOptions?: SqlBracedParameterOptions;
 }

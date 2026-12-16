@@ -56,6 +56,17 @@ pub async fn mongo_create_database(
 }
 
 #[tauri::command]
+pub async fn mongo_create_collection(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    collection: String,
+) -> Result<(), String> {
+    ensure_connection_writable(&state, &connection_id, "Create collection").await?;
+    dbx_core::mongo_ops::mongo_create_collection_core(&state, &connection_id, &database, &collection).await
+}
+
+#[tauri::command]
 pub async fn mongo_drop_database(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -126,11 +137,12 @@ pub async fn mongo_find_documents(
     if mcp_request == Some(true) {
         crate::commands::mcp_bridge::ensure_mcp_read_allowed_by_id(state.inner(), &connection_id, &database).await?;
     }
-    crate::commands::document_cmd::document_find_documents(
+    let app_state = state.inner().clone();
+    let result = crate::commands::document_cmd::document_find_documents(
         state,
-        connection_id,
-        database,
-        collection,
+        connection_id.clone(),
+        database.clone(),
+        collection.clone(),
         skip,
         limit,
         filter,
@@ -139,9 +151,18 @@ pub async fn mongo_find_documents(
         collation,
         None,
         None,
+        None,
         execution_id,
     )
-    .await
+    .await?;
+    // The editor's `find` goes through the document-store core instead of the
+    // mongo shell command path, so surface the missing-collection error here on
+    // empty results just like the read cores do (#6032).
+    if result.documents.is_empty() {
+        dbx_core::mongo_ops::ensure_collection_exists_for_query(&app_state, &connection_id, &database, &collection)
+            .await?;
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -661,7 +682,7 @@ pub async fn mongo_delete_document(
         connection_id,
         database,
         collection,
-        id,
+        dbx_core::document_ops::DocumentDeleteId::Text(id),
         routing,
         None,
     )

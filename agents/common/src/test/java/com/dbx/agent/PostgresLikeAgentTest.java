@@ -15,6 +15,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PostgresLikeAgentTest {
@@ -57,6 +58,80 @@ class PostgresLikeAgentTest {
     }
 
     @Test
+    void serialMetadataQueryRequiresAnOwnedSequenceAndExactNextvalDefault() {
+        TestPostgresLikeAgent agent = new TestPostgresLikeAgent();
+        agent.connect(new ConnectParams());
+
+        agent.getColumns("app", "orders");
+
+        String sql = String.join("\n", MetadataSqlFake.statements);
+        assertTrue(sql.contains("CASE WHEN a.atttypid IN (20, 21, 23)"), sql);
+        assertTrue(sql.contains("sequence_dep.deptype = 'a'"), sql);
+        assertTrue(sql.contains("serial_default_dep.objid = ad.oid"), sql);
+        assertTrue(sql.contains("serial_default_dep.refobjid = sequence_dep.objid"), sql);
+        assertTrue(sql.contains("serial_seq.relkind = 'S'"), sql);
+        assertTrue(sql.contains("format('nextval(%L::regclass)', serial_seq.oid::regclass::text)"), sql);
+        assertTrue(sql.contains("WHEN 21 THEN 'smallserial'"), sql);
+        assertTrue(sql.contains("WHEN 23 THEN 'serial'"), sql);
+        assertTrue(sql.contains("WHEN 20 THEN 'bigserial'"), sql);
+    }
+
+    @Test
+    void readsSerialMarkersWithoutReclassifyingPlainOrIdentityLikeColumns() {
+        TestPostgresLikeAgent agent = new TestPostgresLikeAgent(preparedConnection(
+            resultSet(new String[]{"column_name"}, new Object[][]{}),
+            resultSet(
+                new String[]{
+                    "column_name", "data_type", "is_nullable", "column_default", "column_extra",
+                    "column_comment", "numeric_precision", "numeric_scale", "character_maximum_length"
+                },
+                new Object[][]{
+                    {"small_id", "smallint", false, "nextval('small_id_seq'::regclass)", "smallserial", null, null, null, null},
+                    {"id", "bigint", false, "nextval('id_seq'::regclass)", "bigserial", null, null, null, null},
+                    {"plain_id", "bigint", true, null, null, null, null, null, null},
+                    {"manual_id", "bigint", true, "nextval('shared_id_seq'::regclass)", null, null, null, null, null},
+                    {"identity_id", "bigint", false, null, null, null, null, null, null}
+                }
+            )
+        ));
+        agent.connect(new ConnectParams());
+
+        List<ColumnInfo> columns = agent.getColumns("public", "orders");
+
+        assertEquals("smallserial", columns.get(0).getExtra());
+        assertEquals("bigserial", columns.get(1).getExtra());
+        assertNull(columns.get(2).getExtra());
+        assertNull(columns.get(3).getExtra());
+        assertNull(columns.get(4).getExtra());
+        assertEquals("nextval('shared_id_seq'::regclass)", columns.get(3).getColumn_default());
+    }
+
+    @Test
+    void genericDdlBuilderDoesNotInterpretPostgresSerialMarkers() {
+        String ddl = DdlBuilder.buildTableDdl(
+            "public",
+            "orders",
+            java.util.Collections.singletonList(new ColumnInfo(
+                "id",
+                "bigint",
+                false,
+                "nextval('shared_id_seq'::regclass)",
+                true,
+                "bigserial",
+                null,
+                null,
+                null,
+                null
+            )),
+            java.util.Collections.emptyList(),
+            java.util.Collections.emptyList()
+        );
+
+        assertTrue(ddl.contains("\"id\" bigint NOT NULL DEFAULT nextval('shared_id_seq'::regclass)"), ddl);
+        assertFalse(ddl.contains("bigserial"), ddl);
+    }
+
+    @Test
     void metadataQueriesSupportRenamedPostgresCatalogs() {
         TestPostgresLikeAgent agent = new TestPostgresLikeAgent(new PostgresLikeAgentProfile(
             PostgresLikeAgentTest.class.getName(),
@@ -87,6 +162,7 @@ class PostgresLikeAgentTest {
         assertTrue(sql.contains("ux_catalog.ux_get_constraintdef"), sql);
         assertTrue(sql.contains("ux_catalog.ux_get_functiondef"), sql);
         assertTrue(sql.contains("ux_catalog.ux_get_expr"), sql);
+        assertTrue(sql.contains("ux_catalog.ux_get_expr(ix.indpred, ix.indrelid) AS filter_expr"), sql);
         assertFalse(sql.contains("pg_catalog"), sql);
         assertTrue(sql.contains("JOIN LATERAL"), sql);
         assertFalse(agent.getProfile().mapsCatalogAttributeArraysInJava());
@@ -201,9 +277,150 @@ class PostgresLikeAgentTest {
         String sql = String.join("\n", MetadataSqlFake.statements);
         assertTrue(sql.contains("LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0"), sql);
         assertTrue(sql.contains("pg_catalog.pg_get_indexdef(ix.indexrelid, k.n, true)"), sql);
+        // #9988: a bare COALESCE(name, text) resolves to `name`, so PostgreSQL truncated a
+        // long expression key part to 63 bytes and the rebuilt CREATE INDEX was invalid.
+        assertTrue(sql.contains("COALESCE(a.attname::text, pg_catalog.pg_get_indexdef(ix.indexrelid, k.n, true)) AS column_text"), sql);
         assertTrue(sql.contains("ix.indisunique AND ix.indisvalid"), sql);
+        assertTrue(sql.contains("pg_catalog.pg_get_expr(ix.indpred, ix.indrelid) AS filter_expr"), sql);
         assertTrue(sql.contains("ix.indoption[(k.n - 1)::int]"), sql);
         assertTrue(sql.contains("array_length(ix.indoption, 1) AS nkeyatts"), sql);
+    }
+
+    @Test
+    void listIndexesPreservesPartialIndexPredicatesAcrossIndexShapes() {
+        TestPostgresLikeAgent agent = new TestPostgresLikeAgent(preparedConnection(resultSet(
+            new String[]{
+                "index_name", "index_type", "is_unique", "is_primary", "filter_expr",
+                "column_text", "is_expression", "nkeyatts", "key_position", "key_option"
+            },
+            new Object[][]{
+                {"orders_pkey", "btree", true, true, null, "id", false, 1, 1, 0},
+                {"idx_orders_active_id", "btree", true, false, "(deleted_at IS NULL)", "id", false, 1, 1, 0},
+                {"idx_orders_tenant_expr", "btree", false, false, " ((status)::text = 'active'::text) ", "tenant_id", false, 2, 1, 1},
+                {"idx_orders_tenant_expr", "btree", false, false, " ((status)::text = 'active'::text) ", "lower(code)", true, 2, 2, 0},
+                {"idx_orders_tenant_expr", "btree", false, false, " ((status)::text = 'active'::text) ", "payload", false, 2, 3, null},
+                {"idx_orders_blank_filter", "btree", false, false, "   ", "created_at", false, 1, 1, 0}
+            }
+        )));
+        agent.connect(new ConnectParams());
+
+        List<IndexInfo> indexes = agent.listIndexes("public", "orders");
+
+        assertEquals(4, indexes.size());
+
+        IndexInfo primary = indexes.get(0);
+        assertEquals("orders_pkey", primary.getName());
+        assertTrue(primary.getIs_primary());
+        assertNull(primary.getFilter());
+
+        IndexInfo simplePartial = indexes.get(1);
+        assertEquals("idx_orders_active_id", simplePartial.getName());
+        assertTrue(simplePartial.getIs_unique());
+        assertFalse(simplePartial.getIs_primary());
+        assertEquals(java.util.Collections.singletonList("id"), simplePartial.getColumns());
+        assertEquals("(deleted_at IS NULL)", simplePartial.getFilter());
+
+        IndexInfo compositePartial = indexes.get(2);
+        assertEquals("idx_orders_tenant_expr", compositePartial.getName());
+        assertEquals(java.util.Arrays.asList("tenant_id", "lower(code)"), compositePartial.getColumns());
+        assertEquals(java.util.Arrays.asList(false, true), compositePartial.getKey_is_expression());
+        assertEquals(java.util.Arrays.asList(1, 0), compositePartial.getKey_options());
+        assertEquals(java.util.Collections.singletonList("payload"), compositePartial.getIncluded_columns());
+        assertEquals("((status)::text = 'active'::text)", compositePartial.getFilter());
+
+        IndexInfo blankFilter = indexes.get(3);
+        assertEquals("idx_orders_blank_filter", blankFilter.getName());
+        assertNull(blankFilter.getFilter());
+
+        com.google.gson.Gson gson = new com.google.gson.Gson();
+        String partialJson = gson.toJson(simplePartial);
+        assertTrue(partialJson.contains("\"filter\":\"(deleted_at IS NULL)\""), partialJson);
+        assertEquals(simplePartial, gson.fromJson(partialJson, IndexInfo.class));
+        assertFalse(gson.toJson(primary).contains("\"filter\""));
+    }
+
+    @Test
+    void listIndexesFromCatalogArraysPreservesPartialIndexPredicates() {
+        PostgresLikeAgentProfile arrayMappedProfile = new PostgresLikeAgentProfile(
+            PostgresLikeAgentTest.class.getName(),
+            "jdbc:test://{host}:{port}/{database}"
+        ).withCatalogAttributeArraysMappedInJava();
+
+        TestPostgresLikeAgent sqlAgent = new TestPostgresLikeAgent(arrayMappedProfile);
+        sqlAgent.connect(new ConnectParams());
+        sqlAgent.listIndexes("app", "orders");
+        String sql = String.join("\n", MetadataSqlFake.statements);
+        assertTrue(sql.contains("pg_catalog.pg_get_expr(ix.indpred, ix.indrelid) AS filter_expr"), sql);
+
+        TestPostgresLikeAgent agent = new TestPostgresLikeAgent(arrayMappedProfile, preparedConnection(
+            resultSet(
+                new String[]{"index_name", "index_type", "is_unique", "is_primary", "filter_expr", "column_numbers"},
+                new Object[][]{
+                    {"idx_orders_active", "btree", false, false, "(deleted_at IS NULL)", "1 2"},
+                    {"idx_orders_full", "btree", true, false, null, "1"},
+                    {"idx_orders_blank", "btree", false, false, "  ", "2"}
+                }
+            ),
+            resultSet(
+                new String[]{"attribute_number", "column_name"},
+                new Object[][]{
+                    {1, "id"},
+                    {2, "tenant_id"}
+                }
+            )
+        ));
+        agent.connect(new ConnectParams());
+
+        List<IndexInfo> indexes = agent.listIndexes("public", "orders");
+
+        assertEquals(3, indexes.size());
+        assertEquals(java.util.Arrays.asList("id", "tenant_id"), indexes.get(0).getColumns());
+        assertEquals("(deleted_at IS NULL)", indexes.get(0).getFilter());
+        assertNull(indexes.get(1).getFilter());
+        assertNull(indexes.get(2).getFilter());
+    }
+
+    @Test
+    void tableDdlRendersPartialIndexWhereClauseFromListIndexes() {
+        TestPostgresLikeAgent agent = new TestPostgresLikeAgent(preparedConnection(
+            resultSet(
+                new String[]{
+                    "index_name", "index_type", "is_unique", "is_primary", "filter_expr",
+                    "column_text", "is_expression", "nkeyatts", "key_position", "key_option"
+                },
+                new Object[][]{
+                    {"idx_orders_active", "btree", false, false, "(deleted_at IS NULL)", "id", false, 1, 1, null},
+                    {"idx_orders_all", "btree", false, false, null, "tenant_id", false, 1, 1, null}
+                }
+            ),
+            resultSet(new String[]{"constraint_name", "column_name", "ref_table", "ref_column"}, new Object[][]{}),
+            resultSet(new String[]{"constraint_name", "constraint_definition"}, new Object[][]{}),
+            resultSet(new String[]{"table_comment"}, new Object[][]{}),
+            resultSet(new String[]{"column_name"}, new Object[][]{{"id"}}),
+            resultSet(
+                new String[]{
+                    "column_name", "data_type", "is_nullable", "column_default", "column_extra",
+                    "column_comment", "numeric_precision", "numeric_scale", "character_maximum_length"
+                },
+                new Object[][]{
+                    {"id", "bigint", false, null, null, null, null, null, null},
+                    {"tenant_id", "bigint", false, null, null, null, null, null, null},
+                    {"deleted_at", "timestamp without time zone", true, null, null, null, null, null, null}
+                }
+            )
+        ));
+        agent.connect(new ConnectParams());
+
+        String ddl = agent.getTableDdl("public", "orders");
+
+        assertTrue(
+            ddl.contains("CREATE INDEX \"idx_orders_active\" ON \"public\".\"orders\" USING btree (\"id\") WHERE (deleted_at IS NULL);"),
+            ddl
+        );
+        assertTrue(
+            ddl.contains("CREATE INDEX \"idx_orders_all\" ON \"public\".\"orders\" USING btree (\"tenant_id\");"),
+            ddl
+        );
     }
 
     @Test
@@ -226,6 +443,22 @@ class PostgresLikeAgentTest {
 
         assertTrue(ddl.startsWith("CREATE TABLE \"public\".\"orders\""), ddl);
         assertFalse(ddl.contains("CHECK"), ddl);
+    }
+
+    @Test
+    void tableDdlRendersLegacySerialTypesAndPreservesOtherIntegerDefaults() {
+        SerialDdlAgent agent = new SerialDdlAgent();
+
+        String ddl = agent.getTableDdl("public", "orders");
+
+        assertTrue(ddl.startsWith("CREATE TABLE \"public\".\"orders\" (\n"), ddl);
+        assertTrue(ddl.contains("  \"id\" bigserial NOT NULL"), ddl);
+        assertTrue(ddl.contains("  \"small_id\" smallserial"), ddl);
+        assertTrue(ddl.contains("  \"plain_id\" bigint"), ddl);
+        assertTrue(ddl.contains("  \"manual_id\" bigint DEFAULT nextval('shared_id_seq'::regclass)"), ddl);
+        assertTrue(ddl.contains("  \"identity_id\" bigint NOT NULL DEFAULT nextval('identity_id_seq'::regclass)"), ddl);
+        assertFalse(ddl.contains("\"id\" bigint DEFAULT nextval"), ddl);
+        assertFalse(ddl.contains("\"small_id\" smallint DEFAULT nextval"), ddl);
     }
 
     @Test
@@ -410,6 +643,36 @@ class PostgresLikeAgentTest {
                 "chk_balance_status",
                 "CHECK (status = ANY (ARRAY['PLAN'::text, 'EXECUTION'::text]))"
             ));
+        }
+    }
+
+    private static final class SerialDdlAgent extends PostgresLikeAgent {
+        private SerialDdlAgent() {
+            super(new PostgresLikeAgentProfile(
+                PostgresLikeAgentTest.class.getName(),
+                "jdbc:test://{host}:{port}/{database}"
+            ));
+        }
+
+        @Override
+        public List<ColumnInfo> getColumns(String schema, String table) {
+            return java.util.Arrays.asList(
+                new ColumnInfo("id", "bigint", false, "nextval('id_seq'::regclass)", true, "bigserial", null, null, null, null),
+                new ColumnInfo("small_id", "smallint", true, "nextval('small_id_seq'::regclass)", false, "smallserial", null, null, null, null),
+                new ColumnInfo("plain_id", "bigint", true, null, false),
+                new ColumnInfo("manual_id", "bigint", true, "nextval('shared_id_seq'::regclass)", false),
+                new ColumnInfo("identity_id", "bigint", false, "nextval('identity_id_seq'::regclass)", false, "generated by default as identity", null, null, null, null)
+            );
+        }
+
+        @Override
+        public List<IndexInfo> listIndexes(String schema, String table) {
+            return java.util.Collections.emptyList();
+        }
+
+        @Override
+        public List<ForeignKeyInfo> listForeignKeys(String schema, String table) {
+            return java.util.Collections.emptyList();
         }
     }
 

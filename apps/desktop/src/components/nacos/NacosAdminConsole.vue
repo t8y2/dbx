@@ -1,13 +1,43 @@
 <script setup lang="ts">
 import { useUpdateBlocker } from "@/lib/app/updatePreparation";
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from "vue";
-import { Compartment, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { setDiagnostics } from "@codemirror/lint";
-import { Decoration, EditorView } from "@codemirror/view";
-import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Maximize2, Minimize2, Network, Plus, RefreshCw, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
+import { lintKeymap, setDiagnostics } from "@codemirror/lint";
+import { Decoration, EditorView, keymap } from "@codemirror/view";
+import {
+  Archive,
+  ArrowLeftRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clipboard,
+  Columns3,
+  Download,
+  ExternalLink,
+  FileClock,
+  FileInput,
+  FileText,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Network,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  ReplaceAll,
+  Save,
+  Search,
+  Send,
+  Server,
+  Trash2,
+  X,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,6 +50,7 @@ import NacosConfigDiffDialog from "@/components/nacos/NacosConfigDiffDialog.vue"
 import NacosConfigHistoryDialog from "@/components/nacos/NacosConfigHistoryDialog.vue";
 import NacosConfigBatchDialog, { type NacosBatchDialogMode, type NacosConfigTransferDialogPayload, type NacosConfigTransferTarget } from "@/components/nacos/NacosConfigBatchDialog.vue";
 import NacosContentSearchDialog from "@/components/nacos/NacosContentSearchDialog.vue";
+import NacosContentReplaceDialog from "@/components/nacos/NacosContentReplaceDialog.vue";
 import { useToast } from "@/composables/useToast";
 import { useNacosConfigListColumnResize, type ToggleableNacosConfigListColumnKey } from "@/composables/useNacosConfigListColumnResize";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -47,26 +78,31 @@ import {
   type NacosConfigDeleteSnapshot,
 } from "@/lib/nacos/nacosAdmin";
 import { createNacosNamespaceRequestGuard, subscribeNacosNamespacesChanged, type NacosNamespacesChangedDetail } from "@/lib/nacos/nacosNamespaceCache";
-import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosServiceDetailMatches } from "@/lib/nacos/nacosServiceManagement";
+import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosServiceDetailMatches, nacosServiceInstanceHealthSummary } from "@/lib/nacos/nacosServiceManagement";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity } from "@/lib/nacos/nacosNamespaceVisibility";
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
-import { clampEditorFontSize, createEditorWheelZoomGestureGuard, createEditorZoomCommitScheduler, fontSizeFromWheelDelta } from "@/lib/editor/editorZoom";
+import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler } from "@/lib/editor/editorZoom";
 import { replaceFallbackKey } from "@/lib/editor/queryEditorSearchKeymap";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { selectLineEndsDefaultShortcut } from "@/lib/editor/shortcutRegistry";
+import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { validateNacosConfigContent, nacosConfigDiagnosticSeverity, nacosConfigValidationBlocksPublish, type NacosConfigDiagnostic } from "@/lib/nacos/nacosConfigValidation";
-import { loadNacosConfigLanguage, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
+import { validateNacosConfigContent, nacosConfigDiagnosticSeverity, nacosConfigValidationHasErrors, type NacosConfigDiagnostic } from "@/lib/nacos/nacosConfigValidation";
+import { createNacosConfigEditorBasicExtensions, createNacosConfigEditorShortcutExtensions, toggleNacosConfigComment } from "@/lib/nacos/nacosConfigEditorExtensions";
+import { loadNacosConfigLanguage, nacosConfigSupportsComments, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
 import { nacosConfigYamlLintDiagnostics, nacosConfigYamlLintExtension } from "@/lib/nacos/nacosConfigYamlLint";
 import { translateNacosYamlDiagnostic } from "@/lib/nacos/nacosYamlDiagnostics";
 import type { NacosConfigEditorViewport } from "@/types/database";
 import type {
+  NacosAdminConfig,
   NacosBatchPreview,
   NacosBatchReport,
   NacosConfigHistoryItem,
@@ -147,7 +183,11 @@ const infoLoading = ref(false);
 
 const configLoading = ref(false);
 const configError = ref("");
-const configGroup = ref(restoredUiState.configGroup ?? "");
+const defaultConfigGroup = computed(() => {
+  const config = connectionStore.getConfig(props.connectionId)?.external_config as NacosAdminConfig | undefined;
+  return typeof config?.defaultConfigGroup === "string" ? config.defaultConfigGroup.trim() : "";
+});
+const configGroup = ref(restoredUiState.configGroup ?? defaultConfigGroup.value);
 const configDataId = ref(restoredUiState.configDataId ?? "");
 const configAppName = ref(restoredUiState.configAppName ?? "");
 const configPageNo = ref(restoredUiState.configPageNo ?? 1);
@@ -157,8 +197,10 @@ const savedNacosConfigPageSize = Number(safeLocalStorageGet(NACOS_CONFIG_PAGE_SI
 const configPageSize = ref<number>(restoredUiState.configPageSize ?? NACOS_CONFIG_PAGE_SIZE_OPTIONS.find((size) => size === savedNacosConfigPageSize) ?? 20);
 const configs = ref<NacosConfigItem[]>([]);
 const configTotal = ref(0);
+const configListFiltered = ref(false);
 const selectedConfig = ref<NacosConfigItem | null>(null);
 const selectedConfigOriginalKey = ref<NacosConfigKey | null>(null);
+let configOpenedFromPin = false;
 const configContent = ref("");
 const originalConfigContent = ref("");
 const configType = ref("text");
@@ -217,10 +259,11 @@ const configEditorZoomCommitScheduler = createEditorZoomCommitScheduler((fontSiz
   if (settingsStore.editorSettings.fontSize === fontSize) return;
   settingsStore.updateEditorSettings({ fontSize });
 });
-const configEditorWheelZoomGestureGuard = createEditorWheelZoomGestureGuard();
+const configEditorWheelZoom = createEditorWheelZoomController();
 const knownConfigFormats = ref<Record<string, string>>({});
 const selectedConfigKeys = ref<string[]>([]);
 const searchOpen = ref(false);
+const contentReplaceOpen = ref(false);
 const searchLoading = ref(false);
 const searchError = ref("");
 const searchResult = ref<NacosContentSearchResult | null>(null);
@@ -247,6 +290,30 @@ const configEditorFontTheme = new Compartment();
 const configEditorWordWrap = new Compartment();
 const configEditorLanguage = new Compartment();
 const configValidationHighlight = new Compartment();
+const configEditorShortcut = new Compartment();
+const selectLineEndsShortcut = () => settingsStore.editorSettings?.shortcuts?.selectLineEnds ?? selectLineEndsDefaultShortcut();
+const configEditorCommentShortcut = () => settingsStore.editorSettings?.shortcuts?.toggleLineComment ?? "Mod+/";
+const configEditorCommentsSupported = computed(() => nacosConfigSupportsComments(configType.value));
+let configEditorToggleComment: typeof import("@codemirror/commands").toggleComment | null = null;
+
+function runConfigEditorComment(view: EditorView): boolean {
+  if (props.readOnly || !configEditorCommentsSupported.value) return false;
+  const handled = toggleNacosConfigComment(view, configType.value, configEditorToggleComment);
+  if (handled) view.focus();
+  return handled;
+}
+
+function configEditorShortcutExtension() {
+  return createNacosConfigEditorShortcutExtensions({
+    commentShortcut: configEditorCommentShortcut(),
+    selectLineEndsShortcut: selectLineEndsShortcut(),
+    readOnly: !!props.readOnly,
+    commentsSupported: configEditorCommentsSupported.value,
+    runToggleComment: runConfigEditorComment,
+    runSelectLineEnds: selectLineEnds,
+  });
+}
+
 const setConfigValidationHighlight = StateEffect.define<NacosConfigDiagnostic[]>();
 const configListRequestGuard = createNacosLatestRequestGuard();
 const configDetailRequestGuard = createNacosLatestRequestGuard();
@@ -260,6 +327,7 @@ const servicesError = ref("");
 const serviceGroup = ref(restoredUiState.serviceGroup ?? "");
 const serviceName = ref(restoredUiState.serviceName ?? "");
 const serviceCluster = ref(restoredUiState.serviceCluster ?? "");
+const appliedServiceCluster = ref(serviceCluster.value);
 const servicePageNo = ref(restoredUiState.servicePageNo ?? 1);
 const servicePageSize = ref(restoredUiState.servicePageSize ?? 20);
 const services = ref<NacosServiceInfo[]>([]);
@@ -270,6 +338,15 @@ const serviceDetailLoading = ref(false);
 const serviceDetailError = ref("");
 const serviceDetailExpanded = ref(restoredUiState.serviceDetailExpanded ?? false);
 const instances = ref<NacosInstanceInfo[]>([]);
+const visibleInstances = computed(() => {
+  const clusters = new Set(
+    appliedServiceCluster.value
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean),
+  );
+  return clusters.size ? instances.value.filter((instance) => clusters.has(instance.clusterName || "DEFAULT")) : instances.value;
+});
 const instancesLoading = ref(false);
 const instancesError = ref("");
 const updatingInstanceKeys = ref<Record<string, number>>({});
@@ -301,8 +378,9 @@ let instanceOperationToken = 0;
 let serviceMutationSequence = 0;
 
 const NACOS_SPLIT_SIZE_KEY = "dbx-nacos-admin-split-size";
+const NACOS_MIN_SPLIT_SIZE = 28;
 const savedNacosSplitSize = Number(safeLocalStorageGet(NACOS_SPLIT_SIZE_KEY));
-const nacosSplitSize = ref(restoredUiState.nacosSplitSize ?? (savedNacosSplitSize >= 20 && savedNacosSplitSize <= 80 ? savedNacosSplitSize : 42));
+const nacosSplitSize = ref(restoredUiState.nacosSplitSize ?? (savedNacosSplitSize >= NACOS_MIN_SPLIT_SIZE && savedNacosSplitSize <= 80 ? savedNacosSplitSize : 42));
 
 trackUiState(() => ({
   activeTab: activeTab.value,
@@ -317,7 +395,7 @@ trackUiState(() => ({
   historyPageSize: historyPageSize.value,
   serviceGroup: serviceGroup.value,
   serviceName: serviceName.value,
-  serviceCluster: serviceCluster.value,
+  serviceCluster: appliedServiceCluster.value,
   servicePageNo: servicePageNo.value,
   servicePageSize: servicePageSize.value,
   serviceDetailExpanded: serviceDetailExpanded.value,
@@ -349,12 +427,80 @@ function isSelectedConfigListItem(item: NacosConfigItem) {
 }
 
 const namespace = computed(() => props.namespace ?? connectionInfo.value?.namespace ?? "");
+
+const configPinsStorageKey = computed(() => `dbx-nacos-config-pins:${JSON.stringify([props.connectionId, namespace.value])}`);
+const pinnedConfigKeys = shallowRef(new Set<string>());
+watch(
+  configPinsStorageKey,
+  (key) => {
+    pinnedConfigKeys.value = readPinnedConfigKeys(key);
+  },
+  { immediate: true },
+);
+
+const orderedConfigs = computed(() => {
+  if (pinnedConfigKeys.value.size === 0) return configs.value;
+  const pinned: NacosConfigItem[] = [];
+  const unpinned: NacosConfigItem[] = [];
+  for (const item of configs.value) {
+    (isPinnedConfig(item) ? pinned : unpinned).push(item);
+  }
+  return [...pinned, ...unpinned];
+});
+
+// Shortcuts are local. Only actual server rows participate in pagination and batch actions.
+const offPagePinnedConfigs = computed(() => {
+  if (configListFiltered.value) return [];
+  const pageKeys = new Set(configs.value.map(configIdentityKey));
+  return [...pinnedConfigKeys.value].flatMap((key) => {
+    if (pageKeys.has(key)) return [];
+    const [scope, group, dataId, remainder] = key.split("\u0000");
+    return scope === namespace.value && group && dataId && remainder === undefined ? [{ key, item: { namespace: scope, group, dataId } }] : [];
+  });
+});
+
+function readPinnedConfigKeys(storageKey: string): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(safeLocalStorageGet(storageKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.filter((value): value is string => typeof value === "string"));
+  } catch {
+    // An invalid preference must not prevent the configuration list from opening.
+  }
+  return new Set();
+}
+
+function isPinnedConfig(item: NacosConfigItem): boolean {
+  return pinnedConfigKeys.value.has(configIdentityKey(item));
+}
+
+function setConfigPinned(configKey: string, pinned: boolean, storageKey = configPinsStorageKey.value) {
+  if (storageKey !== configPinsStorageKey.value) return;
+  const updated = readPinnedConfigKeys(storageKey);
+  if (pinned) updated.add(configKey);
+  else updated.delete(configKey);
+  safeLocalStorageSet(storageKey, JSON.stringify([...updated]));
+  pinnedConfigKeys.value = updated;
+}
+
+function configPinMenuItems(item: NacosConfigItem): ContextMenuItem[] {
+  const pinned = isPinnedConfig(item);
+  const configKey = configIdentityKey(item);
+  const storageKey = configPinsStorageKey.value;
+  return [
+    {
+      label: t(pinned ? "contextMenu.unpin" : "contextMenu.pin"),
+      icon: pinned ? PinOff : Pin,
+      action: () => setConfigPinned(configKey, !pinned, storageKey),
+    },
+  ];
+}
+
 const instanceMetadataTableRows = computed(() => nacosMetadataTableRows(instanceMetadataTableTarget.value?.metadata));
 const nacosConsoleUrl = computed(() => {
   const config = connectionStore.getConfig(props.connectionId)?.external_config;
   if (!config || typeof config !== "object" || Array.isArray(config)) return undefined;
   try {
-    return resolveNacosConsoleUrl(config as import("@/types/nacos").NacosAdminConfig);
+    return resolveNacosConsoleUrl(config as NacosAdminConfig);
   } catch {
     return undefined;
   }
@@ -425,7 +571,7 @@ const serviceWriteNotice = computed(() => {
 const selectedServiceProtectionTriggered = computed(() => {
   if (selectedService.value?.triggerFlag === "true") return true;
   const threshold = selectedServiceDetail.value?.protectThreshold;
-  if (threshold == null || threshold <= 0 || serviceCluster.value.trim()) return false;
+  if (threshold == null || threshold <= 0) return false;
   const total = selectedService.value?.ipCount ?? instances.value.length;
   const healthy = selectedService.value?.healthyInstanceCount ?? instances.value.filter((instance) => instance.healthy === true).length;
   return total > 0 && healthy / total < threshold;
@@ -471,6 +617,12 @@ const canRequestBatchDeleteConfigs = computed(() => !props.readOnly && !savingCo
 const pendingBatchDeleteDetails = computed(() => pendingBatchDelete.value?.keys.map((key) => `namespace=${key.namespace || "public"}\ndataId=${key.dataId}\ngroup=${key.group || "DEFAULT_GROUP"}`).join("\n\n") || "");
 const pendingHistoryRollbackDetails = computed(() => (pendingHistoryRollback.value ? buildNacosConfigHistoryRollbackConfirm(pendingHistoryRollback.value, namespace.value) : ""));
 const pendingInstanceDetails = computed(() => (pendingInstanceUpdate.value && selectedService.value ? buildNacosInstanceConfirm(selectedService.value, pendingInstanceUpdate.value.instance, pendingInstanceUpdate.value.patch, serviceGroup.value, namespace.value) : ""));
+const pendingInstanceAvailabilityAction = computed(() => {
+  const enabled = pendingInstanceUpdate.value?.patch.enabled;
+  return enabled == null ? "" : t(enabled ? "nacos.online" : "nacos.offline");
+});
+const pendingInstanceTitle = computed(() => (pendingInstanceAvailabilityAction.value ? `${t("nacos.confirmInstanceTitle")}: ${pendingInstanceAvailabilityAction.value}` : t("nacos.confirmInstanceTitle")));
+const pendingInstanceConfirmLabel = computed(() => pendingInstanceAvailabilityAction.value || t("dangerDialog.confirm"));
 const pendingInstanceDeregisterDetails = computed(() => {
   if (!pendingInstanceDeregister.value || !selectedService.value) return "";
   const ref = instanceRef(pendingInstanceDeregister.value);
@@ -585,6 +737,10 @@ function configValidationHighlightExtension() {
   return field;
 }
 
+watch([selectLineEndsShortcut, configEditorCommentShortcut, () => props.readOnly, configEditorCommentsSupported], () => {
+  configEditorView.value?.dispatch({ effects: configEditorShortcut.reconfigure(configEditorShortcutExtension()) });
+});
+
 async function mountConfigEditor() {
   await nextTick();
   if (!configEditorHost.value || configEditorView.value || !selectedConfig.value) return;
@@ -593,22 +749,16 @@ async function mountConfigEditor() {
   const host = configEditorHost.value;
   const content = configContent.value;
   const format = configType.value;
-  const [{ EditorState, Prec }, { EditorView, keymap }, { basicSetup }, { defaultKeymap, historyKeymap, indentWithTab }, { search: cmSearch }, language] = await Promise.all([
-    import("@codemirror/state"),
-    import("@codemirror/view"),
-    import("codemirror"),
-    import("@codemirror/commands"),
-    import("@codemirror/search"),
-    loadNacosConfigLanguage(format),
-  ]);
+  const [cmView, cmLanguage, cmCommands, cmSearch, cmAutocomplete, language] = await Promise.all([import("@codemirror/view"), import("@codemirror/language"), import("@codemirror/commands"), import("@codemirror/search"), import("@codemirror/autocomplete"), loadNacosConfigLanguage(format)]);
   const editorSettings = settingsStore.editorSettings;
   configEditorFontSize.value = clampEditorFontSize(editorSettings.fontSize);
   const theme = await loadEditorTheme(editorSettings.theme, editorThemeAppearance(), currentCustomThemeColors(), themePalette.value);
   if (generation !== configEditorGeneration || editorSessionId !== configEditorSessionId || host !== configEditorHost.value || configEditorView.value || !selectedConfig.value) return;
+  configEditorToggleComment = cmCommands.toggleComment;
   const state = EditorState.create({
     doc: content,
     extensions: [
-      cmSearch({
+      cmSearch.search({
         top: true,
         createPanel: () => {
           const dom = document.createElement("span");
@@ -616,16 +766,28 @@ async function mountConfigEditor() {
           return { dom };
         },
       }),
-      basicSetup,
-      EditorState.allowMultipleSelections.of(true),
+      ...createNacosConfigEditorBasicExtensions({
+        view: cmView,
+        state: { EditorState },
+        language: cmLanguage,
+        commands: cmCommands,
+        search: cmSearch,
+        autocomplete: cmAutocomplete,
+        lint: { lintKeymap },
+      }),
       trimmedSelectionLayer(),
-      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, indentWithTab])),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      configEditorShortcut.of(configEditorShortcutExtension()),
+      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, cmCommands.indentWithTab])),
       EditorView.domEventHandlers({
-        wheel(event, eventView) {
-          if (!configEditorWheelZoomGestureGuard.accepts(event)) return false;
+        keydown(event, eventView) {
+          if (!matchesShortcut(event, selectLineEndsShortcut())) return false;
           event.preventDefault();
-          const next = fontSizeFromWheelDelta(configEditorFontSize.value, event.deltaY);
+          return selectLineEnds(eventView);
+        },
+        wheel(event, eventView) {
+          const next = configEditorWheelZoom.nextFontSize(configEditorFontSize.value, event);
+          if (next === null) return false;
+          event.preventDefault();
           if (next !== configEditorFontSize.value) {
             configEditorFontSize.value = next;
             eventView.dispatch({
@@ -693,6 +855,7 @@ function destroyConfigEditor() {
   configEditorView.value?.scrollDOM.removeEventListener("scroll", scheduleConfigEditorViewportCapture);
   configEditorView.value?.destroy();
   configEditorView.value = null;
+  configEditorToggleComment = null;
 }
 
 function configEditorViewportIdentity() {
@@ -732,11 +895,8 @@ function initializeConfigEditorViewport() {
 async function restoreSelectedConfig() {
   const viewport = savedConfigEditorViewport();
   if (!viewport?.dataId) return;
-  await selectConfig({
-    namespace: viewport.namespace,
-    dataId: viewport.dataId,
-    group: viewport.group,
-  });
+  const item = { namespace: viewport.namespace, dataId: viewport.dataId, group: viewport.group };
+  await selectConfig(item, { fromPin: isPinnedConfig(item) && !configs.value.some((candidate) => isSameConfigKey(candidate, item)) });
 }
 
 function captureConfigEditorViewport() {
@@ -820,7 +980,7 @@ async function refreshConfigEditor() {
 
 function handleNacosSplitResized(payload: { panes?: { size: number }[] }) {
   const size = payload.panes?.[0]?.size;
-  if (typeof size !== "number" || size < 20 || size > 80) return;
+  if (typeof size !== "number" || size < NACOS_MIN_SPLIT_SIZE || size > 80) return;
   nacosSplitSize.value = size;
   safeLocalStorageSet(NACOS_SPLIT_SIZE_KEY, String(size));
 }
@@ -856,7 +1016,7 @@ function clearConfigValidation(clearHighlight = true) {
 /** True when the open config is YAML, which shows diagnostics through CodeMirror's linter rather than the legacy decoration. */
 const configUsesYamlLint = computed(() => resolveNacosConfigFormat(configType.value, configDataId.value) === "yaml");
 
-const configValidationHasError = computed(() => configValidationDiagnostics.value.some((diagnostic) => nacosConfigDiagnosticSeverity(diagnostic) === "error"));
+const configValidationHasError = computed(() => nacosConfigValidationHasErrors(configValidationDiagnostics.value));
 
 function configDiagnosticTranslate(key: string, params: Record<string, string>) {
   return t(key, params);
@@ -883,25 +1043,17 @@ function refreshConfigValidationHighlights(content: string, generation: number, 
   });
 }
 
-function validateCurrentConfig(showSuccess = true): boolean {
-  if (!selectedConfig.value) return true;
+function validateCurrentConfig(): void {
+  if (!selectedConfig.value) return;
   const diagnostics = validateNacosConfigContent(configContent.value, configType.value);
   configValidationDiagnostics.value = diagnostics;
   configValidationHighlightActive = false;
   configEditorView.value?.dispatch({ effects: setConfigValidationHighlight.of([]) });
-  // Only errors block publishing: a parser warning must never trap a config the
-  // user is entitled to publish (#9405).
-  if (nacosConfigValidationBlocksPublish(diagnostics)) {
-    configValidationOpen.value = true;
-    return false;
-  }
-  if (!showSuccess) return true;
   if (diagnostics.length) {
     configValidationOpen.value = true;
-    return true;
+    return;
   }
   toast(t("nacos.validationPassed"), 2000);
-  return true;
 }
 
 function focusConfigValidationDiagnostic() {
@@ -1050,7 +1202,7 @@ async function loadConfigs(page = configPageNo.value): Promise<boolean> {
     const result = await api.nacosListConfigs(connectionId, {
       namespace: requestNamespace || undefined,
       group: requestGroup || undefined,
-      groupContains: true,
+      groupContains: !defaultConfigGroup.value || requestGroup !== defaultConfigGroup.value,
       dataId: requestDataId || undefined,
       appName: requestAppName || undefined,
       pageNo: page,
@@ -1061,6 +1213,7 @@ async function loadConfigs(page = configPageNo.value): Promise<boolean> {
     if (page > lastPage) return loadConfigs(lastPage);
     configs.value = applyKnownConfigFormats(result.items.map(normalizeConfigItemFormat));
     configTotal.value = result.totalCount;
+    configListFiltered.value = Boolean(requestDataId || requestAppName || (requestGroup && requestGroup !== defaultConfigGroup.value));
     return true;
   } catch (error) {
     if (!isCurrentRequest()) return false;
@@ -1108,61 +1261,65 @@ function closePendingConfigMutationConfirmations() {
   }
 }
 
-async function selectConfig(item: NacosConfigItem) {
+function startConfigEditorSession(item: NacosConfigItem, key: NacosConfigKey, fromPin: boolean) {
   closePendingConfigMutationConfirmations();
   clearConfigValidation();
-  const detailRequestId = configDetailRequestGuard.begin();
   configEditorSessionId += 1;
-  const listItemHadFormat = !!configFormatValue(item);
+  configOpenedFromPin = fromPin;
   destroyConfigEditor();
   configSaveNotice.value = "";
-  selectedConfigOriginalKey.value = {
-    namespace: item.namespace || namespace.value || undefined,
-    dataId: item.dataId,
-    group: item.group,
-  };
+  selectedConfigOriginalKey.value = key;
   selectedConfig.value = { ...item };
   initializeConfigEditorViewport();
-  configContent.value = item.content || "";
-  configType.value = configFormatValue(item) || "text";
-  rememberOriginalConfigState(item, configContent.value, configType.value);
+}
+
+async function selectConfig(item: NacosConfigItem, { fromPin = false } = {}) {
+  const detailRequestId = configDetailRequestGuard.begin();
+  const key = { namespace: item.namespace || namespace.value || undefined, dataId: item.dataId, group: item.group };
+  if (!fromPin) {
+    startConfigEditorSession(item, key, false);
+    configContent.value = item.content || "";
+    configType.value = configFormatValue(item) || "text";
+    rememberOriginalConfigState(item, configContent.value, configType.value);
+  }
   try {
-    const detail = await api.nacosGetConfig(props.connectionId, {
-      namespace: item.namespace || namespace.value || undefined,
-      dataId: item.dataId,
-      group: item.group,
-    });
+    const detail = await api.nacosGetConfig(props.connectionId, key);
     if (!configDetailRequestGuard.isCurrent(detailRequestId)) return;
     const normalizedDetail = normalizeConfigItemFormat(detail);
-    selectedConfig.value = normalizedDetail;
-    selectedConfigOriginalKey.value = {
-      namespace: normalizedDetail.namespace || item.namespace || namespace.value || undefined,
-      dataId: normalizedDetail.dataId || item.dataId,
-      group: normalizedDetail.group || item.group,
+    const resolvedKey = {
+      namespace: normalizedDetail.namespace || key.namespace,
+      dataId: normalizedDetail.dataId || key.dataId,
+      group: normalizedDetail.group || key.group,
     };
+    // A shortcut only has an identity. Wait for the detail before opening an editable config.
+    if (fromPin) startConfigEditorSession(normalizedDetail, resolvedKey, true);
+    selectedConfig.value = normalizedDetail;
+    selectedConfigOriginalKey.value = resolvedKey;
     rememberConfigFormat({
       ...normalizedDetail,
       namespace: selectedConfigOriginalKey.value.namespace,
       dataId: selectedConfigOriginalKey.value.dataId,
       group: selectedConfigOriginalKey.value.group,
     });
-    upsertConfigInList({
-      ...normalizedDetail,
-      namespace: selectedConfigOriginalKey.value.namespace || "",
-      dataId: selectedConfigOriginalKey.value.dataId,
-      group: selectedConfigOriginalKey.value.group,
-    });
+    if (!fromPin) {
+      upsertConfigInList({
+        ...normalizedDetail,
+        namespace: resolvedKey.namespace || "",
+        dataId: resolvedKey.dataId,
+        group: resolvedKey.group,
+      });
+    }
     configContent.value = normalizedDetail.content || "";
     configType.value = configFormatValue(normalizedDetail) || configFormatValue(item) || "text";
     rememberOriginalConfigState(normalizedDetail, configContent.value, configType.value);
     await refreshConfigEditor();
-    if (!listItemHadFormat && configFormatValue(normalizedDetail)) {
+    if (!fromPin && !configFormatValue(item) && configFormatValue(normalizedDetail)) {
       await loadConfigs(configPageNo.value);
     }
   } catch (error) {
     if (!configDetailRequestGuard.isCurrent(detailRequestId)) return;
-    await handleRNacosConsoleError(error, () => selectConfig(item), "config");
-    await refreshConfigEditor();
+    await handleRNacosConsoleError(error, () => selectConfig(item, { fromPin }), "config");
+    if (!fromPin) await refreshConfigEditor();
   }
 }
 
@@ -1463,6 +1620,11 @@ function handleNacosNamespacesChanged(detail: NacosNamespacesChangedDetail) {
 async function openSearchDialog() {
   searchOpen.value = true;
   await loadBatchNamespaces();
+}
+
+async function refreshAfterContentReplace() {
+  await loadConfigsWithRetry(configPageNo.value);
+  if (selectedConfig.value) await selectConfig(selectedConfig.value, { fromPin: configOpenedFromPin });
 }
 
 async function openBatchDialog(mode: NacosBatchDialogMode) {
@@ -1817,7 +1979,7 @@ async function setConfigFormat(format: string) {
 
 function requestSaveConfig() {
   if (!selectedConfig.value || !canRequestConfigSave.value) return;
-  if (!validateCurrentConfig(false)) return;
+  // Syntax diagnostics are advisory; publish the original content for Nacos to accept or reject.
   if (!isCreatingConfig.value && configContent.value !== originalConfigContent.value) {
     pendingConfigSave.value = true;
     return;
@@ -1844,6 +2006,7 @@ async function saveConfig() {
     return;
   }
   const pageAtRequest = configPageNo.value;
+  const openedFromPin = configOpenedFromPin && !snapshot.wasCreating;
   if (!(await confirmNacosMutation(t("nacos.publish"), snapshot.connectionId, snapshot.targetKey.namespace || namespace.value))) return;
   savingConfig.value = true;
   configError.value = "";
@@ -1864,7 +2027,7 @@ async function saveConfig() {
     if (remainsInSnapshotScope) {
       await loadConfigsWithRetry(snapshot.wasCreating ? 1 : pageAtRequest);
       rememberConfigFormat(snapshot.config);
-      upsertConfigInList(snapshot.config);
+      if (!openedFromPin) upsertConfigInList(snapshot.config);
     }
     const currentEditorState = {
       latestRequestId: latestConfigSaveRequestId,
@@ -2104,6 +2267,35 @@ function serviceIdentity(service: NacosServiceInfo | null) {
   return service ? `${service.groupName || "DEFAULT_GROUP"}\u0000${service.serviceName}` : "";
 }
 
+function serviceInstanceHealthLabel(service: NacosServiceInfo) {
+  const summary = nacosServiceInstanceHealthSummary(service);
+  if (!summary) return "";
+  const counts = { healthy: summary.healthy, total: summary.total };
+  switch (summary.status) {
+    case "allHealthy":
+      return t("nacos.serviceInstancesAllHealthy", counts);
+    case "partiallyHealthy":
+      return t("nacos.serviceInstancesPartiallyHealthy", counts);
+    case "noHealthyInstances":
+      return t("nacos.serviceInstancesNoHealthyInstances", counts);
+    case "noInstances":
+      return t("nacos.serviceInstancesNoInstances");
+  }
+}
+
+function serviceInstanceHealthClass(service: NacosServiceInfo) {
+  switch (nacosServiceInstanceHealthSummary(service)?.status) {
+    case "allHealthy":
+      return "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    case "partiallyHealthy":
+      return "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    case "noHealthyInstances":
+      return "border-destructive/50 bg-destructive/10 text-destructive";
+    default:
+      return "border-muted-foreground/40 text-muted-foreground";
+  }
+}
+
 async function loadServiceDetail() {
   const service = selectedService.value ? { ...selectedService.value } : null;
   if (!service || !getServiceCapability.value.supported) return;
@@ -2267,7 +2459,6 @@ async function loadInstances() {
   const requestNamespace = namespace.value;
   const service = { ...selectedService.value };
   const selectedIdentity = serviceIdentity(service);
-  const clusters = serviceCluster.value.trim();
   instancesLoading.value = true;
   instancesError.value = "";
   try {
@@ -2275,9 +2466,8 @@ async function loadInstances() {
       namespace: requestNamespace || undefined,
       serviceName: service.serviceName,
       groupName: service.groupName || serviceGroup.value || undefined,
-      clusters: clusters || undefined,
     });
-    if (!instancesRequestGuard.isCurrent(requestId) || connectionId !== props.connectionId || requestNamespace !== namespace.value || selectedIdentity !== serviceIdentity(selectedService.value) || clusters !== serviceCluster.value.trim()) return;
+    if (!instancesRequestGuard.isCurrent(requestId) || connectionId !== props.connectionId || requestNamespace !== namespace.value || selectedIdentity !== serviceIdentity(selectedService.value)) return;
     instances.value = result;
   } catch (error) {
     if (!instancesRequestGuard.isCurrent(requestId)) return;
@@ -2285,6 +2475,10 @@ async function loadInstances() {
   } finally {
     if (instancesRequestGuard.isCurrent(requestId)) instancesLoading.value = false;
   }
+}
+
+function applyInstanceClusterFilter() {
+  appliedServiceCluster.value = serviceCluster.value;
 }
 
 async function refreshSelectedService() {
@@ -2312,7 +2506,6 @@ async function reconcileInstanceUpdate(ref: NacosInstanceRef, patch: NacosInstan
         namespace: ref.namespace,
         serviceName: ref.serviceName,
         groupName: ref.groupName,
-        clusters: serviceCluster.value.trim() || undefined,
       });
       if (updateId !== instanceUpdateSequence || serviceIdentity(selectedService.value) !== serviceIdentity(currentService)) return;
       const actual = result.find((candidate) => instanceIdentity(candidate, currentService) === instanceRefIdentity(ref));
@@ -2340,7 +2533,6 @@ async function reconcileInstancePresence(ref: NacosInstanceRef, shouldExist: boo
         namespace: ref.namespace,
         serviceName: ref.serviceName,
         groupName: ref.groupName,
-        clusters: serviceCluster.value.trim() || undefined,
       });
       if (updateId !== instanceUpdateSequence || serviceIdentity(selectedService.value) !== serviceIdentity(currentService)) return;
       const exists = result.some((candidate) => instanceIdentity(candidate, currentService) === instanceRefIdentity(ref));
@@ -2360,7 +2552,9 @@ async function reconcileInstancePresence(ref: NacosInstanceRef, shouldExist: boo
 async function updateInstance(instance: NacosInstanceInfo, patch: NacosInstancePatch) {
   if (!selectedService.value || props.readOnly || !supportsInstanceUpdate.value) return;
   const ref = instanceRef(instance);
-  if (!(await confirmNacosMutation(t("nacos.confirmInstanceTitle"), props.connectionId, ref.namespace || namespace.value))) return;
+  const availabilityAction = patch.enabled == null ? "" : t(patch.enabled ? "nacos.online" : "nacos.offline");
+  const reviewText = availabilityAction ? `${t("nacos.confirmInstanceTitle")}: ${availabilityAction}` : t("nacos.confirmInstanceTitle");
+  if (!(await confirmNacosMutation(reviewText, props.connectionId, ref.namespace || namespace.value))) return;
   const key = instanceIdentity(instance);
   const updateId = ++instanceUpdateSequence;
   const operationToken = beginInstanceOperation(key);
@@ -2639,7 +2833,8 @@ watch(
 
 watch(
   () => [props.connectionId, props.namespace] as const,
-  async () => {
+  async ([connectionId], [previousConnectionId]) => {
+    if (connectionId !== previousConnectionId) configGroup.value = defaultConfigGroup.value;
     closePendingConfigMutationConfirmations();
     configListRequestGuard.invalidate();
     configDetailRequestGuard.invalidate();
@@ -2669,7 +2864,7 @@ watch(
     instancesError.value = "";
     selectedConfigKeys.value = [];
     try {
-      await connectionStore.ensureConnected(props.connectionId);
+      await connectionStore.ensureConnected(props.connectionId, { skipIfClosedByUser: true });
     } catch (e) {
       console.warn("[DBX] ensureConnected failed for", props.connectionId, e);
     }
@@ -2681,7 +2876,7 @@ watch(
 onMounted(async () => {
   stopNacosNamespacesChangedListener = subscribeNacosNamespacesChanged(handleNacosNamespacesChanged);
   try {
-    await connectionStore.ensureConnected(props.connectionId);
+    await connectionStore.ensureConnected(props.connectionId, { skipIfClosedByUser: true });
   } catch (e) {
     console.warn("[DBX] ensureConnected failed for", props.connectionId, e);
   }
@@ -2803,6 +2998,10 @@ useUpdateBlocker(() =>
             <X class="h-3.5 w-3.5" />
           </Button>
         </div>
+        <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="readOnly" :title="t('nacos.contentReplace')" @click="contentReplaceOpen = true">
+          <ReplaceAll class="h-3.5 w-3.5" />
+          {{ t("nacos.contentReplace") }}
+        </Button>
         <Button size="sm" variant="outline" class="h-8 gap-1.5" @click="openBatchDialog('export')">
           <Archive class="h-3.5 w-3.5" />
           {{ t("nacos.batchExport") }}
@@ -2829,11 +3028,11 @@ useUpdateBlocker(() =>
     </div>
 
     <Splitpanes v-if="activeTab === 'configs'" class="nacos-admin-splitpanes min-h-0 flex-1" @resized="handleNacosSplitResized">
-      <Pane :size="nacosSplitSize" min-size="24">
+      <Pane :size="nacosSplitSize" :min-size="NACOS_MIN_SPLIT_SIZE">
         <div class="flex h-full min-h-0 flex-col">
           <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto_auto] gap-2 border-b p-2">
             <div class="relative min-w-0">
-              <Input v-model="configDataId" class="h-8 min-w-0 pr-8" placeholder="dataId" @keyup.enter="loadConfigsWithRetry(1)" />
+              <Input v-model="configDataId" :class="configDataId ? 'h-8 min-w-0 pr-8' : 'h-8 min-w-0'" placeholder="dataId" @keyup.enter="loadConfigsWithRetry(1)" />
               <button
                 v-if="configDataId"
                 type="button"
@@ -2846,7 +3045,7 @@ useUpdateBlocker(() =>
               </button>
             </div>
             <div class="relative min-w-0">
-              <Input v-model="configGroup" class="h-8 min-w-0 pr-8" :placeholder="t('nacos.configListGroup')" @keyup.enter="loadConfigsWithRetry(1)" />
+              <Input v-model="configGroup" :class="configGroup ? 'h-8 min-w-0 pr-8' : 'h-8 min-w-0'" :placeholder="t('nacos.configListGroup')" @keyup.enter="loadConfigsWithRetry(1)" />
               <button
                 v-if="configGroup"
                 type="button"
@@ -2859,7 +3058,7 @@ useUpdateBlocker(() =>
               </button>
             </div>
             <div class="relative min-w-0">
-              <Input v-model="configAppName" class="h-8 min-w-0 pr-8" :placeholder="t('nacos.configListApplication')" @keyup.enter="loadConfigsWithRetry(1)" />
+              <Input v-model="configAppName" :class="configAppName ? 'h-8 min-w-0 pr-8' : 'h-8 min-w-0'" :placeholder="t('nacos.configListApplication')" @keyup.enter="loadConfigsWithRetry(1)" />
               <button
                 v-if="configAppName"
                 type="button"
@@ -2880,6 +3079,19 @@ useUpdateBlocker(() =>
             </Button>
           </div>
           <div v-if="configError" class="border-b px-3 py-2 text-xs text-destructive">{{ configError }}</div>
+          <section v-if="offPagePinnedConfigs.length" :aria-label="t('contextMenu.pin')" class="max-h-36 shrink-0 overflow-y-auto border-b bg-muted/25 px-2 py-1.5">
+            <div class="px-2 py-0.5 text-xs font-medium text-muted-foreground">{{ t("contextMenu.pin") }}</div>
+            <div v-for="{ key, item } in offPagePinnedConfigs" :key="key" class="flex min-w-0 items-center gap-1 rounded" :class="{ 'bg-accent': isSelectedConfigListItem(item) }">
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/60" :title="`${item.dataId} · ${item.group}`" @click="selectConfig(item, { fromPin: true })">
+                <Pin class="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span class="min-w-0 truncate font-medium">{{ item.dataId }}</span>
+                <span class="min-w-0 truncate text-xs text-muted-foreground">{{ item.group }}</span>
+              </button>
+              <Button size="icon" variant="ghost" class="h-7 w-7 shrink-0" :title="t('contextMenu.unpin')" :aria-label="t('contextMenu.unpin')" @click="setConfigPinned(key, false)">
+                <PinOff class="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </section>
           <div ref="configListViewport" class="nacos-config-list-viewport min-h-0 flex-1 overflow-auto">
             <div class="w-max min-w-full" :style="{ minWidth: configListMinWidth }">
               <div class="sticky top-0 z-20 grid border-b bg-muted px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground shadow-sm" :style="{ gridTemplateColumns: configListGridTemplate }">
@@ -2917,27 +3129,31 @@ useUpdateBlocker(() =>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              <div
-                v-for="item in configs"
-                :key="`${item.namespace}:${item.group}:${item.dataId}`"
-                class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
-                :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
-                :style="{ gridTemplateColumns: configListGridTemplate }"
-                @click="selectConfig(item)"
-              >
-                <template v-for="column in configListColumns" :key="column">
-                  <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
-                    <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
-                    <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
-                      <FileText class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
-                    </button>
-                  </span>
-                  <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
-                  <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
-                  <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
-                </template>
-              </div>
+              <CustomContextMenu :key="configPinsStorageKey" :items="[]" v-slot="{ onContextMenu }">
+                <div
+                  v-for="item in orderedConfigs"
+                  :key="configIdentityKey(item)"
+                  class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
+                  :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
+                  :style="{ gridTemplateColumns: configListGridTemplate }"
+                  @click="selectConfig(item)"
+                  @contextmenu="onContextMenu($event, configPinMenuItems(item))"
+                >
+                  <template v-for="column in configListColumns" :key="column">
+                    <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
+                      <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
+                      <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
+                        <Pin v-if="isPinnedConfig(item)" class="h-3.5 w-3.5 shrink-0 text-primary" :aria-label="t('contextMenu.pin')" />
+                        <FileText v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
+                      </button>
+                    </span>
+                    <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
+                    <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
+                    <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
+                  </template>
+                </div>
+              </CustomContextMenu>
             </div>
             <div v-if="!configLoading && configs.length === 0" class="flex h-full items-center justify-center text-sm text-muted-foreground">{{ t("nacos.noConfigs") }}</div>
           </div>
@@ -3069,7 +3285,7 @@ useUpdateBlocker(() =>
                     :key="format"
                     type="button"
                     class="shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors"
-                    :class="configType === format ? 'border-foreground/80 bg-foreground text-background' : 'border-transparent text-muted-foreground hover:border-border hover:bg-background hover:text-foreground'"
+                    :class="configType === format ? 'border-foreground/80 bg-foreground text-background-solid' : 'border-transparent text-muted-foreground hover:border-border hover:bg-background hover:text-foreground'"
                     :disabled="readOnly"
                     :aria-pressed="configType === format"
                     @click="setConfigFormat(format)"
@@ -3129,11 +3345,11 @@ useUpdateBlocker(() =>
     </Splitpanes>
 
     <Splitpanes v-else-if="activeTab === 'services'" class="nacos-admin-splitpanes min-h-0 flex-1" @resized="handleNacosSplitResized">
-      <Pane :size="nacosSplitSize" min-size="24">
+      <Pane :size="nacosSplitSize" :min-size="NACOS_MIN_SPLIT_SIZE">
         <div class="flex h-full min-h-0 flex-col">
-          <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] gap-2 border-b p-2">
-            <div class="relative min-w-0">
-              <Input v-model="serviceName" class="h-8 min-w-0 pr-8" :placeholder="t('nacos.service')" @keyup.enter="loadServicesWithRetry(1)" />
+          <div class="flex shrink-0 flex-wrap gap-2 border-b p-2">
+            <div class="relative min-w-0 flex-[1_0_6rem]">
+              <Input v-model="serviceName" class="h-8 min-w-0" :class="{ 'pr-8': serviceName }" :placeholder="t('nacos.service')" @keyup.enter="loadServicesWithRetry(1)" />
               <button
                 v-if="serviceName"
                 type="button"
@@ -3145,8 +3361,8 @@ useUpdateBlocker(() =>
                 <X class="h-3.5 w-3.5" />
               </button>
             </div>
-            <div class="relative min-w-0">
-              <Input v-model="serviceGroup" class="h-8 min-w-0 pr-8" :placeholder="t('nacos.allGroups')" @keyup.enter="loadServicesWithRetry(1)" />
+            <div class="relative min-w-0 flex-[1_0_6rem]">
+              <Input v-model="serviceGroup" class="h-8 min-w-0" :class="{ 'pr-8': serviceGroup }" :placeholder="t('nacos.allGroups')" @keyup.enter="loadServicesWithRetry(1)" />
               <button
                 v-if="serviceGroup"
                 type="button"
@@ -3182,8 +3398,11 @@ useUpdateBlocker(() =>
               <span class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <Server class="h-3.5 w-3.5" />
                 {{ service.groupName || serviceGroup }}
-                <span v-if="service.ipCount != null">· {{ t("nacos.instanceCount", { count: service.ipCount }) }}</span>
-                <span v-if="service.healthyInstanceCount != null">· {{ t("nacos.healthy") }} {{ service.healthyInstanceCount }}</span>
+                <Badge v-if="serviceInstanceHealthLabel(service)" data-testid="nacos-service-instance-status" variant="outline" class="h-5" :class="serviceInstanceHealthClass(service)">{{ serviceInstanceHealthLabel(service) }}</Badge>
+                <template v-else>
+                  <span v-if="service.ipCount != null">· {{ t("nacos.instanceCount", { count: service.ipCount }) }}</span>
+                  <span v-if="service.healthyInstanceCount != null">· {{ t("nacos.healthy") }} {{ service.healthyInstanceCount }}</span>
+                </template>
                 <span v-if="service.clusterCount != null">· {{ t("nacos.cluster") }} {{ service.clusterCount }}</span>
                 <Badge v-if="service.triggerFlag === 'true'" variant="outline" class="h-5 border-amber-500 text-amber-700">{{ t("nacos.protectionTriggered") }}</Badge>
               </span>
@@ -3221,8 +3440,8 @@ useUpdateBlocker(() =>
             </div>
             <div v-if="selectedService" class="nacos-service-toolbar flex flex-wrap items-center gap-x-4 gap-y-2 border-t bg-muted/30 px-4 py-2">
               <div class="nacos-service-filter-group flex min-w-0 items-center gap-1">
-                <Input v-model="serviceCluster" class="nacos-service-cluster-input h-8 min-w-0" :placeholder="t('nacos.filterInstanceCluster')" @keyup.enter="loadInstances" />
-                <Button size="sm" variant="secondary" class="h-8" :disabled="instancesLoading" @click="loadInstances">{{ t("nacos.filter") }}</Button>
+                <Input v-model="serviceCluster" class="nacos-service-cluster-input h-8 min-w-0" :placeholder="t('nacos.filterInstanceCluster')" @keyup.enter="applyInstanceClusterFilter" />
+                <Button size="sm" variant="secondary" class="h-8" :disabled="instancesLoading" @click="applyInstanceClusterFilter">{{ t("nacos.filter") }}</Button>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -3231,7 +3450,7 @@ useUpdateBlocker(() =>
                   :disabled="instancesLoading || !serviceCluster"
                   @click="
                     serviceCluster = '';
-                    loadInstances();
+                    applyInstanceClusterFilter();
                   "
                   >{{ t("nacos.clear") }}</Button
                 >
@@ -3318,15 +3537,17 @@ useUpdateBlocker(() =>
           </section>
           <div v-if="instancesError" class="border-b px-3 py-2 text-xs text-destructive">{{ instancesError }}</div>
           <div class="min-h-0 flex-1 overflow-auto bg-muted/20 p-3">
-            <div v-if="instances.length" class="space-y-2">
-              <article v-for="instance in instances" :key="instanceIdentity(instance)" class="rounded-lg border bg-background p-3 shadow-sm">
+            <div v-if="visibleInstances.length" class="space-y-2">
+              <article v-for="instance in visibleInstances" :key="instanceIdentity(instance)" class="rounded-lg border bg-background p-3 shadow-sm">
                 <div class="nacos-instance-layout flex gap-3">
                   <div class="nacos-instance-main min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="nacos-instance-address max-w-full font-mono text-sm font-medium">{{ instance.ip }}:{{ instance.port }}</span>
                       <Badge variant="outline">{{ instance.clusterName || "DEFAULT" }}</Badge>
                       <Badge variant="outline" :class="instance.healthy === false ? 'border-destructive/50 text-destructive' : 'border-emerald-500/50 text-emerald-700 dark:text-emerald-300'">{{ instance.healthy === false ? t("nacos.unhealthy") : t("nacos.healthy") }}</Badge>
-                      <Badge :variant="instance.enabled === false ? 'outline' : 'secondary'" :class="instance.enabled === false ? 'border-muted-foreground/50 text-muted-foreground' : ''">{{ instance.enabled === false ? t("nacos.offline") : t("nacos.enabled") }}</Badge>
+                      <Badge data-testid="nacos-instance-availability-status" :variant="instance.enabled === false ? 'outline' : 'secondary'" :class="instance.enabled === false ? 'border-muted-foreground/50 text-muted-foreground' : ''">{{
+                        instance.enabled === false ? t("nacos.offline") : t("nacos.online")
+                      }}</Badge>
                       <Badge v-if="instance.ephemeral != null" variant="outline">{{ instance.ephemeral ? t("nacos.ephemeral") : t("nacos.persistent") }}</Badge>
                     </div>
                     <div class="nacos-instance-detail-grid mt-3 grid gap-x-5 gap-y-3 text-xs">
@@ -3369,12 +3590,13 @@ useUpdateBlocker(() =>
                       size="sm"
                       variant="outline"
                       class="h-7 gap-1"
+                      data-testid="nacos-instance-availability-action"
                       :class="instance.enabled === false ? 'border-emerald-500/50 text-emerald-700 hover:bg-emerald-500/10 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200' : 'border-destructive/50 text-destructive hover:bg-destructive/10'"
                       :disabled="readOnly || !supportsInstanceUpdate || isInstanceUpdating(instance)"
                       @click="requestUpdateInstance(instance, { enabled: !instance.enabled })"
                     >
                       <Loader2 v-if="isInstanceUpdating(instance)" class="h-3 w-3 animate-spin" />
-                      {{ instance.enabled === false ? t("nacos.enable") : t("nacos.disable") }}
+                      {{ instance.enabled === false ? t("nacos.online") : t("nacos.offline") }}
                     </Button>
                     <Button v-if="updateInstanceHealthCapability.supported" size="sm" variant="outline" class="h-7" :disabled="readOnly || isInstanceUpdating(instance)" @click="requestUpdateInstance(instance, { healthy: !instance.healthy })">
                       {{ instance.healthy === false ? t("nacos.markHealthy") : t("nacos.markUnhealthy") }}
@@ -3442,6 +3664,8 @@ useUpdateBlocker(() =>
       @export="exportContentSearchResults"
       @clear="clearContentSearchSession"
     />
+
+    <NacosContentReplaceDialog v-model:open="contentReplaceOpen" :connection-id="connectionId" :current-namespace="namespace" :read-only="readOnly" @changed="refreshAfterContentReplace" />
 
     <NacosConfigBatchDialog
       v-model:open="batchOpen"
@@ -3698,10 +3922,10 @@ useUpdateBlocker(() =>
 
     <DangerConfirmDialog
       :open="!!pendingInstanceUpdate"
-      :title="t('nacos.confirmInstanceTitle')"
+      :title="pendingInstanceTitle"
       :message="t('nacos.confirmInstanceMessage')"
       :details="pendingInstanceDetails"
-      :confirm-label="t('dangerDialog.confirm')"
+      :confirm-label="pendingInstanceConfirmLabel"
       :loading="pendingInstanceUpdate ? isInstanceUpdating(pendingInstanceUpdate.instance) : false"
       :close-on-confirm="false"
       @update:open="

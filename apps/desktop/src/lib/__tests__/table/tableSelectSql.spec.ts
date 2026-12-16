@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
-import { qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
+import { qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
 
 describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
   it("prefixes external catalog for Doris (no schema)", () => {
@@ -176,6 +176,20 @@ describe("qualifiedTableName — SQL Server linked servers", () => {
   });
 });
 
+describe("qualifiedTableName — PostgreSQL family schema qualifier (#13235)", () => {
+  it("qualifies a table outside the connection's default schema even with includeDatabaseName off", () => {
+    expect(qualifiedTableName({ databaseType: "postgres", identifierQuote: '"', schema: "analytics", tableName: "users", includeDatabaseName: false, defaultSchema: "public" })).toBe("analytics.users");
+    expect(qualifiedTableName({ databaseType: "opengauss", identifierQuote: '"', schema: "public", tableName: "t", includeDatabaseName: false, defaultSchema: "$user" })).toBe("public.t");
+    expect(qualifiedTableName({ databaseType: "kingbase", identifierQuote: '"', schema: "audit", tableName: "events", includeDatabaseName: false, defaultSchema: "public" })).toBe('"audit"."events"');
+  });
+
+  it("keeps the bare name for the default schema and when the default schema is unknown (#9110)", () => {
+    expect(qualifiedTableName({ databaseType: "postgres", identifierQuote: '"', schema: "public", tableName: "users", includeDatabaseName: false, defaultSchema: "public" })).toBe("users");
+    expect(qualifiedTableName({ databaseType: "postgres", identifierQuote: '"', schema: "analytics", tableName: "users", includeDatabaseName: false })).toBe("users");
+    expect(qualifiedTableName({ databaseType: "postgres", identifierQuote: '"', tableName: "users", includeDatabaseName: false, defaultSchema: "public" })).toBe("users");
+  });
+});
+
 describe("qualifiedTableName — schema-aware JDBC profiles", () => {
   it("qualifies Phoenix tables without forcing identifier quotes", () => {
     expect(qualifiedTableName({ databaseType: "jdbc", driverProfile: "phoenix", schema: "DEMO", tableName: "STUDENT" })).toBe("DEMO.STUDENT");
@@ -239,6 +253,20 @@ describe("tableMetaWithoutOptionalDatabaseQualifier — copy extractors (#9326)"
     expect(tableMetaWithoutOptionalDatabaseQualifier({ schema: "public", tableName: "users" }, "postgres", false)).toEqual({ schema: undefined, tableName: "users" });
   });
 
+  it("covers the copy-SQL dialects reported in #11195", () => {
+    // Dameng exposes schemas as databases; a copied INSERT/UPDATE must still be
+    // able to opt into the schema prefix, so the qualifier only drops when the
+    // extractor option is off.
+    const damengMeta = { schema: "SYSDBA", tableName: "PEOPLE" };
+    expect(tableMetaWithoutOptionalDatabaseQualifier(damengMeta, "dameng", false)).toEqual({ schema: undefined, tableName: "PEOPLE" });
+    expect(tableMetaWithoutOptionalDatabaseQualifier(damengMeta, "dameng", true)).toBe(damengMeta);
+    // MySQL family and ClickHouse address tables as database.table.
+    const clickhouseMeta = { database: "analytics", tableName: "events" };
+    expect(tableMetaWithoutOptionalDatabaseQualifier(clickhouseMeta, "clickhouse", false)).toEqual({ database: undefined, tableName: "events" });
+    expect(tableMetaWithoutOptionalDatabaseQualifier(clickhouseMeta, "clickhouse", true)).toBe(clickhouseMeta);
+    expect(tableMetaWithoutOptionalDatabaseQualifier({ database: "appdb", tableName: "people" }, "goldendb", false)).toEqual({ database: undefined, tableName: "people" });
+  });
+
   it("returns undefined tableMeta unchanged", () => {
     expect(tableMetaWithoutOptionalDatabaseQualifier(undefined, "mysql", false)).toBeUndefined();
   });
@@ -259,7 +287,9 @@ describe("tableMetaWithoutOptionalDatabaseQualifier — copy extractors (#9326)"
 describe("qualifiedTableName — GBase 8s", () => {
   it("omits the metadata owner for GBase 8s table data", () => {
     expect(qualifiedTableName({ databaseType: "informix", driverProfile: "gbase8s", identifierQuote: "", schema: "gbasedbt", tableName: "connection_smoke" })).toBe("connection_smoke");
+    expect(qualifiedTableName({ databaseType: "gbase8s", identifierQuote: "", schema: "gbasedbt", tableName: "connection_smoke" })).toBe("connection_smoke");
     expect(quoteTableDataIdentifier("informix", "connection_smoke", "")).toBe("connection_smoke");
+    expect(quoteTableDataIdentifier("gbase8s", "connection_smoke", "")).toBe("connection_smoke");
   });
 
   it("keeps native Informix owner qualification", () => {
@@ -272,12 +302,29 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableIdentifierIfNeeded("oracle", "DBX_TEST")).toBe("DBX_TEST");
     expect(quoteTableIdentifierIfNeeded("oracle", "Order")).toBe('"Order"');
     expect(quoteTableIdentifierIfNeeded("oracle", "ORDER")).toBe('"ORDER"');
+    expect(quoteTableIdentifierIfNeeded("oceanbase-oracle", "DBX_TEST")).toBe("DBX_TEST");
+    expect(quoteTableIdentifierIfNeeded("oceanbase-oracle", "Order")).toBe('"Order"');
+    expect(quoteTableIdentifierIfNeeded("oceanbase-oracle", "order_id")).toBe('"order_id"');
+    expect(quoteTableIdentifierIfNeeded("oceanbase-oracle", "ORDER")).toBe('"ORDER"');
     expect(quoteTableIdentifierIfNeeded("dameng", "DBX_TEST")).toBe("DBX_TEST");
     expect(quoteTableIdentifierIfNeeded("dameng", "order detail")).toBe('"order detail"');
     expect(quoteTableIdentifierIfNeeded("postgres", "dbx_test")).toBe("dbx_test");
     expect(quoteTableIdentifierIfNeeded("postgres", "Order")).toBe('"Order"');
     expect(quoteTableIdentifierIfNeeded("mysql", "dbx_test")).toBe("dbx_test");
     expect(quoteTableIdentifierIfNeeded("mysql", "order")).toBe("`order`");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "dbx_test")).toBe("dbx_test");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "Order_Test")).toBe("Order_Test");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "order")).toBe("`order`");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "prewhere")).toBe("`prewhere`");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "姓名")).toBe("`姓名`");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "时间")).toBe("`时间`");
+    expect(quoteTableIdentifierIfNeeded("clickhouse", "col$1")).toBe("`col$1`");
+  });
+
+  it("does not wrap an already quoted PostgreSQL identifier again (#14194)", () => {
+    expect(quoteTableIdentifier("postgres", '"neptune"')).toBe('"neptune"');
+    expect(quoteTableIdentifier("postgres", "neptune")).toBe('"neptune"');
+    expect(quoteTableDataIdentifier("postgres", '"neptune"', '"')).toBe('"neptune"');
   });
 
   it("uses a JDBC driver's reported quote for required identifiers", () => {
@@ -303,6 +350,31 @@ describe("quoteTableIdentifier", () => {
   it("uses BigQuery quoted identifiers and escape sequences", () => {
     expect(quoteTableIdentifier("bigquery", "order")).toBe("`order`");
     expect(quoteTableIdentifier("bigquery", "a`b")).toBe("`a\\`b`");
+  });
+
+  it("never quotes Salesforce SOQL identifiers", () => {
+    // SOQL has no delimited identifiers and reads `"` as a string literal, so the
+    // grid's ORDER BY / filter must send object and field API names bare — the
+    // quoted form the backend used to produce failed with MALFORMED_QUERY.
+    expect(quoteTableIdentifier("salesforce", "Account")).toBe("Account");
+    expect(quoteTableIdentifier("salesforce", "First_Name__c")).toBe("First_Name__c");
+    expect(quoteTableDataIdentifier("salesforce", "Account")).toBe("Account");
+    // An org is a single scope: no schema or database qualifier.
+    expect(qualifiedTableName({ databaseType: "salesforce", schema: "sales", database: "org", tableName: "Account" })).toBe("Account");
+  });
+
+  it("awaits table metadata before building Salesforce data-preview SQL", () => {
+    // Without a column list the backend falls back to `FIELDS(ALL)`, which the org
+    // only accepts with LIMIT 200 or less, so the describe has to land first.
+    expect(requiresEagerTableMetadataForDataOpen("salesforce")).toBe(true);
+    expect(requiresEagerTableMetadataForDataOpen("mysql")).toBe(true);
+    expect(requiresEagerTableMetadataForDataOpen("postgres")).toBe(true);
+    expect(requiresEagerTableMetadataForDataOpen("oracle")).toBe(true);
+    expect(requiresEagerTableMetadataForDataOpen("nebula")).toBe(true);
+    expect(requiresEagerTableMetadataForDataOpen("neo4j")).toBe(true);
+    // Drivers whose preview works from `SELECT *` keep loading metadata lazily.
+    expect(requiresEagerTableMetadataForDataOpen("sqlite")).toBe(false);
+    expect(requiresEagerTableMetadataForDataOpen(undefined)).toBe(false);
   });
 
   it("backtick-quotes Cloud Spanner GoogleSQL identifiers by default", () => {

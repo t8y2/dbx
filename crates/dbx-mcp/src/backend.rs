@@ -1,3 +1,4 @@
+use std::time::Duration;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use async_trait::async_trait;
 use dbx_core::{
     agent_events::{ToolCall, ToolResult},
     agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
-    connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot},
+    connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
     history::HistoryEntry,
     mcp_policy::{connection_group_paths, McpConnectionGroupPath},
@@ -35,6 +36,7 @@ pub struct ConnectionSummary {
     pub port: u16,
     pub database: String,
     pub group_path: Vec<String>,
+    pub note: String,
 }
 
 impl From<&ConnectionConfig> for ConnectionSummary {
@@ -51,20 +53,53 @@ impl From<&ConnectionConfig> for ConnectionSummary {
             port: config.port,
             database: config.database.clone().unwrap_or_default(),
             group_path: Vec::new(),
+            note: config.note.clone(),
         }
     }
 }
 
-fn legacy_mcp_allow_writes() -> Option<bool> {
-    match std::env::var("DBX_MCP_ALLOW_WRITES").ok()?.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" => Some(true),
-        "0" | "false" => Some(false),
-        _ => None,
-    }
+/// `bridge_request` error when the desktop app cannot be reached. Any other
+/// bridge error is the app's own reply, e.g. a failed statement.
+pub const DBX_NOT_RUNNING_MESSAGE: &str = "DBX is not running. Please start DBX first.";
+
+pub(crate) fn legacy_mcp_allow_writes() -> Option<bool> {
+    parse_legacy_mcp_allow_writes(&std::env::var("DBX_MCP_ALLOW_WRITES").ok()?)
+}
+
+fn parse_legacy_mcp_allow_writes(value: &str) -> Option<bool> {
+    Some(match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => true,
+        "0" | "false" | "no" | "yes" | "" => false,
+        // Fail closed for values that are not understood by the CLI flag
+        // parser; an invalid setting must never silently enable writes.
+        _ => false,
+    })
 }
 
 fn effective_mcp_policy(state: McpGlobalPolicyState) -> McpGlobalPolicy {
     effective_mcp_policy_with_legacy_allow_writes(state, legacy_mcp_allow_writes())
+}
+
+/// When `DBX_MCP_ALLOW_WRITES=0` forces a read-only CLI run, treat the policy
+/// as configured so `resolve_plugin_connection` cannot widen a writable plugin
+/// connection back up to `Write` on a fresh install with no saved MCP policy.
+fn effective_mcp_policy_configured(configured: bool, legacy_allow_writes: Option<bool>) -> bool {
+    legacy_allow_writes == Some(false) || configured
+}
+
+fn effective_mcp_access_policy(
+    mut access: dbx_core::mcp_access::McpAccessPolicy,
+) -> dbx_core::mcp_access::McpAccessPolicy {
+    // Both local storage and Web responses must honor the CLI run's read-only
+    // restriction. Cap every override while leaving visibility/scopes intact.
+    if legacy_mcp_allow_writes() == Some(false) {
+        let read = dbx_core::mcp_access::McpAccessLevel::Read;
+        access.default_access = access.default_access.min(read);
+        for rule in access.rules.values_mut() {
+            rule.access = rule.access.map(|level| level.min(read));
+        }
+    }
+    access
 }
 
 fn effective_mcp_policy_with_legacy_allow_writes(
@@ -87,6 +122,9 @@ fn effective_mcp_policy_with_legacy_allow_writes(
         for rule in &mut policy.connection_policies {
             rule.read_only = true;
             rule.allow_dangerous_sql = false;
+            // An unconfirmed CLI run must not reach Salesforce DML either: the
+            // connection opt-in is a write permission like any other here.
+            rule.allow_salesforce_dml = false;
             rule.execution_mode_configured = true;
             rule.execution_mode_policy_version = Some(dbx_core::mcp_policy::MCP_EXECUTION_POLICY_VERSION);
             for database_policy in &mut rule.database_policies {
@@ -211,11 +249,96 @@ pub struct DocsSnapshotOptions {
     pub project_name: Option<String>,
 }
 
+/// Stand-in backend for a store that could not be opened, most often because the
+/// data encryption key is not reachable from this process.
+///
+/// Exiting at startup closes stdout before the transport is running, so an MCP
+/// client sees only EOF and the remedy stays on stderr where the host does not
+/// show it. Keeping the server answerable turns that into an ordinary protocol
+/// error: every request fails closed, carrying the reason the operator needs.
+pub struct UnavailableBackend {
+    reason: String,
+}
+
+impl UnavailableBackend {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into() }
+    }
+}
+
+#[async_trait]
+impl DbxBackend for UnavailableBackend {
+    async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn execute_agent_tool(
+        &self,
+        _connection: &ConnectionConfig,
+        _database: &str,
+        tool_name: &str,
+        _arguments: Value,
+        _permissions: AgentSqlPermissions,
+    ) -> ToolResult {
+        ToolResult {
+            tool_call_id: String::new(),
+            tool_name: tool_name.to_string(),
+            content: self.reason.clone(),
+            is_error: true,
+            explain_data: None,
+        }
+    }
+
+    async fn add_connection_for_mcp(&self, _config: ConnectionConfig) -> Result<ConnectionConfig, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn duplicate_connection_for_mcp(
+        &self,
+        _source_id: &str,
+        _copy_id: &str,
+        _copy_name: &str,
+    ) -> Result<ConnectionConfig, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
+        Err(self.reason.clone())
+    }
+}
+
 #[async_trait]
 pub trait DbxBackend: Send + Sync {
     async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String>;
+    /// The v2 access policy, for decisions v1 cannot express (plugin
+    /// sub-scopes). Defaults to the v1 mapping, which carries no plugin
+    /// sub-scope rules and so admits every value at the connection level.
+    async fn load_mcp_access_policy(&self) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
+        Ok(dbx_core::mcp_access::McpAccessPolicy::from_v1(&self.load_mcp_global_policy().await?))
+    }
 
     async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String>;
+
+    /// Whether the user has saved any MCP policy. Fresh installs have none,
+    /// in which case writable plugin connections fall back to their own
+    /// protection level (at least write) instead of the global default. Once
+    /// a policy is saved, its explicit settings are authoritative everywhere.
+    /// Unreadable storage counts as configured: unreadable hides, never widens.
+    async fn mcp_policy_configured(&self) -> bool {
+        false
+    }
+
     async fn save_history_entry(&self, entry: &HistoryEntry) -> Result<(), String> {
         let _ = entry;
         Err("Query history is not supported by this backend.".to_string())
@@ -246,6 +369,21 @@ pub trait DbxBackend: Send + Sync {
         arguments: Value,
         permissions: AgentSqlPermissions,
     ) -> ToolResult;
+    /// Runs the SQL `execute_query` agent tool for the stateless
+    /// `dbx_execute_query` path. Text content and safety gates match
+    /// `execute_agent_tool("execute_query")`; backends may additionally
+    /// return the executed result so the server can attach
+    /// `structuredContent.result` (#15149). The default keeps the text-only
+    /// contract for backends without a structured result.
+    async fn execute_query_agent_tool(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+    ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
+        (self.execute_agent_tool(connection, database, "execute_query", arguments, permissions).await, None)
+    }
     #[cfg(feature = "mq-admin")]
     async fn send_message(
         &self,
@@ -276,6 +414,19 @@ pub trait DbxBackend: Send + Sync {
     ) -> Result<dbx_core::db::QueryResult, String> {
         let _ = (connection, database, sql, max_rows, timeout_secs);
         Err("SQL queries are not supported by this backend.".to_string())
+    }
+    /// Acquire a read-only estimated execution plan for `sql` without executing
+    /// the statement (`mode = "estimated"` only; never `EXPLAIN ANALYZE`).
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let _ = (connection, database, schema, sql, timeout_secs);
+        Err("Execution plan inspection is not supported by this backend.".to_string())
     }
     async fn open_transaction_owner(
         &self,
@@ -319,6 +470,10 @@ pub trait DbxBackend: Send + Sync {
         dbx_core::sql::sql_execution_plan_for_database(sql, connection.db_type)
     }
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String>;
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String>;
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -390,6 +545,14 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, command);
         Err("MongoDB shell commands are not supported by this backend.".to_string())
     }
+    /// Connected-user identity for a Salesforce connection: who a write would be
+    /// attributed to, plus the profile's "Modify All Data" flag. Salesforce has
+    /// no session-scoped identity, so this reads the pool's cached user info and
+    /// creates the pool when the MCP process is still cold.
+    async fn salesforce_current_user(&self, connection: &ConnectionConfig) -> Result<SalesforceCurrentUser, String> {
+        let _ = connection;
+        Err("Salesforce identity is not supported by this backend.".to_string())
+    }
     /// Release the connection pool pinned by an MCP session (`client_session_id`).
     async fn close_client_session(
         &self,
@@ -402,7 +565,41 @@ pub trait DbxBackend: Send + Sync {
     }
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
-        Err("DBX is not running. Please start DBX first.".to_string())
+        Err(DBX_NOT_RUNNING_MESSAGE.to_string())
+    }
+    async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
+        let _ = (connection_id, database, sql);
+        Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
+    }
+    async fn consume_high_risk_sql_approval(
+        &self,
+        token: &str,
+        connection_id: &str,
+        database: &str,
+        sql: &str,
+    ) -> Result<(), String> {
+        let _ = (token, connection_id, database, sql);
+        Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
+    }
+    /// Runs one product-provider operation (Nacos, Consul, …) on a resolved
+    /// connection. Policy, scope and access level are checked by the server
+    /// before this is reached.
+    async fn product_call(
+        &self,
+        connection: &ConnectionConfig,
+        call: &crate::products::ProductCall,
+    ) -> Result<Value, String> {
+        let _ = (connection, call);
+        Err("This MCP backend does not support product tools.".to_string())
+    }
+    /// Asks the desktop user to confirm one high-risk non-SQL tool call
+    /// (a plugin tool declared `full`, a dangerous Redis command). Returns
+    /// once the person answered: `Ok(())` to proceed, `Err` with a
+    /// `TOOL_BLOCKED:` message otherwise. Backends without a desktop UI
+    /// refuse, so a call needing confirmation never runs unconfirmed.
+    async fn approve_high_risk_tool(&self, request: &crate::approval::ToolApprovalRequest) -> Result<(), String> {
+        let _ = request;
+        Err("TOOL_BLOCKED: Desktop confirmation is unavailable for this MCP backend.".to_string())
     }
     async fn collect_docs_snapshot(
         &self,
@@ -413,11 +610,50 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, options);
         Err("Documentation snapshots are not supported by this backend.".to_string())
     }
+    /// Local documentation notes for a connection. The default keeps backends
+    /// without notes support working: AI schema tools then use database
+    /// comments only.
+    async fn load_docs_annotations(
+        &self,
+        connection: &ConnectionConfig,
+    ) -> Result<Option<dbx_core::docs::annotations::AnnotationFile>, String> {
+        let _ = connection;
+        Ok(None)
+    }
+    /// Tool-capable plugins for the external `dbx` MCP surface, with their
+    /// discovered `mcp/tools` listings. Author opt-in: installed +
+    /// compatible + backend entrypoint + a manifest `external_tools: true`
+    /// declaration. An error means "no plugin tools on this backend" (e.g.
+    /// the web backend); the server degrades to the static tools.
+    async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
+        let _ = self;
+        Err("Plugin tools are not supported by this backend.".to_string())
+    }
+    /// Lists a plugin-declared sub-scope for one saved connection.
+    async fn list_plugin_mcp_scopes(&self, plugin_id: &str, connection_id: &str) -> Result<Vec<String>, String> {
+        let _ = (plugin_id, connection_id);
+        Err("Plugin scope listing is not supported by this backend.".to_string())
+    }
+    /// Calls one plugin MCP tool. `connection_id` (already policy-checked by
+    /// the server) selects the saved connection whose host-generated
+    /// lifecycle payload is sent to the plugin; `None` targets
+    /// connection-less tools.
+    async fn call_plugin_mcp_tool(
+        &self,
+        plugin_id: &str,
+        tool: &str,
+        connection_id: Option<&str>,
+        arguments: &Value,
+    ) -> Result<Value, String> {
+        let _ = (self, plugin_id, tool, connection_id, arguments);
+        Err("Plugin tools are not supported by this backend.".to_string())
+    }
 }
 
 pub struct LocalBackend {
     state: Arc<AppState>,
     data_dir: std::path::PathBuf,
+    wait_for_writes: bool,
     transaction_owners: Arc<TransactionOwnerRegistry>,
     transaction_owner_config: TransactionOwnerConfig,
 }
@@ -631,7 +867,33 @@ impl WebBackend {
     }
 }
 
+/// Whether a sidecar error means "this plugin simply does not expose an MCP surface".
+///
+/// `mcp/tools` is an optional host↔plugin bridge method introduced after many plugins were
+/// published. A plugin that predates it answers with JSON-RPC `-32601` ("unknown method" /
+/// "method not found"), which is the correct response, not a failure. MCP tool discovery must
+/// skip such plugins instead of aborting the whole pass.
+fn plugin_lacks_mcp_surface(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("unknown method") || lower.contains("method not found") || lower.contains("-32601")
+}
+
+/// Probe budget for one plugin's `mcp/tools` during external discovery —
+/// aligned with the AI surface's discovery timeout so one hung sidecar
+/// cannot stall `tools/list` beyond a few seconds.
+const PLUGIN_TOOLS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 impl LocalBackend {
+    async fn notify_connections_changed(&self) {
+        // Persistence has already succeeded. A closed or unresponsive desktop
+        // must not turn the mutation into an error (or block headless MCP).
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request("/reload-connections", json!({})),
+        )
+        .await;
+    }
+
     fn spawn_connection_lifecycle_watcher(
         &self,
         lifecycle: ConnectionLifecycleSnapshot,
@@ -674,8 +936,9 @@ impl LocalBackend {
         Self {
             state,
             data_dir,
+            wait_for_writes: false,
             transaction_owners: Arc::new(TransactionOwnerRegistry::default()),
-            transaction_owner_config: TransactionOwnerConfig::default(),
+            transaction_owner_config: TransactionOwnerConfig::from_env(),
         }
     }
 
@@ -691,10 +954,39 @@ impl LocalBackend {
     /// Same as [`open`], but lets tests and embedded callers pin the app version
     /// used for plugin compatibility checks instead of the compile-time version.
     pub async fn open_with_app_version(path: &Path, app_version: &str) -> Result<Self, String> {
-        let storage = Storage::open(path).await?;
+        // A local CLI/MCP process may share an already provisioned desktop
+        // Keychain/credential-store key. Preflight only reads that provider;
+        // it never provisions a key or migrates legacy credentials.
+        let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut storage = Storage::open_unmigrated(path).await?.with_secret_key_creation(false);
+        if dbx_core::persistence::secret_codec::managed_key_path(data_dir).is_file() {
+            storage =
+                storage.with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        }
+        let migration = storage.inspect_data_migration().await?;
+        if !migration.is_ready() {
+            // The migration wizard may have already completed on Desktop with
+            // the key provisioned in the OS keychain, which a keyring-less
+            // CLI/MCP build cannot read. Pointing those users back at the
+            // wizard loops forever, so separate the two failure shapes.
+            let migration_data_remaining = migration.database_plaintext_count > 0
+                || migration.sync_credential_count > 0
+                || migration.legacy_json_files.iter().any(|file| file.exists);
+            if !migration_data_remaining && !migration.key_provider_available {
+                return Err(format!(
+                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({}). \
+                     If the data security upgrade was completed in DBX Desktop, its key may live in the OS \
+                     keychain: use an MCP/CLI build with OS keychain support, or expose the key to headless \
+                     tools via the DBX_SECRET_KEY_FILE / DBX_SECRET_KEY environment variables. Otherwise open \
+                     DBX Desktop or Web to complete the data security upgrade first.",
+                    migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE")
+                ));
+            }
+            return Err("DATA_MIGRATION_REQUIRED: open DBX Desktop or Web to complete the data security upgrade".into());
+        }
         let configs = storage.load_connections().await?;
         let desktop_settings = storage.load_desktop_settings().await.unwrap_or_default();
-        let data_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let data_dir = data_dir.to_path_buf();
         let plugin_dir = local_plugin_dir(&desktop_settings, &data_dir);
         let agent_dir = local_agent_dir(&desktop_settings, &data_dir);
         let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
@@ -709,9 +1001,31 @@ impl LocalBackend {
         Ok(Self {
             state,
             data_dir,
+            wait_for_writes: false,
             transaction_owners: Arc::new(TransactionOwnerRegistry::default()),
-            transaction_owner_config: TransactionOwnerConfig::default(),
+            transaction_owner_config: TransactionOwnerConfig::from_env(),
         })
+    }
+
+    /// One-shot CLI commands must keep their runtime alive until writes finish.
+    pub fn wait_for_writes(mut self) -> Self {
+        self.wait_for_writes = true;
+        self
+    }
+
+    async fn detached_write_wait(
+        &self,
+        connection_id: &str,
+        sql: &str,
+        read_override: Option<u64>,
+    ) -> Option<Duration> {
+        if self.wait_for_writes {
+            return None;
+        }
+        match dbx_core::query::connection_statement_timeout(&self.state, connection_id, sql, read_override).await {
+            dbx_core::query::StatementTimeout::Detach(wait) => Some(wait),
+            _ => None,
+        }
     }
 
     #[cfg(feature = "transaction-test-hooks")]
@@ -736,11 +1050,21 @@ impl LocalBackend {
             if !plugin.compatibility.compatible || plugin.manifest.backend_entrypoint().is_none() {
                 continue;
             }
-            let tools: Value = self
+            let tools: Value = match self
                 .state
                 .plugin_host
-                .invoke(&plugin.manifest.id, "mcp/tools", json!({}), None, Some(std::time::Duration::from_secs(30)))
-                .await?;
+                .probe(&plugin.manifest.id, "mcp/tools", json!({}), Some(std::time::Duration::from_secs(30)))
+                .await
+            {
+                Ok(tools) => tools,
+                // A plugin that predates the optional `mcp/tools` bridge answers -32601; skip it
+                // instead of failing discovery for every other installed plugin.
+                Err(err) if plugin_lacks_mcp_surface(&err) => {
+                    log::debug!("[mcp] plugin {} exposes no MCP tool surface: {}", plugin.manifest.id, err);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let tool_list = tools
                 .get("tools")
                 .cloned()
@@ -756,7 +1080,9 @@ impl LocalBackend {
 
     /// Call one plugin MCP tool through the host-managed sidecar session.
     /// When a saved connection is supplied, only its host-generated lifecycle
-    /// payload is sent to the plugin; credentials remain host-managed.
+    /// payload is sent to the plugin; credentials remain host-managed. The
+    /// saved config must still belong to the target plugin, so a connection
+    /// re-bound to another plugin can never leak its lifecycle here.
     pub async fn call_plugin_tool(
         &self,
         plugin_id: &str,
@@ -774,13 +1100,111 @@ impl LocalBackend {
                 .get(connection_id)
                 .cloned()
                 .ok_or_else(|| format!("Connection not found: {connection_id}"))?;
-            let lifecycle = self.state.plugin_host.connection_params_standalone(&config)?;
+            if config.plugin_id.as_deref() != Some(plugin_id) {
+                return Err(format!("Connection \"{connection_id}\" is not bound to plugin \"{plugin_id}\""));
+            }
+            let lifecycle = self.plugin_tool_lifecycle(&config).await?;
             params["lifecycle"] = lifecycle;
         }
         self.state
             .plugin_host
             .invoke(plugin_id, "mcp/call", params, None, Some(std::time::Duration::from_secs(300)))
             .await
+    }
+
+    async fn plugin_tool_lifecycle(&self, config: &ConnectionConfig) -> Result<Value, String> {
+        // Validate the saved provider before starting its transport. Keep the
+        // logical endpoint intact for SSH host-key checks and let the shared
+        // host transport resolve profiles, proxy chains and tunnel reuse.
+        self.state.plugin_host.validate_connection_provider(config)?;
+        let endpoint = self.state.plugin_connection_endpoint(&config.id, config).await?;
+        self.state.plugin_host.connection_params(config, &endpoint.host, endpoint.port, endpoint.proxy.as_ref())
+    }
+
+    /// Opt-in, parallel `mcp/tools` discovery for the external surface:
+    /// installed + compatible + backend plugins whose manifest declares
+    /// `external_tools: true`, narrowed by the user's per-plugin grant
+    /// (`dbx_core::plugin_mcp`). A plugin that fails to list skips itself
+    /// (with a warning) instead of failing the whole `tools/list`; an
+    /// unreadable grant store hides every plugin rather than widening.
+    pub async fn detect_plugin_tool_providers(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
+        let plugins = self.state.plugins.list_installed()?;
+        let grants = self.state.storage.load_plugin_mcp_grants().await.map_err(|error| {
+            log::warn!("[mcp] cannot read plugin MCP grants: {error}");
+            format!("Plugin MCP grants are unavailable: {error}")
+        })?;
+        let candidates: Vec<dbx_core::plugins::PluginManifest> = plugins
+            .into_iter()
+            .filter(|plugin| {
+                plugin.compatibility.compatible
+                    && plugin.manifest.backend_entrypoint().is_some()
+                    && dbx_core::plugin_mcp::author_allows_external(&plugin.manifest)
+                    && grants.get(&plugin.manifest.id).is_none_or(|grant| grant.external)
+            })
+            .map(|plugin| plugin.manifest)
+            .collect();
+        // Discovery uses short-lived sessions: merely listing tools must not keep every
+        // installed plugin loaded in every independent MCP host.
+        let probes = candidates.into_iter().map(|manifest| {
+            let state = Arc::clone(&self.state);
+            async move {
+                let listing = state
+                    .plugin_host
+                    .probe::<Value>(&manifest.id, "mcp/tools", json!({}), Some(PLUGIN_TOOLS_PROBE_TIMEOUT))
+                    .await;
+                (manifest, listing)
+            }
+        });
+        let mut providers = Vec::new();
+        for (manifest, listing) in futures::future::join_all(probes).await {
+            let plugin_id = manifest.id.clone();
+            let plugin_name = manifest.name.clone();
+            match listing {
+                Ok(value) => {
+                    let tools = dbx_core::plugin_mcp::exposed_tools(
+                        &manifest,
+                        grants.get(&plugin_id),
+                        dbx_core::ai::plugin_tools::parse_tool_list(&value),
+                    );
+                    if tools.is_empty() {
+                        log::debug!("[mcp] plugin {plugin_id} exposes no MCP tools");
+                    } else {
+                        let scope = manifest
+                            .mcp_contribution()
+                            .and_then(|mcp| mcp.scope.as_ref())
+                            .map(|scope| (scope.kind.clone(), scope.argument.clone()));
+                        let scope_list_method = manifest
+                            .mcp_contribution()
+                            .and_then(|mcp| mcp.scope.as_ref())
+                            .and_then(|scope| scope.list_method.clone());
+                        let toolsets = tools
+                            .iter()
+                            .map(|tool| {
+                                (
+                                    tool.name.clone(),
+                                    dbx_core::plugin_mcp::tool_toolset(manifest.mcp_contribution(), &tool.name),
+                                )
+                            })
+                            .collect();
+                        providers.push(crate::plugin_tools::PluginToolProvider {
+                            plugin_id,
+                            plugin_name,
+                            tools,
+                            scope,
+                            scope_list_method,
+                            toolsets,
+                        });
+                    }
+                }
+                Err(err) if plugin_lacks_mcp_surface(&err) => {
+                    log::debug!("[mcp] plugin {plugin_id} exposes no MCP tool surface: {err}");
+                }
+                Err(err) => {
+                    log::warn!("[mcp] plugin {plugin_id} tool discovery failed: {err}");
+                }
+            }
+        }
+        Ok(providers)
     }
 
     /// Sync the latest connection list from storage into the `AppState.configs` in-memory cache:
@@ -868,8 +1292,156 @@ fn local_agent_dir(settings: &DesktopSettings, data_dir: &Path) -> PathBuf {
 
 #[async_trait]
 impl DbxBackend for LocalBackend {
+    async fn load_docs_annotations(
+        &self,
+        connection: &ConnectionConfig,
+    ) -> Result<Option<dbx_core::docs::annotations::AnnotationFile>, String> {
+        // Resolve against the same data directory the desktop app uses: an
+        // explicit docs_notes_path wins, otherwise the connection's notes file
+        // lives under <data_dir>/docs-notes.
+        let path = dbx_core::docs::annotations::resolve_notes_path(
+            &connection.id,
+            connection.docs_notes_path.as_deref(),
+            &self.data_dir,
+        );
+        dbx_core::docs::annotations::load_annotations(&path)
+    }
+
+    async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
+        let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
+            .await
+            .map_err(|_| "SQL_BLOCKED: DBX desktop is not running.".to_string())?;
+        let response = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(100))
+            .build()
+            .map_err(|error| error.to_string())?
+            .post(format!("http://127.0.0.1:{}/approve-high-risk-sql", port.trim()))
+            .json(&json!({ "connection_id": connection_id, "database": database, "sql": sql }))
+            .send()
+            .await
+            .map_err(|error| format!("SQL_BLOCKED: Desktop approval unavailable: {error}"))?;
+        if !response.status().is_success() {
+            return Err(response.text().await.unwrap_or_else(|_| "SQL_BLOCKED: Approval failed".to_string()));
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|error| error.to_string())?
+            .get("token")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| "SQL_BLOCKED: Invalid desktop approval response".to_string())
+    }
+    async fn product_call(
+        &self,
+        connection: &ConnectionConfig,
+        call: &crate::products::ProductCall,
+    ) -> Result<Value, String> {
+        crate::products::dispatch_local(&self.state, &connection.id, call).await
+    }
+
+    async fn approve_high_risk_tool(&self, request: &crate::approval::ToolApprovalRequest) -> Result<(), String> {
+        let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
+            .await
+            .map_err(|_| "TOOL_BLOCKED: DBX desktop is not running, so the call cannot be confirmed.".to_string())?;
+        let response = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(100))
+            .build()
+            .map_err(|error| error.to_string())?
+            .post(format!("http://127.0.0.1:{}/approve-high-risk-tool", port.trim()))
+            .json(request)
+            .send()
+            .await
+            .map_err(|error| format!("TOOL_BLOCKED: Desktop confirmation unavailable: {error}"))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(response.text().await.unwrap_or_else(|_| "TOOL_BLOCKED: Confirmation failed".to_string()))
+        }
+    }
+
+    async fn consume_high_risk_sql_approval(
+        &self,
+        token: &str,
+        connection_id: &str,
+        database: &str,
+        sql: &str,
+    ) -> Result<(), String> {
+        let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
+            .await
+            .map_err(|_| "SQL_BLOCKED: DBX desktop is not running.".to_string())?;
+        let response = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|error| error.to_string())?
+            .post(format!("http://127.0.0.1:{}/consume-high-risk-sql-approval", port.trim()))
+            .json(&json!({ "token": token, "connection_id": connection_id, "database": database, "sql": sql }))
+            .send()
+            .await
+            .map_err(|error| format!("SQL_BLOCKED: Desktop approval unavailable: {error}"))?;
+        if !response.status().is_success() {
+            return Err(response.text().await.unwrap_or_else(|_| "SQL_BLOCKED: Approval expired".to_string()));
+        }
+        Ok(())
+    }
     async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
-        self.state.storage.load_mcp_global_policy().await.map(effective_mcp_policy)
+        self.state.storage.load_enforced_mcp_policy().await.map(effective_mcp_policy)
+    }
+
+    async fn load_mcp_access_policy(&self) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
+        self.state.storage.load_mcp_access_policy().await.map(effective_mcp_access_policy)
+    }
+
+    async fn mcp_policy_configured(&self) -> bool {
+        let configured =
+            self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
+        effective_mcp_policy_configured(configured, legacy_mcp_allow_writes())
+    }
+
+    async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
+        self.detect_plugin_tool_providers().await
+    }
+
+    async fn list_plugin_mcp_scopes(&self, plugin_id: &str, connection_id: &str) -> Result<Vec<String>, String> {
+        let manifest = self
+            .state
+            .plugins
+            .list_installed()?
+            .into_iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .ok_or_else(|| format!("Plugin `{plugin_id}` is not installed."))?
+            .manifest;
+        let method = manifest
+            .mcp_contribution()
+            .and_then(|mcp| mcp.scope.as_ref())
+            .and_then(|scope| scope.list_method.as_deref())
+            .ok_or_else(|| "This plugin does not declare a scope list method.".to_string())?;
+        let value = self
+            .state
+            .plugin_host
+            .invoke::<Value>(
+                plugin_id,
+                method,
+                json!({ "connectionId": connection_id }),
+                None,
+                Some(PLUGIN_TOOLS_PROBE_TIMEOUT),
+            )
+            .await?;
+        value
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Plugin scope list must return { values: string[] }.".to_string())
+            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    }
+
+    async fn call_plugin_mcp_tool(
+        &self,
+        plugin_id: &str,
+        tool: &str,
+        connection_id: Option<&str>,
+        arguments: &Value,
+    ) -> Result<Value, String> {
+        self.call_plugin_tool(plugin_id, tool, connection_id, arguments).await
     }
 
     async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
@@ -941,6 +1513,32 @@ impl DbxBackend for LocalBackend {
         let call =
             ToolCall { id: format!("mcp-{tool_name}"), name: tool_name.to_string(), arguments, provider_payload: None };
         agent_tools::execute_tool(
+            &call,
+            &self.state,
+            &connection.id,
+            database,
+            schema.as_deref(),
+            &connection.db_type,
+            permissions,
+        )
+        .await
+    }
+
+    async fn execute_query_agent_tool(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+    ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
+        let schema = arguments.get("schema").and_then(|value| value.as_str()).map(ToOwned::to_owned);
+        let call = ToolCall {
+            id: "mcp-execute_query".to_string(),
+            name: "execute_query".to_string(),
+            arguments,
+            provider_payload: None,
+        };
+        agent_tools::execute_query_tool_with_result(
             &call,
             &self.state,
             &connection.id,
@@ -1024,6 +1622,7 @@ impl DbxBackend for LocalBackend {
                 connection.id.clone(),
                 database.to_string(),
                 client_session_id.to_string(),
+                pool.data_charset(),
             ),
             owner_config,
             resource_permit,
@@ -1039,6 +1638,28 @@ impl DbxBackend for LocalBackend {
         max_rows: Option<usize>,
         timeout_secs: Option<u64>,
     ) -> Result<dbx_core::db::QueryResult, String> {
+        let options = dbx_core::query::QueryExecutionOptions { max_rows, timeout_secs, ..Default::default() };
+        // A configured write limit only stops the wait; it must never cancel the
+        // server statement, because then the caller cannot tell whether the rows
+        // landed.
+        if let Some(wait) = self.detached_write_wait(&connection.id, sql, timeout_secs).await {
+            let detached = dbx_core::query::spawn_detached_statement(
+                self.state.clone(),
+                connection.id.clone(),
+                database.to_string(),
+                sql.to_string(),
+                None,
+                None,
+                options,
+                (),
+                None,
+            );
+            return match tokio::time::timeout(wait, detached).await {
+                Ok(Ok(result)) => result.map_err(dbx_core::query::QueryExecutionError::into_legacy_string),
+                Ok(Err(_)) => Err("Statement task stopped unexpectedly".to_string()),
+                Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
+            };
+        }
         dbx_core::query::execute_sql_statement_with_options(
             &self.state,
             &connection.id,
@@ -1046,9 +1667,28 @@ impl DbxBackend for LocalBackend {
             sql,
             None,
             None,
-            dbx_core::query::QueryExecutionOptions { max_rows, timeout_secs, ..Default::default() },
+            options,
         )
         .await
+    }
+
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&self.state, request).await
     }
 
     async fn execute_batch(
@@ -1057,22 +1697,97 @@ impl DbxBackend for LocalBackend {
         database: &str,
         schema: Option<&str>,
         sql: &str,
-        options: dbx_core::query::QueryExecutionOptions,
+        mut options: dbx_core::query::QueryExecutionOptions,
     ) -> Result<Vec<BatchStatementResult>, String> {
+        if let Some(wait) = self.detached_write_wait(&connection.id, sql, options.timeout_secs).await {
+            let state = self.state.clone();
+            let connection_id = connection.id.clone();
+            let database = database.to_owned();
+            let schema = schema.map(str::to_owned);
+            let sql = sql.to_owned();
+            let task = tokio::spawn(async move {
+                Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+                    &state,
+                    &connection_id,
+                    &database,
+                    &sql,
+                    schema.as_deref(),
+                    None,
+                    options,
+                ))
+                .await
+            });
+            return match tokio::time::timeout(wait, task).await {
+                Ok(Ok(result)) => result.map(|rows| rows.into_iter().map(BatchStatementResult::from).collect()),
+                Ok(Err(_)) => Err("Statement task stopped unexpectedly".to_string()),
+                Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
+            };
+        }
+        // Register the batch execution so cancellation (dropped MCP request) or
+        // read-query timeouts immediately interrupt the underlying database
+        // driver (SQLite interrupt handle, MySQL KILL QUERY, etc.).
+        let execution_id = format!("mcp-batch-exec-{}", uuid::Uuid::new_v4());
+        let registered = self.state.running_queries.register_task(
+            execution_id.clone(),
+            dbx_core::query_cancel::RunningTaskMetadata::query(
+                connection.id.clone(),
+                database.to_string(),
+                options.client_session_id.clone(),
+            ),
+        );
+        let cancel_token = registered.token();
+        let is_read_only_batch =
+            !dbx_core::query::statement_outlives_read_timeout_budget(sql, Some(connection.db_type));
+        struct BatchCancelOnDrop {
+            running_queries: dbx_core::query_cancel::RunningQueries,
+            execution_id: Option<String>,
+        }
+        impl Drop for BatchCancelOnDrop {
+            fn drop(&mut self) {
+                if let Some(execution_id) = self.execution_id.take() {
+                    let _ = self.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        let mut cancel_guard = BatchCancelOnDrop {
+            running_queries: self.state.running_queries.clone(),
+            execution_id: is_read_only_batch.then(|| execution_id.clone()),
+        };
+        let batch_deadline_secs = is_read_only_batch.then_some(options.timeout_secs).flatten().filter(|secs| *secs > 0);
+        options.execution_id = Some(execution_id.clone());
         // The multi-statement executor dispatches across every database engine
         // and produces a very large future. Boxing it keeps the async-trait
         // implementation below Rust's type-layout recursion limit (query depth
         // overflow reported at this async block) without changing behaviour.
-        let results = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+        let batch_future = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
             &self.state,
             &connection.id,
             database,
             sql,
             schema,
-            None,
+            Some(cancel_token),
             options,
-        ))
-        .await?;
+        ));
+        let executed = match batch_deadline_secs {
+            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), batch_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                    Err(format!("Query timed out after {secs} seconds"))
+                }
+            },
+            None => batch_future.await,
+        };
+        if is_read_only_batch {
+            if let Err(ref error) = executed {
+                if dbx_core::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        cancel_guard.execution_id = None;
+        drop(registered);
+        let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
     }
 
@@ -1084,13 +1799,46 @@ impl DbxBackend for LocalBackend {
     ) -> dbx_core::sql::SqlExecutionPlan {
         let is_sqlserver_agent =
             dbx_core::query::connection_pool_is_sqlserver_agent(self.state.as_ref(), &connection.id, database).await;
-        dbx_core::query::query_execution_plan(sql, Some(connection.db_type), is_sqlserver_agent)
+        // Split with the connection's statement-splitting dialect, not its
+        // routing `db_type`: a JDBC SQL Server connection keeps control-flow
+        // batches whole (#13514), a JDBC Oracle connection keeps PL/SQL units
+        // whole, matching the core's own execution plan.
+        dbx_core::query::query_execution_plan(
+            sql,
+            Some(dbx_core::query::statement_split_database_type(connection)),
+            is_sqlserver_agent,
+        )
     }
 
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
         let config = self.state.storage.add_connection_for_mcp(config).await?;
         self.state.configs.write().await.insert(config.id.clone(), config.clone());
+        self.notify_connections_changed().await;
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let outcome = self.state.storage.update_connection_credentials_for_mcp(update).await?;
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = self.state.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                self.state.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                self.transaction_owners.invalidate_connection(&config.id);
+                self.state.remove_connection_pools_detached(&config.id).await;
+                self.state.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                self.state.mq_registry.drop_connection(&config.id).await;
+            }
+            self.notify_connections_changed().await;
+        }
+        Ok(outcome.result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -1101,6 +1849,7 @@ impl DbxBackend for LocalBackend {
     ) -> Result<ConnectionConfig, String> {
         let config = self.state.storage.duplicate_connection_for_mcp(source_id, copy_id, copy_name).await?;
         self.state.configs.write().await.insert(config.id.clone(), config.clone());
+        self.notify_connections_changed().await;
         Ok(config)
     }
 
@@ -1110,6 +1859,7 @@ impl DbxBackend for LocalBackend {
             self.state.configs.write().await.remove(connection_id);
             self.transaction_owners.invalidate_connection(connection_id);
             self.state.remove_connection_pools_detached(connection_id).await;
+            self.notify_connections_changed().await;
         }
         Ok(removed)
     }
@@ -1229,6 +1979,19 @@ impl DbxBackend for LocalBackend {
         dbx_core::mongo_ops::execute_mongo_command_core(&self.state, &connection.id, database, command, 100).await
     }
 
+    async fn salesforce_current_user(&self, connection: &ConnectionConfig) -> Result<SalesforceCurrentUser, String> {
+        if connection.db_type != DatabaseType::Salesforce {
+            return Err("Not a Salesforce connection".to_string());
+        }
+        // The identity is the pool's cached connected-user record, so a cold MCP
+        // process has to establish the connection first — the same thing the
+        // metadata paths above do before reading pool state.
+        if self.state.pool_handle(&connection.id).await.is_none() {
+            self.state.get_or_create_pool(&connection.id, None).await?;
+        }
+        self.state.salesforce_current_user(&connection.id).await
+    }
+
     async fn close_client_session(
         &self,
         connection_id: &str,
@@ -1242,13 +2005,13 @@ impl DbxBackend for LocalBackend {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         let response = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}{}", port.trim(), path))
             .json(&body)
             .send()
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         if response.status().is_success() {
             Ok(())
         } else {
@@ -1259,6 +2022,22 @@ impl DbxBackend for LocalBackend {
 
 #[async_trait]
 impl DbxBackend for WebBackend {
+    async fn load_docs_annotations(
+        &self,
+        connection: &ConnectionConfig,
+    ) -> Result<Option<dbx_core::docs::annotations::AnnotationFile>, String> {
+        self.ensure_connected(connection).await?;
+        self.request(
+            reqwest::Method::POST,
+            "/api/docs/annotations/load",
+            Some(json!({ "connectionId": connection.id })),
+        )
+        .await?
+        .json::<Option<dbx_core::docs::annotations::AnnotationFile>>()
+        .await
+        .map_err(|error| format!("Invalid docs annotations response: {error}"))
+    }
+
     async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
         self.request(reqwest::Method::GET, "/api/app-settings/mcp-policy", None)
             .await?
@@ -1266,6 +2045,29 @@ impl DbxBackend for WebBackend {
             .await
             .map(effective_mcp_policy)
             .map_err(|error| format!("Invalid MCP policy response: {error}"))
+    }
+
+    async fn mcp_policy_configured(&self) -> bool {
+        if legacy_mcp_allow_writes() == Some(false) {
+            return true;
+        }
+        // Same source as `load_mcp_global_policy` and as LocalBackend: the
+        // enforced global policy state's `configured` flag. Transport or
+        // parse failures count as configured — unreadable hides, never widens.
+        match self.request(reqwest::Method::GET, "/api/app-settings/mcp-policy", None).await {
+            Ok(response) => response.json::<McpGlobalPolicyState>().await.map(|state| state.configured).unwrap_or(true),
+            Err(_) => true,
+        }
+    }
+
+    async fn load_mcp_access_policy(&self) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
+        let body = self
+            .request(reqwest::Method::GET, "/api/app-settings/mcp-access-policy", None)
+            .await?
+            .bytes()
+            .await
+            .map_err(|error| format!("Invalid MCP access policy response: {error}"))?;
+        parse_mcp_access_policy(&body).map(effective_mcp_access_policy)
     }
 
     async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
@@ -1492,6 +2294,31 @@ impl DbxBackend for WebBackend {
         .map_err(|error| format!("Invalid query response: {error}"))
     }
 
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        self.ensure_connected(connection).await?;
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        let body = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+        self.request(reqwest::Method::POST, "/api/query/plugin-estimated-plan", Some(body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid estimated plan response: {error}"))
+    }
+
     async fn execute_batch(
         &self,
         connection: &ConnectionConfig,
@@ -1568,6 +2395,25 @@ impl DbxBackend for WebBackend {
             .json()
             .await
             .map_err(|error| format!("Invalid MCP connection response: {error}"))
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let result: dbx_core::storage::McpUpdateConnectionsResult = self
+            .request(reqwest::Method::POST, "/api/connection/mcp/update", Some(json!(update)))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid MCP connection update response: {error}"))?;
+        if !result.updated.is_empty() {
+            let mut connected = self.connected.lock().await;
+            for item in &result.updated {
+                connected.remove(&item.id);
+            }
+        }
+        Ok(result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -1812,6 +2658,19 @@ impl DbxBackend for WebBackend {
         .json()
         .await
         .map_err(|error| format!("Invalid Redis command response: {error}"))
+    }
+
+    async fn salesforce_current_user(&self, connection: &ConnectionConfig) -> Result<SalesforceCurrentUser, String> {
+        self.ensure_connected(connection).await?;
+        self.request(
+            reqwest::Method::GET,
+            &format!("/api/salesforce/current-user?connection_id={}", url_encode(&connection.id)),
+            None,
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid Salesforce identity response: {error}"))
     }
 
     async fn execute_mongo_command(
@@ -2401,6 +3260,10 @@ fn url_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+fn parse_mcp_access_policy(body: &[u8]) -> Result<dbx_core::mcp_access::McpAccessPolicy, String> {
+    serde_json::from_slice(body).map_err(|error| format!("Invalid MCP access policy response: {error}"))
+}
+
 pub(crate) fn format_query_result(result: &dbx_core::db::QueryResult, max_rows: usize) -> String {
     let mut output = if result.columns.is_empty() {
         format!("Query executed. {} row(s) affected.", result.affected_rows)
@@ -2428,13 +3291,16 @@ fn query_result(columns: Vec<String>, rows: Vec<Vec<Value>>, affected_rows: u64)
     dbx_core::db::QueryResult {
         columns,
         column_types: Vec::new(),
+        deferred_large_value_cells: Vec::new(),
         column_sortables: Vec::new(),
         spatial_columns: vec![],
+        raw_key_cells: Vec::new(),
         spatial_values: vec![],
         rows,
         affected_rows,
         execution_time_ms: 0,
         server_execute_time_us: None,
+        query_timings_ms: None,
         truncated: false,
         session_id: None,
         has_more: false,
@@ -2551,6 +3417,8 @@ fn infer_document_columns(documents: &[Value]) -> Vec<ColumnInfo> {
             name,
             data_type,
             resolved_schema: None,
+            resolved_table: None,
+            resolved_object_type: None,
             is_nullable: true,
             column_default: None,
             is_primary_key: false,
@@ -2563,6 +3431,7 @@ fn infer_document_columns(documents: &[Value]) -> Vec<ColumnInfo> {
             enum_values: None,
             character_set: None,
             collation: None,
+            metadata_capabilities: None,
         })
         .collect()
 }
@@ -2610,15 +3479,158 @@ pub fn new_connection_config(
     ssl: bool,
     driver_profile: Option<String>,
 ) -> Result<ConnectionConfig, String> {
+    new_connection_config_with_external_config(
+        id,
+        name,
+        db_type,
+        host,
+        port,
+        username,
+        password,
+        database,
+        ssl,
+        driver_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Nacos connections need a dialect-specific `external_config` to be reachable:
+/// Nacos 2.x only serves its API under the `/nacos` context, and the desktop
+/// dialog defaults new connections to `implementation=nacos`, `versionMode=v2`,
+/// `contextPath=/nacos`. MCP-created connections must get the same defaults, and
+/// a user-provided `external_config` wins field-by-field while host, port,
+/// credentials and the namespace (from `database`) fill the rest (#14527).
+pub fn new_connection_config_with_external_config(
+    id: String,
+    name: String,
+    db_type: DatabaseType,
+    host: String,
+    port: u16,
+    username: String,
+    password: String,
+    database: Option<String>,
+    ssl: bool,
+    driver_profile: Option<String>,
+    external_config: Option<serde_json::Value>,
+) -> Result<ConnectionConfig, String> {
     let minimal =
         NewConnectionConfig { id, name, db_type, host, port, username, password, database, ssl, driver_profile };
-    serde_json::from_value(serde_json::to_value(minimal).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())
+    let mut config: ConnectionConfig =
+        serde_json::from_value(serde_json::to_value(minimal).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    if config.db_type != DatabaseType::Nacos {
+        if external_config.is_some() {
+            return Err("external_config is only supported for Nacos connections.".to_string());
+        }
+        return Ok(config);
+    }
+    let mut merged = match external_config {
+        Some(serde_json::Value::Object(map)) => map,
+        Some(_) => return Err("external_config must be a JSON object.".to_string()),
+        None => serde_json::Map::new(),
+    };
+    let scheme = if config.ssl { "https" } else { "http" };
+    merged
+        .entry("serverAddr".to_string())
+        .or_insert_with(|| serde_json::json!(format!("{scheme}://{}:{}", config.host.trim(), config.port)));
+    if config.database.as_deref().is_some_and(|namespace| !namespace.trim().is_empty()) {
+        merged.entry("namespace".to_string()).or_insert_with(|| serde_json::json!(config.database));
+    }
+    if !config.username.trim().is_empty() {
+        merged
+            .entry("auth".to_string())
+            .or_insert_with(|| serde_json::json!({ "kind": "usernamePassword", "username": config.username, "password": config.password }));
+    }
+    merged.entry("implementation".to_string()).or_insert_with(|| serde_json::json!("nacos"));
+    merged.entry("versionMode".to_string()).or_insert_with(|| serde_json::json!("v2"));
+    merged.entry("contextPath".to_string()).or_insert_with(|| serde_json::json!("/nacos"));
+    let parsed: dbx_core::admin::nacos::config::NacosAdminConfig =
+        serde_json::from_value(serde_json::Value::Object(merged))
+            .map_err(|error| format!("Failed to parse Nacos external_config: {error}"))?;
+    config.external_config = Some(serde_json::to_value(&parsed).map_err(|error| error.to_string())?);
+    // Validate and store the normalized form so endpoint/context errors surface
+    // at add time instead of when the connection is first opened.
+    let validated = dbx_core::admin::nacos::config::NacosAdminConfig::from_connection(&config)?;
+    config.external_config = Some(serde_json::to_value(&validated).map_err(|error| error.to_string())?);
+    Ok(config)
+}
+
+#[cfg(test)]
+mod unavailable_backend_tests {
+    use super::*;
+
+    const REASON: &str = "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key";
+
+    fn sample_connection() -> ConnectionConfig {
+        new_connection_config(
+            "source".into(),
+            "Source".into(),
+            DatabaseType::Postgres,
+            "127.0.0.1".into(),
+            5432,
+            "postgres".into(),
+            "test-password".into(),
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    // The server used to exit before the transport started, so the client saw
+    // EOF and this text never left stderr. Serving it means every entry point
+    // has to carry it rather than failing blank.
+    #[tokio::test]
+    async fn every_required_entry_point_reports_the_reason() {
+        let backend = UnavailableBackend::new(REASON);
+
+        assert_eq!(backend.load_mcp_global_policy().await.unwrap_err(), REASON);
+        assert_eq!(backend.load_connections().await.unwrap_err(), REASON);
+        assert_eq!(backend.remove_connection_for_mcp("any").await.unwrap_err(), REASON);
+        assert_eq!(backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap_err(), REASON);
+        assert_eq!(
+            backend
+                .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                    target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                        connection_id: "source".to_string(),
+                    },
+                    username: Some("next".to_string()),
+                    password: None,
+                })
+                .await
+                .unwrap_err(),
+            REASON
+        );
+        assert_eq!(backend.add_connection_for_mcp(sample_connection()).await.unwrap_err(), REASON);
+    }
+
+    // A tool call answers in band: is_error set, reason in the content, and the
+    // tool name preserved so the client can tell which call failed.
+    #[tokio::test]
+    async fn an_agent_tool_call_fails_closed_with_the_reason() {
+        let backend = UnavailableBackend::new(REASON);
+
+        let result = backend
+            .execute_agent_tool(
+                &sample_connection(),
+                "db",
+                "execute_query",
+                Value::Null,
+                AgentSqlPermissions { allow_writes: false, allow_dangerous: false, confirmed_write_sql: None },
+            )
+            .await;
+
+        assert!(result.is_error);
+        assert_eq!(result.content, REASON);
+        assert_eq!(result.tool_name, "execute_query");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -2629,18 +3641,530 @@ mod tests {
         time::Duration,
     };
 
+    async fn connection_mutation_backend(data_dir: &Path) -> LocalBackend {
+        let storage = Storage::open(&data_dir.join("dbx.db"))
+            .await
+            .unwrap()
+            .with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        LocalBackend::from_app_state(Arc::new(AppState::new(storage)), data_dir.to_path_buf())
+    }
+
+    fn mutation_test_connection() -> ConnectionConfig {
+        new_connection_config(
+            "source".into(),
+            "Source".into(),
+            DatabaseType::Postgres,
+            "127.0.0.1".into(),
+            5432,
+            "postgres".into(),
+            "test-password".into(),
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    async fn plugin_transport_backend(data_dir: &Path, proxy_route: bool) -> (LocalBackend, ConnectionConfig) {
+        let plugins_dir = data_dir.join("plugins");
+        let plugin_dir = plugins_dir.join("sample.transport");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        // Lifecycle preparation resolves the provider but never launches it.
+        std::fs::write(plugin_dir.join("unused.exe"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 1,
+                "id": "sample.transport",
+                "name": "Transport fixture",
+                "version": "1.0.0",
+                "publisher": "sample",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-jsonl",
+                    "executable": "unused.exe"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "sample.transport.connection",
+                    "database_type": "sample",
+                    "capabilities": ["connect"],
+                    "proxy_route": proxy_route
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&data_dir.join("dbx.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir_and_app_version(storage, plugins_dir, "0.7.0");
+        let backend = LocalBackend::from_app_state(Arc::new(state), data_dir.to_path_buf());
+        let mut config = mutation_test_connection();
+        config.db_type = DatabaseType::Plugin;
+        config.host = "192.0.2.65".to_string();
+        config.port = 61050;
+        config.plugin_id = Some("sample.transport".to_string());
+        config.plugin_connection_provider = Some("sample.transport.connection".to_string());
+        config.plugin_connection_type = Some("sample".to_string());
+        (backend, config)
+    }
+
+    #[tokio::test]
+    async fn plugin_mcp_direct_lifecycle_preserves_logical_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let (backend, config) = plugin_transport_backend(dir.path(), false).await;
+        let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+        assert_eq!(lifecycle["connection"]["host"], config.host);
+        assert_eq!(lifecycle["connection"]["port"], config.port);
+        assert_eq!(lifecycle["runtime"]["host"], config.host);
+        assert_eq!(lifecycle["runtime"]["port"], config.port);
+        assert!(lifecycle["runtime"].get("proxy").is_none());
+    }
+
+    #[tokio::test]
+    async fn plugin_mcp_saved_proxy_routes_traffic_without_changing_host_key_identity() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // Both static-endpoint providers (SSH) and proxy-route providers
+        // (multi-endpoint services) must inherit the saved host transport.
+        for proxy_route in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (backend, mut config) = plugin_transport_backend(dir.path(), proxy_route).await;
+            let proxy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let proxy_port = proxy.local_addr().unwrap().port();
+            config.transport_layers = serde_json::from_value(json!([{
+                "type": "proxy", "id": "test-proxy", "enabled": true,
+                "proxy_type": "socks5", "host": "127.0.0.1", "port": proxy_port
+            }]))
+            .unwrap();
+            let fake_proxy = tokio::spawn(async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let (mut stream, _) = proxy.accept().await.unwrap();
+                    let mut greeting = [0; 2];
+                    stream.read_exact(&mut greeting).await.unwrap();
+                    assert_eq!(greeting[0], 5);
+                    let mut methods = vec![0; greeting[1] as usize];
+                    stream.read_exact(&mut methods).await.unwrap();
+                    assert!(methods.contains(&0));
+                    stream.write_all(&[5, 0]).await.unwrap();
+                    let mut request = [0; 4];
+                    stream.read_exact(&mut request).await.unwrap();
+                    assert_eq!(&request[..3], &[5, 1, 0]);
+                    match request[3] {
+                        1 => {
+                            let mut host = [0; 4];
+                            stream.read_exact(&mut host).await.unwrap();
+                            assert_eq!(host, [192, 0, 2, 65]);
+                        }
+                        3 => {
+                            let len = stream.read_u8().await.unwrap();
+                            let mut host = vec![0; len as usize];
+                            stream.read_exact(&mut host).await.unwrap();
+                            assert_eq!(host, b"192.0.2.65");
+                        }
+                        other => panic!("Unexpected SOCKS5 address type: {other}"),
+                    }
+                    assert_eq!(stream.read_u16().await.unwrap(), 61050);
+                    stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 22]).await.unwrap();
+                    stream.write_all(b"SSH-2.0-fixture\r\n").await.unwrap();
+                    // Exercise both relay directions, not just the handshake.
+                    let mut message = [0; 4];
+                    stream.read_exact(&mut message).await.unwrap();
+                    assert_eq!(&message, b"ping");
+                    stream.write_all(b"pong").await.unwrap();
+                })
+                .await
+                .expect("saved proxy was not used");
+            });
+
+            let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+            assert_eq!(lifecycle["connection"]["host"], "192.0.2.65");
+            assert_eq!(lifecycle["connection"]["port"], 61050);
+            let runtime = &lifecycle["runtime"];
+            let dial = if proxy_route {
+                assert_eq!(runtime["proxy"]["type"], "socks5");
+                &runtime["proxy"]
+            } else {
+                assert!(runtime.get("proxy").is_none());
+                runtime
+            };
+            assert_eq!(dial["host"], "127.0.0.1");
+            let port = u16::try_from(dial["port"].as_u64().unwrap()).unwrap();
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            if proxy_route {
+                client.write_all(&[5, 1, 0]).await.unwrap();
+                let mut greeting = [0; 2];
+                client.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 0]);
+                client.write_all(&[5, 1, 0, 1, 192, 0, 2, 65, 238, 122]).await.unwrap();
+                let mut response = [0; 10];
+                client.read_exact(&mut response).await.unwrap();
+                assert_eq!(&response[..4], &[5, 0, 0, 1]);
+            }
+            let exchange = async {
+                let mut banner = [0; 17];
+                client.read_exact(&mut banner).await.unwrap();
+                assert_eq!(&banner, b"SSH-2.0-fixture\r\n");
+                client.write_all(b"ping").await.unwrap();
+                let mut reply = [0; 4];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"pong");
+            };
+            tokio::time::timeout(Duration::from_secs(5), exchange).await.unwrap();
+            drop(client);
+            fake_proxy.await.unwrap();
+            backend.state.reset_connection_transport_for_config(&config.id, &config).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_mcp_endpoint_only_plugin_tunnels_and_rewrites_endpoint() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_dir = plugins_dir.join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("unused.exe"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "unused.exe"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir_and_app_version(storage, plugins_dir, "0.7.0");
+        let backend = LocalBackend::from_app_state(Arc::new(state), dir.path().to_path_buf());
+
+        let proxy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let mut config = mutation_test_connection();
+        config.db_type = DatabaseType::Plugin;
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.external_config = Some(json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        config.transport_layers = serde_json::from_value(json!([{
+            "type": "proxy", "id": "test-proxy", "enabled": true,
+            "proxy_type": "socks5", "host": "127.0.0.1", "port": proxy_port
+        }]))
+        .unwrap();
+
+        let fake_proxy = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 2];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting[0], 5);
+                let mut methods = vec![0; greeting[1] as usize];
+                stream.read_exact(&mut methods).await.unwrap();
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 4];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..3], &[5, 1, 0]);
+                assert_eq!(request[3], 3);
+                let len = stream.read_u8().await.unwrap();
+                let mut host = vec![0; len as usize];
+                stream.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, b"minio.internal");
+                assert_eq!(stream.read_u16().await.unwrap(), 9000);
+                stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).await.unwrap();
+                let mut req = [0; 4];
+                stream.read_exact(&mut req).await.unwrap();
+                assert_eq!(&req, b"HEAD");
+                stream.write_all(b"OK\r\n").await.unwrap();
+            })
+            .await
+            .expect("S3 proxy tunnel was not exercised");
+        });
+
+        let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+        let runtime = &lifecycle["runtime"];
+        assert!(runtime.get("proxy").is_none());
+        assert_eq!(runtime["host"], "127.0.0.1");
+        let local_port = u16::try_from(runtime["port"].as_u64().unwrap()).unwrap();
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint"], format!("127.0.0.1:{local_port}"));
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+        client.write_all(b"HEAD").await.unwrap();
+        let mut reply = [0; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"OK\r\n");
+        drop(client);
+        fake_proxy.await.unwrap();
+        backend.state.reset_connection_transport_for_config(&config.id, &config).await;
+    }
+
+    #[test]
+    fn connection_summary_preserves_notes() {
+        let mut config = mutation_test_connection();
+        for note in ["", "Application database | staging\nRead-only queries"] {
+            config.note = note.to_string();
+            assert_eq!(ConnectionSummary::from(&config).note, note);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_connection_mutations_notify_desktop_only_after_success() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let backend = connection_mutation_backend(data_dir.path()).await;
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let storage = backend.state.storage.clone();
+        let app = axum::Router::new().route(
+            "/reload-connections",
+            axum::routing::post(move || {
+                let sent = sent.clone();
+                let storage = storage.clone();
+                async move {
+                    // The desktop must observe the committed state, not the old list.
+                    let ids: Vec<_> = storage.load_connections().await.unwrap().into_iter().map(|c| c.id).collect();
+                    sent.send(ids).unwrap();
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        tokio::fs::write(data_dir.path().join("mcp-bridge-port"), listener.local_addr().unwrap().port().to_string())
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        backend.add_connection_for_mcp(mutation_test_connection()).await.unwrap();
+        assert_eq!(received.try_recv().unwrap(), vec!["source"]);
+        backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap();
+        let mut ids = received.try_recv().unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["copy", "source"]);
+        assert!(backend.remove_connection_for_mcp("copy").await.unwrap());
+        assert_eq!(received.try_recv().unwrap(), vec!["source"]);
+
+        assert!(!backend.remove_connection_for_mcp("missing").await.unwrap());
+        assert!(backend.duplicate_connection_for_mcp("missing", "other", "Other").await.is_err());
+        backend
+            .state
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy { read_only: true, ..Default::default() })
+            .await
+            .unwrap();
+        assert!(backend.add_connection_for_mcp(mutation_test_connection()).await.is_err());
+        assert!(backend.remove_connection_for_mcp("source").await.is_err());
+        assert!(received.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_connection_mutations_succeed_without_desktop() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let backend = connection_mutation_backend(data_dir.path()).await;
+        let mut source = mutation_test_connection();
+        source.transport_layers = serde_json::from_value(json!([
+            { "type": "ssh", "id": "ssh-1", "host": "bastion", "port": 22, "user": "deploy", "local_port": 4059 }
+        ]))
+        .unwrap();
+        backend.add_connection_for_mcp(source).await.unwrap();
+        backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap();
+        let ssh_local_ports = |connections: &[ConnectionConfig], id: &str| -> Vec<Option<u16>> {
+            let connection = connections.iter().find(|connection| connection.id == id).unwrap();
+            connection
+                .transport_layers
+                .iter()
+                .filter_map(|layer| match layer {
+                    TransportLayerConfig::Ssh(ssh) => Some(ssh.local_port),
+                    _ => None,
+                })
+                .collect()
+        };
+        let connections = backend.load_connections().await.unwrap();
+        assert_eq!(ssh_local_ports(&connections, "source"), vec![Some(4059)]);
+        assert_eq!(ssh_local_ports(&connections, "copy"), vec![None]);
+        assert!(backend.remove_connection_for_mcp("source").await.unwrap());
+        let connections = backend.load_connections().await.unwrap();
+        assert_eq!(connections.len(), 1);
+        assert_eq!(connections[0].id, "copy");
+        assert_eq!(connections[0].password, "test-password");
+    }
+
+    #[tokio::test]
+    async fn web_backend_update_connection_credentials_posts_and_clears_connected_cache() {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured_for_route = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/auth/check",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "authenticated": true, "required": false, "setup_required": false }))
+                }),
+            )
+            .route(
+                "/api/connection/mcp/update",
+                axum::routing::post(move |axum::Json(payload): axum::Json<Value>| {
+                    let captured = captured_for_route.clone();
+                    async move {
+                        captured.lock().await.push(payload);
+                        axum::Json(json!({
+                            "updated": [{
+                                "id": "conn-1",
+                                "name": "Primary",
+                                "dbType": "mysql",
+                                "host": "10.0.0.12",
+                                "port": 3306,
+                                "database": "app",
+                                "username": "rotator",
+                                "usernameUpdated": true,
+                                "passwordUpdated": true
+                            }],
+                            "skipped": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.connected.lock().await.insert("conn-1".to_string(), mutation_test_connection());
+        backend.connected.lock().await.insert("conn-2".to_string(), mutation_test_connection());
+
+        let result = backend
+            .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(3306),
+                    db_type: Some(DatabaseType::Mysql),
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-remote-secret".to_string()),
+            })
+            .await
+            .expect("web backend update succeeds");
+
+        assert_eq!(result.updated.len(), 1);
+        assert_eq!(result.updated[0].id, "conn-1");
+        assert_eq!(result.updated[0].username, "rotator");
+        let connected = backend.connected.lock().await;
+        assert!(!connected.contains_key("conn-1"), "updated connection must be evicted from connected cache");
+        assert!(connected.contains_key("conn-2"), "unrelated connected connection stays cached");
+        drop(connected);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["mode"], "host");
+        assert_eq!(sent[0]["target"]["host"], "10.0.0.12");
+        assert_eq!(sent[0]["target"]["port"], 3306);
+        assert_eq!(sent[0]["target"]["dbType"], "mysql");
+        assert_eq!(sent[0]["username"], "rotator");
+        assert_eq!(sent[0]["password"], "rotated-remote-secret");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_connection_mutations_succeed_when_desktop_fails_or_stalls() {
+        for stall in [false, true] {
+            let data_dir = tempfile::tempdir().unwrap();
+            let backend = connection_mutation_backend(data_dir.path()).await;
+            let app = axum::Router::new().route(
+                "/reload-connections",
+                axum::routing::post(move || async move {
+                    if stall {
+                        std::future::pending::<()>().await;
+                    }
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tokio::fs::write(
+                data_dir.path().join("mcp-bridge-port"),
+                listener.local_addr().unwrap().port().to_string(),
+            )
+            .await
+            .unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            tokio::time::timeout(Duration::from_secs(5), backend.add_connection_for_mcp(mutation_test_connection()))
+                .await
+                .expect("desktop notification must be bounded")
+                .unwrap();
+            assert_eq!(backend.load_connections().await.unwrap().len(), 1);
+            server.abort();
+        }
+    }
+
     fn policy_state(configured: bool, read_only: bool) -> McpGlobalPolicyState {
         McpGlobalPolicyState {
             configured,
             read_only,
             allow_dangerous_sql: false,
+            prompt_high_risk_sql: false,
+            call_confirmation: None,
             allowed_connection_ids: None,
             allowed_group_ids: Vec::new(),
             allowed_tool_names: None,
             connection_policies: Vec::new(),
             group_policies: Vec::new(),
             query_timeout_secs: None,
+            plugin_tools_mode: dbx_core::mcp_access::McpPluginToolsMode::Auto,
         }
+    }
+
+    #[test]
+    fn plugin_lacks_mcp_surface_skips_unknown_method_but_keeps_real_errors() {
+        // The exact error a plugin that never implemented the optional mcp/tools bridge returns
+        // (e.g. com.yiqiui.leetcode-cn's JSON-RPC -32601 fallback). Discovery must skip these.
+        assert!(plugin_lacks_mcp_surface("unknown method: mcp/tools"));
+        assert!(plugin_lacks_mcp_surface("JSON-RPC error -32601: Method not found"));
+        assert!(plugin_lacks_mcp_surface("rpc error: code=-32601"));
+        // Genuine failures must still abort discovery, not be silently skipped.
+        assert!(!plugin_lacks_mcp_surface("connection refused"));
+        assert!(!plugin_lacks_mcp_surface("sidecar panicked"));
+        assert!(!plugin_lacks_mcp_surface(""));
     }
 
     #[test]
@@ -2660,10 +4184,81 @@ mod tests {
     }
 
     #[test]
+    fn legacy_read_only_override_prevents_unconfigured_plugin_write_widening() {
+        assert!(effective_mcp_policy_configured(false, Some(false)));
+        assert!(effective_mcp_policy_configured(true, Some(false)));
+        assert!(!effective_mcp_policy_configured(false, None));
+        assert!(!effective_mcp_policy_configured(false, Some(true)));
+        assert!(effective_mcp_policy_configured(true, None));
+    }
+
+    #[test]
+    fn legacy_allow_writes_parser_fails_closed_for_unknown_values() {
+        assert_eq!(parse_legacy_mcp_allow_writes("1"), Some(true));
+        assert_eq!(parse_legacy_mcp_allow_writes("yes"), Some(false));
+        assert_eq!(parse_legacy_mcp_allow_writes("0"), Some(false));
+        assert_eq!(parse_legacy_mcp_allow_writes("no"), Some(false));
+        assert_eq!(parse_legacy_mcp_allow_writes(""), Some(false));
+        assert_eq!(parse_legacy_mcp_allow_writes("unexpected"), Some(false));
+    }
+
+    #[test]
+    fn legacy_read_only_also_revokes_the_salesforce_dml_opt_in() {
+        // DBX_MCP_ALLOW_WRITES=0 marks an unconfirmed CLI run. The Salesforce DML
+        // opt-in is a write permission like any other, so it must be withdrawn
+        // with the rest — an opted-in connection must not become writable just
+        // because the org speaks REST instead of SQL.
+        let mut state = policy_state(true, false);
+        state.connection_policies = vec![dbx_core::storage::McpConnectionPolicy {
+            connection_id: "sfdc".to_string(),
+            read_only: false,
+            allow_dangerous_sql: true,
+            execution_mode_configured: false,
+            execution_mode_policy_version: None,
+            database_scope: dbx_core::storage::McpDatabaseScope::All,
+            allowed_databases: Vec::new(),
+            database_policies: Vec::new(),
+            allow_salesforce_dml: true,
+        }];
+
+        let forced = effective_mcp_policy_with_legacy_allow_writes(state.clone(), Some(false));
+        assert!(forced.read_only);
+        assert!(!forced.connection_policies[0].allow_salesforce_dml);
+        assert!(!forced.connection_policies[0].allow_dangerous_sql);
+
+        // Without the env override the stored opt-in survives untouched.
+        let untouched = effective_mcp_policy_with_legacy_allow_writes(state, None);
+        assert!(untouched.connection_policies[0].allow_salesforce_dml);
+    }
+
+    #[test]
     fn parses_database_type_using_dbx_protocol_names() {
         assert_eq!(parse_database_type("Postgres").unwrap(), DatabaseType::Postgres);
         assert_eq!(parse_database_type("mongodb").unwrap(), DatabaseType::MongoDb);
+        assert_eq!(parse_database_type("Solr").unwrap(), DatabaseType::Solr);
+        assert_eq!(parse_database_type("solr").unwrap(), DatabaseType::Solr);
         assert!(parse_database_type("unknown").is_err());
+    }
+
+    #[test]
+    fn new_connection_config_accepts_solr() {
+        // Solr connections are created through the generic descriptor path; the
+        // REST core lives in the query text, not a database field.
+        let connection = new_connection_config(
+            "solr".to_string(),
+            "solr".to_string(),
+            DatabaseType::Solr,
+            "localhost".to_string(),
+            8983,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(connection.db_type, DatabaseType::Solr);
+        assert_eq!(connection.port, 8983);
     }
 
     #[test]
@@ -2789,6 +4384,243 @@ mod tests {
         server.join().unwrap();
         assert_eq!(request_receiver.recv().unwrap(), "GET /api/layout/sidebar HTTP/1.1");
         assert_eq!(paths.get("web-db"), Some(&vec!["Project".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn web_backend_policy_configured_follows_the_enforced_state() {
+        // `mcp_policy_configured` must mirror the same source the local
+        // backend uses: the enforced global policy state's `configured` flag.
+        // A configured (or unreadable) web source keeps the saved policy
+        // authoritative — unreadable hides, never widens.
+        for (body, expected) in [
+            (r#"{"configured":true,"readOnly":false,"allowDangerousSql":false}"#, true),
+            (r#"{"configured":false,"readOnly":true,"allowDangerousSql":false}"#, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (request_sender, request_receiver) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    let count = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..count]);
+                    if count == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                request_sender.send(String::from_utf8(request).unwrap().lines().next().unwrap().to_string()).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+
+            let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+            backend.auth.lock().await.checked = true;
+            let configured = backend.mcp_policy_configured().await;
+
+            server.join().unwrap();
+            assert_eq!(request_receiver.recv().unwrap(), "GET /api/app-settings/mcp-policy HTTP/1.1");
+            assert_eq!(configured, expected, "body: {body}");
+        }
+
+        // Unreachable desktop (transport error) counts as configured.
+        let backend = WebBackend::new("http://127.0.0.1:1".to_string(), String::new()).unwrap();
+        backend.auth.lock().await.checked = true;
+        assert!(backend.mcp_policy_configured().await);
+    }
+
+    #[tokio::test]
+    async fn web_backend_loads_v2_access_policy_with_plugin_scope_rules() {
+        // The desktop test suite normally exercises the HTTP path below. Some
+        // restricted CI sandboxes disallow local listeners altogether; the
+        // parser test that follows still covers the v2 wire shape there.
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else { return };
+        let address = listener.local_addr().unwrap();
+        let (request_sender, request_receiver) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let count = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..count]);
+                if count == 0 || request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            request_sender.send(String::from_utf8(request).unwrap().lines().next().unwrap().to_string()).unwrap();
+            let body = r#"{"version":2,"defaultAccess":"read","confirm":"off","visibility":"all","rules":[{"target":{"kind":"scope","connectionId":"plugin-connection","scope":"namespace","value":"dev"},"subScope":"selected"}],"pluginToolsMode":"lazy"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.auth.lock().await.checked = true;
+        let policy = backend.load_mcp_access_policy().await.unwrap();
+
+        server.join().unwrap();
+        assert_eq!(request_receiver.recv().unwrap(), "GET /api/app-settings/mcp-access-policy HTTP/1.1");
+        assert_eq!(policy.version, 2);
+        assert_eq!(policy.plugin_tools_mode, dbx_core::mcp_access::McpPluginToolsMode::Lazy);
+        assert!(policy.rules.contains_key(&dbx_core::mcp_access::McpRuleTarget::Scope {
+            connection_id: "plugin-connection".to_string(),
+            scope: "namespace".to_string(),
+            value: "dev".to_string(),
+        }));
+    }
+
+    #[tokio::test]
+    async fn web_backend_enforces_run_scoped_read_only() {
+        use axum::{extract::Request, response::IntoResponse, Json, Router};
+        use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy};
+        use rmcp::{model::CallToolRequestParams, ServiceExt};
+        const CHILD: &str = "DBX_MCP_WEB_READ_ONLY_TEST_CHILD";
+        // Never mutate the test runner's process-wide environment: exercise the
+        // real env reader in isolated children, as the CLI launches MCP.
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["0", "false", "1", "unset"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args(["--exact", "backend::tests::web_backend_enforces_run_scoped_read_only", "--nocapture"])
+                    .env(CHILD, mode)
+                    .env_remove("DBX_MCP_CONFIRMED_WRITE_SQL");
+                if mode == "unset" {
+                    command.env_remove("DBX_MCP_ALLOW_WRITES");
+                } else {
+                    command.env("DBX_MCP_ALLOW_WRITES", mode);
+                }
+                assert!(command.status().unwrap().success(), "isolated Web mode {mode} failed");
+            }
+            return;
+        }
+        let restricted = matches!(std::env::var(CHILD).unwrap().as_str(), "0" | "false");
+        let access: McpAccessPolicy = serde_json::from_value(json!({
+            "version": 2, "defaultAccess": "full", "confirm": "off", "visibility": "all",
+            "pluginToolsMode": "lazy", "rules": [
+                {"target": {"kind": "group", "id": "team"}, "access": "write"},
+                {"target": {"kind": "connection", "id": "redis"}, "access": "full", "subScope": "selected"},
+                {"target": {"kind": "scope", "connectionId": "redis", "scope": "database", "value": "0"}, "access": "full", "visible": true},
+                {"target": {"kind": "scope", "connectionId": "redis", "scope": "database", "value": "2"}, "access": "read", "visible": true},
+                {"target": {"kind": "scope", "connectionId": "redis", "scope": "database", "value": "3"}, "access": "none", "visible": false},
+                {"target": {"kind": "connection", "id": "plugin"}, "subScope": "selected", "subScopeKind": "namespace", "toolsetCeilings": {"admin": "read"}},
+                {"target": {"kind": "scope", "connectionId": "plugin", "scope": "namespace", "value": "dev"}, "access": "write", "visible": true}
+            ]
+        })).unwrap();
+        let mut v1 = serde_json::to_value(access.to_v1()).unwrap();
+        v1["configured"] = json!(true);
+        let v2 = serde_json::to_value(&access).unwrap();
+        let executions = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let recorded = executions.clone();
+        let router = Router::new().fallback(move |request: Request| {
+            let (v1, v2, recorded) = (v1.clone(), v2.clone(), recorded.clone());
+            async move {
+                let response = match request.uri().path() {
+                    "/api/auth/check" => json!({"authenticated": true, "required": false, "setup_required": false}),
+                    "/api/app-settings/mcp-policy" => v1,
+                    "/api/app-settings/mcp-access-policy" => v2,
+                    "/api/connection/list" => json!([{
+                        "id": "redis", "name": "redis", "db_type": "redis", "host": "localhost",
+                        "port": 6379, "username": "", "password": "", "database": "0", "ssl": false
+                    }]),
+                    "/api/layout/sidebar" => json!({"groups": [], "order": []}),
+                    "/api/connection/connect" => json!({}),
+                    "/api/redis/execute-command" => {
+                        let body = axum::body::to_bytes(request.into_body(), 8192).await.unwrap();
+                        let arguments: Value = serde_json::from_slice(&body).unwrap();
+                        recorded.lock().unwrap().push(arguments.clone());
+                        json!({"command": arguments["command"], "safety": "allowed", "value": "OK"})
+                    }
+                    _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+                };
+                Json(response).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let http_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend = Arc::new(WebBackend::new(format!("http://{address}"), String::new()).unwrap());
+        let loaded = backend.load_mcp_access_policy().await.unwrap();
+        let full = if restricted { McpAccessLevel::Read } else { McpAccessLevel::Full };
+        let write = if restricted { McpAccessLevel::Read } else { McpAccessLevel::Write };
+        assert_eq!(loaded.default_access, full);
+        assert_eq!(loaded.resolve(&["team".into()], "unconfigured", None).level, write);
+        assert_eq!(loaded.resolve(&[], "redis", None).level, full);
+        assert_eq!(loaded.resolve(&[], "redis", Some(("database", "0"))).level, full);
+        assert_eq!(loaded.resolve(&[], "redis", Some(("database", "2"))).level, McpAccessLevel::Read);
+        assert!(!loaded.resolve(&[], "redis", Some(("database", "3"))).visible);
+        assert!(!loaded.resolve(&[], "redis", Some(("database", "1"))).visible);
+        assert_eq!(loaded.resolve(&[], "plugin", Some(("namespace", "dev"))).level, write);
+        assert!(!loaded.resolve(&[], "plugin", Some(("namespace", "prod"))).visible);
+        assert_eq!(loaded.toolset_ceiling("plugin", "admin"), Some(McpAccessLevel::Read));
+        assert_eq!(loaded.plugin_tools_mode, access.plugin_tools_mode);
+        if !restricted {
+            assert_eq!(loaded, access);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let local = connection_mutation_backend(directory.path()).await;
+        local.state.storage.save_mcp_access_policy(&access).await.unwrap();
+        assert_eq!(local.load_mcp_access_policy().await.unwrap(), loaded);
+
+        let server = crate::DbxMcpServer::with_runtime_options(backend, crate::McpScope::default(), true);
+        let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await.unwrap() });
+        let client = ().serve(client_transport).await.unwrap();
+        for (db, command, error) in [
+            (0, "SET probe value", restricted.then_some("MCP_READ_ONLY")),
+            (0, "GET probe", None),
+            (2, "SET probe value", Some("MCP_READ_ONLY")),
+            (1, "GET probe", Some("DATABASE_OUT_OF_SCOPE")),
+        ] {
+            let before = executions.lock().unwrap().len();
+            let result = client
+                .peer()
+                .call_tool(CallToolRequestParams::new("dbx_execute_redis_command").with_arguments(
+                    json!({"connection_id": "redis", "db": db, "command": command}).as_object().unwrap().clone(),
+                ))
+                .await
+                .unwrap();
+            if let Some(error) = error {
+                assert_eq!(result.is_error, Some(true), "{result:?}");
+                assert!(result.content[0].as_text().unwrap().text.contains(error), "{result:?}");
+                assert_eq!(executions.lock().unwrap().len(), before, "denied call must not reach the execution API");
+            } else {
+                assert!(!result.is_error.unwrap_or(false), "{result:?}");
+                assert_eq!(executions.lock().unwrap().len(), before + 1);
+                assert_eq!(executions.lock().unwrap().last().unwrap()["command"], command);
+            }
+        }
+        client.cancel().await.unwrap();
+        server_task.await.unwrap().cancel().await.unwrap();
+        http_server.abort();
+    }
+
+    #[test]
+    fn parses_v2_access_policy_without_dropping_sub_scope_rules() {
+        let policy = parse_mcp_access_policy(
+            br#"{"version":2,"defaultAccess":"read","rules":[{"target":{"kind":"scope","connectionId":"c1","scope":"namespace","value":"dev"},"visible":true}],"pluginToolsMode":"auto"}"#,
+        )
+        .unwrap();
+        assert_eq!(policy.version, 2);
+        assert_eq!(policy.default_access, dbx_core::mcp_access::McpAccessLevel::Read);
+        assert_eq!(policy.rules.len(), 1);
+        assert!(policy.rules.contains_key(&dbx_core::mcp_access::McpRuleTarget::Scope {
+            connection_id: "c1".to_string(),
+            scope: "namespace".to_string(),
+            value: "dev".to_string(),
+        }));
     }
 
     #[test]
@@ -3005,6 +4837,10 @@ mod tests {
                     start_position: Some(PeekStartPosition::Offset),
                     partition: Some(2),
                     offset: Some(17),
+                    timestamp: None,
+                    end_timestamp: None,
+                    sort_order: None,
+                    keyword: None,
                 },
             )
             .await
@@ -3013,6 +4849,83 @@ mod tests {
         assert_eq!(result.messages[0].payload_base64, "/w==");
         assert_eq!(result.messages[0].message_id.as_deref(), Some("2:17"));
         assert_eq!(result.messages[0].headers.get("type").map(String::as_str), Some("binary"));
+        server.join().unwrap();
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn web_peek_messages_forwards_rabbitmq_namespace_and_preserves_delivery_metadata() {
+        use dbx_core::mq::{PeekMessagesOptions, TopicRef};
+        use std::io::BufRead;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /api/mq/subscriptions/peek-messages HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["connectionId"], "rabbit-peek");
+            assert_eq!(body["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(body["topic"]["namespace"], "/orders");
+            assert_eq!(body["topic"]["topic"], "orders.dlq");
+            assert_eq!(body["count"], 5);
+            let response = r#"{"messages":[{"position":1,"messageId":"42","key":"orders.failed","exchange":"orders.dlx","redelivered":true,"payloadBase64":"e30=","payloadText":"{}"}],"incomplete":false}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let backend =
+            WebBackend::new_with_config(format!("http://{address}"), String::new(), None, None, None, false, None)
+                .unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = new_connection_config(
+            "rabbit-peek".into(),
+            "RabbitMQ".into(),
+            DatabaseType::MessageQueue,
+            "localhost".into(),
+            5672,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let result = backend
+            .peek_messages(
+                &connection,
+                TopicRef {
+                    tenant: "_rabbitmq".into(),
+                    namespace: "/orders".into(),
+                    topic: "orders.dlq".into(),
+                    ..Default::default()
+                },
+                5,
+                PeekMessagesOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.messages[0].exchange.as_deref(), Some("orders.dlx"));
+        assert_eq!(result.messages[0].redelivered, Some(true));
+        assert_eq!(result.messages[0].key.as_deref(), Some("orders.failed"));
+        assert_eq!(result.messages[0].payload_text.as_deref(), Some("{}"));
         server.join().unwrap();
     }
 
@@ -3829,19 +5742,12 @@ mod tests {
         let server_csr = dir.path().join("server.csr");
         let server_pem = dir.path().join("server.pem");
         let run = |args: &[&str]| {
-            let status = std::process::Command::new("openssl")
-                .args(args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap();
             let output = std::process::Command::new("openssl").args(args).output().unwrap();
             assert!(
                 output.status.success(),
                 "openssl failed: {args:?} stderr={}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let _ = status;
         };
         // Self-signed CA.
         run(&[
@@ -3877,7 +5783,12 @@ mod tests {
         // Server cert signed by the CA, with SAN for 127.0.0.1. The x509 -req
         // subcommand takes extensions via -extfile, not -addext.
         let ext_path = dir.path().join("server.ext");
-        std::fs::write(&ext_path, "subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n").unwrap();
+        // Native TLS on macOS requires an explicit TLS server purpose.
+        std::fs::write(
+            &ext_path,
+            "subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
         run(&[
             "x509",
             "-req",
@@ -3987,6 +5898,48 @@ mod tests {
 
         let connections = backend.load_connections().await.unwrap();
         assert!(connections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_backend_rejects_legacy_data_without_migrating_it() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let database_path = data_dir.path().join("dbx.db");
+        let legacy_path = data_dir.path().join("secrets.json");
+        let legacy_contents = br#"{"legacy-connection":{"password":"legacy-test-password"}}"#;
+        std::fs::write(&legacy_path, legacy_contents).unwrap();
+
+        let error = match LocalBackend::open(&database_path).await {
+            Ok(_) => panic!("legacy data must not be opened by CLI/MCP"),
+            Err(error) => error,
+        };
+        assert!(error.starts_with("DATA_MIGRATION_REQUIRED"));
+        assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_contents);
+        assert!(!data_dir.path().join("secrets.json.bak").exists());
+        assert!(std::fs::read_dir(data_dir.path())
+            .unwrap()
+            .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with("dbx-secret-migration-") }));
+        let storage = Storage::open_unmigrated(&database_path).await.unwrap();
+        assert!(storage.inspect_data_migration().await.unwrap().needs_migration);
+        assert!(storage.load_connections().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_backend_uses_portable_data_directory_key() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let database_path = data_dir.path().join("dbx.db");
+        let storage = Storage::open_unmigrated(&database_path)
+            .await
+            .unwrap()
+            .with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        storage.set_secret("portable", "password", "portable-secret").await.unwrap();
+        drop(storage);
+
+        let backend = LocalBackend::open(&database_path).await.unwrap();
+
+        assert_eq!(
+            backend.state.storage.get_secret("portable", "password").await.unwrap().as_deref(),
+            Some("portable-secret")
+        );
     }
 
     #[tokio::test]
@@ -4160,6 +6113,50 @@ mod tests {
         assert!(!plugin.compatibility.compatible, "{:?}", plugin.compatibility.errors);
     }
 
+    #[tokio::test]
+    async fn standalone_open_leaves_fixed_ssh_local_ports_to_the_desktop_app() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let fixed_port = held.local_addr().unwrap().port();
+        let closed_port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "tunnelled",
+            "name": "tunnelled",
+            "db_type": "mysql",
+            "host": "db.internal",
+            "port": 3306,
+            "username": "root",
+            "password": "",
+            "database": null,
+            "transport_layers": [{
+                "type": "ssh",
+                "id": "ssh-1",
+                "host": "127.0.0.1",
+                "port": closed_port,
+                "user": "user",
+                "auth_method": "none",
+                "connect_timeout_secs": 2,
+                "local_port": fixed_port
+            }]
+        }))
+        .unwrap();
+        let bind_error = format!("Failed to bind requested local port {fixed_port}");
+
+        let standalone_dir = tempfile::tempdir().unwrap();
+        let standalone_path = standalone_dir.path().join("dbx.db");
+        drop(Storage::open(&standalone_path).await.unwrap());
+        let standalone = LocalBackend::open(&standalone_path).await.unwrap();
+        let error = standalone.state().connection_host_port(&config.id, &config).await.unwrap_err();
+        assert!(!error.contains(&bind_error), "{error}");
+
+        let embedded_dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&embedded_dir.path().join("dbx.db")).await.unwrap();
+        let app_state = Arc::new(AppState::new(storage));
+        app_state.set_honor_fixed_ssh_local_ports(true);
+        let embedded = LocalBackend::from_app_state(app_state, embedded_dir.path().to_path_buf());
+        let error = embedded.state().connection_host_port(&config.id, &config).await.unwrap_err();
+        assert!(error.contains(&bind_error), "{error}");
+    }
+
     #[test]
     fn local_plugin_directory_honors_desktop_storage_settings() {
         let data_dir = Path::new("C:/Users/user/AppData/Roaming/com.dbx.app");
@@ -4208,6 +6205,12 @@ mod tests {
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
         }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
+        }
         async fn duplicate_connection_for_mcp(
             &self,
             _source_id: &str,
@@ -4242,5 +6245,132 @@ mod tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not supported"));
+    }
+}
+
+#[cfg(test)]
+mod nacos_external_config_tests {
+    use super::*;
+    use dbx_core::admin::nacos::config::{NacosAdminConfig, NacosAuthConfig, NacosImplementation, NacosVersionMode};
+
+    fn nacos_connection(external_config: Option<Value>) -> ConnectionConfig {
+        new_connection_config_with_external_config(
+            "nacos-1".into(),
+            "Nacos".into(),
+            DatabaseType::Nacos,
+            "127.0.0.1".into(),
+            8848,
+            "nacos".into(),
+            "secret".into(),
+            Some("public".into()),
+            false,
+            None,
+            external_config,
+        )
+        .unwrap()
+    }
+
+    fn parsed_external(config: &ConnectionConfig) -> NacosAdminConfig {
+        serde_json::from_value(config.external_config.clone().expect("external_config must be set")).unwrap()
+    }
+
+    #[test]
+    fn nacos_connections_get_the_desktop_default_context() {
+        let config = nacos_connection(None);
+        let parsed = parsed_external(&config);
+
+        assert_eq!(parsed.server_addr, "http://127.0.0.1:8848");
+        assert_eq!(parsed.context_path, "/nacos");
+        assert_eq!(parsed.implementation, Some(NacosImplementation::Nacos));
+        assert_eq!(parsed.version_mode, Some(NacosVersionMode::V2));
+        assert_eq!(parsed.namespace, "public");
+        assert_eq!(
+            parsed.auth,
+            NacosAuthConfig::UsernamePassword { username: "nacos".to_string(), password: "secret".to_string() }
+        );
+    }
+
+    #[test]
+    fn nacos_user_external_config_wins_over_the_defaults() {
+        let config = nacos_connection(Some(json!({
+            "implementation": "rnacos",
+            "versionMode": "v3",
+            "contextPath": "/my-nacos",
+        })));
+        let parsed = parsed_external(&config);
+
+        assert_eq!(parsed.implementation, Some(NacosImplementation::RNacos));
+        assert_eq!(parsed.version_mode, Some(NacosVersionMode::V3));
+        assert_eq!(parsed.context_path, "/my-nacos");
+        // serverAddr still comes from the connection fields.
+        assert_eq!(parsed.server_addr, "http://127.0.0.1:8848");
+        // Credentials still flow from the connection fields when the user's
+        // external_config does not carry an auth block.
+        assert_eq!(
+            parsed.auth,
+            NacosAuthConfig::UsernamePassword { username: "nacos".to_string(), password: "secret".to_string() }
+        );
+    }
+
+    #[test]
+    fn nacos_ssl_connections_use_https_server_addr() {
+        let config = new_connection_config_with_external_config(
+            "nacos-2".into(),
+            "Nacos TLS".into(),
+            DatabaseType::Nacos,
+            "nacos.example".into(),
+            8848,
+            String::new(),
+            String::new(),
+            None,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        let parsed = parsed_external(&config);
+
+        assert_eq!(parsed.server_addr, "https://nacos.example:8848");
+        assert_eq!(parsed.auth, NacosAuthConfig::None);
+    }
+
+    #[test]
+    fn external_config_is_rejected_for_other_database_types() {
+        let error = new_connection_config_with_external_config(
+            "pg-1".into(),
+            "Postgres".into(),
+            DatabaseType::Postgres,
+            "127.0.0.1".into(),
+            5432,
+            "postgres".into(),
+            "pw".into(),
+            None,
+            false,
+            None,
+            Some(json!({ "contextPath": "/nacos" })),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("external_config"), "{error}");
+    }
+
+    #[test]
+    fn malformed_external_config_fails_at_add_time() {
+        let error = new_connection_config_with_external_config(
+            "nacos-3".into(),
+            "Nacos".into(),
+            DatabaseType::Nacos,
+            "127.0.0.1".into(),
+            8848,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+            Some(json!("not-an-object")),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("external_config"), "{error}");
     }
 }

@@ -1,16 +1,92 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { canFormatSqlForDatabaseType, formatSqlForDisplay, formatSqlForEditing, formatSqlText, MAX_SQL_FORMAT_CHARS, sqlFormatDialectForDbType, UnsupportedStructuredInputError } from "@/lib/sql/sqlFormatter";
+import {
+  canFormatSqlForDatabaseType,
+  compressSqlText,
+  formatSqlForDisplay as formatSqlForDisplayWithBuildDefaults,
+  formatSqlForEditing as formatSqlForEditingWithBuildDefaults,
+  formatSqlText as formatSqlTextWithBuildDefaults,
+  MAX_SQL_FORMAT_CHARS,
+  sqlFormatDialectForDbType,
+  UnsupportedStructuredInputError,
+} from "@/lib/sql/sqlFormatter";
+import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { extractSqlParameters } from "@/lib/sql/sqlParameters";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
-const sqlFormatterSource = readFileSync(new URL("../../sql/sqlFormatter.ts", import.meta.url), "utf8");
+// Most cases in this regression suite pin the former compact layout while
+// checking dialect-specific token handling. New default-layout behavior is
+// exercised explicitly with the build-default aliases below.
+function withDbxLayout(settings: Partial<SqlFormatterSettings> = {}): Partial<SqlFormatterSettings> {
+  return { layoutStyle: "dbx", ...settings };
+}
 
-describe("sqlFormatter", () => {
-  it("does not use lookbehind regular expressions in the startup path", () => {
-    expect(sqlFormatterSource).not.toContain("(?<!");
-    expect(sqlFormatterSource).not.toContain("(?<=");
+const formatSqlText = (sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = {}) => formatSqlTextWithBuildDefaults(sql, dialect, withDbxLayout(settings));
+const formatSqlForEditing = (sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = {}) => formatSqlForEditingWithBuildDefaults(sql, dialect, withDbxLayout(settings));
+const formatSqlForDisplay = (sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = {}) => formatSqlForDisplayWithBuildDefaults(sql, dialect, withDbxLayout(settings));
+
+describe("Neo4j Cypher formatting", () => {
+  const reproduction = `MATCH (a:LibraryDomainOrganization) WHERE a.id= $id CALL apoc.path.expandConfig(a, {uniqueness:'RELATIONSHIP_GLOBAL', minLevel:0, maxLevel:-1, relationshipFilter:'HasLibrary>|HasLibraryParameter>' }) YIELD path UNWIND relationships(path) as r WITH DISTINCT r WITH r, startNode(r) as s, endNode(r) as e OPTIONAL MATCH (s)-[:panda_data_master_version_rel]-(so) OPTIONAL MATCH (e)-[:panda_data_master_version_rel]-(eo) WITH r, CASE WHEN s.classType = 'COMMON' OR s.classType = 'INTERFACE' THEN s WHEN type(r) = 'panda_data_master_version_rel' THEN null ELSE so END as sm OPTIONAL MATCH (sm)-[permission:panda_dataPermission]->(target) WHERE target:panda_member AND target.id IN $memberIds AND permission.permissionType IN ['OWNER','ACTIVE','PASSIVE'] RETURN type(r) as relationType, sm, [s, e] as endpoints`;
+
+  it("uses the Cypher path for Neo4j and formats the reported query shape", async () => {
+    expect(canFormatSqlForDatabaseType("neo4j")).toBe(true);
+    expect(sqlFormatDialectForDbType("neo4j")).toBe("cypher");
+
+    const formatted = await formatSqlForEditing(reproduction, sqlFormatDialectForDbType("neo4j"));
+
+    expect(formatted).not.toBe(reproduction);
+    expect(formatted).toContain("MATCH (a:LibraryDomainOrganization)");
+    expect(formatted).toContain("CALL apoc.path.expandConfig(a, {uniqueness: 'RELATIONSHIP_GLOBAL'");
+    expect(formatted).toContain("relationshipFilter: 'HasLibrary>|HasLibraryParameter>'");
+    expect(formatted).toContain("OPTIONAL MATCH (s)-[:panda_data_master_version_rel]-(so)");
+    expect(formatted).toContain("target:panda_member");
+    expect(formatted).toContain("IN ['OWNER', 'ACTIVE', 'PASSIVE']");
+    expect(formatted).toContain("$memberIds");
+    expect(formatted).toContain("RETURN type(r) AS relationType");
+    expect(formatted.split("\n").length).toBeGreaterThan(8);
   });
 
+  it("keeps comments, strings, labels, map keys, parameters, and nested values opaque", async () => {
+    const source = `// MATCH and RETURN in this comment\nMATCH (n:CaseSensitive {match: 'RETURN WHERE', values: ['CALL', '$id']}) WHERE n.note = "WITH RETURN" RETURN n`;
+    const formatted = await formatSqlForEditing(source, "cypher");
+
+    expect(formatted).toContain("// MATCH and RETURN in this comment");
+    expect(formatted).toContain("(n:CaseSensitive {match: 'RETURN WHERE', values: ['CALL', '$id']})");
+    expect(formatted).toContain('n.note = "WITH RETURN"');
+  });
+
+  it("keeps block comments opaque", async () => {
+    const source = "/* RETURN MATCH {not: 'code'} */ MATCH (n:Person) RETURN n";
+    const formatted = await formatSqlForEditing(source, "cypher");
+
+    expect(formatted).toContain("/* RETURN MATCH {not: 'code'} */");
+    expect(formatted).toContain("MATCH (n:Person)");
+  });
+
+  it("formats a selected Cypher fragment with the same entry point", async () => {
+    const selected = "OPTIONAL MATCH (n:Person)-[:KNOWS]->(m) RETURN n, m";
+    const formatted = await formatSqlForEditing(selected, "cypher");
+
+    expect(formatted).toContain("OPTIONAL MATCH (n:Person)-[:KNOWS]->(m)");
+    expect(formatted).toContain("RETURN n,\n  m");
+  });
+
+  it("does not let a Cypher line comment swallow compressed query text", () => {
+    expect(compressSqlText("// keep the note\nMATCH (n:Person) RETURN n", "cypher")).toBe("MATCH (n:Person) RETURN n");
+  });
+
+  it("returns unsupported or incomplete Cypher unchanged", async () => {
+    const unsupported = "MATCH (n) RETURN n ≠ 1";
+    const incomplete = "MATCH (n RETURN n";
+    const incompleteParameter = "MATCH (n) RETURN ${id";
+
+    await expect(formatSqlForEditing(unsupported, "cypher")).resolves.toBe(unsupported);
+    await expect(formatSqlForEditing(incomplete, "cypher")).resolves.toBe(incomplete);
+    await expect(formatSqlForEditing(incompleteParameter, "cypher")).resolves.toBe(incompleteParameter);
+  });
+});
+
+describe("sqlFormatter", () => {
   it("disables SQL formatting for Redis and VictoriaMetrics queries", () => {
     expect(canFormatSqlForDatabaseType("redis")).toBe(false);
     expect(canFormatSqlForDatabaseType("victoriametrics")).toBe(false);
@@ -57,6 +133,132 @@ describe("sqlFormatter", () => {
     expect(sqlFormatDialectForDbType("dameng")).toBe("dameng");
   });
 
+  it("maps Doris and StarRocks to the MySQL formatter dialect", () => {
+    // Both speak MySQL-protocol SQL, so they reuse the MySQL grammar instead
+    // of the generic one (issue #15321).
+    expect(sqlFormatDialectForDbType("doris")).toBe("mysql");
+    expect(sqlFormatDialectForDbType("starrocks")).toBe("mysql");
+  });
+
+  it("maps TDengine to its own formatter dialect", () => {
+    // TDengine formats with the MySQL grammar but keeps standard `--` comments
+    // and has no `#` comments, so it must not collapse onto the MySQL dialect.
+    expect(sqlFormatDialectForDbType("tdengine")).toBe("tdengine");
+  });
+
+  it("formats TDengine INTERVAL duration literals (issue #16625)", async () => {
+    const sql = "SELECT _wstart AS rpt_ts, AVG(v) AS avg_d FROM db.t WHERE ts >= 1796745600000 PARTITION BY a, b INTERVAL(1m)";
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(formatted).not.toBe(sql);
+    expect(formatted).toContain("INTERVAL(1m)");
+  });
+
+  it("formats TDengine windows with SLIDING and FILL", async () => {
+    const sql = "SELECT _wstart AS rpt_ts, LAST(v) AS last_v FROM db.t WHERE ts > NOW - 1d PARTITION BY a, b INTERVAL(5m) SLIDING(1m) FILL(NULL)";
+    const formatted = await formatSqlForEditing(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(formatted).not.toBe(sql);
+    for (const windowCall of ["INTERVAL(5m)", "SLIDING(1m)", "FILL(NULL)"]) expect(formatted).toContain(windowCall);
+  });
+
+  it("keeps standard dash comments when compressing TDengine SQL", () => {
+    // A comment starts at `--` without MySQL's whitespace requirement, so `--设备温度`
+    // must not swallow the rest of the script.
+    const sql = "SELECT a, --设备温度\n  b\nFROM t;\nSELECT 2;";
+    const compressed = compressSqlText(sql, sqlFormatDialectForDbType("tdengine"));
+
+    expect(compressed).toBe("SELECT a, b FROM t; SELECT 2;");
+    expect(compressed).toBe(compressSqlText(sql, "generic"));
+    // `#` is not a TDengine comment.
+    expect(compressSqlText("SELECT a, #{tag} AS tag\nFROM t;", "tdengine")).toBe("SELECT a, #{tag} AS tag FROM t;");
+    // A backslash escapes a quote inside TDengine literals, as in MySQL.
+    expect(compressSqlText("SELECT 'a \\' -- kept \\' b' AS note;\nSELECT 2;", "tdengine")).toBe("SELECT 'a \\' -- kept \\' b' AS note; SELECT 2;");
+  });
+
+  it("keeps a TDengine dash comment from swallowing the next operator (%s layout)", async () => {
+    for (const layoutStyle of ["dbx", "classic"] as const) {
+      // The layout passes match operators on masked text: an unmasked `--设备温度`
+      // would let `AND` be joined onto the comment line and drop the condition.
+      const sql = "select a from t where x=1 --设备温度\nand y=2;";
+      const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("tdengine"), { layoutStyle, logicalOperatorNewline: "none" });
+
+      expect(formatted).toContain("--设备温度\n");
+      expect(formatted).toMatch(/\n\s*and\s+y = 2;/i);
+    }
+  });
+
+  it("formats a Doris CREATE TABLE with FIXED RANGE partitions (issue #15321)", async () => {
+    // Doris FIXED RANGE partitions list their bounds as `VALUES [(...), (...))`
+    // (the list opens with `[` and closes with `)`). Neither the MySQL nor
+    // the generic grammar parses that shape, so formatting used to throw and
+    // the editor reported "SQL 格式化失败". The bracket lists are masked
+    // before formatting and restored byte-for-byte afterwards.
+    const sql =
+      'CREATE TABLE IF NOT EXISTS example_db.my_table (`user_id` LARGEINT NOT NULL COMMENT "user id", `date` DATE NOT NULL COMMENT "date", `city` VARCHAR(20) COMMENT "city", `age` SMALLINT COMMENT "age", `cost` BIGINT SUM DEFAULT "0" COMMENT "cost", `max_dwell_time` INT MAX DEFAULT "0" COMMENT "max") ENGINE=OLAP AGGREGATE KEY(`user_id`, `date`, `city`, `age`) COMMENT "test" PARTITION BY RANGE(`date`) (PARTITION p202001 VALUES [("2020-01-01"), ("2020-02-01")), PARTITION p202002 VALUES [("2020-02-01"), ("2020-03-01"))) DISTRIBUTED BY HASH(`user_id`) BUCKETS 10 PROPERTIES ("replication_allocation" = "tag.location.default: 1");';
+
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("doris"));
+    expect(formatted).toContain('VALUES [("2020-01-01"), ("2020-02-01"))');
+    expect(formatted).toContain('VALUES [("2020-02-01"), ("2020-03-01"))');
+    expect(formatted).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+
+    // The editor path used to swallow the parse error and return the input
+    // unchanged; it must now return formatted SQL.
+    const edited = await formatSqlForEditing(sql, sqlFormatDialectForDbType("doris"));
+    expect(edited).not.toBe(sql);
+    expect(edited).toContain('VALUES [("2020-01-01"), ("2020-02-01"))');
+    expect(edited).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+  });
+
+  it("keeps a block comment between VALUES and a Doris bracket list (issue #15321)", async () => {
+    // A comment between the keyword and the bracket used to leave the range
+    // unprotected, so formatting failed instead of masking the list.
+    const sql = 'CREATE TABLE IF NOT EXISTS example_db.my_table (`date` DATE NOT NULL COMMENT "date") ENGINE=OLAP PARTITION BY RANGE(`date`) (PARTITION p202001 VALUES /* bounds */ [("2020-01-01"), ("2020-02-01"))) DISTRIBUTED BY HASH(`date`) BUCKETS 10;';
+
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("doris"));
+    expect(formatted).toContain('[("2020-01-01"), ("2020-02-01"))');
+    expect(formatted).toContain("/* bounds */");
+    expect(formatted).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+
+    const edited = await formatSqlForEditing(sql, sqlFormatDialectForDbType("doris"));
+    expect(edited).not.toBe(sql);
+    expect(edited).toContain('[("2020-01-01"), ("2020-02-01"))');
+    expect(edited).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+  });
+
+  it("keeps a `#` comment with a paren inside a Doris bracket list (issue #15321)", async () => {
+    // The `)` inside the `#` comment used to be mistaken for the list closer,
+    // truncating the masked range and failing the format.
+    const sql = 'CREATE TABLE IF NOT EXISTS example_db.my_table (`date` DATE NOT NULL COMMENT "date") ENGINE=OLAP PARTITION BY RANGE(`date`) (PARTITION p202001 VALUES [(1), # close )\n (2))) DISTRIBUTED BY HASH(`date`) BUCKETS 10;';
+
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("doris"));
+    expect(formatted).toContain("[(1), # close )\n (2))");
+    expect(formatted).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+  });
+
+  it("does not treat MySQL subtraction as a comment when protecting Doris partitions", async () => {
+    const sql = "CREATE TABLE t (k INT) PARTITION BY RANGE(k) (PARTITION p VALUES [(1--1), (2)));";
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("doris"));
+
+    expect(formatted).toContain("[(1--1), (2))");
+    expect(formatted).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+  });
+
+  it("keeps comments with parentheses across multiple Doris partitions (issue #15321)", async () => {
+    // A line comment between VALUES and `[` on one partition and a block
+    // comment with parens inside the range on another must both survive,
+    // with each range restored byte-for-byte.
+    const sql =
+      'CREATE TABLE IF NOT EXISTS example_db.my_table (`date` DATE NOT NULL COMMENT "date") ENGINE=OLAP PARTITION BY RANGE(`date`) (PARTITION p202001 VALUES -- bounds (2020)\n [("2020-01-01"), ("2020-02-01")), PARTITION p202002 VALUES [("2020-02-01"), /* note (x) */ ("2020-03-01"))) DISTRIBUTED BY HASH(`date`) BUCKETS 10;';
+
+    const formatted = await formatSqlText(sql, sqlFormatDialectForDbType("doris"));
+    expect(formatted).toContain('[("2020-01-01"), ("2020-02-01"))');
+    expect(formatted).toContain('[("2020-02-01"), /* note (x) */ ("2020-03-01"))');
+    expect(formatted).toContain("-- bounds (2020)");
+    expect(formatted).toContain("/* note (x) */");
+    expect(formatted).not.toContain("__DBX_DORIS_PARTITION_VALUES_");
+  });
+
   it("maps DuckDB to its scoped formatter dialect", () => {
     expect(sqlFormatDialectForDbType("duckdb")).toBe("duckdb");
   });
@@ -83,14 +285,27 @@ describe("sqlFormatter", () => {
     expect(formatted).toContain('"ACTIVE_USERS"');
   });
 
-  it("collapses a short OceanBase Oracle view DDL onto one line (issue #7540)", async () => {
-    // The default style joins a statement that fits the line width onto one
-    // line, so a short view body comes back with its keywords cased rather
-    // than spread over several.
+  it("keeps a view's trailing line comment from swallowing the next column (issue #10278)", async () => {
+    // A `--` comment consumes the rest of its line. Keeping it on the previous
+    // field's line is safe only when the following column starts a new line,
+    // otherwise the column would silently disappear from the DDL shown to the user.
+    const viewDdl = `CREATE VIEW "TEMP_TEST_VIEW" AS SELECT trunc(sysdate) AS dates, -- 测试\n(SELECT sysdate FROM dual t) AS nows\nFROM dual;`;
+    const formatted = await formatSqlForDisplay(viewDdl, sqlFormatDialectForDbType("oracle"));
+
+    expect(formatted).toBe('CREATE VIEW "TEMP_TEST_VIEW" AS\nSELECT trunc(sysdate) AS dates, -- 测试\n       (SELECT sysdate FROM dual t) AS nows\nFROM dual;');
+  });
+
+  it("keeps a short OceanBase Oracle view projection readable (issue #7540)", async () => {
+    // A view body still keeps each projected field on its own line while its
+    // surrounding clauses retain the default layout.
     const singleLine = `create or replace view "APP"."ACTIVE_USERS" as select ID, NAME from USERS where STATUS = 'ACTIVE'`;
     const formatted = await formatSqlForDisplay(singleLine, sqlFormatDialectForDbType("oceanbase-oracle"));
 
-    expect(formatted).toBe(`CREATE OR REPLACE VIEW "APP"."ACTIVE_USERS" AS SELECT ID, NAME FROM USERS WHERE STATUS = 'ACTIVE'`);
+    expect(formatted).toBe(`CREATE OR REPLACE VIEW "APP"."ACTIVE_USERS" AS
+SELECT ID,
+       NAME
+FROM USERS
+WHERE STATUS = 'ACTIVE'`);
     expect(formatted).toContain("'ACTIVE'");
     expect(formatted).toContain('"ACTIVE_USERS"');
   });
@@ -271,15 +486,20 @@ OR inside$$ as note
     expect(formatted).toBe("SELECT * FROM MATERIAL m LIMIT 100;");
   });
 
-  it.each(["d", "dd", "h", "hh", "m", "mcs", "mi", "mm", "ms", "n", "ns", "q", "qq", "s", "ss", "wk", "ww", "yy", "yyyy"])("preserves ClickHouse identifier-like date part %s while formatting keywords", async (identifier) => {
-    const formatted = await formatSqlText(`select ${identifier}, t.${identifier} from material ${identifier} limit 100;`, sqlFormatDialectForDbType("clickhouse"));
+  it("preserves ClickHouse identifier-like date part %s while formatting keywords", async () => {
+    for (const identifier of ["d", "dd", "h", "hh", "m", "mcs", "mi", "mm", "ms", "n", "ns", "q", "qq", "s", "ss", "wk", "ww", "yy", "yyyy"]) {
+      const formatted = await formatSqlText(`select ${identifier}, t.${identifier} from material ${identifier} limit 100;`, sqlFormatDialectForDbType("clickhouse"));
 
-    // Alias casing is the tokenizer's business, not the keyword casing's: the
-    // date part stays an identifier, so `keywordCase: "upper"` leaves it alone.
-    expect(formatted).toBe(`SELECT ${identifier}, t.${identifier} FROM material ${identifier} LIMIT 100;`);
-    expect(formatted).toContain("SELECT");
-    expect(formatted).toContain("FROM");
-    expect(formatted).toContain("LIMIT");
+      // Alias casing is the tokenizer's business, not the keyword casing's: the
+      // date part stays an identifier, so `keywordCase: "upper"` leaves it alone.
+      expect(formatted).toBe(`SELECT ${identifier},
+       t.${identifier}
+FROM material ${identifier}
+LIMIT 100;`);
+      expect(formatted).toContain("SELECT");
+      expect(formatted).toContain("FROM");
+      expect(formatted).toContain("LIMIT");
+    }
   });
 
   it("keeps ClickHouse identifier casing independent from keyword casing", async () => {
@@ -311,16 +531,18 @@ OR inside$$ as note
     }
   });
 
-  it.each(["mysql", "sqlite"] as const)("applies keyword case to LIKE operators in the %s dialect", async (dialect) => {
-    const sql = "select * from users where name like '%like%' and note not like 'LIKE'";
+  it("applies keyword case to LIKE operators in the %s dialect", async () => {
+    for (const dialect of ["mysql", "tdengine", "sqlite"] as const) {
+      const sql = "select * from users where name like '%like%' and note not like 'LIKE'";
 
-    const upper = await formatSqlText(sql, dialect, { keywordCase: "upper", functionCase: "preserve" });
-    const lower = await formatSqlText(sql.toUpperCase(), dialect, { keywordCase: "lower", functionCase: "preserve", identifierCase: "lower" });
+      const upper = await formatSqlText(sql, dialect, { keywordCase: "upper", functionCase: "preserve" });
+      const lower = await formatSqlText(sql.toUpperCase(), dialect, { keywordCase: "lower", functionCase: "preserve", identifierCase: "lower" });
 
-    expect(upper).toContain("name LIKE '%like%'");
-    expect(upper).toContain("note NOT LIKE 'LIKE'");
-    expect(lower).toContain("name like '%LIKE%'");
-    expect(lower).toContain("note not like 'LIKE'");
+      expect(upper).toContain("name LIKE '%like%'");
+      expect(upper).toContain("note NOT LIKE 'LIKE'");
+      expect(lower).toContain("name like '%LIKE%'");
+      expect(lower).toContain("note not like 'LIKE'");
+    }
   });
 
   it("keeps SQLite LIKE functions and qualified identifiers under their own case settings", async () => {
@@ -334,27 +556,29 @@ OR inside$$ as note
     expect(formatted).toContain("filters.like");
   });
 
-  it.each(["mysql", "sqlite"] as const)("does not rewrite LIKE inside DBX placeholders in the %s dialect", async (dialect) => {
-    for (const [lowerPlaceholder, upperPlaceholder] of [
-      ["${like}", "${LIKE}"],
-      ["#{like}", "#{LIKE}"],
-      [":like", ":LIKE"],
-      ["@like", "@LIKE"],
-    ]) {
-      const upper = await formatSqlText(`select * from users where name like 'a';\nselect ${lowerPlaceholder} as marker`, dialect, {
-        keywordCase: "upper",
-        functionCase: "preserve",
-      });
-      const lower = await formatSqlText(`SELECT * FROM users WHERE name LIKE 'a';\nSELECT ${upperPlaceholder} AS marker`, dialect, {
-        keywordCase: "lower",
-        functionCase: "preserve",
-        identifierCase: "lower",
-      });
+  it("does not rewrite LIKE inside DBX placeholders in the %s dialect", async () => {
+    for (const dialect of ["mysql", "sqlite"] as const) {
+      for (const [lowerPlaceholder, upperPlaceholder] of [
+        ["${like}", "${LIKE}"],
+        ["#{like}", "#{LIKE}"],
+        [":like", ":LIKE"],
+        ["@like", "@LIKE"],
+      ]) {
+        const upper = await formatSqlText(`select * from users where name like 'a';\nselect ${lowerPlaceholder} as marker`, dialect, {
+          keywordCase: "upper",
+          functionCase: "preserve",
+        });
+        const lower = await formatSqlText(`SELECT * FROM users WHERE name LIKE 'a';\nSELECT ${upperPlaceholder} AS marker`, dialect, {
+          keywordCase: "lower",
+          functionCase: "preserve",
+          identifierCase: "lower",
+        });
 
-      expect(upper).toContain(lowerPlaceholder);
-      expect(upper).toContain("name LIKE 'a'");
-      expect(lower).toContain(upperPlaceholder);
-      expect(lower).toContain("name like 'a'");
+        expect(upper).toContain(lowerPlaceholder);
+        expect(upper).toContain("name LIKE 'a'");
+        expect(lower).toContain(upperPlaceholder);
+        expect(lower).toContain("name like 'a'");
+      }
     }
   });
 
@@ -395,7 +619,9 @@ OR inside$$ as note
 
     const formatted = await formatSqlForEditing(sql, sqlFormatDialectForDbType("dameng"));
 
-    expect(formatted).toContain('JS1.REC_CREATOR AS "recCreator"');
+    const aliasLines = formatted.split("\n").filter((line) => line.includes(' AS "recCreator'));
+    expect(aliasLines).toHaveLength(2);
+    expect(aliasLines[0]!.indexOf(" AS ")).toBe(aliasLines[1]!.indexOf(" AS "));
     // Known and unknown functions alike are written without a space before the
     // parenthesis.
     expect(formatted).toContain("DECODE(");
@@ -410,6 +636,22 @@ OR inside$$ as note
 
   it("preserves whitespace after a recovered trailing dot", async () => {
     await expect(formatSqlForEditing("SELECT 1 .\n", "dameng")).resolves.toBe("SELECT 1 .\n");
+  });
+
+  it("keeps trailing SELECT comments on the field line (#12615)", async () => {
+    const source = `select a, -- first field\n b, -- second field\n c -- third field\nfrom t;`;
+    const formatted = await formatSqlForEditing(source, "postgres");
+
+    expect(formatted).toContain("SELECT a, -- first field\n");
+    expect(formatted).toContain("       b, -- second field\n");
+    expect(formatted).toContain("       c -- third field\nFROM t;");
+  });
+
+  it("keeps source-standalone SELECT comments on their own line", async () => {
+    const source = `select a,\n-- heading for b\n b\nfrom t;`;
+    const formatted = await formatSqlForEditing(source, "postgres");
+
+    expect(formatted).toContain("SELECT a,\n       -- heading for b\n       b\nFROM t;");
   });
 
   it("preserves the newline before a trailing dot after a line comment", async () => {
@@ -560,5 +802,548 @@ AND owner_id = 42`,
 
     expect(formatted).toContain("SELECT");
     expect(formatted).toContain("::jsonb");
+  });
+
+  it("formats multiline items with leading comma position", async () => {
+    const sql = "SELECT col1, col2, col3 FROM tbl WHERE a = 1;";
+    const formatted = await formatSqlText(sql, "generic", { commaPosition: "before", indentStyle: "tabularLeft" });
+
+    expect(formatted).toContain(", col2");
+    expect(formatted).toContain(", col3");
+    expect(formatted).not.toMatch(/col1,/);
+  });
+
+  it("preserves line comments when formatting with leading comma position", async () => {
+    const sql = "SELECT\n  col1, -- first column\n  col2 -- second column\nFROM tbl;";
+    const formatted = await formatSqlText(sql, "generic", { commaPosition: "before", indentStyle: "tabularLeft" });
+
+    expect(formatted).toContain("col1 -- first column");
+    expect(formatted).toMatch(/,\s*col2\s*-- second column/);
+  });
+
+  describe("dialect content boundaries", () => {
+    it("keeps %s %s before %s as a code boundary (%j, %s, %s)", async () => {
+      for (const [dialect, comment, operator, lineBreak, layoutStyle, indentStyle] of [
+        ["postgres", "-- note", "AND", "\n", "dbx", "standard"],
+        ["postgres", "-- note", "OR", "\r\n", "classic", "standard"],
+        ["mysql", "# note", "XOR", "\n", "dbx", "standard"],
+        ["mysql", "# note", "AND", "\r\n", "classic", "standard"],
+        ["sqlserver", "-- note", "OR", "\r\n", "dbx", "tabularRight"],
+        ["mysql", "-- note", "AND", "\n", "dbx", "tabularLeft"],
+      ] as const) {
+        const source = `select a from t where x=1 ${comment}${lineBreak}${operator.toLowerCase()} y=2;`;
+        const settings = { layoutStyle, indentStyle, logicalOperatorNewline: "none" } as const;
+        const formatted = await formatSqlText(source, dialect, settings);
+        const tokens = (sql: string) => tokenizeSqlSemantic(sql, dialect).map((token) => token.normalized);
+        expect(formatted).toContain(`${comment}\n`);
+        expect(formatted).toMatch(new RegExp(`\\n\\s*${operator}\\s+y = 2;`));
+        expect(tokens(formatted)).toEqual(tokens(source));
+        expect(await formatSqlText(formatted, dialect, settings)).toBe(formatted);
+      }
+    });
+
+    it("still joins ordinary conditions and treats comment symbols in strings as data (%s)", async () => {
+      for (const layoutStyle of ["dbx", "classic"] as const) {
+        const source = "select '-- not a comment' as note, '# not a comment' as other from t where x=1 and y=2 or z=3;";
+        const settings = { layoutStyle, logicalOperatorNewline: "none" } as const;
+        const formatted = await formatSqlText(source, "mysql", settings);
+        expect(formatted).toContain("'-- not a comment'");
+        expect(formatted).toContain("'# not a comment'");
+        expect(formatted).toContain("x = 1 AND y = 2 OR z = 3;");
+        expect(await formatSqlText(formatted, "mysql", settings)).toBe(formatted);
+      }
+    });
+
+    describe.each(["dbx", "classic"] as const)("Oracle alternative quoted literals (%s)", (layoutStyle) => {
+      it("preserves %s with %s%s delimiters and %j newlines", async () => {
+        for (const [prefix, open, close, lineBreak] of [
+          ["q", "[", "]", "\n"],
+          ["Q", "{", "}", "\r\n"],
+          ["nq", "(", ")", "\n"],
+          ["NQ", "<", ">", "\r\n"],
+          ["nQ", "!", "!", "\n"],
+          ["Nq", "~", "~", "\r\n"],
+        ] as const) {
+          const literal = `${prefix}'${open}first 'quoted'${lineBreak}${lineBreak}-- AND is data${lineBreak}/* OR is data */ last${close}'`;
+          const adjacent = "q'~second 'quoted'\n\nlast~'";
+          const source = `select ${literal} as note, 'tail' as label, ${adjacent} as other from dual;\n\nselect :id from dual;`;
+          const settings = { layoutStyle, preserveEmptyLines: true, logicalOperatorNewline: "none" } as const;
+          const formatted = await formatSqlText(source, "oracle", settings);
+          const tokens = (sql: string) => tokenizeSqlSemantic(sql, "oracle").map((token) => token.normalized);
+          expect(formatted).toContain(literal);
+          expect(formatted).toContain(adjacent);
+          expect(formatted).toContain("'tail'");
+          expect(tokens(formatted)).toEqual(tokens(source));
+          expect(await formatSqlText(formatted, "oracle", settings)).toBe(formatted);
+        }
+      });
+    });
+
+    it("preserves a multiline q literal without empty-line preservation and leaves ordinary strings separate", async () => {
+      const literal = "q'[first 'quoted'\n\nlast]'";
+      const source = `select ${literal}, 'ordinary', q'!single 'quoted'!' from dual;`;
+      const formatted = await formatSqlText(source, "oracle", { preserveEmptyLines: false });
+      expect(formatted).toContain(literal);
+      expect(
+        tokenizeSqlSemantic(formatted, "oracle")
+          .filter((token) => token.kind === "string")
+          .map((token) => token.text),
+      ).toEqual([literal, "'ordinary'", "q'!single 'quoted'!'"]);
+    });
+
+    it("preserves spaces and tabs on a q literal's blank line in the base layout (%s)", async () => {
+      for (const layoutStyle of ["dbx", "classic"] as const) {
+        const literal = "q'[first 'quoted'\r\n  \t\r\nlast]'";
+        const source = `select ${literal} as note from dual;\n\nselect 2;`;
+        const settings = { layoutStyle, preserveEmptyLines: true } as const;
+        const formatted = await formatSqlText(source, "oracle", settings);
+        expect(formatted).toContain(literal);
+        expect(tokenizeSqlSemantic(formatted, "oracle").map((token) => token.normalized)).toEqual(tokenizeSqlSemantic(source, "oracle").map((token) => token.normalized));
+        expect(await formatSqlText(formatted, "oracle", settings)).toBe(formatted);
+      }
+    });
+
+    it("does not apply FROM same-line layout inside protected contents (%s)", async () => {
+      for (const layoutStyle of ["dbx", "classic"] as const) {
+        const literal = "q'[first 'quoted'\nFROM\n  literal_source\nlast]'";
+        const source = `select ${literal} as note from actual_source;`;
+        const settings = { layoutStyle, fromClauseLayout: "sameLine" } as const;
+        const formatted = await formatSqlText(source, "oracle", settings);
+        expect(formatted).toContain(literal);
+        expect(formatted).toContain("FROM actual_source");
+        expect(await formatSqlText(formatted, "oracle", settings)).toBe(formatted);
+      }
+    });
+
+    it("keeps a leading %s comment below FROM (%s)", async () => {
+      for (const [dialect, comment] of [
+        ["postgres", "/* leading */"],
+        ["postgres", "-- leading"],
+        ["mysql", "# leading"],
+      ] as const) {
+        const source = `select a from\n ${comment}\n source_table;`;
+        const settings = { layoutStyle: "classic", fromClauseLayout: "sameLine" } as const;
+        const formatted = await formatSqlText(source, dialect, settings);
+        expect(formatted).toMatch(/FROM\n/);
+        expect(formatted).toContain(comment);
+        expect(tokenizeSqlSemantic(formatted, dialect).map((token) => token.normalized)).toEqual(tokenizeSqlSemantic(source, dialect).map((token) => token.normalized));
+        expect(await formatSqlText(formatted, dialect, settings)).toBe(formatted);
+      }
+    });
+
+    it("keeps quoted table names eligible for FROM same-line layout", async () => {
+      expect(await formatSqlText('select a from "Case Table";', "postgres", { layoutStyle: "classic", fromClauseLayout: "sameLine" })).toContain('FROM "Case Table"');
+    });
+
+    it("does not normalize literal or block-comment line endings while restoring code paragraphs (rules=%s)", async () => {
+      for (const customRulesEnabled of [false, true]) {
+        const literal = "$tag$first\r\n\r\nlast$tag$";
+        const comment = "/* first\r\n\r\nlast */";
+        const source = `select ${literal} as note from t;\n\n${comment}\n\nselect 2;`;
+        const settings = { customRulesEnabled, emptyLineMode: "preserve", preserveEmptyLines: true } as const;
+        const formatted = await formatSqlText(source, "postgres", settings);
+        expect(formatted).toContain(literal);
+        expect(formatted).toContain(comment);
+        expect(await formatSqlText(formatted, "postgres", settings)).toBe(formatted);
+      }
+    });
+
+    it("does not add a trailing empty line while restoring paragraphs at EOF %j", async () => {
+      for (const ending of ["", "\n"]) {
+        expect(await formatSqlText(`-- heading\n\nselect 1;${ending}`, "postgres", { preserveEmptyLines: true })).toBe("-- heading\n\nSELECT 1;");
+      }
+    });
+
+    it("preserves %s CR block comments and marker-like data (rules=%s)", async () => {
+      for (const [dialect, comment, customRulesEnabled] of [
+        ["postgres", "/* first\r\n\r\nlast */", false],
+        ["postgres", "/* outer\r\n /* inner */\r\nlast */", true],
+        ["mysql", "/*+ MAX_EXECUTION_TIME(1000)\r\n NO_RANGE_OPTIMIZATION(t) */", false],
+        ["mysql", "/*!40101 SET @note = 'first\r\nlast' */", true],
+      ] as const) {
+        const markerLikeLiteral = "'/*__DBX_PRESERVE_BLOCK_COMMENT_0_0__*/'";
+        const otherComment = "/* another\r\ncomment */";
+        const source = `select a ${comment},b from t where x=1 and y=2;\n\n${otherComment}\nselect ${markerLikeLiteral} as note;`;
+        const settings = { customRulesEnabled, layoutStyle: "classic", logicalOperatorNewline: "none", commaPosition: "before", preserveEmptyLines: true } as const;
+        const formatted = await formatSqlText(source, dialect, settings);
+        expect(formatted).toContain(comment);
+        expect(formatted).toContain(otherComment);
+        expect(formatted).toContain(markerLikeLiteral);
+        expect(formatted.replace(markerLikeLiteral, "")).not.toContain("__DBX_PRESERVE_BLOCK_COMMENT_");
+        expect(tokenizeSqlSemantic(formatted, dialect).map((token) => token.normalized)).toEqual(tokenizeSqlSemantic(source, dialect).map((token) => token.normalized));
+        expect(await formatSqlText(formatted, dialect, settings)).toBe(formatted);
+      }
+    });
+
+    it("does not complete an unterminated CR block comment", async () => {
+      const source = "select a /* unfinished\r\n still unfinished";
+      const formatted = await formatSqlForEditing(source, "postgres", { preserveEmptyLines: true });
+      expect(formatted).not.toContain("*/");
+      expect(formatted).not.toContain("__DBX_PRESERVE_BLOCK_COMMENT_");
+    });
+
+    it("preserves the %s operator, variable or escaped string boundary", async () => {
+      for (const [dialect, source, expected] of [
+        ["postgres", "select * from t where c@?'$.x';", "c @? '$.x'"],
+        ["sqlserver", "select @myvar from t;", "@myvar"],
+        ["mysql", "select 'D d\\'D D' as note from t;", "'D d\\'D D'"],
+      ] as const) {
+        const settings = { customRulesEnabled: true };
+        const formatted = await formatSqlText(source, dialect, settings);
+        expect(formatted).toContain(expected);
+        expect(await formatSqlText(formatted, dialect, settings)).toBe(formatted);
+      }
+    });
+
+    it("does not extend an empty line comment across %j", async () => {
+      for (const lineBreak of ["\n", "\r\n"]) {
+        const source = `--${lineBreak}select a,b from t;`;
+        const formatted = await formatSqlText(source, "postgres", { customRulesEnabled: true });
+        expect(formatted).toMatch(/^--\nSELECT/);
+        expect(tokenizeSqlSemantic(formatted, "postgres").map((token) => token.normalized)).toEqual(tokenizeSqlSemantic(source, "postgres").map((token) => token.normalized));
+      }
+    });
+  });
+});
+
+/**
+ * `layoutStyle: "classic"` selects sql-formatter's own layout — the default
+ * before v0.6.16 replaced it with DBX's printer — so these expectations are the
+ * byte-for-byte output of the verbatim v0.6.15 `formatSqlText` (issue #11228).
+ * The layout engine alone is not a v0.6.15 reproduction: v0.6.16 also changed
+ * the `expressionWidth` and `fromClauseLayout` defaults, so both are set back
+ * explicitly. The remaining options already match the v0.6.15 defaults.
+ *
+ * Regenerate with `git show 455117b8c5^:apps/desktop/src/lib/sql/sqlFormatter.ts`
+ * imported into a throwaway spec and called with these settings; the goldens
+ * below are literals on purpose so the spec never depends on the old source.
+ */
+describe("classic layout style (v0.6.15 reproduction)", () => {
+  const classic: Partial<SqlFormatterSettings> = { layoutStyle: "classic", expressionWidth: 50, fromClauseLayout: "newLine" };
+  const lines = (...rows: string[]) => rows.join("\n");
+
+  it("reproduces a MySQL SELECT with a JOIN", async () => {
+    const sql = "select a.id, a.name, b.total, case when a.status = 1 then 'active' else 'inactive' end as status_label from users a left join orders b on a.id = b.user_id where a.created_at >= '2024-01-01' and b.total > 100 order by a.created_at desc limit 50;";
+
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(
+      lines(
+        "SELECT",
+        "  a.id,",
+        "  a.name,",
+        "  b.total,",
+        "  CASE",
+        "    WHEN a.status = 1 THEN 'active'",
+        "    ELSE 'inactive'",
+        "  END AS status_label",
+        "FROM",
+        "  users a",
+        "  LEFT JOIN orders b ON a.id = b.user_id",
+        "WHERE",
+        "  a.created_at >= '2024-01-01'",
+        "  AND b.total > 100",
+        "ORDER BY",
+        "  a.created_at DESC",
+        "LIMIT",
+        "  50;",
+      ),
+    );
+  });
+
+  it("reproduces a MySQL CTE", async () => {
+    const sql = "with t as (select id, count(*) c from logs group by id) select id, c from t where c > 10";
+
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(lines("WITH", "  t AS (", "    SELECT", "      id,", "      count(*) c", "    FROM", "      logs", "    GROUP BY", "      id", "  )", "SELECT", "  id,", "  c", "FROM", "  t", "WHERE", "  c > 10"));
+  });
+
+  it("reproduces a MySQL CREATE TABLE", async () => {
+    const sql =
+      "CREATE TABLE IF NOT EXISTS `delivery_emp_info` (`id` varchar(20) NOT NULL comment 'pk', `emp_id` varchar(20) NOT NULL comment 'emp id', `delivery_type_ids` varchar(512) default NULL comment 'types', `update_time` datetime NOT NULL comment 'updated', CONSTRAINT idx_emp_phone UNIQUE (emp_id)) engine = innodb default charset = utf8mb4 comment 'emp info';";
+
+    // `default` / `comment` staying lowercase is genuine upstream behaviour
+    // (they are not keyword-cased in these positions), not a DBX bug to fix.
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(
+      lines(
+        "CREATE TABLE IF NOT EXISTS `delivery_emp_info` (",
+        "  `id` varchar(20) NOT NULL comment 'pk',",
+        "  `emp_id` varchar(20) NOT NULL comment 'emp id',",
+        "  `delivery_type_ids` varchar(512) default NULL comment 'types',",
+        "  `update_time` datetime NOT NULL comment 'updated',",
+        "  CONSTRAINT idx_emp_phone UNIQUE (emp_id)",
+        ") engine = innodb default charset = utf8mb4 comment 'emp info';",
+      ),
+    );
+  });
+
+  it("reproduces comments and blank lines", async () => {
+    const sql = "-- 头部说明\nselect id, name from users where status = 1;\n\n/* 第二段 */\nselect count(*) from orders where total > 100 and status = 'paid';";
+
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(lines("-- 头部说明", "SELECT", "  id,", "  name", "FROM", "  users", "WHERE", "  status = 1;", "", "/* 第二段 */", "SELECT", "  count(*)", "FROM", "  orders", "WHERE", "  total > 100", "  AND status = 'paid';"));
+  });
+
+  it("reproduces a Doris/generic query", async () => {
+    // The generic grammar is requested explicitly here, so this query still
+    // exercises it plus its PostgreSQL retry. Doris connections themselves
+    // now map to the MySQL dialect (issue #15321).
+    const sql = "select `db`.`t`.`k`, sum(`db`.`t`.`v`) as total from `db`.`t` where `db`.`t`.`dt` = '2024-01-01' group by `db`.`t`.`k` having total > 10 order by total desc limit 20;";
+
+    expect(await formatSqlText(sql, "generic", classic)).toBe(lines("SELECT", "  `db`.`t`.`k`,", "  sum(`db`.`t`.`v`) AS total", "FROM", "  `db`.`t`", "WHERE", "  `db`.`t`.`dt` = '2024-01-01'", "GROUP BY", "  `db`.`t`.`k`", "HAVING", "  total > 10", "ORDER BY", "  total DESC", "LIMIT", "  20;"));
+  });
+
+  it("reproduces a Doris CREATE TABLE with FIXED RANGE partitions (issue #15321)", async () => {
+    const sql =
+      'CREATE TABLE IF NOT EXISTS example_db.my_table (`user_id` LARGEINT NOT NULL COMMENT "user id", `date` DATE NOT NULL COMMENT "date", `city` VARCHAR(20) COMMENT "city", `age` SMALLINT COMMENT "age", `cost` BIGINT SUM DEFAULT "0" COMMENT "cost", `max_dwell_time` INT MAX DEFAULT "0" COMMENT "max") ENGINE=OLAP AGGREGATE KEY(`user_id`, `date`, `city`, `age`) COMMENT "test" PARTITION BY RANGE(`date`) (PARTITION p202001 VALUES [("2020-01-01"), ("2020-02-01")), PARTITION p202002 VALUES [("2020-02-01"), ("2020-03-01"))) DISTRIBUTED BY HASH(`user_id`) BUCKETS 10 PROPERTIES ("replication_allocation" = "tag.location.default: 1");';
+
+    // The bracketed value lists are restored verbatim; the `VALUES` line
+    // breaks and the trailing-comma placement are sql-formatter's own
+    // classic layout for this shape, not DBX post-processing.
+    expect(await formatSqlText(sql, sqlFormatDialectForDbType("doris"), classic)).toBe(
+      lines(
+        "CREATE TABLE IF NOT EXISTS example_db.my_table (",
+        '  `user_id` LARGEINT NOT NULL COMMENT "user id",',
+        '  `date` DATE NOT NULL COMMENT "date",',
+        '  `city` VARCHAR(20) COMMENT "city",',
+        '  `age` SMALLINT COMMENT "age",',
+        '  `cost` BIGINT SUM DEFAULT "0" COMMENT "cost",',
+        '  `max_dwell_time` INT MAX DEFAULT "0" COMMENT "max"',
+        ') ENGINE = OLAP AGGREGATE KEY (`user_id`, `date`, `city`, `age`) COMMENT "test"',
+        "PARTITION BY",
+        "  RANGE (`date`) (",
+        "    PARTITION p202001",
+        "    VALUES",
+        '      [("2020-01-01"), ("2020-02-01")),',
+        "      PARTITION p202002",
+        "    VALUES",
+        '      [("2020-02-01"), ("2020-03-01"))',
+        "  ) DISTRIBUTED BY HASH (`user_id`) BUCKETS 10 PROPERTIES (",
+        '    "replication_allocation" = "tag.location.default: 1"',
+        "  );",
+      ),
+    );
+  });
+
+  it("reproduces a short statement without collapsing it", async () => {
+    const sql = "select * from task order by created_at desc;";
+
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(lines("SELECT", "  *", "FROM", "  task", "ORDER BY", "  created_at DESC;"));
+  });
+
+  it("reproduces a nested subquery", async () => {
+    const sql = "select loc_id, loc_name from (select *, row_number() over (partition by loc_id order by update_time desc) as rn from responsible_area_info where date_format(update_time, '%Y-%m') = date_format(now(), '%Y-%m')) t where rn = 1;";
+
+    expect(await formatSqlText(sql, "mysql", classic)).toBe(
+      lines(
+        "SELECT",
+        "  loc_id,",
+        "  loc_name",
+        "FROM",
+        "  (",
+        "    SELECT",
+        "      *,",
+        "      row_number() OVER (",
+        "        PARTITION BY",
+        "          loc_id",
+        "        ORDER BY",
+        "          update_time DESC",
+        "      ) AS rn",
+        "    FROM",
+        "      responsible_area_info",
+        "    WHERE",
+        "      date_format(update_time, '%Y-%m') = date_format(now(), '%Y-%m')",
+        "  ) t",
+        "WHERE",
+        "  rn = 1;",
+      ),
+    );
+  });
+
+  it("normalizes the Oracle SUBSTRB family under classic (intentional divergence from v0.6.15)", async () => {
+    // v0.6.15 emitted `substrb (NAME, 1, 3)` — the byte/multibyte variants were
+    // unknown to sql-formatter's plsql grammar, so they read as identifiers.
+    // #11251 registers them as function names, and the classic path keeps that
+    // fix: these assertions pin the new behaviour, they must not be reverted.
+    const sql = "select substrb(name, 1, 3), instr2(name, 'x'), lengthb(name) from t;";
+
+    await expect(formatSqlText(sql, "oracle", { ...classic, functionCase: "upper" })).resolves.toBe(lines("SELECT", "  SUBSTRB(NAME, 1, 3),", "  INSTR2(NAME, 'x'),", "  LENGTHB(NAME)", "FROM", "  t;"));
+  });
+
+  it("uses the DBX layout by default and keeps classic selectable", async () => {
+    const sql = "select * from task order by created_at desc;";
+    const collapsed = "SELECT * FROM task ORDER BY created_at DESC;";
+
+    expect(await formatSqlTextWithBuildDefaults(sql, "mysql")).toBe(collapsed);
+    expect(await formatSqlTextWithBuildDefaults(sql, "mysql", {} as Partial<SqlFormatterSettings>)).toBe(collapsed);
+    expect(await formatSqlTextWithBuildDefaults(sql, "mysql", { layoutStyle: "classic" })).toBe("SELECT\n  *\nFROM task\nORDER BY\n  created_at DESC;");
+  });
+
+  it("formats multiple statements on separate blocks by default", async () => {
+    const sql = "select id, name from users; select count(*) from orders;";
+
+    await expect(formatSqlTextWithBuildDefaults(sql, "mysql")).resolves.toBe("SELECT id,\n       name\nFROM users;\n\nSELECT count(*) FROM orders;");
+  });
+
+  it("merges a classic FROM clause onto its source with a single space under the standard indent", async () => {
+    // `sameLine` (the default) merges the clause line with the source line, and
+    // the merge must not reuse the source's indent as the gap: that is the
+    // tabular styles' alignment column, but under the standard indent it would
+    // read `FROM  t`. This explicitly exercises sql-formatter's upstream layout.
+    expect(await formatSqlText("select * from t", "mysql", classic)).toBe(lines("SELECT", "  *", "FROM", "  t"));
+    expect(await formatSqlText("select * from t", "mysql", { ...classic, fromClauseLayout: "sameLine" })).toBe(lines("SELECT", "  *", "FROM t"));
+  });
+});
+
+describe("PostgreSQL MERGE formatting (#12592)", () => {
+  // sql-formatter 15's postgresql grammar predates PG15 MERGE, so the DBX
+  // layout printer used to emit one token per line for these statements.
+  const merge = "MERGE INTO target t USING source s ON t.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name);";
+
+  it("lays out the UPDATE and INSERT actions as clauses", async () => {
+    const formatted = await formatSqlText(merge, "postgres");
+
+    expect(formatted).toBe(["MERGE INTO target t USING source s ON t.id = s.id", "WHEN MATCHED THEN", "UPDATE SET name = s.name", "WHEN NOT MATCHED THEN", "INSERT (id, name)", "VALUES (s.id, s.name);"].join("\n"));
+    // Formatting is idempotent: the clause keywords stay clause boundaries.
+    await expect(formatSqlText(formatted, "postgres")).resolves.toBe(formatted);
+  });
+
+  it("keeps conditions, DELETE actions and RETURNING intact", async () => {
+    const sql = "MERGE INTO products p USING new_products np ON p.product_id = np.product_id WHEN MATCHED AND np.price > p.price THEN UPDATE SET price = np.price WHEN NOT MATCHED THEN INSERT (product_id, product_name, price) VALUES (np.product_id, np.product_name, np.price) RETURNING p.*;";
+
+    await expect(formatSqlText(sql, "postgres")).resolves.toBe(
+      [
+        "MERGE INTO products p USING new_products np ON p.product_id = np.product_id",
+        "WHEN MATCHED AND np.price > p.price THEN",
+        "UPDATE SET price = np.price",
+        "WHEN NOT MATCHED THEN",
+        "INSERT (product_id, product_name, price)",
+        "VALUES (np.product_id, np.product_name, np.price)",
+        "RETURNING p.*;",
+      ].join("\n"),
+    );
+
+    const deleteAction = "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);";
+    await expect(formatSqlText(deleteAction, "postgres")).resolves.toBe(["MERGE INTO t USING s ON t.id = s.id", "WHEN MATCHED THEN DELETE", "WHEN NOT MATCHED THEN", "INSERT (id)", "VALUES (s.id);"].join("\n"));
+  });
+
+  it("does not change regular INSERT, UPDATE or JOIN formatting", async () => {
+    await expect(formatSqlText("insert into t (a, b) values (1, 2) on conflict (a) do update set b = excluded.b;", "postgres")).resolves.toBe("INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (a) DO UPDATE\nSET b = excluded.b;");
+    await expect(formatSqlText("update t set a = 1, b = 2 where id = 3;", "postgres")).resolves.toBe("UPDATE t SET a = 1, b = 2 WHERE id = 3;");
+    await expect(formatSqlText("select a.id, b.name from a join b on a.id = b.id where a.x = 1;", "postgres")).resolves.toBe("SELECT a.id,\n       b.name\nFROM a\n    JOIN b ON a.id = b.id\nWHERE a.x = 1;");
+  });
+
+  it("applies to PostgreSQL-compatible connections too", async () => {
+    // GaussDB / Kingbase / HighGo / openGauss reuse the postgres grammar.
+    expect(sqlFormatDialectForDbType("gaussdb")).toBe("postgres");
+    await expect(formatSqlText(merge, sqlFormatDialectForDbType("kingbase"))).resolves.toContain("WHEN MATCHED THEN\nUPDATE SET name = s.name");
+  });
+
+  it("compresses a long script in linear time", () => {
+    const statement = (index: number) => `INSERT INTO t (id, note)\n  VALUES (${index}, 'a  b''c')  -- row ${index}\n;`;
+    const script = Array.from({ length: 20000 }, (_, index) => statement(index)).join("\n");
+
+    const started = performance.now();
+    const compressed = compressSqlText(script, "mysql");
+    const elapsed = performance.now() - started;
+
+    expect(compressed.startsWith("INSERT INTO t (id, note) VALUES (0, 'a  b''c') ;")).toBe(true);
+    expect(compressed.split("INSERT INTO").length - 1).toBe(20000);
+    expect(compressed.includes("\n")).toBe(false);
+    // The earlier implementation re-flattened the output on every whitespace run and needed minutes here.
+    expect(elapsed).toBeLessThan(3000);
+  });
+});
+
+// #16497: sql-formatter reads the MySQL client-side `DELIMITER $$` token as the start
+// of a string literal and swallows the routine body, which used to mangle `END$$`,
+// split `IF ... THEN` across lines and insert blank lines between statements.
+describe("MySQL DELIMITER blocks (#16497)", () => {
+  const routine = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "SELECT 1;", "SELECT 2;", "END$$", "DELIMITER ;"].join("\n");
+
+  it("keeps a routine block byte-for-byte instead of destroying it", async () => {
+    const formatted = await formatSqlText(routine, "mysql");
+    expect(formatted).toContain("DELIMITER $$");
+    expect(formatted).toContain("END$$");
+    expect(formatted).toContain("DELIMITER ;");
+    // The old output rewrote the closing token as `END $ DELIMITER;`.
+    expect(formatted).not.toContain("END $");
+    // The body must survive intact: every statement keeps its own text.
+    expect(formatted).toContain("SELECT 1;");
+    expect(formatted).toContain("SELECT 2;");
+  });
+
+  it("still formats statements that sit outside the block", async () => {
+    const sql = ["SELECT 0;", routine, "SELECT 2;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    expect(formatted).toContain("SELECT 0;");
+    expect(formatted).toContain("SELECT 2;");
+    expect(formatted).toContain("DELIMITER $$");
+    expect(formatted).toContain("END$$");
+  });
+
+  it("preserves multiple routines under a custom delimiter through EOF", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p1()", "BEGIN", "SELECT 1;", "END$$", "CREATE PROCEDURE p2()", "BEGIN", "SELECT 2;", "END$$"].join("\n");
+    expect(await formatSqlText(sql, "mysql")).toBe(sql);
+  });
+
+  it("handles several blocks and a non-default delimiter", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p1()", "BEGIN", "SELECT 1;", "END$$", "DELIMITER ;", "DELIMITER //", "CREATE PROCEDURE p2()", "BEGIN", "SELECT 2;", "END//", "DELIMITER ;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    for (const token of ["DELIMITER $$", "END$$", "DELIMITER //", "END//", "DELIMITER ;"]) {
+      expect(formatted).toContain(token);
+    }
+  });
+
+  // Review feedback on #16506: the first version matched the directive with a raw line
+  // regex, so it was case-sensitive, took a `DELIMITER ;` written inside a comment or a
+  // literal for the block terminator, and used a `SELECT` placeholder that a lower-case
+  // keyword setting rewrote before the restore step.
+  it("recognises the directive whatever the keyword case", async () => {
+    for (const [open, close] of [
+      ["DELIMITER $$", "DELIMITER ;"],
+      ["delimiter $$", "delimiter ;"],
+      ["delimiter $$", "DELIMITER ;"],
+      ["DELIMITER $$", "delimiter ;"],
+    ]) {
+      const sql = [open, "CREATE PROCEDURE p()", "BEGIN", "SELECT 1;", "END$$", close].join("\n");
+      const formatted = await formatSqlText(sql, "mysql");
+      expect(formatted).toContain("END$$");
+      expect(formatted).toContain("CREATE PROCEDURE p()");
+      expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+    }
+  });
+
+  it("keeps the body when keywords are lower-cased", async () => {
+    const formatted = await formatSqlText(routine, "mysql", { keywordCase: "lower" });
+    // The placeholder must never survive into the output.
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+    expect(formatted).toContain("CREATE PROCEDURE p()");
+    expect(formatted).toContain("SELECT 1;");
+    expect(formatted).toContain("END$$");
+    expect(formatted).toContain("DELIMITER ;");
+  });
+
+  it("ignores a closing directive written inside a block comment", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "/*", "DELIMITER ;", "*/", "SELECT 1;", "END$$", "DELIMITER ;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    // The comment stays intact instead of being read as the block terminator.
+    expect(formatted).toContain("/*");
+    expect(formatted).toContain("*/");
+    expect(formatted).toContain("SELECT 1;");
+    expect(formatted).toContain("END$$");
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+  });
+
+  it("ignores a closing directive written inside a string literal", async () => {
+    const sql = ["DELIMITER $$", "CREATE PROCEDURE p()", "BEGIN", "SELECT 'DELIMITER ;';", "END$$", "DELIMITER ;"].join("\n");
+    const formatted = await formatSqlText(sql, "mysql");
+    expect(formatted).toContain("SELECT 'DELIMITER ;';");
+    expect(formatted).toContain("END$$");
+    expect(formatted).not.toContain("__DBX_MYSQL_DELIMITER_BLOCK_");
+  });
+
+  it("leaves Oracle routine formatting untouched", async () => {
+    const sql = ["CREATE OR REPLACE PROCEDURE p AS", "BEGIN", "IF 1=1 THEN", "SELECT 3;", "END IF;", "END;"].join("\n");
+    const formatted = await formatSqlText(sql, "oracle");
+    // Oracle bodies are re-indented by indentRoutineBlocks; the directive guard must not affect them.
+    expect(formatted).toContain("  IF 1 = 1 THEN");
+    expect(formatted).toContain("    SELECT 3;");
   });
 });

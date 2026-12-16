@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { buildInsertValueHints, expandToSqlStatementWindow, findEnclosingDollarQuoteStart, parseInsertValueHints, parseInsertValueHintsInRanges, parseInsertValuesClauses } from "../../apps/desktop/src/lib/sql/insertValueHints.ts";
+import { buildInsertValueHints, expandToBoundedSqlStatementWindow, expandToSqlStatementWindow, findEnclosingDollarQuoteStart, parseInsertValueHints, parseInsertValueHintsInRanges, parseInsertValuesClauses } from "../../apps/desktop/src/lib/sql/insertValueHints.ts";
 import { insertValueHintColumnNames } from "../../apps/desktop/src/lib/sql/insertValueHintColumns.ts";
 
 /**
@@ -279,6 +279,42 @@ test("keeps the hint for a projection whose alias names a different column", () 
   );
 });
 
+test("does not split nested to_date arguments into extra SELECT projections", () => {
+  // ASCII parentheses: commas inside to_date(to_char(...), 'fmt') stay nested.
+  const ascii = [
+    "INSERT INTO t_demo (occur_date, company_no, company_name, dep_id, market_code)",
+    "SELECT",
+    "  to_date(to_char(a.l_date), 'YYYYMMDD') as occur_date,",
+    "  '01694' as company_no,",
+    "  'Acme Corp' as company_name,",
+    "  d.dept_code as dep_id,",
+    "  a.market_code",
+    "FROM dual a, dual d",
+  ].join("\n");
+  assert.deepEqual(
+    parseInsertValueHints(ascii).map((hint) => ({ column: hint.column, text: ascii.slice(hint.from).split(/[\s,]/u, 1)[0] })),
+    [{ column: "market_code", text: "a.market_code" }],
+  );
+
+  // Fullwidth outer parentheses (common IME typo) must not treat the format-string comma as a
+  // top-level projection separator — that shifted every later hint by one.
+  const fullwidth = [
+    "INSERT INTO t_demo (occur_date, company_no, company_name, dep_id, market_code)",
+    "SELECT",
+    "  to_date\uFF08to_char(a.l_date), 'YYYYMMDD'\uFF09 as occur_date,",
+    "  '01694' as company_no,",
+    "  'Acme Corp' as company_name,",
+    "  d.dept_code as dep_id,",
+    "  a.market_code",
+    "FROM dual a, dual d",
+  ].join("\n");
+  assert.equal(parseInsertValuesClauses(fullwidth)[0]?.rows[0]?.length, 5);
+  assert.deepEqual(
+    parseInsertValueHints(fullwidth).map((hint) => ({ column: hint.column, text: fullwidth.slice(hint.from).split(/[\s,]/u, 1)[0] })),
+    [{ column: "market_code", text: "a.market_code" }],
+  );
+});
+
 test("caps INSERT ... SELECT hints to the smaller target or projection count", () => {
   assert.deepEqual(
     parseInsertValueHints("INSERT INTO t (a, b) SELECT x, y, z FROM source").map((hint) => hint.column),
@@ -498,6 +534,29 @@ test("expandToSqlStatementWindow treats '#' as a dialect-sensitive operator/comm
   assert.equal(defaultWindow.from, 0, "omitting dialectId must keep the prior default (mysql-like) behavior");
 });
 
+test("expandToSqlStatementWindow keeps default MySQL/Doris '#' comments unless MyBatis placeholders are opted in", () => {
+  const sql = "SELECT * FROM users WHERE id = #{id};\nsel";
+  const cursor = sql.length;
+  for (const dialectId of ["mysql", "doris"]) {
+    const defaultWindow = expandToSqlStatementWindow(sql, cursor, cursor, dialectId);
+    assert.equal(defaultWindow.from, 0, "omitting allowMyBatisPlaceholders must keep default '#' line comments");
+    const enabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, true);
+    assert.equal(sql.slice(enabled.from, enabled.to), "sel");
+    const disabled = expandToSqlStatementWindow(sql, cursor, cursor, dialectId, false);
+    assert.equal(disabled.from, 0, "disabling MyBatis syntax must treat #{id}; as a hash comment and bypass the enabled memo entry");
+    const boundedDefault = expandToBoundedSqlStatementWindow(sql, cursor, cursor, dialectId);
+    assert.equal(boundedDefault.from, 0);
+    const boundedEnabled = expandToBoundedSqlStatementWindow(sql, cursor, cursor, dialectId, undefined, true);
+    assert.equal(sql.slice(boundedEnabled.from, boundedEnabled.to), "sel");
+  }
+  const tagCommentSql = "#{tag} SELECT * FROM users;\nsel";
+  assert.equal(expandToSqlStatementWindow(tagCommentSql, tagCommentSql.length, tagCommentSql.length, "mysql").from, 0);
+  const tagEnabled = expandToSqlStatementWindow(tagCommentSql, tagCommentSql.length, tagCommentSql.length, "mysql", true);
+  assert.equal(tagCommentSql.slice(tagEnabled.from, tagEnabled.to), "sel");
+  const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
+  assert.equal(expandToSqlStatementWindow(commentSql, commentSql.length, commentSql.length, "mysql", true).from, 0);
+});
+
 test("expandToSqlStatementWindow does not reallocate per '$' for many dollar-quote-marker lookalikes", () => {
   assertSublinearScaling(
     (count) => {
@@ -583,6 +642,81 @@ test("documents a known limitation of the pure-string fallback (no live EditorSt
   assert.notEqual(window.from, 0, "known-imperfect (pure-string fallback only): a correct implementation would return 0 here (the whole CREATE FUNCTION is one statement)");
 });
 
+test("parses every INSERT inside a semicolon-less statement group", () => {
+  // T-SQL scripts routinely omit statement terminators; the reported case is one query window
+  // holding BEGIN TRANSACTION + two INSERT ... SELECT statements (#9966).
+  const sql = ["BEGIN TRANSACTION", "INSERT INTO u_msfx_a (id, billno) SELECT src_id, src_billno FROM staging_a", "INSERT INTO u_msfx_b (id, billno) SELECT src_id, src_billno FROM staging_b", "COMMIT TRANSACTION"].join("\n");
+  const clauses = parseInsertValuesClauses(sql, "sqlserver");
+  assert.deepEqual(
+    clauses.map((clause) => clause.table),
+    ["u_msfx_a", "u_msfx_b"],
+  );
+  const hints = buildInsertValueHints(clauses);
+  assert.deepEqual(
+    hints.map((hint) => hint.column),
+    ["id", "billno", "id", "billno"],
+  );
+  assert.deepEqual(
+    hints.map((hint) => hint.from),
+    [sql.indexOf("src_id"), sql.indexOf("src_billno"), sql.lastIndexOf("src_id"), sql.lastIndexOf("src_billno")],
+  );
+});
+
+test("parses every INSERT ... VALUES inside a semicolon-less statement group", () => {
+  const sql = "INSERT INTO t1 (id, name) VALUES (1, 'a')\nINSERT INTO t2 (id, name) VALUES (2, 'b')";
+  const clauses = parseInsertValuesClauses(sql, "sqlserver");
+  assert.deepEqual(
+    clauses.map((clause) => clause.table),
+    ["t1", "t2"],
+  );
+  assert.deepEqual(
+    buildInsertValueHints(clauses).map((hint) => hint.column),
+    ["id", "name", "id", "name"],
+  );
+});
+
+test("does not split a statement at the INSERT() string function", () => {
+  // MySQL/MariaDB expose INSERT(str, pos, len, newstr); an `insert` word without a following
+  // INTO is a function call, not a statement start.
+  const sql = "INSERT INTO t1 (id, name) SELECT id, INSERT('ab', 1, 2, 'xy') FROM src\nINSERT INTO t2 (id, name) VALUES (1, INSERT('ab', 1, 2, 'xy'))";
+  const clauses = parseInsertValuesClauses(sql, "mysql");
+  assert.deepEqual(
+    clauses.map((clause) => clause.table),
+    ["t1", "t2"],
+  );
+});
+
+test("parses each batch of a GO-separated SQL Server script", () => {
+  const sql = ["INSERT INTO t1 (id, name) SELECT src_id, src_name FROM staging1", "GO", "INSERT INTO t2 (id, name) SELECT src_id, src_name FROM staging2", "GO"].join("\n");
+  const clauses = parseInsertValuesClauses(sql, "sqlserver");
+  assert.deepEqual(
+    clauses.map((clause) => clause.table),
+    ["t1", "t2"],
+  );
+  assert.deepEqual(
+    buildInsertValueHints(clauses).map((hint) => hint.column),
+    ["id", "name", "id", "name"],
+  );
+});
+
+test("still parses INSERT statements separated by semicolons", () => {
+  const sql = "INSERT INTO t1 (id, name) SELECT src_id, src_name FROM staging1; INSERT INTO t2 (id, name) SELECT src_id, src_name FROM staging2;";
+  const clauses = parseInsertValuesClauses(sql, "sqlserver");
+  assert.deepEqual(
+    clauses.map((clause) => clause.table),
+    ["t1", "t2"],
+  );
+  assert.deepEqual(
+    buildInsertValueHints(clauses).map((hint) => hint.column),
+    ["id", "name", "id", "name"],
+  );
+});
+
+test("does not read a MERGE INSERT branch as an INSERT statement", () => {
+  const sql = "MERGE INTO t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name)";
+  assert.deepEqual(parseInsertValuesClauses(sql, "sqlserver"), []);
+});
+
 test("ignores statements that are not INSERT VALUES", () => {
   const sql = "SELECT 1; UPDATE users SET name = 'a' WHERE id = 1;";
   assert.deepEqual(parseInsertValueHints(sql), []);
@@ -607,4 +741,43 @@ test("scans large procedural sources without repeatedly filtering all tokens", (
 test("buildInsertValueHints skips unresolved tables without metadata", () => {
   const clauses = parseInsertValuesClauses("INSERT INTO mystery VALUES (1, 2)");
   assert.deepEqual(buildInsertValueHints(clauses), []);
+});
+
+test("expandToBoundedSqlStatementWindow matches the exact window for ordinary statements", () => {
+  const sql = `${"SELECT 1;\n".repeat(20_000)}INSERT INTO t (a) VALUES (1);\nSELECT 2;`;
+  const insertAt = sql.indexOf("INSERT");
+  const bounded = expandToBoundedSqlStatementWindow(sql, insertAt, insertAt + 6);
+  assert.deepEqual(bounded, expandToSqlStatementWindow(sql, insertAt, insertAt + 6));
+  assert.equal(sql.slice(bounded.from, bounded.to), "INSERT INTO t (a) VALUES (1)");
+});
+
+test("expandToBoundedSqlStatementWindow stays near the requested range inside one enormous statement", () => {
+  const padding = 4 * 1024;
+  const values = Array.from({ length: 50_000 }, (_, index) => `'LTA${String(index).padStart(9, "0")}'`).join(",\n");
+  const sql = `SELECT * FROM orders WHERE code IN (\n${values}\n);`;
+  const cursor = Math.floor(sql.length / 2);
+
+  const exact = expandToSqlStatementWindow(sql, cursor, cursor + 200);
+  assert.ok(exact.to - exact.from > sql.length - 100, "the exact window spans the whole statement");
+
+  const bounded = expandToBoundedSqlStatementWindow(sql, cursor, cursor + 200, "mysql", padding);
+  assert.ok(bounded.from <= cursor && bounded.to >= cursor + 200, "the requested range stays inside the window");
+  assert.ok(bounded.from >= cursor - padding && bounded.to <= cursor + 200 + padding, `window ${bounded.to - bounded.from} must stay within the padding`);
+});
+
+test("expandToBoundedSqlStatementWindow still respects statement boundaries inside its slice", () => {
+  const filler = "SELECT 'x';\n".repeat(10_000);
+  const sql = `${filler}SELECT a, b FROM target_table WHERE a = 1;\n${filler}`;
+  const at = sql.indexOf("target_table");
+  const bounded = expandToBoundedSqlStatementWindow(sql, at, at + 12, "mysql", 2 * 1024);
+  assert.equal(sql.slice(bounded.from, bounded.to), "SELECT a, b FROM target_table WHERE a = 1");
+});
+
+test("expandToBoundedSqlStatementWindow does not read a dollar-quoted body as one literal when the slice starts inside it", () => {
+  const prefix = "CREATE FUNCTION f() RETURNS void AS $$\nBEGIN\n";
+  const body = "  PERFORM 1;\n".repeat(6_000);
+  const sql = `${prefix}${body}  UPDATE widgets SET n = n + 1 WHERE id = 7;\n${body}END;\n$$ LANGUAGE plpgsql;`;
+  const at = sql.indexOf("UPDATE widgets");
+  const bounded = expandToBoundedSqlStatementWindow(sql, at, at + 6, "postgres", 4 * 1024);
+  assert.equal(sql.slice(bounded.from, bounded.to), "UPDATE widgets SET n = n + 1 WHERE id = 7");
 });

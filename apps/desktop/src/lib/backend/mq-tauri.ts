@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   MqClusterInfo,
   ClusterInfo,
+  KafkaBrokerConfig,
   TenantInfo,
   TenantConfig,
   NamespaceRef,
@@ -11,6 +12,8 @@ import type {
   TopicRef,
   TopicInfo,
   ListTopicsOpts,
+  MqListPage,
+  MqListPageRequest,
   TopicStats,
   SubscriptionInfo,
   KafkaConsumerGroupSnapshot,
@@ -62,6 +65,10 @@ export async function mqTestConnection(connectionId: string): Promise<MqClusterI
 // Exchanges / Bindings (RabbitMQ)
 export async function mqListExchanges(connectionId: string, ns: NamespaceRef): Promise<MqExchangeInfo[]> {
   return invoke("mq_list_exchanges", { connectionId, ns });
+}
+
+export async function mqListExchangesPage(connectionId: string, ns: NamespaceRef, pagination: MqListPageRequest): Promise<MqListPage<MqExchangeInfo>> {
+  return invoke("mq_list_exchanges_page", { connectionId, ns, pagination });
 }
 
 export async function mqCreateExchange(connectionId: string, ns: NamespaceRef, exchange: MqExchangeCreateRequest): Promise<void> {
@@ -187,6 +194,10 @@ export async function mqListTopics(connectionId: string, ns: NamespaceRef, opts:
   return invoke("mq_list_topics", { connectionId, ns, opts });
 }
 
+export async function mqListTopicsPage(connectionId: string, ns: NamespaceRef, opts: ListTopicsOpts, pagination: MqListPageRequest): Promise<MqListPage<TopicInfo>> {
+  return invoke("mq_list_topics_page", { connectionId, ns, opts, pagination });
+}
+
 export async function mqCreateTopic(connectionId: string, topic: TopicRef, partitions?: number): Promise<void> {
   return invoke("mq_create_topic", { connectionId, topic, partitions });
 }
@@ -201,6 +212,10 @@ export async function mqUpdatePartitions(connectionId: string, topic: TopicRef, 
 
 export async function mqGetTopicStats(connectionId: string, topic: TopicRef): Promise<TopicStats> {
   return invoke("mq_get_topic_stats", { connectionId, topic });
+}
+
+export async function mqGetTopicMessageCounts(connectionId: string, topicNames: string[]): Promise<Record<string, number>> {
+  return invoke("mq_get_topic_message_counts", { connectionId, topicNames });
 }
 
 export async function mqGetTopicInternalStats(connectionId: string, topic: TopicRef): Promise<unknown> {
@@ -322,6 +337,10 @@ export async function mqAlterConsumerGroupConfig(connectionId: string, groupId: 
 
 export async function mqGetClusterInfo(connectionId: string): Promise<ClusterInfo> {
   return invoke("mq_get_cluster_info", { connectionId });
+}
+
+export async function mqGetBrokerConfig(connectionId: string, brokerId: number): Promise<KafkaBrokerConfig> {
+  return invoke("mq_get_broker_config", { connectionId, brokerId });
 }
 
 export async function mqGetTopicRoute(connectionId: string, topic: TopicRef): Promise<unknown> {

@@ -3,6 +3,7 @@ import type ExpressionFormatter from "sql-formatter/dist/esm/formatter/Expressio
 import type Indentation from "sql-formatter/dist/esm/formatter/Indentation.js";
 import type InlineLayout from "sql-formatter/dist/esm/formatter/InlineLayout.js";
 import type Layout from "sql-formatter/dist/esm/formatter/Layout.js";
+import type { WS } from "sql-formatter/dist/esm/formatter/Layout.js";
 import type Params from "sql-formatter/dist/esm/formatter/Params.js";
 import type { AstNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
 
@@ -47,6 +48,7 @@ export interface SqlFormatterEngine {
   readonly InlineLayoutError: InlineLayoutErrorCtor;
   readonly Params: ParamsCtor;
   readonly Layout: LayoutCtor;
+  readonly WS: typeof WS;
   readonly Indentation: IndentationCtor;
 }
 
@@ -74,6 +76,7 @@ async function importEngine(): Promise<SqlFormatterEngine | null> {
     const InlineLayoutError = inlineLayoutMod.InlineLayoutError;
     const Params = paramsMod.default;
     const Layout = layoutMod.default;
+    const WS = layoutMod.WS;
     const Indentation = indentationMod.default;
 
     if (
@@ -84,6 +87,8 @@ async function importEngine(): Promise<SqlFormatterEngine | null> {
       typeof InlineLayoutError !== "function" ||
       typeof Params !== "function" ||
       typeof Layout !== "function" ||
+      !WS ||
+      typeof WS !== "object" ||
       typeof Indentation !== "function" ||
       !allDialects ||
       typeof allDialects !== "object"
@@ -100,6 +105,7 @@ async function importEngine(): Promise<SqlFormatterEngine | null> {
       InlineLayoutError,
       Params,
       Layout,
+      WS,
       Indentation,
     };
   } catch {
@@ -112,7 +118,16 @@ async function importEngine(): Promise<SqlFormatterEngine | null> {
 
 /** Loads (and caches) the engine, or `null` when the internals are unavailable. */
 export function loadEngine(): Promise<SqlFormatterEngine | null> {
-  enginePromise ??= importEngine();
+  if (!enginePromise) {
+    // Vite can briefly fail a first dynamic import while it optimizes the deep
+    // imports. Do not let one transient miss pin every later Format action to
+    // sql-formatter's fallback layout: retry once now, then cache only success.
+    const pending = importEngine().then((engine) => engine ?? importEngine());
+    enginePromise = pending;
+    void pending.then((engine) => {
+      if (!engine && enginePromise === pending) enginePromise = null;
+    });
+  }
   return enginePromise;
 }
 

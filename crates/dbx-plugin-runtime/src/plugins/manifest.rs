@@ -9,11 +9,16 @@ pub const SUPPORTED_PLUGIN_MANIFEST_VERSION: u32 = 1;
 ///
 /// 1.1 adds the plugin-initiated `host/requestUserInput` method (see
 /// `plugins/runtime.rs`). 1.2 adds the plugin-initiated plan Host API
-/// (`host.getPlanCapabilities` / `host.explainPlan`). Both are additive: older
-/// plugins keep working, and a plugin that wants either capability must check
-/// the advertised version (or the matching `capabilities` / `host.features`
-/// entry) before calling it.
-pub const SUPPORTED_PLUGIN_HOST_API_VERSION: &str = "1.2.0";
+/// (`host.getPlanCapabilities` / `host.explainPlan`). 1.3 adds read-only table
+/// schema metadata (`host.getTableMetadata` behind `host.schema:read`) and the
+/// plugin-initiated clipboard Host API (`host.clipboardRead` behind the
+/// `host.clipboard:read` permission; clipboard writes reuse the existing
+/// ungated `host.copy`). 1.4 adds consent-gated read-only data queries
+/// (`host.queryData` behind `host.data:read`). All are additive: older plugins
+/// keep working, and a plugin that wants a capability must check the
+/// advertised version (or the matching `capabilities` / `host.features` entry)
+/// before calling it.
+pub const SUPPORTED_PLUGIN_HOST_API_VERSION: &str = "1.5.0";
 /// Capabilities the host advertises to a plugin backend at `plugin/initialize`.
 pub const SUPPORTED_PLUGIN_HOST_FEATURES: &[&str] = &["host.requestUserInput"];
 pub const SUPPORTED_PLUGIN_PROTOCOL_VERSION: u32 = 1;
@@ -21,12 +26,40 @@ pub const PLUGIN_CONNECTION_TEST_METHOD: &str = "connection/test";
 pub const PLUGIN_CONNECTION_CONNECT_METHOD: &str = "connection/connect";
 pub const PLUGIN_CONNECTION_DISCONNECT_METHOD: &str = "connection/disconnect";
 pub const PLUGIN_CONNECTION_ACTION_METHOD: &str = "connection/action";
-pub const SUPPORTED_PLUGIN_PERMISSIONS: &[&str] =
-    &["host.events", "host.binary", "host.workbench", "host.filesystem", "host.plans:read", "host.storage"];
+pub const SUPPORTED_PLUGIN_PERMISSIONS: &[&str] = &[
+    "host.events",
+    "host.binary",
+    "host.workbench",
+    "host.filesystem",
+    "host.plans:read",
+    "host.schema:read",
+    "host.storage",
+    "host.ai",
+    "host.clipboard:read",
+    "host.data:read",
+    "host.connections:read",
+    "host.connections::read",
+    "host.connections:edit",
+    // Host observation bus (host.observe:*): one permission per event
+    // category so an observability plugin only sees what it declares. The
+    // kind → permission mapping lives in
+    // dbx_types::models::observability::observation_permission_for_kind and
+    // must stay in sync with the frontend
+    // apps/desktop/src/lib/plugins/pluginObservation.ts.
+    "host.observe:queries",
+    "host.observe:connections",
+    "host.observe:ai",
+    "host.observe:transfers",
+    "host.observe:plugins",
+];
 
 /// Cap the number of `host.network:<origin>` entries so a manifest cannot bloat
-/// the sandbox CSP or enumerate large origin lists.
-pub const MAX_PLUGIN_NETWORK_ORIGINS: usize = 8;
+/// the sandbox CSP or enumerate large origin lists. 64 keeps that bound while
+/// fitting the bookmark- and server-manager plugins that legitimately track
+/// dozens of origins (t8y2/dbx#14299); the sandbox CSP mirrors it in
+/// apps/desktop/src/lib/plugins/pluginHostBridge.ts.
+pub const MAX_PLUGIN_NETWORK_ORIGINS: usize = 64;
+pub const MAX_PLUGIN_OPEN_URL_ORIGINS: usize = 8;
 /// Bound the `visible_when` / `required_when` expression tree so a hostile
 /// manifest cannot make the host or the dialog evaluator do unbounded work.
 pub const MAX_PLUGIN_FIELD_CONDITION_DEPTH: usize = 8;
@@ -35,6 +68,24 @@ pub const MAX_PLUGIN_FIELD_CONDITION_NODES: usize = 64;
 /// native dialog or the browser `accept` attribute.
 pub const MAX_PLUGIN_PICKER_FILTERS: usize = 16;
 const HOST_NETWORK_PERMISSION_PREFIX: &str = "host.network:";
+
+/// External navigation is independent of sandbox networking. Exact canonical
+/// origins avoid wildcard, path, user-info, and default-port ambiguities.
+pub fn parse_host_open_url_permission(permission: &str) -> Option<&str> {
+    let origin = permission.strip_prefix("host.openUrl:")?;
+    if origin.len() > 4096 || origin.contains('*') || origin.chars().any(|c| c.is_whitespace() || c == '\\') {
+        return None;
+    }
+    let url = reqwest::Url::parse(origin).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.origin().ascii_serialization() != origin
+    {
+        return None;
+    }
+    Some(origin)
+}
 
 /// Parse a `host.network:https://host[:port]` permission into the origin that
 /// may appear in the sandbox `connect-src`. Only https origins without path,
@@ -100,6 +151,8 @@ pub struct PluginManifest {
     pub executable: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drivers: Vec<PluginDriverManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<PluginCapabilityManifest>,
 }
 
 fn default_plugin_protocol_version() -> u32 {
@@ -179,6 +232,14 @@ pub struct PluginDriverManifest {
     pub database_type: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginCapabilityManifest {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginManifestLocalization {
@@ -233,6 +294,9 @@ pub enum PluginContribution {
     FilesystemProvider(PluginFilesystemProviderContribution),
     ContextMenu(PluginContextMenuContribution),
     ResultView(PluginResultViewContribution),
+    Command(PluginCommandContribution),
+    Menus(PluginMenusContribution),
+    Mcp(PluginMcpContribution),
 }
 
 impl PluginContribution {
@@ -243,8 +307,121 @@ impl PluginContribution {
             Self::FilesystemProvider(contribution) => &contribution.id,
             Self::ContextMenu(contribution) => &contribution.id,
             Self::ResultView(contribution) => &contribution.id,
+            Self::Command(contribution) => &contribution.id,
+            Self::Menus(contribution) => &contribution.id,
+            Self::Mcp(contribution) => &contribution.id,
         }
     }
+}
+
+/// Optional surface override for a sidecar that implements the MCP tool
+/// bridge (`mcp/tools` + `mcp/call`, see `plugins/README.md` "Tools for the
+/// built-in AI assistant").
+///
+/// Neither surface is exposed by install alone: the built-in AI agent only
+/// sees a plugin after the user enabled it in the Plugin Center, and the
+/// external `dbx` MCP server only sees plugins that declare
+/// `external_tools: true` here. This contribution narrows or widens those
+/// surfaces per author: `ai_tools: false` keeps the tools off the built-in AI
+/// agent even when the user opts in, and `external_tools` (default `false`)
+/// opts the tools into the external `dbx` MCP server. The Plugin Center
+/// switch and the global MCP policy still override either surface per user.
+/// Note that declaring this contribution makes the manifest unreadable to
+/// hosts that predate it, so plugins that must install on older hosts should
+/// not declare it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMcpContribution {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Keep the tools on the built-in AI agent. Defaults to `true`; set to
+    /// `false` to keep them off that surface even when the user opts in.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub ai_tools: bool,
+    /// Expose the tools on the external `dbx` MCP server. Defaults to
+    /// `false`; set to `true` to opt in to that surface.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external_tools: bool,
+    /// Optional grouping of the plugin's tools for the MCP settings UI. A
+    /// plugin without toolsets shows as one group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolsets: Vec<PluginMcpToolset>,
+    /// Per-tool declarations keyed by the tool name `mcp/tools` returns. On
+    /// the external `dbx` MCP server only tools declared here with an
+    /// `access` level can be exposed; MCP annotations are not a substitute.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, PluginMcpToolDeclaration>,
+    /// Optional sub-scope below a connection (a Kubernetes namespace, a
+    /// directory, …) that users can allow or restrict per connection, like
+    /// databases for SQL connections. The host reads the declared argument
+    /// from each call and enforces the access policy before forwarding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PluginMcpScope>,
+}
+
+/// A plugin-declared sub-scope kind.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMcpScope {
+    /// Scope kind id, e.g. `namespace`. Must not be `database` (reserved for
+    /// the built-in database scope).
+    pub kind: String,
+    /// Display name in the access-control tree, e.g. "Namespace".
+    pub title: String,
+    /// Tool argument that carries the scope value. When a connection uses
+    /// selected or none sub-scope admission, the host requires this argument
+    /// on every scope-bound call; only an all-scopes connection may evaluate a
+    /// missing argument at connection level.
+    pub argument: String,
+    /// Optional sidecar method listing a connection's scope values
+    /// (`{ connectionId } → { values: [string] }`), for the settings picker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_method: Option<String>,
+}
+
+/// One group of plugin MCP tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMcpToolset {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Highest access a plugin MCP tool can reach, declared by its author.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginMcpAccess {
+    Read,
+    Write,
+    Full,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMcpToolDeclaration {
+    /// Toolset id from `toolsets`; omitted tools join the default group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<PluginMcpAccess>,
+}
+
+impl PluginMcpContribution {
+    /// The declared access of `tool`, if the author declared one.
+    pub fn declared_access(&self, tool: &str) -> Option<PluginMcpAccess> {
+        self.tools.get(tool).and_then(|declaration| declaration.access)
+    }
+
+    pub fn declared_toolset(&self, tool: &str) -> Option<&str> {
+        self.tools.get(tool).and_then(|declaration| declaration.toolset.as_deref())
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -645,11 +822,30 @@ pub struct PluginWorkbenchContribution {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<PluginWorkbenchAiContribution>,
 }
 
-/// Native context-menu entry contributed to DBX surfaces. v1 targets the
-/// saved-connection sidebar menu; clicks are dispatched to the plugin backend
-/// as `contextMenu/<id>` requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginWorkbenchAiContribution {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommendations: Vec<PluginAiRecommendation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginAiRecommendation {
+    pub id: String,
+    pub label: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i32>,
+}
+
+/// Native context-menu entry contributed to DBX surfaces. Legacy entries
+/// dispatch `contextMenu/<id>` to the plugin backend; declarative actions are
+/// handled directly by the host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginContextMenuContribution {
@@ -659,9 +855,30 @@ pub struct PluginContextMenuContribution {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Menu surface the item belongs to; currently only `connection`.
+    /// Menu surface the item belongs to: `connection`, `table`, or `routine`.
     #[serde(default)]
     pub menu: String,
+    /// Resolve native items through `contextMenu/resolve/<id>` on each menu open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dynamic: bool,
+    /// Optional host-handled action. When absent, the legacy backend entrypoint is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<PluginContextMenuAction>,
+}
+
+/// Actions that the host can perform directly for a context-menu contribution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum PluginContextMenuAction {
+    OpenWorkbench(PluginContextMenuOpenWorkbenchAction),
+}
+
+/// Narrow context-menu form of the shared `open-workbench` target contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginContextMenuOpenWorkbenchAction {
+    /// Workbench contribution of the SAME plugin (dangling references are rejected during validation).
+    pub workbench: String,
 }
 
 /// Plugin-rendered visualization surface for query results. Selecting the view
@@ -675,6 +892,173 @@ pub struct PluginResultViewContribution {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+}
+
+/// Stable sidebar/menu group word list (HOST_PLUGIN_UI_SPEC §5.2). Values
+/// outside this list fail manifest validation instead of being ignored.
+pub const PLUGIN_MENU_GROUPS: &[&str] = &["navigation", "primary", "secondary", "destructive"];
+
+/// Upper bound for one `menus` contribution; keeps registry scans and sidebar
+/// surfaces bounded regardless of what a manifest declares.
+pub const PLUGIN_MENUS_ITEMS_MAX: usize = 64;
+
+/// Upper bound of clauses per enablement/when group.
+pub const PLUGIN_CONDITION_CLAUSES_MAX: usize = 16;
+
+/// Upper bound for one command's `context` JSON payload (serialized size).
+pub const PLUGIN_COMMAND_CONTEXT_MAX_BYTES: usize = 64 * 1024;
+
+/// Reserved context-key word list for condition evaluation (HOST_PLUGIN_UI_SPEC §5.3 v1). Values outside the
+/// list fail the whole manifest validation — never silently ignored.
+pub const PLUGIN_CONDITION_KEYS: &[&str] = &["connection.state", "object.type", "surface", "readOnly"];
+
+/// Single command condition clause (shared by enablement/when). `value` is a string for equals/notEquals
+/// string and a string array for oneOf.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCommandConditionClause {
+    pub key: String,
+    pub operator: PluginConditionOperator,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PluginConditionOperator {
+    #[serde(rename = "equals")]
+    Equals,
+    #[serde(rename = "notEquals")]
+    NotEquals,
+    #[serde(rename = "oneOf")]
+    OneOf,
+}
+
+/// enablement/when condition group: implicit AND within `all`; absent field defaults to true.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCommandEnablement {
+    #[serde(default)]
+    pub all: Vec<PluginCommandConditionClause>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginCommandPresentation {
+    #[default]
+    Tab,
+    /// Opens the command in the host's global bottom dock (BottomDock,
+    /// HOST_PLUGIN_UI_SPEC §8.3). Tab and panel instances can coexist: the
+    /// reuse key includes the presentation.
+    Panel,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginCommandReuse {
+    #[default]
+    Singleton,
+    New,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginCommandRestore {
+    #[default]
+    None,
+}
+
+/// v1 ships exactly one command action: opening a declared workbench. The
+/// workbench reference is resolved against the same plugin's contributions and
+/// the context payload is opaque JSON placed under `context.plugin` by the
+/// host (HOST_PLUGIN_UI_SPEC §4.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum PluginCommandAction {
+    OpenWorkbench(PluginOpenWorkbenchAction),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginOpenWorkbenchAction {
+    /// Workbench contribution of the SAME plugin (dangling references are
+    /// rejected during validation).
+    pub workbench: String,
+    #[serde(default)]
+    pub presentation: PluginCommandPresentation,
+    #[serde(default)]
+    pub reuse: PluginCommandReuse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_key: Option<String>,
+    #[serde(default)]
+    pub restore: PluginCommandRestore,
+    /// Opaque plugin payload; served to the workbench under `context.plugin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<serde_json::Value>,
+    /// Generic launch-options extension point: a sidecar method the host calls
+    /// (POST-less invoke, `{ "locale": "en" }` — the current DBX UI locale, so
+    /// entries can be labeled in the user's language) to fetch dynamic launch
+    /// entries — `{ "entries": [{ "label": string, "description"?: string,
+    /// "context"?: object }] }`. The host renders the entries as picker items
+    /// and opens one panel per selection with the returned context merged into
+    /// the host-authored context; the host never interprets the entries'
+    /// business meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_action: Option<String>,
+    /// When true, the host also offers the plugin's own saved connections
+    /// (read-only, secret-free list) as launch targets for this command.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub connection_targets: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCommandContribution {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub action: PluginCommandAction,
+    /// Executable condition (defaults to true); the host must re-evaluate it against the current context snapshot before running the command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enablement: Option<PluginCommandEnablement>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum PluginMenuLocation {
+    #[serde(rename = "commandPalette")]
+    CommandPalette,
+    #[serde(rename = "appToolbar")]
+    AppToolbar,
+    #[serde(rename = "appSidebar")]
+    AppSidebar,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenuItem {
+    pub location: PluginMenuLocation,
+    /// Short command id of the SAME plugin (cross-plugin references rejected).
+    pub command: String,
+    pub group: String,
+    pub order: i64,
+    /// Toolbar entries default to hidden; sidebar entries default to visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_visible: Option<bool>,
+    /// Placement visibility condition (defaults to true); evaluated independently from command.enablement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<PluginCommandEnablement>,
+}
+
+/// Declared placement of plugin commands across host surfaces. Entry labels
+/// always come from the referenced command — the menus contribution itself
+/// carries no display text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMenusContribution {
+    pub id: String,
+    #[serde(default)]
+    pub items: Vec<PluginMenuItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -774,6 +1158,37 @@ impl PluginManifest {
         }))
     }
 
+    /// The plugin's single MCP tool declaration, if any. A manifest declaring
+    /// more than one is rejected during validation, so first match is exact.
+    pub fn mcp_contribution(&self) -> Option<&PluginMcpContribution> {
+        self.contributions.iter().find_map(|contribution| match contribution {
+            PluginContribution::Mcp(mcp) => Some(mcp),
+            _ => None,
+        })
+    }
+
+    /// Whether the plugin carries the "provides MCP tools" mark: a backend plus
+    /// an `mcp` contribution. Only marked plugins appear in the MCP settings
+    /// (capability tab) and the Plugin Center's MCP filter; a plugin without
+    /// the mark has no MCP surface at all.
+    pub fn provides_mcp_tools(&self) -> bool {
+        self.backend_entrypoint().is_some() && self.mcp_contribution().is_some()
+    }
+
+    /// Whether the optional `mcp` declaration keeps the sidecar tools off the
+    /// built-in AI agent (`ai_tools: false`) even when the user opts in via
+    /// the Plugin Center. Without it the tools participate once opted in.
+    pub fn ai_tools_excluded(&self) -> bool {
+        self.mcp_contribution().is_some_and(|mcp| !mcp.ai_tools)
+    }
+
+    /// Whether the optional `mcp` declaration does not opt the sidecar tools
+    /// into the external `dbx` MCP server. `external_tools` defaults to
+    /// `false`, so only an explicit `true` exposes them there.
+    pub fn external_tools_excluded(&self) -> bool {
+        self.mcp_contribution().is_some_and(|mcp| !mcp.external_tools)
+    }
+
     pub fn compatibility(&self, plugin_dir: &Path, dbx_version: &str) -> PluginCompatibility {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
@@ -829,12 +1244,14 @@ impl PluginManifest {
 
         let mut seen_permissions = HashSet::new();
         let mut network_origins: HashSet<&str> = HashSet::new();
+        let mut open_url_origins: HashSet<&str> = HashSet::new();
         for permission in &self.permissions {
             let valid = SUPPORTED_PLUGIN_PERMISSIONS.contains(&permission.as_str())
-                || (permission.starts_with("host.network:") && parse_host_network_permission(permission).is_some());
+                || parse_host_network_permission(permission).is_some()
+                || parse_host_open_url_permission(permission).is_some();
             if !valid {
                 errors.push(format!(
-                    "Unsupported plugin Host API permission '{permission}' (network permissions must look like host.network:https://example.com)"
+                    "Unsupported plugin Host API permission '{permission}' (origins must look like host.network:https://example.com or host.openUrl:https://example.com)"
                 ));
             } else if !seen_permissions.insert(permission) {
                 errors.push(format!("Duplicate plugin permission '{permission}'"));
@@ -844,11 +1261,20 @@ impl PluginManifest {
                     errors.push(format!("Duplicate plugin network origin '{origin}'"));
                 }
             }
+            if let Some(origin) = parse_host_open_url_permission(permission) {
+                open_url_origins.insert(origin);
+            }
         }
         if network_origins.len() > MAX_PLUGIN_NETWORK_ORIGINS {
             errors.push(format!(
                 "Plugin declares {} network origins; at most {MAX_PLUGIN_NETWORK_ORIGINS} are allowed",
                 network_origins.len()
+            ));
+        }
+        if open_url_origins.len() > MAX_PLUGIN_OPEN_URL_ORIGINS {
+            errors.push(format!(
+                "Plugin declares {} external URL origins; at most {MAX_PLUGIN_OPEN_URL_ORIGINS} are allowed",
+                open_url_origins.len()
             ));
         }
         validate_localizations(&self.localizations, &mut errors);
@@ -860,6 +1286,16 @@ impl PluginManifest {
             plugin_dir,
             &mut errors,
         );
+        // Missing external access declarations must not disable an older
+        // plugin's drivers or AI tools. The MCP exposure gate hides those tools.
+        if let Some(mcp) = self.mcp_contribution() {
+            if mcp.external_tools && !mcp.tools.values().any(|declaration| declaration.access.is_some()) {
+                warnings.push(format!(
+                    "Mcp contribution '{}' sets external_tools but declares no tool access level; external tools remain hidden until declared under `tools` with `access`",
+                    mcp.id
+                ));
+            }
+        }
 
         let target = current_plugin_target();
         let backend_executable = self.backend_entrypoint().and_then(|backend| {
@@ -1026,15 +1462,27 @@ fn validate_engine_requirement(label: &str, requirement: &str, actual: &str, err
             return;
         }
     };
-    let actual = match Version::parse(actual.trim()) {
+    let mut actual = match Version::parse(actual.trim()) {
         Ok(actual) => actual,
         Err(error) => {
             errors.push(format!("Invalid installed {label} version '{actual}': {error}"));
             return;
         }
     };
-    if !requirement.matches(&actual) {
-        errors.push(format!("Plugin requires {label} {requirement}, but {actual} is installed"));
+    // Release candidates and daily beta builds are built from the same source
+    // release as their stable counterpart. SemVer intentionally sorts
+    // `0.6.63-beta.*` below `0.6.63`, which would make a plugin requiring the
+    // current stable release appear incompatible in a beta DBX build. Try the
+    // real version first so ranges such as `<0.6.63` retain their normal
+    // prerelease semantics, then retry with the stable release baseline.
+    let installed_version = actual.to_string();
+    let matches = requirement.matches(&actual)
+        || (label == "DBX" && !actual.pre.is_empty() && {
+            actual.pre = semver::Prerelease::EMPTY;
+            requirement.matches(&actual)
+        });
+    if !matches {
+        errors.push(format!("Plugin requires {label} {requirement}, but {installed_version} is installed"));
     }
 }
 
@@ -1051,6 +1499,11 @@ fn validate_contributions(
     let mut filesystem_provider_ids = HashSet::new();
     let mut workbench_references = Vec::new();
     let mut filesystem_references = Vec::new();
+    let mut context_menu_workbench_references = Vec::new();
+    let mut command_ids = HashSet::new();
+    let mut command_workbench_references = Vec::new();
+    let mut menu_command_references = Vec::new();
+    let mut mcp_contributions = 0usize;
 
     for (index, contribution) in contributions.iter().enumerate() {
         let id = contribution.id();
@@ -1114,6 +1567,9 @@ fn validate_contributions(
                 if !has_ui {
                     errors.push(format!("Workbench contribution '{id}' requires a UI entrypoint"));
                 }
+                if let Some(ai) = &workbench.ai {
+                    validate_ai_recommendations(&ai.recommendations, id, errors);
+                }
             }
             PluginContribution::ResultView(result_view) => {
                 validate_required_text(&result_view.label, &format!("Result view '{id}' label"), errors);
@@ -1130,14 +1586,20 @@ fn validate_contributions(
             PluginContribution::ContextMenu(menu) => {
                 validate_required_text(&menu.label, &format!("Context menu '{id}' label"), errors);
                 validate_declared_icon(plugin_dir, &format!("Context menu '{id}' icon"), menu.icon.as_deref(), errors);
-                if menu.menu != "connection" {
+                if menu.menu != "connection" && menu.menu != "table" && menu.menu != "routine" {
                     errors.push(format!(
-                        "Context menu '{id}' declares unsupported menu '{}'; only 'connection' is available",
+                        "Context menu '{id}' declares unsupported menu '{}'; only 'connection', 'table', and 'routine' are available",
                         menu.menu
                     ));
                 }
-                if !has_backend {
+                if let Some(PluginContextMenuAction::OpenWorkbench(action)) = &menu.action {
+                    validate_optional_reference(Some(action.workbench.as_str()), "workbench", id, errors);
+                    context_menu_workbench_references.push((id.to_string(), action.workbench.clone()));
+                } else if !has_backend {
                     errors.push(format!("Context menu contribution '{id}' requires a backend entrypoint"));
+                }
+                if menu.dynamic && !has_backend {
+                    errors.push(format!("Dynamic context menu contribution '{id}' requires a backend entrypoint"));
                 }
             }
             PluginContribution::FilesystemProvider(provider) => {
@@ -1183,9 +1645,137 @@ fn validate_contributions(
                     errors.push(format!("Filesystem provider '{id}' requires a backend entrypoint"));
                 }
             }
+            PluginContribution::Command(command) => {
+                validate_required_text(&command.label, &format!("Command '{id}' label"), errors);
+                validate_declared_icon(plugin_dir, &format!("Command '{id}' icon"), command.icon.as_deref(), errors);
+                if valid_identifier(id) {
+                    command_ids.insert(id.to_string());
+                }
+                if !has_ui {
+                    errors.push(format!("Command contribution '{id}' requires a UI entrypoint"));
+                }
+                validate_command_enablement(command.enablement.as_ref(), &format!("Command '{id}' enablement"), errors);
+                match &command.action {
+                    PluginCommandAction::OpenWorkbench(action) => {
+                        validate_optional_reference(Some(action.workbench.as_str()), "workbench", id, errors);
+                        command_workbench_references.push((id.to_string(), action.workbench.clone()));
+                        if let Some(options_action) = &action.options_action {
+                            if !valid_sidecar_method(options_action) {
+                                errors.push(format!("Command '{id}' has an invalid options_action '{options_action}'"));
+                            }
+                        }
+                        if let Some(context) = &action.context {
+                            let context_bytes = serde_json::to_vec(context)
+                                .map_or(PLUGIN_COMMAND_CONTEXT_MAX_BYTES + 1, |bytes| bytes.len());
+                            if context_bytes > PLUGIN_COMMAND_CONTEXT_MAX_BYTES {
+                                errors.push(format!(
+                                    "Command '{id}' context exceeds the {PLUGIN_COMMAND_CONTEXT_MAX_BYTES}-byte limit"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            PluginContribution::Menus(menus) => {
+                if menus.items.len() > PLUGIN_MENUS_ITEMS_MAX {
+                    errors.push(format!(
+                        "Menus contribution '{id}' declares {} items; at most {PLUGIN_MENUS_ITEMS_MAX} are allowed",
+                        menus.items.len()
+                    ));
+                }
+                let mut seen_placements = HashSet::new();
+                for item in &menus.items {
+                    if !PLUGIN_MENU_GROUPS.contains(&item.group.as_str()) {
+                        errors.push(format!(
+                            "Menus contribution '{id}' uses group '{}' outside the host word list ({})",
+                            item.group,
+                            PLUGIN_MENU_GROUPS.join(", ")
+                        ));
+                    }
+                    if item.location == PluginMenuLocation::CommandPalette && item.default_visible.is_some() {
+                        errors.push(format!(
+                            "Menus contribution '{id}' sets default_visible on a commandPalette placement; the command palette has no visibility toggle"
+                        ));
+                    }
+                    if !seen_placements.insert((item.location, item.command.clone())) {
+                        errors.push(format!(
+                            "Menus contribution '{id}' declares placement {:?} for command '{}' more than once",
+                            item.location, item.command
+                        ));
+                    }
+                    validate_command_enablement(
+                        item.when.as_ref(),
+                        &format!("Menus '{id}' item '{}' when", item.command),
+                        errors,
+                    );
+                    validate_optional_reference(Some(item.command.as_str()), "command", id, errors);
+                    menu_command_references.push((id.to_string(), item.command.clone()));
+                }
+            }
+            PluginContribution::Mcp(mcp) => {
+                mcp_contributions += 1;
+                validate_optional_text(
+                    mcp.description.as_deref(),
+                    &format!("Mcp contribution '{id}' description"),
+                    errors,
+                );
+                if !has_backend {
+                    errors.push(format!("Mcp contribution '{id}' requires a backend entrypoint"));
+                }
+                let mut toolset_ids = HashSet::new();
+                for toolset in &mcp.toolsets {
+                    if !is_plugin_mcp_identifier(&toolset.id) {
+                        errors.push(format!("Mcp contribution '{id}' toolset id '{}' is invalid", toolset.id));
+                    }
+                    if !toolset_ids.insert(toolset.id.as_str()) {
+                        errors
+                            .push(format!("Mcp contribution '{id}' declares toolset '{}' more than once", toolset.id));
+                    }
+                    validate_required_text(&toolset.title, &format!("Mcp toolset '{}' title", toolset.id), errors);
+                    validate_optional_text(
+                        toolset.description.as_deref(),
+                        &format!("Mcp toolset '{}' description", toolset.id),
+                        errors,
+                    );
+                }
+                if mcp.tools.len() > MAX_PLUGIN_MCP_TOOL_DECLARATIONS {
+                    errors.push(format!(
+                        "Mcp contribution '{id}' declares {} tools; at most {MAX_PLUGIN_MCP_TOOL_DECLARATIONS} are allowed",
+                        mcp.tools.len()
+                    ));
+                }
+                if let Some(scope) = &mcp.scope {
+                    if !is_plugin_mcp_identifier(&scope.kind) || scope.kind == "database" {
+                        errors.push(format!(
+                            "Mcp contribution '{id}' scope kind '{}' is invalid or reserved",
+                            scope.kind
+                        ));
+                    }
+                    validate_required_text(&scope.title, &format!("Mcp contribution '{id}' scope title"), errors);
+                    if scope.argument.trim().is_empty() || scope.argument.chars().count() > 64 {
+                        errors.push(format!("Mcp contribution '{id}' scope argument '{}' is invalid", scope.argument));
+                    }
+                    if scope.list_method.as_deref().is_some_and(|method| method.trim().is_empty()) {
+                        errors.push(format!("Mcp contribution '{id}' scope list_method cannot be empty when present"));
+                    }
+                }
+                for (tool, declaration) in &mcp.tools {
+                    if tool.trim().is_empty() || tool.chars().count() > 128 {
+                        errors.push(format!("Mcp contribution '{id}' declares an invalid tool name '{tool}'"));
+                    }
+                    if let Some(toolset) = &declaration.toolset {
+                        if !toolset_ids.contains(toolset.as_str()) {
+                            errors.push(format!("Mcp tool '{tool}' references missing toolset '{toolset}'"));
+                        }
+                    }
+                }
+            }
         }
     }
 
+    if mcp_contributions > 1 {
+        errors.push(format!("A manifest declares {mcp_contributions} mcp contributions; at most one is allowed"));
+    }
     for (provider, workbench) in workbench_references {
         if !workbench_ids.contains(&workbench) {
             errors.push(format!("Connection provider '{provider}' references missing workbench '{workbench}'"));
@@ -1196,6 +1786,185 @@ fn validate_contributions(
             errors.push(format!(
                 "Connection provider '{provider}' references missing filesystem provider '{filesystem_provider}'"
             ));
+        }
+    }
+    for (menus, command) in menu_command_references {
+        if !command_ids.contains(&command) {
+            errors.push(format!("Menus contribution '{menus}' references missing command '{command}'"));
+        }
+    }
+    for (context_menu, workbench) in context_menu_workbench_references {
+        if !workbench_ids.contains(&workbench) {
+            errors.push(format!("Context menu '{context_menu}' references missing workbench '{workbench}'"));
+        }
+    }
+    for (command, workbench) in command_workbench_references {
+        if !workbench_ids.contains(&workbench) {
+            errors.push(format!("Command '{command}' references missing workbench '{workbench}'"));
+        }
+    }
+}
+
+fn validate_ai_recommendations(
+    recommendations: &[PluginAiRecommendation],
+    workbench_id: &str,
+    errors: &mut Vec<String>,
+) {
+    if recommendations.len() > 5 {
+        errors.push(format!(
+            "Workbench '{workbench_id}' declares {} AI recommendations; at most 5 are allowed",
+            recommendations.len()
+        ));
+    }
+    let mut seen_ids = HashSet::new();
+    for recommendation in recommendations {
+        if !valid_identifier(&recommendation.id) {
+            errors.push(format!("Workbench '{workbench_id}' AI recommendation has an invalid id"));
+        } else if !seen_ids.insert(recommendation.id.as_str()) {
+            errors.push(format!(
+                "Workbench '{workbench_id}' declares duplicate AI recommendation id '{}'",
+                recommendation.id
+            ));
+        }
+        validate_required_text(
+            &recommendation.label,
+            &format!("Workbench '{workbench_id}' AI recommendation label"),
+            errors,
+        );
+        validate_required_text(
+            &recommendation.prompt,
+            &format!("Workbench '{workbench_id}' AI recommendation prompt"),
+            errors,
+        );
+        validate_ai_recommendation_template(&recommendation.label, workbench_id, &recommendation.id, "label", errors);
+        validate_ai_recommendation_template(&recommendation.prompt, workbench_id, &recommendation.id, "prompt", errors);
+        if recommendation.label.chars().count() > 200 {
+            errors.push(format!(
+                "Workbench '{workbench_id}' AI recommendation '{}' label exceeds 200 characters",
+                recommendation.id
+            ));
+        }
+        if recommendation.prompt.chars().count() > 32_000 {
+            errors.push(format!(
+                "Workbench '{workbench_id}' AI recommendation '{}' prompt exceeds 32000 characters",
+                recommendation.id
+            ));
+        }
+    }
+}
+
+/// Validate the only interpolation syntax supported by the workbench AI
+/// recommendation contract. Ordinary single braces remain valid prompt text;
+/// double braces must contain a safe dotted context path.
+fn validate_ai_recommendation_template(
+    value: &str,
+    workbench_id: &str,
+    recommendation_id: &str,
+    field: &str,
+    errors: &mut Vec<String>,
+) {
+    let mut offset = 0;
+    loop {
+        let remainder = &value[offset..];
+        let Some(open_relative) = remainder.find("{{") else {
+            if remainder.contains("}}") {
+                errors.push(format!("Workbench '{workbench_id}' AI recommendation '{recommendation_id}' {field} contains an unmatched placeholder close").to_string());
+            }
+            return;
+        };
+        if remainder[..open_relative].contains("}}") {
+            errors.push(format!("Workbench '{workbench_id}' AI recommendation '{recommendation_id}' {field} contains an unmatched placeholder close").to_string());
+            return;
+        }
+        let content_start = offset + open_relative + 2;
+        let Some(close_relative) = value[content_start..].find("}}") else {
+            errors.push(format!("Workbench '{workbench_id}' AI recommendation '{recommendation_id}' {field} contains an unterminated placeholder").to_string());
+            return;
+        };
+        let path = value[content_start..content_start + close_relative].trim();
+        if !valid_template_path(path) {
+            errors.push(format!("Workbench '{workbench_id}' AI recommendation '{recommendation_id}' {field} contains an invalid placeholder").to_string());
+        }
+        offset = content_start + close_relative + 2;
+    }
+}
+
+fn valid_template_path(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    value.split('.').enumerate().all(|(index, segment)| {
+        if index > 0 && segment.chars().all(|character| character.is_ascii_digit()) {
+            return !segment.is_empty();
+        }
+        let mut chars = segment.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        (first.is_ascii_alphabetic() || first == '_' || first == '$')
+            && chars.all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '$')
+            && !matches!(segment, "__proto__" | "prototype" | "constructor")
+    })
+}
+
+/// Sidecar method names look like `<domain>/<action>[/<sub>]` (lower-case
+/// words, digits, `-`, `_`, `.` separated by `/`), e.g. `local/shells/list`.
+fn valid_sidecar_method(value: &str) -> bool {
+    if value.is_empty() || value.len() > 128 || value.starts_with('/') || value.ends_with('/') || value.contains("//") {
+        return false;
+    }
+    value.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment.chars().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+            && segment.chars().all(|character| {
+                character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '-' | '_' | '.')
+            })
+    })
+}
+
+/// enablement/when group validation: keys/operators must be in the v1 word lists, value shape must match the operator
+/// and a non-empty string array for oneOf; the clause count is bounded.
+fn validate_command_enablement(enablement: Option<&PluginCommandEnablement>, label: &str, errors: &mut Vec<String>) {
+    let Some(enablement) = enablement else {
+        return;
+    };
+    if enablement.all.len() > PLUGIN_CONDITION_CLAUSES_MAX {
+        errors.push(format!(
+            "{label} declares {} conditions; at most {PLUGIN_CONDITION_CLAUSES_MAX} are allowed",
+            enablement.all.len()
+        ));
+    }
+    for clause in &enablement.all {
+        if !PLUGIN_CONDITION_KEYS.contains(&clause.key.as_str()) {
+            errors.push(format!(
+                "{label} uses key '{}' outside the host word list ({})",
+                clause.key,
+                PLUGIN_CONDITION_KEYS.join(", ")
+            ));
+        }
+        let value_is_scalar = clause.value.as_str().is_some() || clause.value.is_boolean();
+        let value_is_string_array = clause
+            .value
+            .as_array()
+            .is_some_and(|values| !values.is_empty() && values.iter().all(|value| value.is_string()));
+        match clause.operator {
+            PluginConditionOperator::Equals | PluginConditionOperator::NotEquals => {
+                // §5.3 examples include booleans (readOnly notEquals true) — any scalar works.
+                if !value_is_scalar {
+                    errors.push(format!(
+                        "{label} condition '{}' requires a string or boolean value for equals/notEquals",
+                        clause.key
+                    ));
+                }
+            }
+            PluginConditionOperator::OneOf => {
+                if !value_is_string_array {
+                    errors.push(format!(
+                        "{label} condition '{}' requires a non-empty string array value for oneOf",
+                        clause.key
+                    ));
+                }
+            }
         }
     }
 }
@@ -1413,6 +2182,17 @@ fn validate_optional_reference(value: Option<&str>, label: &str, contribution_id
     }
 }
 
+/// Upper bound for per-tool declarations in one `mcp` contribution; matches
+/// the host's per-plugin tool cap (`MAX_TOOLS_PER_PLUGIN` in dbx-core).
+const MAX_PLUGIN_MCP_TOOL_DECLARATIONS: usize = 64;
+
+fn is_plugin_mcp_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    value.len() <= 64
+        && chars.next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && chars.all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || matches!(char, '.' | '_' | '-'))
+}
+
 fn validate_required_text(value: &str, label: &str, errors: &mut Vec<String>) {
     if value.trim().is_empty() {
         errors.push(format!("{label} cannot be empty"));
@@ -1482,11 +2262,568 @@ fn valid_locale_tag(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn external_url_permissions_require_exact_canonical_http_origins() {
+        for origin in ["https://example.com", "http://localhost:8080", "https://[::1]:8443"] {
+            assert_eq!(super::parse_host_open_url_permission(&format!("host.openUrl:{origin}")), Some(origin));
+        }
+        for permission in [
+            "host.openUrl",
+            "host.network:https://example.com",
+            "host.openUrl:*",
+            "host.openUrl:javascript:alert(1)",
+            "host.openUrl:file:///tmp/file",
+            "host.openUrl:https://example.com/path",
+            "host.openUrl:https://example.com/",
+            "host.openUrl:https://example.com:443",
+            "host.openUrl:https://*.example.com",
+            "host.openUrl:https://user@other.com",
+            "host.openUrl:https://example.com?token=secret",
+            "host.openUrl:https://example.com#fragment",
+            "host.openUrl:https://example.com\\@other.com",
+        ] {
+            assert_eq!(super::parse_host_open_url_permission(permission), None, "{permission}");
+        }
+    }
+    use std::collections::BTreeMap;
+
     use super::{
-        parse_host_network_permission, resolve_safe_plugin_path, validate_connection_actions,
-        PluginConnectionActionContribution, PluginConnectionProviderContribution, PluginFormFieldBinding,
-        PluginManifest, SUPPORTED_PLUGIN_HOST_API_VERSION, SUPPORTED_PLUGIN_PERMISSIONS,
+        parse_host_network_permission, resolve_safe_plugin_path, validate_connection_actions, validate_contributions,
+        PluginCommandAction, PluginCommandContribution, PluginCommandPresentation, PluginCommandRestore,
+        PluginCommandReuse, PluginConnectionActionContribution, PluginConnectionProviderContribution,
+        PluginContribution, PluginFormFieldBinding, PluginManifest, PluginMcpAccess, PluginMcpContribution,
+        PluginMcpToolDeclaration, PluginMenuItem, PluginMenuLocation, PluginMenusContribution,
+        PluginOpenWorkbenchAction, SUPPORTED_PLUGIN_HOST_API_VERSION, SUPPORTED_PLUGIN_PERMISSIONS,
     };
+
+    fn context_menu_manifest(menu: &str) -> Result<(tempfile::TempDir, PluginManifest), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let binary_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&binary_dir)?;
+        let executable = binary_dir.join("example");
+        std::fs::write(&executable, b"example")?;
+        let manifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "io.dbx.example",
+            "name": "Example",
+            "version": "1.0.0",
+            "publisher": "example",
+            "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+            "entrypoints": { "backend": { "executable": "bin/example" } },
+            "contributions": [{
+                "type": "context-menu",
+                "id": "io.dbx.example.inspect",
+                "label": "Inspect",
+                "menu": menu
+            }]
+        }))?;
+        Ok((dir, manifest))
+    }
+
+    #[test]
+    fn mcp_contribution_parses_the_frozen_contract() {
+        // Defaults: the built-in AI surface participates (subject to the
+        // Plugin Center opt-in), the external `dbx` server does not.
+        let mcp: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp",
+            "id": "io.dbx.example.mcp"
+        }))
+        .unwrap();
+        let PluginContribution::Mcp(mcp) = mcp else { unreachable!("parsed as mcp above") };
+        assert!(mcp.ai_tools);
+        assert!(!mcp.external_tools);
+
+        let widened: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp",
+            "id": "io.dbx.example.mcp",
+            "external_tools": true
+        }))
+        .unwrap();
+        let PluginContribution::Mcp(widened) = widened else { unreachable!() };
+        assert!(widened.ai_tools);
+        assert!(widened.external_tools);
+
+        // Unknown fields inside the contribution reject (frozen contract).
+        assert!(serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "mcp", "id": "x", "entrypoint": "bin/example"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn mcp_contribution_requires_a_backend_and_stays_single() {
+        let plugin_dir = std::env::temp_dir();
+        let mcp = PluginContribution::Mcp(PluginMcpContribution {
+            id: "io.dbx.example.mcp".to_string(),
+            description: None,
+            ai_tools: true,
+            external_tools: true,
+            toolsets: Vec::new(),
+            scope: None,
+            tools: BTreeMap::from([(
+                "ping".to_string(),
+                PluginMcpToolDeclaration { toolset: None, access: Some(PluginMcpAccess::Read) },
+            )]),
+        });
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&mcp), false, false, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("requires a backend entrypoint")), "{errors:?}");
+
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&mcp), true, false, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Missing external declarations do not invalidate the whole plugin.
+        let PluginContribution::Mcp(undeclared) = &mcp else { unreachable!() };
+        let undeclared =
+            PluginContribution::Mcp(PluginMcpContribution { tools: BTreeMap::new(), ..undeclared.clone() });
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&undeclared), true, false, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let two = vec![mcp.clone(), mcp];
+        let mut errors = Vec::new();
+        validate_contributions(&two, true, false, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("at most one")), "{errors:?}");
+    }
+
+    #[test]
+    fn mcp_contribution_declares_toolsets_and_tool_access() {
+        let mcp: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp",
+            "id": "io.dbx.example.mcp",
+            "external_tools": true,
+            "toolsets": [
+                { "id": "files", "title": "Files" },
+                { "id": "shell", "title": "Remote shell", "description": "Run commands" }
+            ],
+            "tools": {
+                "sftp_list_dir": { "toolset": "files", "access": "read" },
+                "ssh_exec": { "toolset": "shell", "access": "full" },
+                "sftp_upload": { "access": "write" }
+            }
+        }))
+        .unwrap();
+        let PluginContribution::Mcp(parsed) = &mcp else { unreachable!() };
+        assert_eq!(parsed.declared_access("ssh_exec"), Some(PluginMcpAccess::Full));
+        assert_eq!(parsed.declared_toolset("sftp_list_dir"), Some("files"));
+        assert_eq!(parsed.declared_toolset("sftp_upload"), None);
+        assert_eq!(parsed.declared_access("unknown"), None);
+        let plugin_dir = std::env::temp_dir();
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&mcp), true, false, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Unknown access levels and unknown fields reject at parse time.
+        assert!(serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "mcp", "id": "x", "tools": { "t": { "access": "admin" } }
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "mcp", "id": "x", "toolsets": [{ "id": "a", "title": "A", "icon": "x" }]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn mcp_contribution_declares_a_scope() {
+        let mcp: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp",
+            "id": "io.dbx.k8s.mcp",
+            "external_tools": true,
+            "tools": { "get_pods": { "access": "read" } },
+            "scope": { "kind": "namespace", "title": "Namespace", "argument": "namespace", "list_method": "mcp/scopes" }
+        }))
+        .unwrap();
+        let PluginContribution::Mcp(parsed) = &mcp else { unreachable!() };
+        let scope = parsed.scope.as_ref().unwrap();
+        assert_eq!((scope.kind.as_str(), scope.argument.as_str()), ("namespace", "namespace"));
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&mcp), true, false, &std::env::temp_dir(), &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let reserved: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp", "id": "x", "scope": { "kind": "database", "title": " ", "argument": "" }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&reserved), true, false, &std::env::temp_dir(), &mut errors);
+        let joined = errors.join("\n");
+        assert!(
+            joined.contains("invalid or reserved")
+                && joined.contains("scope title")
+                && joined.contains("scope argument"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn mcp_contribution_rejects_broken_toolset_references() {
+        let mcp: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "mcp",
+            "id": "io.dbx.example.mcp",
+            "toolsets": [
+                { "id": "files", "title": "Files" },
+                { "id": "files", "title": "Again" },
+                { "id": "Bad Id", "title": " " }
+            ],
+            "tools": { "ssh_exec": { "toolset": "shell" } }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&mcp), true, false, &std::env::temp_dir(), &mut errors);
+        let joined = errors.join("\n");
+        assert!(joined.contains("declares toolset 'files' more than once"), "{joined}");
+        assert!(joined.contains("toolset id 'Bad Id' is invalid"), "{joined}");
+        assert!(joined.contains("title cannot be empty"), "{joined}");
+        assert!(joined.contains("references missing toolset 'shell'"), "{joined}");
+    }
+
+    #[test]
+    fn full_manifest_parses_the_mcp_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&binary_dir).unwrap();
+        std::fs::write(binary_dir.join("example"), b"example").unwrap();
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "io.dbx.example",
+            "name": "Example",
+            "version": "1.0.0",
+            "publisher": "example",
+            "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+            "entrypoints": { "backend": { "executable": "bin/example" } },
+            "contributions": [{
+                "type": "mcp",
+                "id": "io.dbx.example.mcp"
+            }]
+        }))
+        .unwrap();
+        assert!(manifest.provides_mcp_tools(), "backend + mcp contribution carries the MCP mark");
+        assert!(!manifest.ai_tools_excluded(), "ai_tools defaults to participating");
+        assert!(manifest.external_tools_excluded(), "external_tools defaults to off");
+        let compatibility = manifest.compatibility(dir.path(), "0.6.0");
+        assert!(compatibility.compatible, "{:?}", compatibility.errors);
+        assert!(compatibility.warnings.is_empty(), "{:?}", compatibility.warnings);
+
+        let mut manifest = manifest;
+        let PluginContribution::Mcp(mcp) = &mut manifest.contributions[0] else { unreachable!() };
+        mcp.external_tools = true;
+        for tools in [BTreeMap::new(), BTreeMap::from([("ping".to_string(), PluginMcpToolDeclaration::default())])] {
+            let PluginContribution::Mcp(mcp) = &mut manifest.contributions[0] else { unreachable!() };
+            mcp.tools = tools;
+            let compatibility = manifest.compatibility(dir.path(), "0.6.0");
+            assert!(compatibility.compatible, "{:?}", compatibility.errors);
+            assert!(
+                compatibility.warnings.iter().any(|warning| warning.contains("external tools remain hidden")),
+                "{:?}",
+                compatibility.warnings
+            );
+            assert!(!manifest.ai_tools_excluded());
+            assert!(manifest.provides_mcp_tools());
+        }
+
+        let PluginContribution::Mcp(mcp) = &mut manifest.contributions[0] else { unreachable!() };
+        mcp.tools.get_mut("ping").unwrap().access = Some(PluginMcpAccess::Read);
+        let compatibility = manifest.compatibility(dir.path(), "0.6.0");
+        assert!(compatibility.compatible, "{:?}", compatibility.errors);
+        assert!(compatibility.warnings.is_empty(), "{:?}", compatibility.warnings);
+    }
+
+    #[test]
+    fn command_and_menus_contributions_parse_the_frozen_contract() {
+        let command: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "command",
+            "id": "open-local-terminal",
+            "label": "Local terminal",
+            "icon": "assets/local-terminal.svg",
+            "action": {
+                "type": "open-workbench",
+                "workbench": "io.dbx.ssh.workbench",
+                "presentation": "tab",
+                "reuse": "singleton",
+                "instance_key": "local-terminal",
+                "restore": "none",
+                "context": { "plugin": { "mode": "local-terminal" } }
+            }
+        }))
+        .unwrap();
+        assert!(matches!(command, PluginContribution::Command(_)));
+
+        // contract defaults: presentation=tab, reuse=singleton, restore=none.
+        let command: PluginCommandContribution = serde_json::from_value(serde_json::json!({
+            "id": "open-thing",
+            "label": "Open",
+            "action": { "type": "open-workbench", "workbench": "wb" }
+        }))
+        .unwrap();
+        // v1 ships exactly one action type, so this pattern always matches.
+        let PluginCommandAction::OpenWorkbench(action) = command.action;
+        assert_eq!(action.workbench, "wb");
+        assert_eq!(action.presentation, PluginCommandPresentation::Tab);
+        assert_eq!(action.reuse, PluginCommandReuse::Singleton);
+        assert_eq!(action.restore, PluginCommandRestore::None);
+
+        // the frozen §11 placement vocabulary keeps the original camelCase values.
+        let menus: PluginMenusContribution = serde_json::from_value(serde_json::json!({
+            "id": "entrypoints",
+            "items": [
+                { "location": "commandPalette", "command": "open-thing", "group": "primary", "order": 100 },
+                { "location": "appToolbar", "command": "open-thing", "group": "navigation", "order": 100, "default_visible": false },
+                { "location": "appSidebar", "command": "open-thing", "group": "primary", "order": 100, "default_visible": true }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(menus.items.len(), 3);
+        assert_eq!(menus.items[0].location, PluginMenuLocation::CommandPalette);
+        assert_eq!(menus.items[1].location, PluginMenuLocation::AppToolbar);
+        assert_eq!(menus.items[2].location, PluginMenuLocation::AppSidebar);
+
+        // unknown contribution types, placements and enum values all reject.
+        assert!(serde_json::from_value::<PluginContribution>(serde_json::json!({ "type": "view", "id": "x" })).is_err());
+        assert!(serde_json::from_value::<PluginMenuItem>(serde_json::json!({
+            "location": "statusBar", "command": "x", "group": "primary", "order": 1
+        }))
+        .is_err());
+        let panel: PluginCommandAction = serde_json::from_value(serde_json::json!({
+            "type": "open-workbench", "workbench": "wb", "presentation": "panel"
+        }))
+        .unwrap();
+        assert!(matches!(
+            panel,
+            PluginCommandAction::OpenWorkbench(PluginOpenWorkbenchAction {
+                presentation: PluginCommandPresentation::Panel,
+                ..
+            })
+        ));
+        let rpc: Result<PluginCommandAction, _> = serde_json::from_value(serde_json::json!({
+            "type": "invoke-sidecar", "method": "x"
+        }));
+        assert!(rpc.is_err(), "RPC actions are outside the v1 contract");
+    }
+
+    #[test]
+    fn workbench_ai_recommendations_parse_as_an_additive_manifest_field() {
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "io.dbx.example",
+            "name": "Example",
+            "version": "1.0.0",
+            "publisher": "example",
+            "engines": { "host_api": "^1.0" },
+            "entrypoints": { "ui": { "root": "ui", "entry": "ui/index.html" } },
+            "contributions": [{
+                "type": "workbench",
+                "id": "io.dbx.example.workbench",
+                "label": "Example",
+                "ai": { "recommendations": [{
+                    "id": "health",
+                    "label": "Inspect {{resource.name}}",
+                    "prompt": "Check {{resource.kind}}/{{resource.name}}",
+                    "order": 10
+                }] }
+            }]
+        }))
+        .unwrap();
+
+        let PluginContribution::Workbench(workbench) = &manifest.contributions[0] else {
+            panic!("expected workbench contribution");
+        };
+        let ai = workbench.ai.as_ref().expect("AI contribution");
+        assert_eq!(ai.recommendations[0].id, "health");
+        assert_eq!(ai.recommendations[0].order, Some(10));
+
+        let plugin_dir = std::env::temp_dir();
+        for invalid in ["Inspect {{resource..name}}", "Inspect {{resource.name", "Inspect resource.name}}"] {
+            let contribution = serde_json::from_value::<PluginContribution>(serde_json::json!({
+                "type": "workbench",
+                "id": "io.dbx.example.workbench",
+                "label": "Example",
+                "ai": { "recommendations": [{ "id": "health", "label": invalid, "prompt": "Check" }] }
+            }))
+            .unwrap();
+            let mut errors = Vec::new();
+            validate_contributions(std::slice::from_ref(&contribution), false, true, &plugin_dir, &mut errors);
+            assert!(
+                errors.iter().any(|error| error.contains("invalid placeholder")
+                    || error.contains("unterminated")
+                    || error.contains("unmatched")),
+                "{invalid:?}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_launch_extension_fields_parse_and_validate() {
+        let plugin_dir = std::env::temp_dir();
+        let workbench = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "workbench", "id": "sample.main", "label": "Sample"
+        }))
+        .unwrap();
+        let command = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "action": {
+                "type": "open-workbench", "workbench": "sample.main",
+                "presentation": "panel",
+                "options_action": "local/terminal/launch-options",
+                "connection_targets": true
+            }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&workbench), false, true, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut errors = Vec::new();
+        validate_contributions(&[workbench, command], false, true, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // options_action 方法名非法拒收。
+        let bad = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "action": { "type": "open-workbench", "workbench": "sample.main", "options_action": "local terminal" }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(&[bad], false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|e| e.contains("invalid options_action")), "{errors:?}");
+    }
+
+    #[test]
+    fn command_enablement_and_menu_when_parse_and_validate() {
+        let plugin_dir = std::env::temp_dir();
+        let workbench = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "workbench", "id": "sample.main", "label": "Sample"
+        }))
+        .unwrap();
+        let command = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "enablement": { "all": [ { "key": "surface", "operator": "equals", "value": "tab" } ] },
+            "action": { "type": "open-workbench", "workbench": "sample.main" }
+        }))
+        .unwrap();
+        let menus = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "menus", "id": "entrypoints",
+            "items": [
+                { "location": "commandPalette", "command": "cmd", "group": "primary", "order": 100,
+                  "when": { "all": [ { "key": "connection.state", "operator": "oneOf", "value": ["connected", "reconnecting"] } ] } }
+            ]
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(&[workbench, command, menus], false, true, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // keys outside the word list reject.
+        let bad_key = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "enablement": { "all": [ { "key": "custom.thing", "operator": "equals", "value": "x" } ] },
+            "action": { "type": "open-workbench", "workbench": "sample.main" }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(&[bad_key], false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|e| e.contains("outside the host word list")), "{errors:?}");
+
+        // value shapes that mismatch the operator reject (oneOf needs a non-empty string array).
+        let bad_value = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "menus", "id": "entrypoints",
+            "items": [
+                { "location": "appToolbar", "command": "cmd", "group": "primary", "order": 100,
+                  "when": { "all": [ { "key": "surface", "operator": "oneOf", "value": "tab" } ] } }
+            ]
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(&[bad_value], false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|e| e.contains("non-empty string array")), "{errors:?}");
+
+        // clause-count cap rejects 20 valid surface clauses.
+        let clauses: Vec<serde_json::Value> =
+            (0..20).map(|_| serde_json::json!({ "key": "surface", "operator": "equals", "value": "tab" })).collect();
+        let too_many = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "enablement": { "all": clauses },
+            "action": { "type": "open-workbench", "workbench": "sample.main" }
+        }))
+        .unwrap();
+        let mut errors = Vec::new();
+        validate_contributions(&[too_many], false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|e| e.contains("at most 16 are allowed")), "{errors:?}");
+    }
+
+    #[test]
+    fn command_and_menus_validation_rejects_dangling_and_off_wordlist_values() {
+        let plugin_dir = std::env::temp_dir();
+
+        // valid minimal set: command + workbench + menus -> zero errors.
+        let valid = vec![
+            serde_json::from_value::<PluginContribution>(serde_json::json!({
+                "type": "workbench", "id": "io.dbx.ssh.workbench", "label": "SSH"
+            }))
+            .unwrap(),
+            serde_json::from_value::<PluginContribution>(serde_json::json!({
+                "type": "command", "id": "open-local-terminal", "label": "Local terminal",
+                "action": { "type": "open-workbench", "workbench": "io.dbx.ssh.workbench" }
+            }))
+            .unwrap(),
+            serde_json::from_value::<PluginContribution>(serde_json::json!({
+                "type": "menus", "id": "entrypoints",
+                "items": [
+                    { "location": "appSidebar", "command": "open-local-terminal", "group": "primary", "order": 100 }
+                ]
+            }))
+            .unwrap(),
+        ];
+        let mut errors = Vec::new();
+        validate_contributions(&valid, false, true, &plugin_dir, &mut errors);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+
+        // dangling command references reject.
+        let dangling = vec![serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "menus", "id": "entrypoints",
+            "items": [{ "location": "appSidebar", "command": "missing", "group": "primary", "order": 100 }]
+        }))
+        .unwrap()];
+        let mut errors = Vec::new();
+        validate_contributions(&dangling, false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("references missing command 'missing'")), "{errors:?}");
+
+        // dangling command workbench references reject.
+        let dangling = vec![serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "command", "id": "cmd", "label": "C",
+            "action": { "type": "open-workbench", "workbench": "missing.workbench" }
+        }))
+        .unwrap()];
+        let mut errors = Vec::new();
+        validate_contributions(&dangling, false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("references missing workbench")), "{errors:?}");
+
+        // groups outside the word list reject; default_visible on commandPalette rejects.
+        let menus: PluginMenusContribution = serde_json::from_value(serde_json::json!({
+            "id": "entrypoints",
+            "items": [
+                { "location": "appSidebar", "command": "cmd", "group": "vendor-custom", "order": 100 },
+                { "location": "commandPalette", "command": "cmd", "group": "primary", "order": 100, "default_visible": true }
+            ]
+        }))
+        .unwrap();
+        let contributions = vec![PluginContribution::Menus(menus)];
+        let mut errors = Vec::new();
+        validate_contributions(&contributions, false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("outside the host word list")), "{errors:?}");
+        assert!(errors.iter().any(|error| error.contains("no visibility toggle")), "{errors:?}");
+
+        // command contexts over 64 KiB reject.
+        let big: PluginCommandContribution = serde_json::from_value(serde_json::json!({
+            "id": "cmd", "label": "C",
+            "action": { "type": "open-workbench", "workbench": "wb", "context": { "blob": "x".repeat(70_000) } }
+        }))
+        .unwrap();
+        let contributions = vec![PluginContribution::Command(big)];
+        let mut errors = Vec::new();
+        validate_contributions(&contributions, false, true, &plugin_dir, &mut errors);
+        assert!(errors.iter().any(|error| error.contains("exceeds the 65536-byte limit")), "{errors:?}");
+    }
 
     #[test]
     fn connection_provider_proxy_route_defaults_false_and_parses() {
@@ -1548,7 +2885,30 @@ mod tests {
     }
 
     #[test]
-    fn accepts_host_plans_read_and_still_rejects_unknown_permissions() {
+    fn manifest_accepts_external_url_origins_but_rejects_malformed_or_excess_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ui")).unwrap();
+        std::fs::write(dir.path().join("ui/index.html"), "<!doctype html>").unwrap();
+        let mut manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "manifest_version":1,"id":"io.dbx.bookmarks","name":"Bookmarks","version":"1.0.0","publisher":"example",
+            "engines":{"dbx":">=0.1.0","host_api":"^1.0"},"entrypoints":{"ui":{"root":"ui","entry":"ui/index.html"}},
+            "permissions":["host.openUrl:https://example.com","host.openUrl:http://localhost:8080"]
+        }))
+        .unwrap();
+        let valid = manifest.compatibility(dir.path(), "0.1.0");
+        assert!(valid.compatible, "{:?}", valid.errors);
+        manifest.permissions.push("host.openUrl:javascript:alert(1)".into());
+        assert!(manifest
+            .compatibility(dir.path(), "0.1.0")
+            .errors
+            .iter()
+            .any(|error| error.contains("Unsupported plugin Host API permission")));
+        manifest.permissions = (0..9).map(|index| format!("host.openUrl:https://site{index}.example.com")).collect();
+        assert!(manifest.compatibility(dir.path(), "0.1.0").errors.iter().any(|error| error.contains("at most 8")));
+    }
+
+    #[test]
+    fn accepts_read_only_host_permissions_and_still_rejects_unknown_permissions() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ui")).unwrap();
         std::fs::write(dir.path().join("ui").join("index.html"), "<!doctype html>").unwrap();
@@ -1561,14 +2921,22 @@ mod tests {
             "publisher": "example",
             "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
             "entrypoints": { "ui": { "root": "ui", "entry": "ui/index.html" } },
-            "permissions": ["host.plans:read"]
+            "permissions": ["host.plans:read", "host.schema:read"]
         }))
         .unwrap();
         let compatibility = manifest.compatibility(dir.path(), "0.1.0");
         assert!(compatibility.compatible, "{:?}", compatibility.errors);
 
-        // The plan API is read-only: an execute-scoped scope must not be declared.
-        for permission in ["host.plans:execute", "host.plans", "host.plans:read:all", "host.plan:read"] {
+        // Both the plan and schema metadata APIs are read-only; execute/write
+        // scopes must not be declared as substitutes.
+        for permission in [
+            "host.plans:execute",
+            "host.plans",
+            "host.plans:read:all",
+            "host.plan:read",
+            "host.schema:write",
+            "host.schema",
+        ] {
             let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
                 "manifest_version": 1,
                 "id": "io.dbx.example",
@@ -1611,28 +2979,31 @@ mod tests {
         assert_eq!(declared, SUPPORTED_PLUGIN_PERMISSIONS.iter().map(|value| value.to_string()).collect::<Vec<_>>());
     }
 
-    /// The reason for the 1.2.0 bump: `engines.host_api` is how a plugin states
-    /// "I need the plan API", so the advertised version has to satisfy `^1.2`
-    /// while a floor this host cannot meet stays rejected.
+    /// `engines.host_api` is how a plugin states "I need the schema metadata
+    /// API" / "I need clipboard reads" (1.3), "I need data queries" (1.4) or
+    /// "I need connection edit drafts" (1.5). Future floors stay rejected.
     #[test]
-    fn host_api_advertises_the_floor_a_plan_api_plugin_declares() {
+    fn host_api_advertises_supported_floors() {
         let advertised = semver::Version::parse(SUPPORTED_PLUGIN_HOST_API_VERSION)
             .expect("the advertised Host API version must be semver");
         assert!(
-            semver::VersionReq::parse("^1.2").unwrap().matches(&advertised),
-            "the host must satisfy the plan API floor it asks plugins to declare"
+            semver::VersionReq::parse("^1.3").unwrap().matches(&advertised),
+            "the host must satisfy the schema metadata and clipboard-read floor it asks plugins to declare"
+        );
+        assert!(
+            semver::VersionReq::parse("^1.4").unwrap().matches(&advertised),
+            "the host must satisfy the data-query floor it asks plugins to declare"
         );
 
-        for requirement in ["^1.0", "^1.1", "^1.2", ">=1.1.0, <2.0.0"] {
+        for requirement in ["^1.0", "^1.1", "^1.2", "^1.3", "^1.4", "^1.5", ">=1.1.0, <2.0.0"] {
             assert!(host_api_requirement_errors(requirement).is_empty(), "{requirement} must be satisfiable");
         }
-        for requirement in [">=1.3.0", "^2.0"] {
+        for requirement in [">=1.6.0", "^2.0"] {
             assert!(!host_api_requirement_errors(requirement).is_empty(), "{requirement} must be rejected");
         }
     }
 
-    /// A minimal v1 manifest declaring `host.plans:read`, so the compatibility
-    /// result isolates `engines.host_api`.
+    /// A minimal v1 manifest exercising the accepted permission and API range.
     fn host_api_requirement_errors(requirement: &str) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("ui")).unwrap();
@@ -1645,10 +3016,215 @@ mod tests {
             "publisher": "example",
             "engines": { "dbx": ">=0.1.0", "host_api": requirement },
             "entrypoints": { "ui": { "root": "ui", "entry": "ui/index.html" } },
-            "permissions": ["host.plans:read"]
+            "permissions": ["host.connections:edit"]
         }))
         .unwrap();
         manifest.compatibility(dir.path(), "0.1.0").errors
+    }
+
+    #[test]
+    fn accepts_connection_table_and_routine_context_menu_targets() -> Result<(), Box<dyn std::error::Error>> {
+        for menu in ["connection", "table", "routine"] {
+            let (dir, manifest) = context_menu_manifest(menu)?;
+            let compatibility = manifest.compatibility(dir.path(), "0.1.0");
+            assert!(compatibility.compatible, "{menu}: {:?}", compatibility.errors);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_and_accepts_declarative_context_menu_workbench_without_backend() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let plugin_dir = tempfile::tempdir()?;
+        let workbench: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "workbench",
+            "id": "sample.main",
+            "label": "Sample"
+        }))?;
+        let context_menu: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.open",
+            "label": "Open Sample",
+            "menu": "connection",
+            "action": { "type": "open-workbench", "workbench": "sample.main" }
+        }))?;
+
+        let mut errors = Vec::new();
+        validate_contributions(&[workbench, context_menu], false, true, plugin_dir.path(), &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn dynamic_context_menu_requires_backend() -> Result<(), Box<dyn std::error::Error>> {
+        let plugin_dir = tempfile::tempdir()?;
+        let context_menu: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.tunnels",
+            "label": "Tunnels",
+            "menu": "connection",
+            "dynamic": true,
+            "action": { "type": "open-workbench", "workbench": "sample.main" }
+        }))?;
+        let workbench: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "workbench", "id": "sample.main", "label": "Sample"
+        }))?;
+        let mut errors = Vec::new();
+        validate_contributions(&[workbench, context_menu], false, true, plugin_dir.path(), &mut errors);
+        assert!(
+            errors.iter().any(|error| error
+                .contains("Dynamic context menu contribution 'sample.tunnels' requires a backend entrypoint")),
+            "{errors:?}"
+        );
+        let context_menu: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "context-menu", "id": "sample.tunnels", "label": "Tunnels", "menu": "connection", "dynamic": true
+        }))?;
+        let mut errors = Vec::new();
+        validate_contributions(&[context_menu], true, false, plugin_dir.path(), &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_dangling_and_invalid_context_menu_actions() -> Result<(), Box<dyn std::error::Error>> {
+        let plugin_dir = tempfile::tempdir()?;
+        let dangling: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.open",
+            "label": "Open Missing",
+            "menu": "table",
+            "action": { "type": "open-workbench", "workbench": "sample.missing" }
+        }))?;
+        let mut errors = Vec::new();
+        validate_contributions(&[dangling], false, true, plugin_dir.path(), &mut errors);
+        assert!(errors.iter().any(|error| error.contains("Context menu 'sample.open' references missing workbench 'sample.missing'")), "{errors:?}");
+        assert!(!errors.iter().any(|error| error.contains("requires a backend entrypoint")), "{errors:?}");
+
+        let unknown_action = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.open",
+            "label": "Open",
+            "menu": "connection",
+            "action": { "type": "invoke-sidecar", "method": "contextMenu/sample.open" }
+        }));
+        assert!(unknown_action.is_err());
+
+        let command_only_fields = serde_json::from_value::<PluginContribution>(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.open",
+            "label": "Open",
+            "menu": "connection",
+            "action": { "type": "open-workbench", "workbench": "sample.main", "presentation": "panel" }
+        }));
+        assert!(command_only_fields.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_context_menu_still_requires_a_backend_entrypoint() -> Result<(), Box<dyn std::error::Error>> {
+        let plugin_dir = tempfile::tempdir()?;
+        let legacy: PluginContribution = serde_json::from_value(serde_json::json!({
+            "type": "context-menu",
+            "id": "sample.legacy",
+            "label": "Legacy",
+            "menu": "connection"
+        }))?;
+
+        let mut errors = Vec::new();
+        validate_contributions(std::slice::from_ref(&legacy), false, false, plugin_dir.path(), &mut errors);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error == "Context menu contribution 'sample.legacy' requires a backend entrypoint"),
+            "{errors:?}"
+        );
+
+        let mut errors = Vec::new();
+        validate_contributions(&[legacy], true, false, plugin_dir.path(), &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_context_menu_targets() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, manifest) = context_menu_manifest("schema")?;
+        let compatibility = manifest.compatibility(dir.path(), "0.1.0");
+        assert!(!compatibility.compatible);
+        assert!(compatibility.errors.iter().any(|error| {
+            error == "Context menu 'io.dbx.example.inspect' declares unsupported menu 'schema'; only 'connection', 'table', and 'routine' are available"
+        }));
+        Ok(())
+    }
+
+    /// The runtime `PluginContribution` enum is the source of truth for
+    /// contribution `type` tags; the published schema's `contributions.oneOf`
+    /// must accept every one of them, or schema-validating tooling (CI,
+    /// editors) rejects manifests the host itself accepts. Adding a runtime
+    /// variant without extending the schema fails here.
+    #[test]
+    fn manifest_schema_lists_every_runtime_contribution_kind() {
+        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("plugins")
+            .join("manifest.schema.json");
+        let schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
+        let referenced: Vec<String> = schema["properties"]["contributions"]["items"]["oneOf"]
+            .as_array()
+            .expect("contributions.items.oneOf must be an array")
+            .iter()
+            .map(|entry| {
+                entry["$ref"]
+                    .as_str()
+                    .expect("every oneOf entry must be a $ref")
+                    .trim_start_matches("#/$defs/")
+                    .to_string()
+            })
+            .collect();
+
+        // Mirrors the PluginContribution variants and their kebab-case serde
+        // tags; the schema def names append "Contribution".
+        let kinds = [
+            ("connection-provider", "connectionProviderContribution"),
+            ("workbench", "workbenchContribution"),
+            ("filesystem-provider", "filesystemProviderContribution"),
+            ("context-menu", "contextMenuContribution"),
+            ("result-view", "resultViewContribution"),
+            ("command", "commandContribution"),
+            ("menus", "menusContribution"),
+            ("mcp", "mcpContribution"),
+        ];
+        assert_eq!(referenced, kinds.iter().map(|(_, def)| def.to_string()).collect::<Vec<_>>());
+        for (tag, def) in kinds {
+            assert_eq!(
+                schema["$defs"][def]["properties"]["type"]["const"], tag,
+                "schema def {def} must pin the {tag:?} contribution type tag"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_schema_context_menu_enum_matches_runtime_targets() {
+        let schema_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("plugins")
+            .join("manifest.schema.json");
+        let schema: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
+        let declared = schema["$defs"]["contextMenuContribution"]["properties"]["menu"]["enum"]
+            .as_array()
+            .expect("contextMenuContribution.menu.enum must be an array")
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(declared, ["connection", "table", "routine"]);
+        assert_eq!(
+            schema["$defs"]["contextMenuContribution"]["properties"]["action"]["$ref"],
+            "#/$defs/contextMenuAction"
+        );
+        assert_eq!(schema["$defs"]["contextMenuAction"]["properties"]["type"]["const"], "open-workbench");
+        assert_eq!(schema["$defs"]["contextMenuAction"]["required"], serde_json::json!(["type", "workbench"]));
     }
 
     #[test]
@@ -1748,6 +3324,30 @@ mod tests {
         let compatibility = manifest.compatibility(dir.path(), "0.6.16");
         assert!(!compatibility.compatible, "{:?}", compatibility.errors);
         assert!(compatibility.errors.iter().any(|error| error.contains(">=999.0.0")), "{:?}", compatibility.errors);
+    }
+
+    #[test]
+    fn compatibility_uses_stable_baseline_for_beta_dbx_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "io.dbx.beta",
+            "name": "Beta",
+            "version": "1.0.0",
+            "publisher": "example",
+            "engines": { "dbx": ">=0.6.63", "host_api": "^1.0" }
+        }))
+        .unwrap();
+
+        let beta = manifest.compatibility(dir.path(), "0.6.63-beta.20261101.3");
+        assert!(beta.compatible, "{:?}", beta.errors);
+
+        let too_new = manifest.compatibility(dir.path(), "0.6.62-beta.20261101.3");
+        assert!(!too_new.compatible, "{:?}", too_new.errors);
+        assert!(too_new.errors.iter().any(|error| error.contains("0.6.62-beta.20261101.3")), "{:?}", too_new.errors);
+
+        let stable = manifest.compatibility(dir.path(), "0.6.62");
+        assert!(!stable.compatible, "{:?}", stable.errors);
     }
 
     #[test]

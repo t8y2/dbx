@@ -65,6 +65,11 @@ try {
 
 function handle_open(): void
 {
+    $workerStartMethod = worker_start_method();
+    if ($workerStartMethod === null) {
+        respond_error(503, 'HTTP tunnel is unsupported on this PHP host: it requires PHP-FPM fastcgi_finish_request() or permission to spawn PHP CLI with popen()');
+    }
+
     $session = request_session();
     $host = request_param('dbx_target_host');
     $port = (int) request_param('dbx_target_port');
@@ -83,21 +88,36 @@ function handle_open(): void
     touch($dir . DIRECTORY_SEPARATOR . 'in.queue');
     touch($dir . DIRECTORY_SEPARATOR . 'out.queue');
 
-    if (function_exists('fastcgi_finish_request')) {
-        respond_json(['ok' => true], false);
-        fastcgi_finish_request();
-        run_worker($dir, $host, $port, $connectTimeout);
+    if ($workerStartMethod === 'fastcgi') {
+        run_worker($dir, $host, $port, $connectTimeout, true);
         exit;
     }
 
     if (spawn_worker($dir, $host, $port, $connectTimeout)) {
         if (wait_for_worker_start($dir, 2000)) {
-            respond_json(['ok' => true]);
+            wait_for_worker_connection($dir, $connectTimeout);
         }
+        touch($dir . DIRECTORY_SEPARATOR . 'close');
         respond_error(500, 'PHP tunnel worker did not start');
     }
 
-    respond_error(500, 'PHP tunnel requires PHP-FPM fastcgi_finish_request or permission to spawn PHP CLI');
+    respond_error(503, 'HTTP tunnel worker could not be started with popen()');
+}
+
+function worker_start_method(): ?string
+{
+    return select_worker_start_method(function_exists('fastcgi_finish_request'), function_exists('popen'));
+}
+
+function select_worker_start_method(bool $hasFastcgiFinishRequest, bool $hasPopen): ?string
+{
+    if ($hasFastcgiFinishRequest) {
+        return 'fastcgi';
+    }
+    if ($hasPopen) {
+        return 'popen';
+    }
+    return null;
 }
 
 function handle_write(): void
@@ -144,7 +164,7 @@ function handle_close(): void
     respond_json(['ok' => true]);
 }
 
-function run_worker(string $dir, string $host, int $port, int $connectTimeout): void
+function run_worker(string $dir, string $host, int $port, int $connectTimeout, bool $finishFastcgiOnConnect = false): void
 {
     global $DBX_TUNNEL_MAX_SESSION_SECONDS;
 
@@ -164,12 +184,23 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout): 
         STREAM_CLIENT_CONNECT
     );
     if (!$socket) {
-        write_error($dir, 'Failed to connect target database: ' . $errstr);
+        $message = 'Failed to connect target database: ' . $errstr;
+        write_error($dir, $message);
         mark_closed($dir);
+        if ($finishFastcgiOnConnect) {
+            respond_error(502, $message);
+        }
         return;
     }
 
     stream_set_blocking($socket, false);
+    if ($finishFastcgiOnConnect) {
+        respond_json(['ok' => true], false);
+        fastcgi_finish_request();
+    } else {
+        touch($dir . DIRECTORY_SEPARATOR . 'worker.connected');
+    }
+
     $expiresAt = time() + $DBX_TUNNEL_MAX_SESSION_SECONDS;
     $lastActivity = time();
     $idlePolls = 0;
@@ -297,6 +328,29 @@ function wait_for_worker_start(string $dir, int $timeoutMs): bool
         usleep(20000);
     } while (microtime(true) < $deadline);
     return false;
+}
+
+function wait_for_worker_connection(string $dir, int $connectTimeout): void
+{
+    $executionLimit = (int) ini_get('max_execution_time');
+    $workerWaitBudget = $connectTimeout + 15;
+    if ($executionLimit > 0 && $executionLimit < $workerWaitBudget && function_exists('set_time_limit')) {
+        @set_time_limit($workerWaitBudget);
+    }
+
+    $deadline = microtime(true) + $connectTimeout + 1;
+    do {
+        if (is_file($dir . DIRECTORY_SEPARATOR . 'worker.connected')) {
+            respond_json(['ok' => true]);
+        }
+        if (is_file($dir . DIRECTORY_SEPARATOR . 'closed')) {
+            ensure_session_alive($dir);
+        }
+        usleep(20000);
+    } while (microtime(true) < $deadline);
+
+    touch($dir . DIRECTORY_SEPARATOR . 'close');
+    respond_error(504, 'Timed out waiting for the tunnel worker to connect to the target database');
 }
 
 function append_chunk(string $dir, string $name, string $data): void

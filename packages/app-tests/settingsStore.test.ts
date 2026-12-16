@@ -142,6 +142,58 @@ test("table DDL wrapping defaults on and normalizes saved booleans independently
   assert.equal(settings.wordWrap, true);
 });
 
+test("compact browser width defaults safely and preserves supported saved widths", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.objectBrowserCompactWidth, 160);
+  for (const width of [160, 200, 240] as const) {
+    assert.equal(normalizeEditorSettings({ objectBrowserCompactWidth: width }).objectBrowserCompactWidth, width);
+  }
+  for (const value of [undefined, null, "200", 0, -1, 180, Infinity, NaN]) {
+    assert.equal(normalizeEditorSettings({ objectBrowserCompactWidth: value as any }).objectBrowserCompactWidth, 160);
+  }
+});
+
+test("compact browser width persists and reloads through editor settings", async () => {
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ objectBrowserCompactWidth: 240 });
+    assert.equal(store.editorSettings.objectBrowserCompactWidth, 240);
+    await vi.waitFor(() => {
+      assert.equal(saveEditorSettingsMock.mock.calls.at(-1)?.[0]?.objectBrowserCompactWidth, 240);
+      assert.equal(JSON.parse(localStorage.getItem("dbx-app-state:editor_settings") || "{}").objectBrowserCompactWidth, 240);
+    });
+    setActivePinia(createPinia());
+    const restored = useSettingsStore();
+    await restored.initEditorSettings();
+    assert.equal(restored.editorSettings.objectBrowserCompactWidth, 240);
+    restored.updateEditorSettings({ objectBrowserCompactWidth: -1 as any });
+    assert.equal(restored.editorSettings.objectBrowserCompactWidth, 160);
+  });
+});
+
+test("data grid column width mode defaults to content and normalizes saved values", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridColumnWidthMode, "content");
+  assert.equal(normalizeEditorSettings({}).dataGridColumnWidthMode, "content");
+  assert.equal(normalizeEditorSettings({ dataGridColumnWidthMode: "content" }).dataGridColumnWidthMode, "content");
+  assert.equal(normalizeEditorSettings({ dataGridColumnWidthMode: "invalid" as any }).dataGridColumnWidthMode, "content");
+});
+
+test("updateEditorSettings persists the data grid column width mode", async () => {
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+
+    store.updateEditorSettings({ dataGridColumnWidthMode: "content" });
+    assert.equal(store.editorSettings.dataGridColumnWidthMode, "content");
+    await vi.waitFor(() => {
+      const saved = saveEditorSettingsMock.mock.calls.at(-1)?.[0] as { dataGridColumnWidthMode?: string } | undefined;
+      assert.equal(saved?.dataGridColumnWidthMode, "content");
+    });
+  });
+});
+
 test("updateEditorSettings persists completion column sort toggles", async () => {
   await withMockLocalStorage({}, async () => {
     setActivePinia(createPinia());
@@ -236,17 +288,6 @@ test("migrates legacy execute-all settings to current once and preserves later e
     await reloadedStore.initEditorSettings();
     assert.equal(reloadedStore.editorSettings.executeMode, "all");
   });
-});
-
-test("shows the table-open page size control in the Data settings tab", () => {
-  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-  const dataSectionStart = source.indexOf("activeSettingsTab === 'data'");
-  const nextSectionStart = source.indexOf("activeSettingsTab === 'shortcuts'", dataSectionStart);
-  const control = source.indexOf('id="table-open-page-size"');
-
-  assert.ok(dataSectionStart >= 0);
-  assert.ok(nextSectionStart > dataSectionStart);
-  assert.ok(control > dataSectionStart && control < nextSectionStart);
 });
 
 test("defaults export batch size to 2000 rows", () => {
@@ -376,14 +417,6 @@ test("defaults saved SQL to its saved target and normalizes persisted target mod
   assert.equal(normalizeEditorSettings({ savedSqlOpenTargetMode: "invalid" as any }).savedSqlOpenTargetMode, "saved");
 });
 
-test("shows the saved SQL target selector in Editor settings", () => {
-  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-
-  assert.match(source, /id="editor-saved-sql-open-target"/);
-  assert.match(source, /<SelectItem value="saved">/);
-  assert.match(source, /<SelectItem value="current">/);
-});
-
 test("defaults Vim mode to off and preserves saved booleans", () => {
   assert.equal(DEFAULT_EDITOR_SETTINGS.vimModeEnabled, false);
   assert.equal(normalizeEditorSettings({}).vimModeEnabled, false);
@@ -503,6 +536,8 @@ test("defaults shortcut settings", () => {
   assert.equal(settings.shortcuts.copySidebarSelection, "Mod+C");
   assert.equal(settings.shortcuts.pasteSidebarSelection, "Mod+V");
   assert.equal(settings.shortcuts.editSidebarConnection, "Mod+E");
+  assert.equal(settings.shortcuts.disconnectSidebarConnection, "Shift+Mod+E");
+  assert.equal(settings.shortcuts.editSidebarTableStructure, "F4");
 });
 
 test("keeps saved shortcut overrides", () => {
@@ -516,6 +551,7 @@ test("keeps saved shortcut overrides", () => {
       openSettings: "Shift+Mod+P",
       zoomInUi: "Alt+Mod+=",
       editSidebarConnection: "Alt+E",
+      disconnectSidebarConnection: "Alt+D",
     } as any,
   });
 
@@ -528,6 +564,7 @@ test("keeps saved shortcut overrides", () => {
   assert.equal(settings.shortcuts.openSettings, "Shift+Mod+P");
   assert.equal(settings.shortcuts.zoomInUi, "Alt+Mod+=");
   assert.equal(settings.shortcuts.editSidebarConnection, "Alt+E");
+  assert.equal(settings.shortcuts.disconnectSidebarConnection, "Alt+D");
   assert.equal(settings.shortcuts.saveSql, "Mod+S");
 });
 
@@ -629,24 +666,75 @@ test("defaults sidebar horizontal scroll to off", () => {
 });
 
 test("defaults data grid header display settings", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridTransposeMetadataInInfoColumn, false);
+  assert.equal(normalizeEditorSettings({}).dataGridTransposeMetadataInInfoColumn, false);
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridColumnCommentsInInfoArea, false);
+  assert.equal(normalizeEditorSettings({}).dataGridColumnCommentsInInfoArea, false);
   assert.equal(DEFAULT_EDITOR_SETTINGS.showColumnCommentsInHeader, true);
-  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridShowTransposeFieldMetadata, false);
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridShowTransposeFieldMetadata, true);
   assert.equal(DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions, true);
   assert.equal(normalizeEditorSettings({}).showColumnCommentsInHeader, true);
-  assert.equal(normalizeEditorSettings({}).dataGridShowTransposeFieldMetadata, false);
+  assert.equal(normalizeEditorSettings({}).dataGridShowTransposeFieldMetadata, true);
   assert.equal(normalizeEditorSettings({}).compactColumnHeaderActions, true);
 });
 
 test("keeps saved data grid header display settings", () => {
   const settings = normalizeEditorSettings({
+    dataGridTransposeMetadataInInfoColumn: true,
+    dataGridColumnCommentsInInfoArea: true,
     showColumnCommentsInHeader: true,
-    dataGridShowTransposeFieldMetadata: true,
+    dataGridShowTransposeFieldMetadata: false,
     compactColumnHeaderActions: false,
   } as any);
 
   assert.equal(settings.showColumnCommentsInHeader, true);
-  assert.equal(settings.dataGridShowTransposeFieldMetadata, true);
+  assert.equal(settings.dataGridTransposeMetadataInInfoColumn, true);
+  assert.equal(settings.dataGridColumnCommentsInInfoArea, true);
+  assert.equal(settings.dataGridShowTransposeFieldMetadata, false);
   assert.equal(settings.compactColumnHeaderActions, false);
+});
+
+test("updates column comment placement through the store", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ dataGridColumnCommentsInInfoArea: true });
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, true);
+  store.updateEditorSettings({ dataGridColumnCommentsInInfoArea: false });
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, false);
+  store.updateEditorSettings({ dataGridTransposeMetadataInInfoColumn: true });
+  assert.equal(store.editorSettings.dataGridTransposeMetadataInInfoColumn, true);
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, false);
+  store.updateEditorSettings({ dataGridTransposeMetadataInInfoColumn: false });
+  assert.equal(store.editorSettings.dataGridTransposeMetadataInInfoColumn, false);
+});
+
+test("defaults column header hover tooltips to on", () => {
+  // Existing installs have no persisted flag, so the grid must keep showing the
+  // header tooltip until the user opts out.
+  assert.equal(DEFAULT_EDITOR_SETTINGS.showColumnHeaderTooltips, true);
+  assert.equal(normalizeEditorSettings({}).showColumnHeaderTooltips, true);
+  assert.equal(normalizeEditorSettings({ showColumnHeaderTooltips: undefined } as any).showColumnHeaderTooltips, true);
+});
+
+test("keeps a disabled column header hover tooltip preference", () => {
+  assert.equal(normalizeEditorSettings({ showColumnHeaderTooltips: false } as any).showColumnHeaderTooltips, false);
+  assert.equal(normalizeEditorSettings({ showColumnHeaderTooltips: true } as any).showColumnHeaderTooltips, true);
+});
+
+test("updates the column header hover tooltip preference through the store", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+
+  assert.equal(store.editorSettings.showColumnHeaderTooltips, true);
+
+  store.updateEditorSettings({ showColumnHeaderTooltips: false });
+  assert.equal(store.editorSettings.showColumnHeaderTooltips, false);
+
+  store.updateEditorSettings({ showColumnTypesInHeader: false });
+  assert.equal(store.editorSettings.showColumnHeaderTooltips, false);
+
+  store.updateEditorSettings({ showColumnHeaderTooltips: true });
+  assert.equal(store.editorSettings.showColumnHeaderTooltips, true);
 });
 
 test("normalizes data grid render mode", () => {
@@ -662,7 +750,7 @@ test("normalizes table font size", () => {
   assert.equal(normalizeEditorSettings({ tableFontSize: 12 }).tableFontSize, 12);
   assert.equal(normalizeEditorSettings({ tableFontSize: 14.6 }).tableFontSize, 15);
   assert.equal(normalizeEditorSettings({ tableFontSize: 8 }).tableFontSize, 8);
-  assert.equal(normalizeEditorSettings({ tableFontSize: 20 }).tableFontSize, 16);
+  assert.equal(normalizeEditorSettings({ tableFontSize: 28 }).tableFontSize, 28);
   assert.equal(normalizeEditorSettings({ tableFontSize: "large" as any }).tableFontSize, 13);
 });
 
@@ -950,7 +1038,7 @@ test("AI provider presets include common hosted and local providers", () => {
   assert.equal(AI_PROVIDER_PRESETS.deepseek.endpoint, "https://api.deepseek.com/v1");
   assert.equal(AI_PROVIDER_PRESETS.deepseek.model, "deepseek-v4-flash");
   assert.equal(AI_PROVIDER_PRESETS.minimax.endpoint, "https://api.minimax.io/v1");
-  assert.equal(AI_PROVIDER_PRESETS.minimax.model, "MiniMax-M3");
+  assert.equal(AI_PROVIDER_PRESETS.minimax.model, "MiniMax-M3.1-Flash");
   assert.equal(AI_PROVIDER_PRESETS.minimax.authMethod, "bearer");
   assert.equal(AI_PROVIDER_PRESETS.minimax.requiresApiKey, true);
   assert.equal(AI_PROVIDER_PRESETS.minimax.iconSlug, "minimax");
@@ -1009,18 +1097,21 @@ test("AI provider presets include common hosted and local providers", () => {
 });
 
 test("AI partner presets reuse a supported runtime adapter", () => {
-  const jalapeno = AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === "jalapeno-cloud");
+  assert.ok(AI_PROVIDER_PARTNER_PRESETS.length > 0);
 
-  assert.ok(jalapeno);
-  assert.equal(jalapeno.provider, "openai-compatible");
-  assert.equal(jalapeno.endpoint, "https://api.jalapeno-cloud.ai/v1");
-  assert.ok(jalapeno.model);
-  assert.ok(jalapeno.models.some(({ name }) => name === jalapeno.model));
-  assert.equal(jalapeno.requiresApiKey, true);
-  assert.equal(jalapeno.websiteUrl, "https://www.jalapeno-cloud.ai/dbx");
-  assert.equal(jalapeno.apiKeyUrl, "https://www.jalapeno-cloud.ai/dbx");
-  assert.equal(getAiProviderPreset("openai-compatible", "https://api.jalapeno-cloud.ai/v1/").label, "Jalapeno Cloud");
-  assert.equal(getAiProviderPresetId("openai-compatible", "https://api.jalapeno-cloud.ai/v1/"), "jalapeno-cloud");
+  for (const preset of AI_PROVIDER_PARTNER_PRESETS) {
+    assert.equal(preset.provider, "openai-compatible");
+    assert.ok(preset.endpoint.trim());
+    assert.ok(preset.websiteUrl);
+    assert.ok(preset.apiKeyUrl);
+    assert.equal(preset.requiresApiKey, true);
+    if (preset.model) {
+      assert.ok(preset.models?.some(({ name }) => name === preset.model));
+    }
+    assert.equal(getAiProviderPreset(preset.provider, `${preset.endpoint}/`).label, preset.label);
+    assert.equal(getAiProviderPresetId(preset.provider, `${preset.endpoint}/`), preset.id);
+  }
+
   assert.equal(getAiProviderPreset("openai-compatible", "https://api.example.com/v1").label, "OpenAI Compatible");
 });
 
@@ -1029,7 +1120,7 @@ test("API AI provider settings expose and persist a default model ID", () => {
   const modelControl = source.indexOf('<Input v-model="aiEditModel"');
 
   assert.ok(modelControl >= 0);
-  assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);
+  assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCcSwitchProvider && !aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);
   assert.match(source, /model:\s*aiEditModel\.value/);
 });
 
@@ -1044,7 +1135,6 @@ test("AI connection test uses the model currently entered in the config form", (
   assert.match(testConnection, /const config = currentAiEditConfig\(\);[\s\S]*aiTestConnection\(config\)/);
   assert.doesNotMatch(testConnection, /activeModel|config\.model\s*=/);
 });
-
 test("normalizes legacy AI config and fills provider defaults", () => {
   const legacy = normalizeAiConfig({
     provider: "openai",
@@ -1106,9 +1196,11 @@ test("normalizes legacy AI config and fills provider defaults", () => {
     provider: "opencode-cli",
     opencodeCliPath: " /opt/homebrew/bin/opencode ",
     opencodeCliEnv: { HTTPS_PROXY: "http://proxy:9800" },
+    opencodeCliVersion: " v2 ",
   } as any);
   assert.equal(openCode.opencodeCliPath, "/opt/homebrew/bin/opencode");
   assert.deepEqual(openCode.opencodeCliEnv, { HTTPS_PROXY: "http://proxy:9800" });
+  assert.equal(openCode.opencodeCliVersion, "v2");
   assert.equal(openCode.model, "default");
   const grokCli = normalizeAiConfig({
     provider: "grok-cli",
@@ -1170,22 +1262,6 @@ test("normalizeEditorSettings clamps UI scale into the supported range", () => {
 
 test("normalizeEditorSettings keeps valid UI scales with two-decimal precision", () => {
   assert.equal(normalizeEditorSettings({ uiScale: 1.125 }).uiScale, 1.13);
-});
-
-test("shows persisted UI scales that are not available as presets", () => {
-  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-
-  assert.match(source, /<SelectValue>\{\{ Math\.round\(editUiScale \* 100\) \}\}%<\/SelectValue>/);
-});
-
-test("settings page resets content scroll when switching categories", () => {
-  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-
-  assert.match(source, /const settingsContentScrollRef = ref<HTMLElement \| null>\(null\)/);
-  assert.match(source, /function resetSettingsContentScroll\(\)/);
-  assert.match(source, /if \(scroller\) scroller\.scrollTop = 0/);
-  assert.match(source, /watch\(activeSettingsTab, async \(tab\) => \{\s+void resetSettingsContentScroll\(\);/);
-  assert.match(source, /ref="settingsContentScrollRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden/);
 });
 
 test("defaults SQL formatter settings", () => {
@@ -1275,4 +1351,39 @@ test("does not leak migrated SQL formatter mutations into defaults", async () =>
       DEFAULT_SQL_FORMATTER_SETTINGS.keywordCase = formatterDefaultKeywordCase;
     }
   });
+});
+
+test("normalizes tabMenuPreferences allowing closeAll promotion and reordering while keeping close fixed", () => {
+  const normalized = normalizeEditorSettings({
+    tabMenuPreferences: {
+      placements: {
+        close: "hidden",
+        closeAfter: "top",
+        closeAll: "top",
+      },
+      order: ["close", "closeAfter", "closeAll"],
+    },
+  });
+
+  assert.deepEqual(normalized.tabMenuPreferences, {
+    placements: {
+      closeAfter: "top",
+      closeAll: "top",
+    },
+    order: ["close", "closeAfter", "closeAll"],
+  });
+});
+
+test("normalizes and updates the default DDL display mode (#16751)", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode, "original");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "invalid" as any }).ddlDisplayMode, "formatted");
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ ddlDisplayMode: "original" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "original");
+  store.updateEditorSettings({ ddlDisplayMode: "formatted" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
 });

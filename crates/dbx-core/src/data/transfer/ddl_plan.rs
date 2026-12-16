@@ -1,16 +1,25 @@
 //! Prepare target CREATE TABLE and deferred foreign keys without executing DDL.
 //!
-//! The transfer pass and the ownership preview share this planning helper so both always
-//! agree on the DDL that will run and the names it will use. Nothing here executes DDL:
-//! execution stays with `execute_transfer_create_table_ddl_on_pool` and the caller.
+//! The transfer pass and the structure-only SQL preview share this planning helper, so both
+//! always agree on the DDL that will run and the names it will use. Nothing here executes
+//! DDL: execution stays with `execute_transfer_create_table_ddl_on_pool` and the caller. The
+//! preview is still a plan, not a frozen script — the transfer pass re-reads source and
+//! target metadata (and re-runs its fail-closed checks) when it starts.
 
 use super::*;
 
+fn xugu_table_ddl_is_unavailable(sql: &str) -> bool {
+    sql.trim().is_empty() || sql.contains("XuguDB did not expose enough metadata to reconstruct")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct PreparedTableDdl {
+pub(crate) struct PreparedTableDdl {
     pub ddl: String,
     pub reused_source_ddl: bool,
     pub deferred_fk_alters: Vec<String>,
+    pub deferred_fk_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_evidence: Option<serde_json::Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -26,7 +35,40 @@ pub(super) async fn prepare_table_ddl(
     table_comment: Option<&str>,
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
 ) -> Result<PreparedTableDdl, String> {
+    if mysql_xugu::is_pair(source_db_type, target_db_type) {
+        let ddl = crate::schema::get_table_transfer_ddl_core(
+            state,
+            &request.source_connection_id,
+            &request.source_database,
+            &request.source_schema,
+            table,
+        )
+        .await
+        .map_err(|error| format!("Cannot read complete MySQL DDL for '{table}': {error}"))?;
+        return mysql_xugu::prepare(&ddl, columns, &request.target_schema, target_table, request.strip_not_null);
+    }
+    if oracle_xugu::is_pair(source_db_type, target_db_type) {
+        let ddl = oracle_xugu::source_ddl(state, request, source_pool_key, table).await?;
+        return oracle_xugu::prepare(
+            &ddl,
+            columns,
+            &request.source_schema,
+            table,
+            &request.target_schema,
+            target_table,
+            table_comment,
+            request.strip_not_null,
+        );
+    }
+    let source_columns = if request.has_package_selection() {
+        Some(serde_json::to_value(columns).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
     let rebuild = request.drop_target_before_create;
+    // Every column reference below (CREATE TABLE, keys) uses the target-side names.
+    let target_columns = request.target_columns(columns);
+    let columns = target_columns.as_slice();
 
     let foreign_keys = if let Some(foreign_keys) = known_foreign_keys.get(table) {
         foreign_keys.clone()
@@ -77,9 +119,16 @@ pub(super) async fn prepare_table_ddl(
         target_db_type,
         source_driver_profile.as_deref(),
         target_driver_profile.as_deref(),
-        target_table == table,
+        target_table == table && request.preserves_column_names(),
     ) && (request.quote_target_column_names
         || !matches!(target_db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss));
+    let effective_strip_not_null = request.strip_not_null
+        && supports_transfer_strip_not_null(
+            source_db_type,
+            target_db_type,
+            source_driver_profile.as_deref(),
+            target_driver_profile.as_deref(),
+        );
 
     // A rebuild recreates the source structure exactly. When the structure comes from
     // the source DDL (the `can_reuse` path) the column list is only used for data
@@ -98,6 +147,7 @@ pub(super) async fn prepare_table_ddl(
     }
 
     let mut reused_source_ddl = false;
+    let mut source_definition = None;
     let ddl = if can_reuse {
         let (source_ddl, source_ddl_was_read) = if let Some(catalog) =
             resolve_external_transfer_catalog(request.source_catalog.as_deref(), source_db_type)
@@ -116,7 +166,9 @@ pub(super) async fn prepare_table_ddl(
             match db::doris::get_catalog_table_ddl(&pool, catalog, &request.source_database, table).await {
                 Ok(ddl) => (ddl, true),
                 Err(err) => {
-                    log::warn!("[transfer] catalog DDL read failed for {table} in catalog '{catalog}': {err}; falling back to generated DDL");
+                    log::warn!(
+                        "[transfer] catalog DDL read failed for {table} in catalog '{catalog}': {err}; falling back to generated DDL"
+                    );
                     (
                         generate_create_table_ddl_with_column_quoting(
                             columns,
@@ -134,19 +186,52 @@ pub(super) async fn prepare_table_ddl(
                 }
             }
         } else {
-            match crate::schema::get_table_ddl_core(
-                state,
-                &request.source_connection_id,
-                &request.source_database,
-                &request.source_schema,
-                table,
-                None,
-            )
-            .await
+            let partition_ddl = if !rebuild
+                && matches!((source_db_type, target_db_type), (DatabaseType::Postgres, DatabaseType::Postgres))
+                && matches!(target_driver_profile.as_deref(), None | Some("postgres"))
             {
+                crate::schema::get_postgres_selected_partition_ddl(
+                    state,
+                    &request.source_connection_id,
+                    &request.source_database,
+                    &request.source_schema,
+                    table,
+                    &request.tables,
+                    None,
+                )
+                .await?
+            } else {
+                None
+            };
+            let source_ddl = match partition_ddl {
+                Some(ddl) => Ok(ddl),
+                None => {
+                    crate::schema::get_table_transfer_ddl_core(
+                        state,
+                        &request.source_connection_id,
+                        &request.source_database,
+                        &request.source_schema,
+                        table,
+                    )
+                    .await
+                }
+            };
+            match source_ddl {
+                Ok(ddl)
+                    if matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
+                        && xugu_table_ddl_is_unavailable(&ddl) =>
+                {
+                    return Err(format!(
+                        "Cannot transfer Xugu table '{table}': the source Agent could not return complete table DDL. \
+                         Check metadata privileges and retry; generating a reduced table definition could lose identity, \
+                         constraints, indexes, or partitioning."
+                    ));
+                }
                 Ok(ddl) => (ddl, true),
                 Err(e)
-                    if rebuild || matches!((source_db_type, target_db_type), (DatabaseType::H2, DatabaseType::H2)) =>
+                    if rebuild
+                        || matches!((source_db_type, target_db_type), (DatabaseType::H2, DatabaseType::H2))
+                        || matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu)) =>
                 {
                     // Rebuilds and H2-to-H2 transfers must not silently discard source
                     // constraints or generated columns when native DDL cannot be read.
@@ -168,6 +253,9 @@ pub(super) async fn prepare_table_ddl(
                 ),
             }
         };
+        if source_columns.is_some() && source_ddl_was_read {
+            source_definition = Some(source_ddl.clone());
+        }
         if contains_oceanbase_mysql_table_options(&source_ddl)
             && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile.as_deref())
         {
@@ -192,7 +280,17 @@ pub(super) async fn prepare_table_ddl(
             target_table,
         ) {
             reused_source_ddl = source_ddl_was_read;
-            rewritten
+            // openGauss's `pg_get_tabledef()` DDL carries storage options the PG-compatible
+            // targets reject (`WITH (orientation=row, compression=no)` → #9037). The profiles
+            // are passed in because a plain PostgreSQL connection profiled as openGauss reads
+            // that same DDL.
+            normalize_reused_opengauss_table_ddl(
+                &rewritten,
+                source_db_type,
+                source_driver_profile.as_deref(),
+                target_db_type,
+                target_driver_profile.as_deref(),
+            )
         } else {
             // The reused DDL's CREATE TABLE head could not be renamed safely; fall back
             // to the generated DDL rather than creating the table under the wrong name.
@@ -209,32 +307,60 @@ pub(super) async fn prepare_table_ddl(
             )
         }
     } else {
-        generate_create_table_ddl_with_column_quoting(
+        generate_create_table_ddl_with_source_profile(
             columns,
             target_table,
             &request.source_schema,
             &request.target_schema,
             target_db_type,
             source_db_type,
+            source_driver_profile.as_deref(),
             table_comment,
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
+            effective_strip_not_null,
         )
+    };
+
+    // PostgreSQL's IF NOT EXISTS also suppresses a conflict with an index or
+    // sequence. Let the executor see the failure and verify the target kind.
+    let mut ddl = if *target_db_type == DatabaseType::Postgres {
+        match ddl.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+            Some(tail) => format!("CREATE TABLE {tail}"),
+            None => ddl,
+        }
+    } else {
+        ddl
     };
 
     // MySQL-family targets: defer the foreign keys to ALTER statements so the table
     // creation order never has to satisfy foreign key dependencies (a foreign key cycle
     // has no valid CREATE TABLE order at all). The rebuild path above guarantees the
     // metadata behind `foreign_keys` is trustworthy before anything is stripped.
-    let mut ddl = ddl;
     let mut deferred_fk_alters = Vec::new();
+    let mut deferred_fk_names = Vec::new();
     if supports_deferred_mysql_foreign_keys(target_db_type) && !foreign_keys.is_empty() {
         ddl = strip_inline_foreign_key_constraint_lines(&ddl);
+        deferred_fk_names = group_foreign_keys_by_constraint_name(&foreign_keys)
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
         deferred_fk_alters =
             generate_mysql_foreign_key_alter_statements(&foreign_keys, request, target_table, target_db_type);
     }
 
-    Ok(PreparedTableDdl { ddl, reused_source_ddl, deferred_fk_alters })
+    let source_evidence = source_columns.map(|columns| {
+        serde_json::json!({
+            "columns": columns,
+            "tableComment": table_comment,
+            "foreignKeys": foreign_keys,
+            "sourceDdl": source_definition,
+            "sourceDriverProfile": source_driver_profile,
+            "targetDriverProfile": target_driver_profile,
+            "stripNotNull": effective_strip_not_null,
+        })
+    });
+    Ok(PreparedTableDdl { ddl, reused_source_ddl, deferred_fk_alters, deferred_fk_names, source_evidence })
 }
 
 #[cfg(test)]
@@ -244,7 +370,7 @@ mod tests {
 
     async fn state_fixture() -> (Arc<AppState>, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
-        let storage = crate::storage::Storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
         let state = Arc::new(AppState::new_with_plugin_dir(storage, directory.path().join("plugins")));
         (state, directory)
     }
@@ -271,6 +397,67 @@ mod tests {
             },
             db::ColumnInfo { name: "parent_id".into(), data_type: "INTEGER".into(), ..Default::default() },
         ]
+    }
+
+    #[tokio::test]
+    async fn package_table_plans_keep_generation_inputs_without_changing_legacy_payloads() {
+        let (state, _directory) = state_fixture().await;
+        let mut request = request(false);
+        let source_columns = columns();
+        let known = HashMap::from([("child".into(), Vec::new())]);
+        let ordinary = prepare_table_ddl(
+            &state,
+            &request,
+            "child",
+            "renamed",
+            &DatabaseType::Oracle,
+            &DatabaseType::OceanbaseOracle,
+            "unused-source-pool",
+            &source_columns,
+            Some("source comment"),
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(ordinary.source_evidence.is_none());
+        assert!(serde_json::to_value(&ordinary).unwrap().get("source_evidence").is_none());
+        request.objects =
+            Some(vec![TransferObjectSelection { object_type: TransferObjectKind::Package, names: vec!["P".into()] }]);
+        let reviewed = prepare_table_ddl(
+            &state,
+            &request,
+            "child",
+            "renamed",
+            &DatabaseType::Oracle,
+            &DatabaseType::OceanbaseOracle,
+            "unused-source-pool",
+            &source_columns,
+            Some("source comment"),
+            &known,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reviewed.ddl, ordinary.ddl);
+        assert!(!reviewed.reused_source_ddl);
+        let evidence = reviewed.source_evidence.unwrap();
+        assert_eq!(evidence["columns"], serde_json::to_value(&source_columns).unwrap());
+        assert_eq!(evidence["tableComment"], "source comment");
+        assert!(evidence["sourceDdl"].is_null());
+        let changed = prepare_table_ddl(
+            &state,
+            &request,
+            "child",
+            "renamed",
+            &DatabaseType::Oracle,
+            &DatabaseType::OceanbaseOracle,
+            "unused-source-pool",
+            &source_columns,
+            Some("changed comment"),
+            &known,
+        )
+        .await
+        .unwrap();
+        assert_ne!(changed.source_evidence.unwrap(), evidence);
     }
 
     #[tokio::test]
@@ -428,9 +615,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(prepared.deferred_fk_alters, vec![
-            "ALTER TABLE `resolved_child` ADD CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT"
-        ]);
+        assert_eq!(
+            prepared.deferred_fk_alters,
+            vec![
+                "ALTER TABLE `resolved_child` ADD CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT"
+            ]
+        );
         assert!(prepared.ddl.contains("`resolved_child`"), "{}", prepared.ddl);
     }
 
@@ -454,5 +644,244 @@ mod tests {
             .await;
             assert!(result.is_err(), "incomplete source metadata must fail before any target DDL: {result:?}");
         }
+    }
+
+    #[test]
+    fn xugu_native_ddl_placeholder_or_empty_text_is_not_treated_as_a_valid_table_definition() {
+        assert!(xugu_table_ddl_is_unavailable("  "));
+        assert!(xugu_table_ddl_is_unavailable(
+            "-- XuguDB did not expose enough metadata to reconstruct APP.T.\n-- grant access"
+        ));
+        assert!(!xugu_table_ddl_is_unavailable("CREATE TABLE \"APP\".\"T\" (\"ID\" INTEGER)"));
+    }
+
+    #[tokio::test]
+    async fn prepare_table_ddl_strip_not_null_for_sqlserver_to_oracle_preserves_pk_and_strips_non_pk() {
+        let (state, _directory) = state_fixture().await;
+        let source_columns = vec![
+            db::ColumnInfo { name: "ID".into(), data_type: "int".into(), is_primary_key: true, ..Default::default() },
+            db::ColumnInfo { name: "TITLE".into(), data_type: "nvarchar(100)".into(), ..Default::default() },
+            db::ColumnInfo {
+                name: "OPTIONAL_NOTE".into(),
+                data_type: "varchar(50)".into(),
+                is_nullable: true,
+                ..Default::default()
+            },
+        ];
+        let known = HashMap::from([("items".into(), Vec::new())]);
+
+        let mut default_req = request(false);
+        default_req.strip_not_null = false;
+        let kept = prepare_table_ddl(
+            &state,
+            &default_req,
+            "items",
+            "ITEMS",
+            &DatabaseType::SqlServer,
+            &DatabaseType::Oracle,
+            "unused-source-pool",
+            &source_columns,
+            None,
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(kept.ddl.contains("\"ID\" INTEGER NOT NULL"), "{}", kept.ddl);
+        assert!(kept.ddl.contains("\"TITLE\" VARCHAR(100 CHAR) NOT NULL"), "{}", kept.ddl);
+
+        let mut stripped_req = request(false);
+        stripped_req.strip_not_null = true;
+        let stripped = prepare_table_ddl(
+            &state,
+            &stripped_req,
+            "items",
+            "ITEMS",
+            &DatabaseType::SqlServer,
+            &DatabaseType::Oracle,
+            "unused-source-pool",
+            &source_columns,
+            None,
+            &known,
+        )
+        .await
+        .unwrap();
+        assert!(!stripped.reused_source_ddl);
+        assert!(stripped.ddl.contains("\"ID\" INTEGER NOT NULL"), "{}", stripped.ddl);
+        assert!(stripped.ddl.contains("\"TITLE\" VARCHAR(100 CHAR),"), "{}", stripped.ddl);
+        assert!(!stripped.ddl.contains("\"TITLE\" VARCHAR(100 CHAR) NOT NULL"), "{}", stripped.ddl);
+        assert!(stripped.ddl.contains("PRIMARY KEY (\"ID\")"), "{}", stripped.ddl);
+    }
+
+    #[test]
+    fn same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null() {
+        // `preview_transfer_ownership` + `transfer_table` debug futures exceed
+        // Linux's 2 MiB default test-thread stack; run on a 16 MiB stack thread.
+        let handle = std::thread::Builder::new()
+            .name("same-dialect-strip-not-null".to_string())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build same-dialect strip_not_null test runtime")
+                    .block_on(
+                        run_same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null(),
+                    );
+            })
+            .expect("spawn same-dialect strip_not_null test thread");
+        if let Err(panic) = handle.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    async fn run_same_dialect_preview_and_target_table_preserve_generated_check_and_table_options_even_with_strip_not_null(
+    ) {
+        let (state, directory) = state_fixture().await;
+        let source_path = directory.path().join("source_rich.db");
+        let target_path = directory.path().join("target_rich.db");
+        let source_pool =
+            crate::db::sqlite::connect_path_create_if_missing(source_path.to_str().unwrap()).await.unwrap();
+        let target_pool =
+            crate::db::sqlite::connect_path_create_if_missing(target_path.to_str().unwrap()).await.unwrap();
+        source_pool
+            .with_connection(|connection| {
+                connection
+                    .execute_batch(
+                        "CREATE TABLE rich_items (
+                            id TEXT PRIMARY KEY NOT NULL,
+                            code TEXT NOT NULL,
+                            amount INTEGER NOT NULL CHECK (amount >= 0),
+                            tag TEXT GENERATED ALWAYS AS (code || '_gen') STORED
+                        ) STRICT, WITHOUT ROWID;",
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        for (id, path) in [("source", &source_path), ("target", &target_path)] {
+            let config: ConnectionConfig = serde_json::from_value(json!({
+                "id": id, "name": id, "db_type": "sqlite", "host": path.to_str().unwrap(),
+                "port": 0, "username": "", "password": "", "database": null,
+                "one_time": false, "save_password": false, "read_only": false
+            }))
+            .unwrap();
+            state.configs.write().await.insert(id.into(), config);
+        }
+        let source_pool_key = ensure_transfer_pool(&state, "source", "main", None).await.unwrap();
+        let target_pool_key = ensure_transfer_pool(&state, "target", "main", None).await.unwrap();
+        let source_columns = crate::db::sqlite::get_columns(&source_pool, "main", "rich_items").await.unwrap();
+
+        let mut req = request(false);
+        req.tables = vec!["rich_items".into()];
+        req.content = TransferContent::StructureOnly;
+        req.strip_not_null = true;
+
+        // 1. Structure preview must reuse native DDL intact (generated column, CHECK, STRICT, WITHOUT ROWID, NOT NULL).
+        let ownership_preview = Box::pin(preview_transfer_ownership(
+            &state,
+            &req,
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &target_pool_key,
+        ))
+        .await
+        .unwrap();
+        let structure = ownership_preview.structure.expect("structure-only preview must be present");
+        assert_eq!(structure.tables.len(), 1);
+        let preview_sql = &structure.tables[0].sql;
+        assert!(preview_sql.contains("GENERATED ALWAYS AS"), "preview lost generated column: {preview_sql}");
+        assert!(preview_sql.contains("CHECK (amount >= 0)"), "preview lost CHECK constraint: {preview_sql}");
+        assert!(preview_sql.contains("STRICT"), "preview lost STRICT table option: {preview_sql}");
+        assert!(preview_sql.contains("WITHOUT ROWID"), "preview lost WITHOUT ROWID table option: {preview_sql}");
+        assert!(
+            preview_sql.contains("code TEXT NOT NULL"),
+            "preview unexpectedly mutated same-dialect NOT NULL: {preview_sql}"
+        );
+
+        // 2. prepare_table_ddl directly must confirm native DDL reuse was not bypassed.
+        let prepared = Box::pin(prepare_table_ddl(
+            &state,
+            &req,
+            "rich_items",
+            "rich_items",
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &source_columns,
+            None,
+            &HashMap::new(),
+        ))
+        .await
+        .unwrap();
+        assert!(prepared.reused_source_ddl, "same-dialect copy must keep reusing native source DDL: {}", prepared.ddl);
+
+        // 3. Actual transfer execution must create a target table matching preview & enforcing every source attribute.
+        Box::pin(transfer_table(
+            &state,
+            &req,
+            "rich_items",
+            0,
+            &DatabaseType::Sqlite,
+            &DatabaseType::Sqlite,
+            &source_pool_key,
+            &target_pool_key,
+            &HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        ))
+        .await
+        .unwrap();
+
+        let target_ddl_rows = crate::db::sqlite::execute_query(
+            &target_pool,
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rich_items'",
+        )
+        .await
+        .unwrap();
+        let target_ddl = target_ddl_rows.rows[0][0].as_str().expect("target table DDL");
+        assert_eq!(target_ddl.trim(), prepared.ddl.trim(), "actual target table DDL must match planned preview DDL");
+        assert!(target_ddl.contains("GENERATED ALWAYS AS"), "{target_ddl}");
+        assert!(target_ddl.contains("CHECK (amount >= 0)"), "{target_ddl}");
+        assert!(target_ddl.contains("STRICT"), "{target_ddl}");
+        assert!(target_ddl.contains("WITHOUT ROWID"), "{target_ddl}");
+
+        // Verify runtime behavior on the created target table: generated column, CHECK, STRICT, and NOT NULL all intact.
+        crate::db::sqlite::execute_query(
+            &target_pool,
+            "INSERT INTO rich_items (id, code, amount) VALUES ('k1', 'abc', 10)",
+        )
+        .await
+        .unwrap();
+        let tag_row =
+            crate::db::sqlite::execute_query(&target_pool, "SELECT tag FROM rich_items WHERE id = 'k1'").await.unwrap();
+        assert_eq!(tag_row.rows[0][0], json!("abc_gen"));
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k2', 'abc', -1)",
+            )
+            .await
+            .is_err(),
+            "CHECK (amount >= 0) must still reject negative amounts on target table"
+        );
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k3', 'abc', 'not_int')",
+            )
+            .await
+            .is_err(),
+            "STRICT table option must still reject wrong storage types on target table"
+        );
+        assert!(
+            crate::db::sqlite::execute_query(
+                &target_pool,
+                "INSERT INTO rich_items (id, code, amount) VALUES ('k4', NULL, 5)",
+            )
+            .await
+            .is_err(),
+            "same-dialect copy must keep original column NOT NULL constraint intact"
+        );
     }
 }

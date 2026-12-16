@@ -1,17 +1,21 @@
+#![recursion_limit = "256"]
+
 use dbx_core::connection::{AppState, PoolKind};
 use dbx_core::db::postgres;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::storage::Storage;
 use dbx_core::transfer::{
-    drop_backup_tables, get_db_type, rename_tables_to_backup, transfer_postgres_schema_dependencies,
-    transfer_postgres_schema_objects, transfer_table, TransferContent, TransferMode, TransferObjectKind,
-    TransferObjectSelection, TransferOwnershipPolicy, TransferRequest, TransferTableNameCase,
+    drop_backup_tables, get_db_type, preview_transfer_ownership, rename_tables_to_backup,
+    transfer_postgres_schema_dependencies, transfer_postgres_schema_objects, transfer_table, TransferColumnNameCase,
+    TransferContent, TransferMode, TransferObjectKind, TransferObjectSelection, TransferOwnershipPolicy,
+    TransferRequest, TransferTableNameCase,
 };
 use serde_json::json;
 use std::sync::Arc;
 
 fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
     ConnectionConfig {
+        oracle_oci_nls_lang: None,
+        oracle_oci_tns_admin: None,
         docs_notes_path: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -36,7 +40,11 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         transport_layers: Vec::new(),
         connect_timeout_secs: 5,
         query_timeout_secs: 30,
+
+        write_timeout_secs: 0,
         idle_timeout_secs: 60,
+        manual_transaction_timeout_secs: 300,
+        idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: false,
         ca_cert_path: String::new(),
@@ -56,6 +64,7 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         redis_scan_page_size: None,
         redis_database_aliases: Default::default(),
         redis_key_templates: Vec::new(),
+        redis_key_filter: None,
         redis_key_grouping: None,
         etcd_endpoints: String::new(),
         gbase_server: String::new(),
@@ -72,7 +81,13 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         read_only: false,
         is_production: false,
         production_databases: vec![],
+        production_badge_scope: None,
+        watermark: None,
         show_system_schemas: false,
+        sidebar_auto_load_all_tables: false,
+        show_database_links: None,
+        show_native_jobs: None,
+        show_user_admin: None,
         database_info: None,
     }
 }
@@ -216,7 +231,7 @@ async fn live_postgres_transfer_upserts_generated_always_identity_values() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-always-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-always-source";
     let target_connection_id = "live-always-target";
@@ -240,6 +255,7 @@ async fn live_postgres_transfer_upserts_generated_always_identity_values() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-always-transfer-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -253,11 +269,16 @@ async fn live_postgres_transfer_upserts_generated_always_identity_values() {
         create_table: false,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Upsert,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -393,7 +414,7 @@ async fn live_postgres_structure_only_preserves_table_indexes() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-structure-only-transfer-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-structure-only-source";
     let target_connection_id = "live-structure-only-target";
@@ -417,6 +438,7 @@ async fn live_postgres_structure_only_preserves_table_indexes() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let mut request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-structure-only-transfer-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -430,11 +452,16 @@ async fn live_postgres_structure_only_preserves_table_indexes() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -675,7 +702,7 @@ async fn live_postgres_transfer_preserves_data_and_schema_objects() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-transfer-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
 
     let source_connection_id = "live-source";
@@ -701,6 +728,7 @@ async fn live_postgres_transfer_preserves_data_and_schema_objects() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-transfer-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -714,11 +742,16 @@ async fn live_postgres_transfer_preserves_data_and_schema_objects() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
-        objects: Vec::new(),
+        objects: None,
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -977,7 +1010,7 @@ async fn live_postgres_transfer_skips_create_ddl_for_existing_target_table() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-existing-transfer-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
 
     let source_connection_id = "live-existing-source";
@@ -1003,6 +1036,7 @@ async fn live_postgres_transfer_skips_create_ddl_for_existing_target_table() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-existing-transfer-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -1016,11 +1050,16 @@ async fn live_postgres_transfer_skips_create_ddl_for_existing_target_table() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -1103,7 +1142,7 @@ async fn live_postgres_transfer_creates_selected_sequence_before_referencing_tab
 
     let dir = std::env::temp_dir().join(format!("dbx-live-sequence-transfer-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-sequence-source";
     let target_connection_id = "live-sequence-target";
@@ -1127,6 +1166,7 @@ async fn live_postgres_transfer_creates_selected_sequence_before_referencing_tab
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-sequence-transfer-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -1140,17 +1180,22 @@ async fn live_postgres_transfer_creates_selected_sequence_before_referencing_tab
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: dbx_core::transfer::TransferContent::default(),
-        objects: vec![
+        objects: Some(vec![
             TransferObjectSelection { object_type: TransferObjectKind::Table, names: vec!["biz_banner".to_string()] },
             TransferObjectSelection {
                 object_type: TransferObjectKind::Sequence,
                 names: vec!["biz_banner_id_seq".to_string()],
             },
-        ],
+        ]),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -1305,7 +1350,7 @@ async fn live_postgres_transfer_drop_target_rebuilds_structure_and_indexes() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-drop-rebuild-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
 
@@ -1318,6 +1363,7 @@ async fn live_postgres_transfer_drop_target_rebuilds_structure_and_indexes() {
 
     let transfer_id = format!("transfer-{suffix}");
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: transfer_id.clone(),
         source_connection_id: connection_id.clone(),
         source_database: database.to_string(),
@@ -1331,11 +1377,16 @@ async fn live_postgres_transfer_drop_target_rebuilds_structure_and_indexes() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1000,
     };
@@ -1496,7 +1547,9 @@ impl PostgresRebuildFixture {
         let source_pool_key = format!("{source_connection_id}:{source_database}");
         let target_pool_key = format!("{target_connection_id}:{target_database}");
         let storage_dir = tempfile::tempdir().unwrap();
-        let state = Arc::new(AppState::new(Storage::open(&storage_dir.path().join("storage.db")).await.unwrap()));
+        let state = Arc::new(AppState::new(
+            dbx_core::persistence::test_storage::open(&storage_dir.path().join("storage.db")).await.unwrap(),
+        ));
         state
             .update_connection_pools(|connections| {
                 connections.insert(source_pool_key.clone(), PoolKind::Postgres(source_pool.clone()));
@@ -1517,6 +1570,7 @@ impl PostgresRebuildFixture {
             source_pool_key,
             target_pool_key,
             request: TransferRequest {
+                table_filters: std::collections::HashMap::new(),
                 transfer_id: format!("{label}-{suffix}"),
                 source_connection_id,
                 source_database,
@@ -1530,16 +1584,38 @@ impl PostgresRebuildFixture {
                 create_table: true,
                 drop_target_before_create: true,
                 drop_target_confirmed: true,
+                target_table_names: Default::default(),
+                oracle_packages: None,
                 content: TransferContent::default(),
-                objects: Vec::new(),
+                objects: Some(Vec::new()),
                 mode: TransferMode::Append,
                 target_table_name_case: TransferTableNameCase::Preserve,
+                target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 100,
             },
             _storage_dir: storage_dir,
         }
+    }
+
+    async fn run(&self) -> (dbx_core::transfer::TransferProgress, Vec<String>) {
+        let mut errors = Vec::new();
+        let terminal = dbx_core::transfer_runner::run_transfer(
+            self.state.clone(),
+            self.request.clone(),
+            DatabaseType::Postgres,
+            DatabaseType::Postgres,
+            self.source_pool_key.clone(),
+            self.target_pool_key.clone(),
+            None,
+            Some(5),
+            |progress| errors.extend(progress.error),
+        )
+        .await;
+        (terminal, errors)
     }
 
     async fn rename(&self) -> Result<std::collections::HashMap<String, String>, String> {
@@ -1592,6 +1668,241 @@ impl PostgresRebuildFixture {
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL URLs via DBX_LIVE_PG_TRANSFER_SOURCE_URL and DBX_LIVE_PG_TRANSFER_TARGET_URL"]
+async fn live_postgres_rebuild_preserves_unselected_constraint_on_conflict() {
+    assert_postgres_rebuild_conflict_and_retry(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL URLs via DBX_LIVE_PG_TRANSFER_SOURCE_URL and DBX_LIVE_PG_TRANSFER_TARGET_URL"]
+async fn live_postgres_rebuild_preserves_unselected_index_on_conflict() {
+    assert_postgres_rebuild_conflict_and_retry(false).await;
+}
+
+async fn assert_postgres_rebuild_conflict_and_retry(constraint: bool) {
+    use dbx_core::transfer::TransferStatus;
+
+    let mut fixture = PostgresRebuildFixture::new("object_conflict", &["orders"]).await;
+    let source = &fixture.request.source_schema;
+    let target = &fixture.request.target_schema;
+    let name = "unique_email";
+    let source_object = if constraint {
+        format!("ALTER TABLE {source}.orders ADD CONSTRAINT {name} UNIQUE (email)")
+    } else {
+        format!("CREATE INDEX {name} ON {source}.orders (email)")
+    };
+    postgres::execute_batch(
+        &fixture.source_pool,
+        &[
+            format!("CREATE TABLE {source}.orders (id INT PRIMARY KEY, email TEXT)"),
+            source_object,
+            format!("INSERT INTO {source}.orders VALUES (1, 'source')"),
+        ],
+    )
+    .await
+    .unwrap();
+    postgres::execute_batch(
+        &fixture.target_pool,
+        &[
+            format!("CREATE TABLE {target}.orders (id INT PRIMARY KEY, email TEXT)"),
+            format!("INSERT INTO {target}.orders VALUES (99, 'original')"),
+            format!("CREATE TABLE {target}.customers (email TEXT CONSTRAINT {name} UNIQUE)"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let original_oid_sql = format!("SELECT '{target}.orders'::regclass::oid::text");
+    let original_oid = query_text(&fixture.target_pool, &original_oid_sql).await;
+    let unrelated_oid_sql = format!("SELECT '{target}.{name}'::regclass::oid::text");
+    let unrelated_oid = query_text(&fixture.target_pool, &unrelated_oid_sql).await;
+    let backup = dbx_core::transfer_rebuild::backup_table_name(
+        DatabaseType::Postgres,
+        &fixture.request.transfer_id,
+        &format!("{source}.orders"),
+        "orders",
+    )
+    .unwrap();
+    let (terminal, errors) = fixture.run().await;
+    assert!(matches!(terminal.status, TransferStatus::Error), "{terminal:?} {errors:?}");
+    assert!(errors.iter().any(|error| error.contains(&format!("relation \"{name}\" already exists"))), "{errors:?}");
+    assert_eq!(query_text(&fixture.target_pool, &unrelated_oid_sql).await, unrelated_oid);
+    assert_eq!(
+        query_text(
+            &fixture.target_pool,
+            &format!("SELECT conname FROM pg_constraint WHERE conindid = '{target}.{name}'::regclass")
+        )
+        .await,
+        name
+    );
+    assert_eq!(
+        query_text(&fixture.target_pool, &format!("SELECT '{target}.{backup}'::regclass::oid::text")).await,
+        original_oid
+    );
+    assert_eq!(query_text(&fixture.target_pool, &format!("SELECT email FROM {target}.{backup}")).await, "original");
+
+    let backup_pkey = query_text(
+        &fixture.target_pool,
+        &format!("SELECT conname FROM pg_constraint WHERE conrelid = '{target}.{backup}'::regclass AND contype = 'p'"),
+    )
+    .await;
+    // Restore the preserved original, then remove the real collision and retry.
+    postgres::execute_batch(
+        &fixture.target_pool,
+        &[
+            format!("DROP TABLE IF EXISTS {target}.orders"),
+            format!("ALTER TABLE {target}.{backup} RENAME TO orders"),
+            format!("ALTER TABLE {target}.orders RENAME CONSTRAINT {backup_pkey} TO orders_pkey"),
+            format!("ALTER TABLE {target}.customers RENAME CONSTRAINT {name} TO customers_email_key"),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(query_text(&fixture.target_pool, &original_oid_sql).await, original_oid);
+    fixture.request.transfer_id = uuid::Uuid::new_v4().to_string();
+    let (terminal, errors) = fixture.run().await;
+    assert!(matches!(terminal.status, TransferStatus::Done), "{terminal:?} {errors:?}");
+    assert_eq!(query_text(&fixture.target_pool, &format!("SELECT email FROM {target}.orders")).await, "source");
+    assert_eq!(
+        query_text(
+            &fixture.target_pool,
+            &format!("SELECT indrelid::regclass::text FROM pg_index WHERE indexrelid = '{target}.{name}'::regclass")
+        )
+        .await,
+        format!("{target}.orders")
+    );
+    assert_eq!(
+        query_text(&fixture.target_pool, &format!("SELECT '{target}.customers_email_key'::regclass::oid::text")).await,
+        unrelated_oid
+    );
+    assert_eq!(
+        schema_count(
+            &fixture.target_pool,
+            &format!("tables WHERE table_schema = '{target}' AND table_name LIKE '%__dbx_bak_%'")
+        )
+        .await,
+        "0"
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL URLs via DBX_LIVE_PG_TRANSFER_SOURCE_URL and DBX_LIVE_PG_TRANSFER_TARGET_URL"]
+async fn live_postgres_rebuild_preserves_unselected_owned_sequence_on_conflict() {
+    let fixture = PostgresRebuildFixture::new("sequence_conflict", &["orders"]).await;
+    let source = &fixture.request.source_schema;
+    let target = &fixture.request.target_schema;
+    postgres::execute_query(&fixture.source_pool, &format!("CREATE TABLE {source}.orders (id SERIAL PRIMARY KEY)"))
+        .await
+        .unwrap();
+    postgres::execute_batch(
+        &fixture.target_pool,
+        &[
+            format!("CREATE TABLE {target}.orders (id INT PRIMARY KEY)"),
+            format!("CREATE TABLE {target}.customers (id SERIAL PRIMARY KEY)"),
+            format!("ALTER SEQUENCE {target}.customers_id_seq RENAME TO orders_id_seq"),
+        ],
+    )
+    .await
+    .unwrap();
+    let oid_sql = format!("SELECT pg_get_serial_sequence('{target}.customers', 'id')::regclass::oid::text");
+    let oid = query_text(&fixture.target_pool, &oid_sql).await;
+    let (terminal, errors) = fixture.run().await;
+    assert!(matches!(terminal.status, dbx_core::transfer::TransferStatus::Error), "{terminal:?} {errors:?}");
+    assert!(
+        errors.iter().any(|error| error.contains("orders_id_seq") && error.contains("incompatible ownership")),
+        "{errors:?}"
+    );
+    assert_eq!(query_text(&fixture.target_pool, &oid_sql).await, oid);
+    assert_eq!(
+        query_text(&fixture.target_pool, &format!("SELECT '{target}.orders_id_seq'::regclass::oid::text")).await,
+        oid
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL URLs via DBX_LIVE_PG_TRANSFER_SOURCE_URL and DBX_LIVE_PG_TRANSFER_TARGET_URL"]
+async fn live_postgres_rebuild_waiter_abort_stops_further_batches_and_preserves_backup() {
+    let mut fixture = PostgresRebuildFixture::new("abort_write", &["orders"]).await;
+    fixture.request.mode = TransferMode::Upsert;
+    fixture.request.batch_size = 1;
+    let source = &fixture.request.source_schema;
+    let target = &fixture.request.target_schema;
+    let lock_key = i64::from_be_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
+    postgres::execute_batch(
+        &fixture.source_pool,
+        &[
+            format!("CREATE FUNCTION {source}.allow_insert(v int) RETURNS boolean LANGUAGE sql AS 'SELECT true'"),
+            format!("CREATE TABLE {source}.orders (id int PRIMARY KEY CHECK ({source}.allow_insert(id)))"),
+            format!("INSERT INTO {source}.orders VALUES (1), (2), (3)"),
+        ],
+    )
+    .await
+    .unwrap();
+    postgres::execute_batch(&fixture.target_pool, &[
+        format!("CREATE FUNCTION {target}.allow_insert(v int) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock({lock_key}); RETURN true; END; $$"),
+        format!("CREATE TABLE {target}.orders (id int PRIMARY KEY)"),
+        format!("INSERT INTO {target}.orders VALUES (99)"),
+    ]).await.unwrap();
+    let mut observer = fixture.target_pool.get().await.unwrap();
+    let gate = observer.transaction().await.unwrap();
+    gate.query_one("SELECT pg_advisory_xact_lock($1)", &[&lock_key]).await.unwrap();
+    let backup = dbx_core::transfer_rebuild::backup_table_name(
+        DatabaseType::Postgres,
+        &fixture.request.transfer_id,
+        &format!("{source}.orders"),
+        "orders",
+    )
+    .unwrap();
+    let runner = tokio::spawn(dbx_core::transfer_runner::run_transfer(
+        fixture.state.clone(),
+        fixture.request.clone(),
+        DatabaseType::Postgres,
+        DatabaseType::Postgres,
+        fixture.source_pool_key.clone(),
+        fixture.target_pool_key.clone(),
+        None,
+        Some(10),
+        |_| {},
+    ));
+    let blocked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let insert_pattern = format!("INSERT INTO %\"{target}\".\"orders\"%");
+        loop {
+            if gate
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'advisory' AND query LIKE $1)",
+                    &[&insert_pattern],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                break;
+            }
+            // pg_stat_activity must be refreshed within the transaction holding the lock.
+            gate.query_one("SELECT pg_stat_clear_snapshot()", &[]).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    gate.rollback().await.unwrap();
+    blocked.expect("transfer must reach a blocked target INSERT before cancellation");
+
+    // Synchronize with any statement already submitted to PostgreSQL. The
+    // cancelled transfer must never submit the remaining batches or drop the backup.
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert_eq!(
+        query_text(&fixture.target_pool, &format!("SELECT count(*)::text FROM {target}.orders WHERE id > 1")).await,
+        "0"
+    );
+    assert_eq!(query_text(&fixture.target_pool, &format!("SELECT id::text FROM {target}.{backup}")).await, "99");
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
@@ -1816,7 +2127,7 @@ async fn live_postgres_keyset_pagination_copies_every_row() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-pg-keyset-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-pg-keyset-source";
     let target_connection_id = "live-pg-keyset-target";
@@ -1840,6 +2151,7 @@ async fn live_postgres_keyset_pagination_copies_every_row() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-pg-keyset-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -1853,11 +2165,16 @@ async fn live_postgres_keyset_pagination_copies_every_row() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -1928,7 +2245,7 @@ async fn live_postgres_progress_read_survives_total_duration_beyond_timeout() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-pg-progress-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-pg-progress-source";
     let target_connection_id = "live-pg-progress-target";
@@ -1952,6 +2269,7 @@ async fn live_postgres_progress_read_survives_total_duration_beyond_timeout() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-pg-progress-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -1965,11 +2283,16 @@ async fn live_postgres_progress_read_survives_total_duration_beyond_timeout() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -2034,7 +2357,7 @@ async fn live_postgres_keyset_large_batch_copies_every_row() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-pg-largebatch-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     let source_connection_id = "live-pg-largebatch-source";
     let target_connection_id = "live-pg-largebatch-target";
@@ -2058,6 +2381,7 @@ async fn live_postgres_keyset_large_batch_copies_every_row() {
         .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-pg-largebatch-{suffix}"),
         source_connection_id: source_connection_id.to_string(),
         source_database: source_database.clone(),
@@ -2071,11 +2395,16 @@ async fn live_postgres_keyset_large_batch_copies_every_row() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 50000,
     };
@@ -2103,6 +2432,184 @@ async fn live_postgres_keyset_large_batch_copies_every_row() {
         .await
         .unwrap();
     assert_eq!(count.rows[0][0].as_i64(), Some(50000), "no row may be dropped");
+
+    postgres::execute_batch(&source_pool, &[format!("DROP SCHEMA \"{source_schema}\" CASCADE")]).await.unwrap();
+    postgres::execute_batch(&target_pool, &[format!("DROP SCHEMA \"{target_schema}\" CASCADE")]).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The structure-only SQL preview is shown to the operator before anything runs, so it must
+/// render the real PostgreSQL structure DDL — and it must not touch either database.
+#[tokio::test]
+#[ignore = "requires PostgreSQL URLs via DBX_LIVE_PG_TRANSFER_SOURCE_URL and DBX_LIVE_PG_TRANSFER_TARGET_URL"]
+async fn live_postgres_structure_only_preview_renders_ddl_without_touching_the_target() {
+    let source_url = std::env::var("DBX_LIVE_PG_TRANSFER_SOURCE_URL").expect("DBX_LIVE_PG_TRANSFER_SOURCE_URL");
+    let target_url = std::env::var("DBX_LIVE_PG_TRANSFER_TARGET_URL").unwrap_or_else(|_| source_url.clone());
+    let source_pool = postgres::connect(&source_url, std::time::Duration::from_secs(5)).await.unwrap();
+    let target_pool = postgres::connect(&target_url, std::time::Duration::from_secs(5)).await.unwrap();
+    let source_database = query_scalar(&source_pool, "SELECT current_database()").await.as_str().unwrap().to_string();
+    let target_database = query_scalar(&target_pool, "SELECT current_database()").await.as_str().unwrap().to_string();
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source_schema = format!("dbx_src_preview_{}", &suffix[..8]);
+    let target_schema = format!("dbx_dst_preview_{}", &suffix[..8]);
+    let missing_target_schema = format!("dbx_dst_missing_{}", &suffix[..8]);
+
+    postgres::execute_batch(
+        &source_pool,
+        &[
+            format!("CREATE SCHEMA \"{source_schema}\""),
+            format!("CREATE TABLE \"{source_schema}\".\"parent\" (\"id\" serial PRIMARY KEY)"),
+            format!(
+                "CREATE TABLE \"{source_schema}\".\"items\" (\"id\" serial PRIMARY KEY, \"parent_id\" integer REFERENCES \"{source_schema}\".\"parent\"(\"id\"), \"name\" text NOT NULL)"
+            ),
+            format!("COMMENT ON TABLE \"{source_schema}\".\"items\" IS 'preview items'"),
+            format!("COMMENT ON COLUMN \"{source_schema}\".\"items\".\"name\" IS 'preview name'"),
+            format!("CREATE INDEX \"items_name_idx\" ON \"{source_schema}\".\"items\" (\"name\")"),
+            format!("INSERT INTO \"{source_schema}\".\"parent\" DEFAULT VALUES"),
+        ],
+    )
+    .await
+    .unwrap();
+    postgres::execute_batch(&target_pool, &[format!("CREATE SCHEMA \"{target_schema}\"")]).await.unwrap();
+
+    let dir = std::env::temp_dir().join(format!("dbx-live-pg-structpreview-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    let source_connection_id = "live-pg-preview-source";
+    let target_connection_id = "live-pg-preview-target";
+    let source_pool_key = format!("{source_connection_id}:{source_database}");
+    let target_pool_key = format!("{target_connection_id}:{target_database}");
+    state
+        .update_connection_pools(|connections| {
+            connections.insert(source_pool_key.clone(), PoolKind::Postgres(source_pool.clone()));
+            connections.insert(target_pool_key.clone(), PoolKind::Postgres(target_pool.clone()));
+        })
+        .await;
+    state
+        .configs
+        .write()
+        .await
+        .insert(source_connection_id.to_string(), postgres_test_config(source_connection_id, &source_database));
+    state
+        .configs
+        .write()
+        .await
+        .insert(target_connection_id.to_string(), postgres_test_config(target_connection_id, &target_database));
+
+    let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
+        transfer_id: format!("live-pg-preview-{suffix}"),
+        source_connection_id: source_connection_id.to_string(),
+        source_database: source_database.clone(),
+        source_schema: source_schema.clone(),
+        source_catalog: None,
+        target_connection_id: target_connection_id.to_string(),
+        target_database: target_database.clone(),
+        target_schema: target_schema.clone(),
+        target_catalog: None,
+        tables: vec!["items".to_string()],
+        create_table: true,
+        drop_target_before_create: false,
+        drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
+        content: TransferContent::StructureOnly,
+        // A selected non-table object must be disclosed as not expanded, never silently dropped.
+        objects: Some(vec![TransferObjectSelection {
+            object_type: TransferObjectKind::Function,
+            names: vec!["preview_probe_function".to_string()],
+        }]),
+        mode: TransferMode::Append,
+        target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
+        quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
+        ownership_policy: TransferOwnershipPolicy::Preserve,
+        batch_size: 1000,
+    };
+    let source_db_type = get_db_type(&state, source_connection_id).await.unwrap();
+    let target_db_type = get_db_type(&state, target_connection_id).await.unwrap();
+
+    let preview = preview_transfer_ownership(
+        &state,
+        &request,
+        &source_db_type,
+        &target_db_type,
+        &source_pool_key,
+        &target_pool_key,
+    )
+    .await
+    .unwrap();
+    let structure = preview.structure.expect("a structure-only transfer must plan its structure SQL");
+    let sql = &structure.sql;
+    println!("--- structure-only preview ---\n{sql}\n--- end ---");
+
+    assert_eq!(structure.tables.len(), 1, "{:?}", structure.tables);
+    assert_eq!(structure.tables[0].source_table, "items");
+    assert!(!structure.tables[0].preexisting);
+    assert!(sql.contains("CREATE TABLE"), "{sql}");
+    assert!(sql.contains("items"), "{sql}");
+    assert!(
+        sql.contains("CREATE INDEX IF NOT EXISTS") && sql.contains("items_name_idx"),
+        "indexes must be planned: {sql}"
+    );
+    assert_eq!(
+        sql.matches("CREATE INDEX").count(),
+        1,
+        "the create pass filters the source script's index statement, so the preview must not show it: {sql}"
+    );
+    assert_eq!(
+        sql.matches("\nCREATE TABLE").count(),
+        1,
+        "the reused multi-statement script must be split, not repeated: {sql}"
+    );
+    assert!(sql.contains("FOREIGN KEY"), "foreign keys must be planned: {sql}");
+    assert!(sql.contains("COMMENT ON TABLE") && sql.contains("COMMENT ON COLUMN"), "comments must be planned: {sql}");
+    assert!(sql.contains("CREATE SEQUENCE"), "owned sequences must be planned: {sql}");
+    assert!(sql.contains("ALTER SEQUENCE") && sql.contains("OWNED BY"), "sequence binding must be planned: {sql}");
+    assert!(sql.contains("not expanded in this preview"), "unexpanded objects must be disclosed: {sql}");
+    assert!(sql.contains("-- Functions: preview_probe_function"), "{sql}");
+
+    // Planning only: nothing was created on the target, nothing changed on the source.
+    assert_eq!(
+        schema_count(&target_pool, &format!("tables WHERE table_schema = '{target_schema}'")).await,
+        "0",
+        "the preview must not create anything on the target"
+    );
+    assert_eq!(
+        schema_count(&source_pool, &format!("tables WHERE table_schema = '{source_schema}'")).await,
+        "2",
+        "the preview must not modify the source"
+    );
+
+    // A missing PostgreSQL target schema is created during execution, so the preview shows it.
+    let mut missing_schema_request = request.clone();
+    missing_schema_request.transfer_id = format!("live-pg-preview-missing-{suffix}");
+    missing_schema_request.target_schema = missing_target_schema.clone();
+    missing_schema_request.objects = Some(Vec::new());
+    let missing_preview = preview_transfer_ownership(
+        &state,
+        &missing_schema_request,
+        &source_db_type,
+        &target_db_type,
+        &source_pool_key,
+        &target_pool_key,
+    )
+    .await
+    .unwrap();
+    let missing_sql = &missing_preview.structure.expect("structure-only must plan its structure SQL").sql;
+    assert!(
+        missing_sql.contains(&format!("CREATE SCHEMA \"{missing_target_schema}\"")),
+        "a missing target schema must be planned: {missing_sql}"
+    );
+    assert_eq!(
+        schema_count(&target_pool, &format!("schemata WHERE schema_name = '{missing_target_schema}'")).await,
+        "0",
+        "the preview must not create the target schema"
+    );
 
     postgres::execute_batch(&source_pool, &[format!("DROP SCHEMA \"{source_schema}\" CASCADE")]).await.unwrap();
     postgres::execute_batch(&target_pool, &[format!("DROP SCHEMA \"{target_schema}\" CASCADE")]).await.unwrap();

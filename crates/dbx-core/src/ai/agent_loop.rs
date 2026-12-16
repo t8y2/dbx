@@ -6,13 +6,23 @@ use futures::FutureExt;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::agent_events::{AgentEvent, ToolCall, ToolDefinition, ToolResult};
+use crate::agent_events::{AgentEvent, ToolApprovalOutcome, ToolCall, ToolDefinition, ToolResult};
 use crate::agent_tools;
 use crate::ai::{self, AiCompletionRequest, AiConfig, AiMessage, AiProvider, AiStreamChunk, AiTaskContract};
 use crate::ai_cli_agent::CliAgentCommandSpec;
 use crate::connection::AppState;
 use crate::models::connection::DatabaseType;
+use crate::models::observability::{
+    KIND_AI_AGENT_FINISHED, KIND_AI_APPROVAL_REQUIRED, KIND_AI_APPROVAL_RESOLVED, KIND_AI_CONTEXT_COMPACTED,
+    KIND_AI_ERROR, KIND_AI_OUTPUT_TRUNCATED, KIND_AI_PRODUCTION_WRITE_BLOCKED, KIND_AI_REASONING_DELTA,
+    KIND_AI_RESPONSE_COMPLETE, KIND_AI_TEXT_DELTA, KIND_AI_TOOL_CALL_FINISHED, KIND_AI_TOOL_CALL_STARTED,
+    KIND_AI_TURN_ENDED, KIND_AI_TURN_STARTED, KIND_AI_WRITE_SQL_CONFIRMATION_REQUIRED,
+};
+use crate::observability::cap_observation_fields;
+use crate::plugin_tools::{self, PluginToolSet, PreparedPluginToolCall};
+use crate::skill_tools;
 use crate::token_usage::TokenUsage;
+use crate::tool_approval::{self, ToolApprovalWait};
 
 /// Default number of agent loop turns to prevent infinite loops.
 /// Users can raise the limit in Settings → AI; it is clamped to
@@ -49,6 +59,17 @@ fn chunk_to_events(chunk: &AiStreamChunk) -> Vec<AgentEvent> {
     if let Some(ref reasoning) = chunk.reasoning_delta {
         events.push(AgentEvent::ReasoningDelta { delta: reasoning.clone() });
     }
+    // Providers spell the same condition differently — OpenAI `length`, Anthropic
+    // `max_tokens`, Gemini `MAX_TOKENS`, the Responses API `max_output_tokens` — so
+    // compare case-insensitively: a provider wired up later must not silently miss
+    // the notice over a capital letter.
+    if let Some(reason) = chunk
+        .finish_reason
+        .as_deref()
+        .filter(|reason| matches!(reason.to_ascii_lowercase().as_str(), "length" | "max_tokens" | "max_output_tokens"))
+    {
+        events.push(AgentEvent::OutputTruncated { finish_reason: reason.to_string() });
+    }
     events
 }
 
@@ -77,6 +98,10 @@ pub struct AgentLoopContext {
     pub connection_id: String,
     pub database: String,
     pub selected_databases: Vec<String>,
+    /// Plugin connections the user attached to this conversation. Plugin tools
+    /// are limited to these (plus the target connection when it is itself a
+    /// plugin connection); open-but-unattached connections contribute nothing.
+    pub plugin_connection_ids: Vec<String>,
     /// Selected schema that scopes Agent metadata and SQL execution.
     pub schema: Option<String>,
     pub db_type: DatabaseType,
@@ -88,6 +113,18 @@ pub struct AgentLoopContext {
     /// Stable per-conversation key forwarded to providers that support prompt
     /// caching (OpenAI Responses API). `None` disables the field entirely.
     pub prompt_cache_key: Option<String>,
+    /// Client AI session id. Plugin tool calls that need the user's approval
+    /// are routed to the client through it; without one they are refused.
+    pub session_id: Option<String>,
+    /// Runtime that owns plugin sidecar sessions. The web server runs each
+    /// agent loop on a runtime of its own, so plugin calls are spawned here.
+    pub host_runtime: Option<tokio::runtime::Handle>,
+    /// True when this request's prompt carries a skill listing (`use_skill` /
+    /// `read_skill_file` ship only with it). Tool schemas are re-sent with every
+    /// request, so registering the skill tools unconditionally would charge every
+    /// skill-free run for tools that have nothing to resolve, and would put them
+    /// in front of a model with no listing to look at (ADR Decision 10).
+    pub allow_skills: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +157,189 @@ async fn provider_function_calling_support(config: &AiConfig) -> FunctionCalling
     }
 }
 
+/// Map an [`AgentEvent`] onto the host observation kind for plugins.
+/// Keep in sync with the frontend mirror in
+/// apps/desktop/src/lib/plugins/pluginObservation.ts.
+fn agent_event_observation_kind(event: &AgentEvent) -> Option<&'static str> {
+    Some(match event {
+        AgentEvent::TurnStart { .. } => KIND_AI_TURN_STARTED,
+        AgentEvent::TurnEnd { .. } => KIND_AI_TURN_ENDED,
+        AgentEvent::TextDelta { .. } => KIND_AI_TEXT_DELTA,
+        AgentEvent::ReasoningDelta { .. } => KIND_AI_REASONING_DELTA,
+        AgentEvent::WriteSqlConfirmationRequired { .. } => KIND_AI_WRITE_SQL_CONFIRMATION_REQUIRED,
+        AgentEvent::ProductionWriteBlocked { .. } => KIND_AI_PRODUCTION_WRITE_BLOCKED,
+        AgentEvent::ToolCallStart { .. } => KIND_AI_TOOL_CALL_STARTED,
+        AgentEvent::ToolCallEnd { .. } => KIND_AI_TOOL_CALL_FINISHED,
+        AgentEvent::ToolApprovalRequired { .. } => KIND_AI_APPROVAL_REQUIRED,
+        AgentEvent::ToolApprovalResolved { .. } => KIND_AI_APPROVAL_RESOLVED,
+        AgentEvent::ResponseComplete => KIND_AI_RESPONSE_COMPLETE,
+        AgentEvent::OutputTruncated { .. } => KIND_AI_OUTPUT_TRUNCATED,
+        AgentEvent::AgentEnd { .. } => KIND_AI_AGENT_FINISHED,
+        AgentEvent::ContextCompacted { .. } => KIND_AI_CONTEXT_COMPACTED,
+        AgentEvent::Error { .. } => KIND_AI_ERROR,
+    })
+}
+
+/// Publishes host observations for one agent run.
+///
+/// Kept as a standalone type so the event sequence is testable without a live
+/// provider.
+///
+/// `ai.agent_finished` is deferred until the loop returns: the
+/// repair-exhaustion path re-emits the whole answer as a single text delta, so
+/// accumulating deltas would duplicate the text. The terminal observation
+/// carries the loop's authoritative final text instead.
+///
+/// A run that returns an error without emitting `AgentEnd` (a text-only
+/// provider failure, a cancelled CLI agent) is closed from here as well, so
+/// observers never keep it open.
+struct AgentObservationTap {
+    observations: crate::observability::HostObservationBus,
+    connection_id: String,
+    database: String,
+    session_id: Option<String>,
+    provider: serde_json::Value,
+    model: String,
+    pending_agent_end: Mutex<Option<serde_json::Value>>,
+    error_emitted: AtomicBool,
+}
+
+impl AgentObservationTap {
+    /// Whether any plugin observes AI events. Gates work that exists only for
+    /// observation, so an unobserved run behaves exactly as before.
+    fn is_enabled(&self) -> bool {
+        self.observations.is_enabled(KIND_AI_ERROR)
+    }
+
+    fn observe(&self, event: &AgentEvent) {
+        // Fast path: every token delta lands here, so skip all payload work
+        // unless a plugin actually observes AI events.
+        let Some(kind) = agent_event_observation_kind(event) else {
+            return;
+        };
+        if !self.observations.is_enabled(kind) {
+            return;
+        }
+        let mut payload = serde_json::to_value(event).unwrap_or(serde_json::Value::Null);
+        self.insert_context(&mut payload);
+        // `delta` and `message` are capped too: a delta is not guaranteed to be
+        // small (the repair-exhaustion path re-emits the whole answer as one
+        // text delta) and error messages quote provider output.
+        cap_observation_fields(&mut payload, &["sql", "args", "result", "summary", "text", "delta", "message"]);
+        if matches!(event, AgentEvent::Error { .. }) {
+            // `finish` must not publish a second one for the same run.
+            self.error_emitted.store(true, Ordering::Relaxed);
+        }
+        if matches!(event, AgentEvent::AgentEnd { .. }) {
+            // Published by `finish` once the loop's final text is known.
+            *self.pending_agent_end.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(payload);
+            return;
+        }
+        self.observations.publish(kind, Some(self.connection_id.clone()), Some(self.database.clone()), payload);
+    }
+
+    /// Publishes the run's terminal observation.
+    ///
+    /// Success: exactly one `ai.agent_finished`, carrying the authoritative
+    /// final text. Failure: the pending `ai.agent_finished` (if the loop had
+    /// already emitted one) plus one `ai.error`, unless the loop emitted an
+    /// error event itself. Some paths return an error without ever emitting
+    /// `AgentEnd` (a text-only provider failure, a cancelled CLI agent), so
+    /// observers would otherwise keep the run open forever.
+    fn finish(&self, outcome: Result<&str, &str>, cancelled: bool) {
+        match outcome {
+            Ok(text) => {
+                let content = self.text_payload(text);
+                let mut payload = self.take_pending_or_agent_end();
+                // The fallback payload (no `AgentEnd` ever arrived) is built
+                // from scratch, and merging the final text must not drop the
+                // run context either: observers correlate terminal events by
+                // `sessionId`/`provider`/`model`.
+                self.insert_context(&mut payload);
+                if let Some(object) = payload.as_object_mut() {
+                    object.extend(content);
+                }
+                self.observations.publish(
+                    KIND_AI_AGENT_FINISHED,
+                    Some(self.connection_id.clone()),
+                    Some(self.database.clone()),
+                    payload,
+                );
+            }
+            Err(error) => {
+                if let Some(payload) =
+                    self.pending_agent_end.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
+                {
+                    self.observations.publish(
+                        KIND_AI_AGENT_FINISHED,
+                        Some(self.connection_id.clone()),
+                        Some(self.database.clone()),
+                        payload,
+                    );
+                }
+                if self.error_emitted.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+                let mut payload = serde_json::json!({
+                    "type": "error",
+                    "cancelled": cancelled,
+                });
+                let (message, message_truncated) = dbx_types::models::observability::cap_observation_text(error);
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("message".to_string(), serde_json::Value::String(message));
+                    object.insert("messageTruncated".to_string(), serde_json::Value::Bool(message_truncated));
+                }
+                self.insert_context(&mut payload);
+                self.observations.publish(
+                    KIND_AI_ERROR,
+                    Some(self.connection_id.clone()),
+                    Some(self.database.clone()),
+                    payload,
+                );
+            }
+        }
+    }
+
+    fn take_pending_or_agent_end(&self) -> serde_json::Value {
+        self.pending_agent_end
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .unwrap_or_else(|| serde_json::json!({ "type": "agent_end" }))
+    }
+
+    fn text_payload(&self, text: &str) -> serde_json::Map<String, serde_json::Value> {
+        let (text, text_truncated) = dbx_types::models::observability::cap_observation_text(text);
+        let mut payload = serde_json::Map::new();
+        payload.insert("text".to_string(), serde_json::Value::String(text));
+        payload.insert("textTruncated".to_string(), serde_json::Value::Bool(text_truncated));
+        payload
+    }
+
+    fn insert_context(&self, payload: &mut serde_json::Value) {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "sessionId".to_string(),
+                serde_json::to_value(&self.session_id).unwrap_or(serde_json::Value::Null),
+            );
+            object.insert("provider".to_string(), self.provider.clone());
+            object.insert("model".to_string(), serde_json::Value::String(self.model.clone()));
+        }
+    }
+}
+
+/// Whether a finished run was cancelled by the user rather than failing.
+///
+/// `Notify` stores at most one permit, and the runner consumes it while it is
+/// waiting (the CLI agent selects on `cancelled.notified()`), so probing the
+/// token after the run usually reports "not cancelled". The provider layer's
+/// explicit cancellation error is the durable signal: every runner returns
+/// [`ai::AGENT_CANCELLED_ERROR`] instead of a plain failure when the user
+/// stops the run.
+fn outcome_was_cancelled(outcome: Result<&str, &str>, cancel_probe: bool) -> bool {
+    cancel_probe || outcome.err() == Some(ai::AGENT_CANCELLED_ERROR)
+}
+
 /// Run the agent loop: call LLM with tools, execute tool calls, feed results back, repeat.
 ///
 /// The `on_event` callback receives streaming events for the frontend.
@@ -130,6 +350,119 @@ async fn provider_function_calling_support(config: &AiConfig) -> FunctionCalling
 /// injected into the system prompt.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_loop(
+    config: &AiConfig,
+    system_prompt: &str,
+    messages: &[AiMessage],
+    agent_ctx: &AgentLoopContext,
+    on_event: impl Fn(AgentEvent) + Send + Sync + Clone + 'static,
+    cancelled: &Notify,
+    max_tokens: Option<u32>,
+    task_contract: Option<&AiTaskContract>,
+    is_agent_mode: bool,
+) -> Result<String, String> {
+    // Observation tap. `on_event` is the loop's only event exit, so wrapping
+    // it here captures every variant (turns, tool calls, approvals, context
+    // compaction, token usage) without touching the 20+ emit sites inside or
+    // the two shell callers.
+    let observation_tap = Arc::new(AgentObservationTap {
+        observations: agent_ctx.state.host_observations.clone(),
+        connection_id: agent_ctx.connection_id.clone(),
+        database: agent_ctx.database.clone(),
+        session_id: agent_ctx.session_id.clone(),
+        provider: serde_json::to_value(&config.provider).unwrap_or(serde_json::Value::Null),
+        model: config.model.clone(),
+        pending_agent_end: Mutex::new(None),
+        error_emitted: AtomicBool::new(false),
+    });
+    let tap_for_events = observation_tap.clone();
+    let observed_on_event = {
+        let original = on_event.clone();
+        move |event: AgentEvent| {
+            tap_for_events.observe(&event);
+            original(event);
+        }
+    };
+    let result = run_agent_loop_inner(
+        config,
+        system_prompt,
+        messages,
+        agent_ctx,
+        observed_on_event,
+        cancelled,
+        max_tokens,
+        task_contract,
+        is_agent_mode,
+    )
+    .boxed()
+    .await;
+    // The terminal observation carries the loop's authoritative final text, so
+    // a repair-exhaustion re-emission cannot duplicate the answer. Cancellation
+    // is read from the run's explicit error, not only from the token: the
+    // runner usually consumed the single `Notify` permit while waiting. The
+    // probe consumes a stored permit, so it only runs when someone observes.
+    let cancel_probe = observation_tap.is_enabled() && cancelled.notified().now_or_never().is_some();
+    let outcome = result.as_deref().map_err(|error| error.as_str());
+    observation_tap.finish(outcome, outcome_was_cancelled(outcome, cancel_probe));
+    result
+}
+
+/// The built-in provider's tool table for one run.
+///
+/// The skill tools are APPENDED here rather than registered in
+/// `read_only_tools` / `all_tools`, so those two keep their exact output for
+/// every skill-free request — the listing gate is the only thing that can widen
+/// this table (ADR Decision 10). Ask and agent mode both get them: the gate is
+/// the listing, not the mode, because reading a skill is read-only by
+/// construction.
+fn run_tools(
+    db_type: DatabaseType,
+    sql_permissions: &agent_tools::AgentSqlPermissions,
+    is_agent_mode: bool,
+    allow_skills: bool,
+) -> Vec<ToolDefinition> {
+    let mut tools = if is_agent_mode {
+        agent_tools::all_tools(db_type, sql_permissions.clone())
+    } else {
+        agent_tools::read_only_tools(db_type)
+    };
+    if allow_skills {
+        tools.extend(skill_tools::tool_definitions());
+    }
+    tools
+}
+
+/// Connection scope for plugin tools.
+///
+/// The target's saved config is the server's source of truth for its type: the
+/// request's own `db_type` comes from the client, so trusting it would let a
+/// request declare a database type while targeting a plugin connection and widen
+/// the scope to attachments by claiming a database target. An empty or unknown
+/// target fails closed (no plugin tools) for the same reason — a request can
+/// supply any attachment list, so nothing it names may become a scope on its
+/// own. A plugin-connection target is authoritative: only that connection may
+/// contribute tools, no matter what the attachment list says. The attachment
+/// list only widens a database-target run. Keeping this decision on the server
+/// means the boundary never depends on the client constructing the request
+/// correctly.
+async fn plugin_tool_connection_scope(
+    state: &AppState,
+    connection_id: &str,
+    attached_connection_ids: &[String],
+) -> Vec<String> {
+    if connection_id.is_empty() {
+        return Vec::new();
+    }
+    match state.configs.read().await.get(connection_id).map(|config| config.db_type) {
+        Some(DatabaseType::Plugin) => vec![connection_id.to_string()],
+        Some(_) => attached_connection_ids.to_vec(),
+        // Unknown target: the run cannot execute against a connection that does
+        // not exist, and its attachments must never stand in for one.
+        None => Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_agent_loop_inner(
     config: &AiConfig,
     system_prompt: &str,
     messages: &[AiMessage],
@@ -151,6 +484,8 @@ pub async fn run_agent_loop(
                 .map(|config| config.name.clone())
                 .unwrap_or_else(|| agent_ctx.connection_id.clone())
         };
+        let plugin_enabled_tools =
+            crate::plugin_mcp::cli_readonly_external_tool_names(&agent_ctx.state, &agent_ctx.connection_id).await;
         let options = crate::ai_cli_agent::CliAgentRunOptions {
             connection_id: agent_ctx.connection_id.clone(),
             connection_name,
@@ -162,6 +497,7 @@ pub async fn run_agent_loop(
             allow_dangerous: agent_ctx.sql_permissions.allow_dangerous,
             confirmed_write_sql: agent_ctx.sql_permissions.confirmed_write_sql.clone(),
             mcp_server_command: agent_ctx.cli_mcp_server_command.clone(),
+            plugin_enabled_tools,
         };
         if matches!(config.provider, AiProvider::ClaudeCodeCli) {
             let prompt = crate::ai_claude_code_cli::build_claude_code_prompt(
@@ -254,11 +590,26 @@ pub async fn run_agent_loop(
         .await;
     }
     let mut sql_permissions = agent_ctx.sql_permissions.clone();
-    let tools = if is_agent_mode {
-        agent_tools::all_tools(agent_ctx.db_type, sql_permissions.clone())
+    let mut tools = run_tools(agent_ctx.db_type, &sql_permissions, is_agent_mode, agent_ctx.allow_skills);
+    // Plugin tools join agent runs only; ask mode keeps its database-only
+    // read tools. The conversation target is authoritative: opening a plugin
+    // connection does not authorize the agent, so only explicitly attached
+    // connections are visible.
+    let plugin_tool_set = if is_agent_mode {
+        let allowed_connections = plugin_tool_connection_scope(
+            agent_ctx.state.as_ref(),
+            &agent_ctx.connection_id,
+            &agent_ctx.plugin_connection_ids,
+        )
+        .await;
+        plugin_tools::discover_plugin_tools(&agent_ctx.state, agent_ctx.host_runtime.as_ref(), &allowed_connections)
+            .await
     } else {
-        agent_tools::read_only_tools(agent_ctx.db_type)
+        PluginToolSet::default()
     };
+    tools.extend(plugin_tool_set.definitions());
+    let plugin_system_prompt = plugin_tool_set.prompt_section().map(|section| format!("{system_prompt}\n\n{section}"));
+    let system_prompt = plugin_system_prompt.as_deref().unwrap_or(system_prompt);
     let task_contract = task_contract.cloned();
     let mut conversation_messages: Vec<AiMessage> = messages.to_vec();
     let mut final_text = String::new();
@@ -515,17 +866,49 @@ pub async fn run_agent_loop(
             });
         }
 
+        // Plugin tool calls are validated first; a call not declared read-only
+        // runs only after the user approved it. Nothing has executed yet, so a
+        // cancellation here stops the run without side effects.
+        let mut plugin_calls = match gate_plugin_tool_calls(
+            &plugin_tool_set,
+            &collected_tool_calls,
+            agent_ctx,
+            &on_event,
+            cancelled,
+        )
+        .await
+        {
+            Some(plugin_calls) => plugin_calls,
+            None => {
+                for tc in &collected_tool_calls {
+                    on_event(AgentEvent::ToolCallEnd {
+                        tool_call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        result: json!({ "content": "Cancelled before the tool ran." }),
+                        is_error: true,
+                    });
+                }
+                final_text = accumulated_text;
+                loop_exit = LoopExit::Cancelled;
+                break;
+            }
+        };
+
         // Execute tool calls: parallel for read tools, sequential for execute_query
         let state2 = Arc::clone(&agent_ctx.state);
         let conn2 = agent_ctx.connection_id.clone();
         let db2 = agent_ctx.database.clone();
+        // The run's database scope travels with every tool call so a tool that
+        // can address a namespace (Redis logical databases) cannot step outside
+        // the databases this conversation is bound to or the user selected.
+        let scope2 = agent_ctx.selected_databases.clone();
         let schema2 = agent_ctx.schema.clone();
         let db_type = agent_ctx.db_type;
         let parallel_sql_permissions = sql_permissions.clone();
 
         // Split by index into parallel and sequential groups using tool metadata
         let tool_parallel_map: std::collections::HashMap<&str, bool> =
-            tools.iter().map(|t| (t.name, t.parallel_ok)).collect();
+            tools.iter().map(|t| (t.name.as_ref(), t.parallel_ok)).collect();
         let (parallel_indices, sequential_indices): (Vec<usize>, Vec<usize>) = (0..collected_tool_calls.len())
             .partition(|&i| *tool_parallel_map.get(collected_tool_calls[i].name.as_str()).unwrap_or(&false));
 
@@ -537,40 +920,58 @@ pub async fn run_agent_loop(
         };
 
         // Run parallel group
-        let parallel_futures: Vec<_> =
-            parallel_indices
-                .iter()
-                .map(|&i| {
-                    let tc = make_tc(&collected_tool_calls[i]);
-                    let state = Arc::clone(&state2);
-                    let conn = conn2.clone();
-                    let db = db2.clone();
-                    let schema = schema2.clone();
-                    let perms = parallel_sql_permissions.clone();
-                    async move {
-                        agent_tools::execute_tool(&tc, &state, &conn, &db, schema.as_deref(), &db_type, perms).await
-                    }
-                })
-                .collect();
+        let parallel_futures: Vec<_> = parallel_indices
+            .iter()
+            .map(|&i| {
+                let tc = make_tc(&collected_tool_calls[i]);
+                let state = Arc::clone(&state2);
+                let conn = conn2.clone();
+                let db = db2.clone();
+                let scope = scope2.clone();
+                let schema = schema2.clone();
+                let perms = parallel_sql_permissions.clone();
+                async move {
+                    agent_tools::execute_tool_scoped(
+                        &tc,
+                        &state,
+                        &conn,
+                        &db,
+                        &scope,
+                        schema.as_deref(),
+                        &db_type,
+                        perms,
+                    )
+                    .await
+                }
+            })
+            .collect();
         let parallel_results = join_all(parallel_futures).await;
 
         // Run sequential group one-by-one
         let mut sequential_results = Vec::with_capacity(sequential_indices.len());
         for &i in &sequential_indices {
             let tc = make_tc(&collected_tool_calls[i]);
-            let execution_permissions = sequential_tool_permissions(&tc, db_type, &mut sql_permissions);
-            sequential_results.push(
-                agent_tools::execute_tool(
-                    &tc,
-                    &state2,
-                    &conn2,
-                    &db2,
-                    schema2.as_deref(),
-                    &db_type,
-                    execution_permissions,
-                )
-                .await,
-            );
+            let result = match plugin_calls.remove(&i) {
+                Some(Ok(prepared)) => {
+                    plugin_tools::execute_plugin_tool(&state2, agent_ctx.host_runtime.as_ref(), &tc, &prepared).await
+                }
+                Some(Err(not_executed)) => not_executed,
+                None => {
+                    let execution_permissions = sequential_tool_permissions(&tc, db_type, &mut sql_permissions);
+                    agent_tools::execute_tool_scoped(
+                        &tc,
+                        &state2,
+                        &conn2,
+                        &db2,
+                        &scope2,
+                        schema2.as_deref(),
+                        &db_type,
+                        execution_permissions,
+                    )
+                    .await
+                }
+            };
+            sequential_results.push(result);
         }
 
         // Merge results back into original order
@@ -1068,7 +1469,7 @@ fn estimate_tool_schema_tokens(tools: &[ToolDefinition]) -> u32 {
         .map(|tool| {
             let schema_tokens =
                 serde_json::to_string(&tool.parameters).map(|schema| estimate_text_tokens(&schema)).unwrap_or_default();
-            estimate_text_tokens(tool.name) + estimate_text_tokens(tool.description) + schema_tokens + 16
+            estimate_text_tokens(&tool.name) + estimate_text_tokens(&tool.description) + schema_tokens + 16
         })
         .sum()
 }
@@ -1084,7 +1485,7 @@ fn context_window_for_model(model: &str) -> u32 {
     if m.contains("gpt-4.1") {
         return 1_000_000;
     }
-    if m.contains("minimax-m3") {
+    if m.contains("minimax-m4") || m.contains("minimax-m3") {
         return 1_000_000;
     }
     if m.contains("minimax-m2") {
@@ -1263,6 +1664,98 @@ fn write_attempt_response(sql: &str, targets_production: bool) -> WriteAttemptRe
     }
 }
 
+const PLUGIN_TOOL_DECLINED: &str =
+    "The user declined this tool call, so it did not run. Do not retry it; continue without it.";
+const PLUGIN_TOOL_APPROVAL_TIMED_OUT: &str =
+    "Nobody approved this tool call in time, so it did not run. Do not retry it; tell the user what you intended to run.";
+const PLUGIN_TOOL_APPROVAL_UNAVAILABLE: &str =
+    "This tool may change state and needs the user's approval, which this session cannot ask for. It did not run.";
+
+/// Per-call outcome of the plugin tool gate: run the prepared call, or reply
+/// with the ready result explaining why it did not run.
+type PluginCallGate = std::collections::HashMap<usize, Result<PreparedPluginToolCall, ToolResult>>;
+
+/// Validates this turn's plugin tool calls and asks the user to approve every
+/// call that is not declared read-only, one at a time in call order. Returns
+/// `None` when the run was cancelled while an approval was pending.
+async fn gate_plugin_tool_calls<F>(
+    plugin_tool_set: &PluginToolSet,
+    tool_calls: &[ToolCall],
+    agent_ctx: &AgentLoopContext,
+    on_event: &F,
+    cancelled: &Notify,
+) -> Option<PluginCallGate>
+where
+    F: Fn(AgentEvent) + Sync,
+{
+    let mut gate = PluginCallGate::new();
+    if plugin_tool_set.is_empty() {
+        return Some(gate);
+    }
+    for (index, tool_call) in tool_calls.iter().enumerate() {
+        let Some(prepared) = plugin_tool_set.prepare_call(tool_call) else {
+            continue;
+        };
+        let outcome = match prepared {
+            Err(error) => Err(plugin_tools::not_executed_result(tool_call, error)),
+            Ok(prepared) if prepared.read_only => Ok(prepared),
+            Ok(prepared) => match agent_ctx.session_id.as_deref() {
+                None => Err(plugin_tools::not_executed_result(tool_call, PLUGIN_TOOL_APPROVAL_UNAVAILABLE)),
+                Some(session_id) => match request_tool_approval(session_id, tool_call, &prepared, on_event, cancelled)
+                    .await
+                {
+                    ToolApprovalWait::Approved => Ok(prepared),
+                    ToolApprovalWait::Denied => Err(plugin_tools::not_executed_result(tool_call, PLUGIN_TOOL_DECLINED)),
+                    ToolApprovalWait::TimedOut => {
+                        Err(plugin_tools::not_executed_result(tool_call, PLUGIN_TOOL_APPROVAL_TIMED_OUT))
+                    }
+                    ToolApprovalWait::Cancelled => return None,
+                },
+            },
+        };
+        gate.insert(index, outcome);
+    }
+    Some(gate)
+}
+
+async fn request_tool_approval<F>(
+    session_id: &str,
+    tool_call: &ToolCall,
+    prepared: &PreparedPluginToolCall,
+    on_event: &F,
+    cancelled: &Notify,
+) -> ToolApprovalWait
+where
+    F: Fn(AgentEvent) + Sync,
+{
+    let approval = tool_approval::register_tool_approval(session_id);
+    let approval_id = approval.id().to_string();
+    on_event(AgentEvent::ToolApprovalRequired {
+        approval_id: approval_id.clone(),
+        tool_call_id: tool_call.id.clone(),
+        tool_name: tool_call.name.clone(),
+        plugin_id: prepared.plugin_id.clone(),
+        plugin_name: prepared.plugin_name.clone(),
+        plugin_tool: prepared.plugin_tool.clone(),
+        connection_id: prepared.connection_id.clone(),
+        connection_name: prepared.connection_name.clone(),
+        args: prepared.arguments.clone(),
+        timeout_secs: tool_approval::TOOL_APPROVAL_TIMEOUT.as_secs(),
+    });
+    let wait = approval.wait(tool_approval::TOOL_APPROVAL_TIMEOUT, cancelled).await;
+    on_event(AgentEvent::ToolApprovalResolved {
+        approval_id,
+        tool_call_id: tool_call.id.clone(),
+        outcome: match wait {
+            ToolApprovalWait::Approved => ToolApprovalOutcome::Approved,
+            ToolApprovalWait::Denied => ToolApprovalOutcome::Denied,
+            ToolApprovalWait::TimedOut => ToolApprovalOutcome::TimedOut,
+            ToolApprovalWait::Cancelled => ToolApprovalOutcome::Cancelled,
+        },
+    });
+    wait
+}
+
 fn sequential_tool_permissions(
     tool_call: &ToolCall,
     db_type: DatabaseType,
@@ -1316,6 +1809,17 @@ Use this result to continue the original user task. Do not summarize this tool r
 }
 
 fn compact_tool_result_for_context(tool_name: &str, content: &str) -> String {
+    // Both skill tools bound their own output — a page plus a cursor — so this
+    // compactor has nothing to save here and everything to lose: it keeps only the
+    // head and the tail, and for an instructions file the middle it drops is the
+    // part that says what to do. `use_skill` needs this as much as the file reader
+    // does: its answer is a body page plus a file listing, which can still cross the
+    // budget, and compacting it would throw away the middle of the page the paging
+    // exists to deliver.
+    if matches!(tool_name, skill_tools::USE_SKILL_TOOL | skill_tools::READ_SKILL_FILE_TOOL) {
+        return content.to_string();
+    }
+
     if content.chars().count() <= MAX_TOOL_RESULT_CONTEXT_CHARS {
         return content.to_string();
     }
@@ -1490,6 +1994,508 @@ fn summarize_message_content(content: &str) -> String {
 mod tests {
     use super::*;
 
+    fn plugin_tool_set() -> PluginToolSet {
+        PluginToolSet::from_listings_for_tests(
+            &[("io.dbx.kafka", "Kafka Studio")],
+            vec![(
+                plugin_tools::OpenPluginConnection {
+                    connection_id: "k1".to_string(),
+                    connection_name: "prod-kafka".to_string(),
+                    plugin_id: "io.dbx.kafka".to_string(),
+                },
+                json!({ "tools": [
+                    { "name": "kafka_topics_list", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": {} } },
+                    { "name": "kafka_topics_delete", "inputSchema": { "type": "object", "properties": { "topics": { "type": "array", "items": { "type": "string" } } } } }
+                ] }),
+            )],
+        )
+    }
+
+    /// The observation bus must see every agent event variant; this table is
+    /// exhaustive on purpose so adding an `AgentEvent` variant without a kind
+    /// fails to compile here instead of silently disappearing from the stream.
+    #[test]
+    fn agent_event_observation_kinds_cover_every_variant() {
+        let events = vec![
+            (AgentEvent::TurnStart { turn: 1 }, KIND_AI_TURN_STARTED),
+            (AgentEvent::TurnEnd { turn: 1 }, KIND_AI_TURN_ENDED),
+            (AgentEvent::TextDelta { delta: "x".into() }, KIND_AI_TEXT_DELTA),
+            (AgentEvent::ReasoningDelta { delta: "x".into() }, KIND_AI_REASONING_DELTA),
+            (
+                AgentEvent::WriteSqlConfirmationRequired { sql: "update t".into() },
+                KIND_AI_WRITE_SQL_CONFIRMATION_REQUIRED,
+            ),
+            (AgentEvent::ProductionWriteBlocked { sql: "update t".into() }, KIND_AI_PRODUCTION_WRITE_BLOCKED),
+            (
+                AgentEvent::ToolCallStart {
+                    tool_call_id: "c1".into(),
+                    tool_name: "list_tables".into(),
+                    args: json!({}),
+                },
+                KIND_AI_TOOL_CALL_STARTED,
+            ),
+            (
+                AgentEvent::ToolCallEnd {
+                    tool_call_id: "c1".into(),
+                    tool_name: "list_tables".into(),
+                    result: json!({}),
+                    is_error: false,
+                },
+                KIND_AI_TOOL_CALL_FINISHED,
+            ),
+            (
+                AgentEvent::ToolApprovalRequired {
+                    approval_id: "a1".into(),
+                    tool_call_id: "c1".into(),
+                    tool_name: "kafka__delete".into(),
+                    plugin_id: "io.dbx.kafka".into(),
+                    plugin_name: "Kafka".into(),
+                    plugin_tool: "delete".into(),
+                    connection_id: "k1".into(),
+                    connection_name: "prod".into(),
+                    args: json!({}),
+                    timeout_secs: 60,
+                },
+                KIND_AI_APPROVAL_REQUIRED,
+            ),
+            (
+                AgentEvent::ToolApprovalResolved {
+                    approval_id: "a1".into(),
+                    tool_call_id: "c1".into(),
+                    outcome: ToolApprovalOutcome::Approved,
+                },
+                KIND_AI_APPROVAL_RESOLVED,
+            ),
+            (AgentEvent::ResponseComplete, KIND_AI_RESPONSE_COMPLETE),
+            (AgentEvent::OutputTruncated { finish_reason: "length".into() }, KIND_AI_OUTPUT_TRUNCATED),
+            (AgentEvent::AgentEnd { input_tokens: Some(1), output_tokens: Some(2) }, KIND_AI_AGENT_FINISHED),
+            (
+                AgentEvent::ContextCompacted {
+                    summary: "s".into(),
+                    summary_tokens: 1,
+                    compacted_messages: 2,
+                    estimated_before: 3,
+                    estimated_after: 4,
+                },
+                KIND_AI_CONTEXT_COMPACTED,
+            ),
+            (AgentEvent::Error { message: "boom".into() }, KIND_AI_ERROR),
+        ];
+        for (event, expected) in events {
+            assert_eq!(agent_event_observation_kind(&event), Some(expected), "{event:?}");
+        }
+    }
+
+    fn observation_tap(bus: crate::observability::HostObservationBus) -> AgentObservationTap {
+        bus.interest().acquire("test", &[dbx_types::models::observability::OBSERVE_AI_PERMISSION.to_string()]);
+        AgentObservationTap {
+            observations: bus,
+            connection_id: "conn-1".into(),
+            database: "app".into(),
+            session_id: Some("session-1".into()),
+            provider: serde_json::json!("openai"),
+            model: "gpt-test".into(),
+            pending_agent_end: Mutex::new(None),
+            error_emitted: AtomicBool::new(false),
+        }
+    }
+
+    /// Regular providers and the text fallback end with `TextDelta` →
+    /// `AgentEnd` and never emit `ResponseComplete`, so the final text must
+    /// ride `ai.agent_finished` or a sidecar (which skips deltas) gets nothing.
+    #[tokio::test]
+    async fn text_fallback_sequence_carries_the_answer_on_agent_finished() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.observe(&AgentEvent::TextDelta { delta: "The answer".into() });
+        tap.observe(&AgentEvent::TextDelta { delta: " is 42.".into() });
+        tap.observe(&AgentEvent::AgentEnd { input_tokens: Some(3), output_tokens: Some(4) });
+
+        assert_eq!(receiver.recv().await.unwrap().kind, KIND_AI_TEXT_DELTA);
+        assert_eq!(receiver.recv().await.unwrap().kind, KIND_AI_TEXT_DELTA);
+        // The terminal is deferred until the loop returns its final text.
+        tap.finish(Ok("The answer is 42."), false);
+        let terminal = receiver.recv().await.unwrap();
+        assert_eq!(terminal.kind, KIND_AI_AGENT_FINISHED);
+        assert_eq!(terminal.payload["text"], "The answer is 42.");
+        assert_eq!(terminal.payload["textTruncated"], false);
+        assert_eq!(terminal.payload["output_tokens"], 4);
+    }
+
+    /// The CLI adapter also emits `ResponseComplete`; it is non-terminal and
+    /// must not consume the text before `AgentEnd` arrives.
+    #[tokio::test]
+    async fn cli_sequence_keeps_the_text_until_agent_finished() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.observe(&AgentEvent::TextDelta { delta: "cli answer".into() });
+        tap.observe(&AgentEvent::ResponseComplete);
+        tap.observe(&AgentEvent::AgentEnd { input_tokens: None, output_tokens: None });
+
+        let _delta = receiver.recv().await.unwrap();
+        let response_complete = receiver.recv().await.unwrap();
+        assert_eq!(response_complete.kind, KIND_AI_RESPONSE_COMPLETE);
+        assert!(response_complete.payload.get("text").is_none());
+        tap.finish(Ok("cli answer"), false);
+        let terminal = receiver.recv().await.unwrap();
+        assert_eq!(terminal.kind, KIND_AI_AGENT_FINISHED);
+        assert_eq!(terminal.payload["text"], "cli answer");
+    }
+
+    /// Answer-repair exhaustion re-emits the whole answer plus the warning as
+    /// one delta. The terminal must carry the loop's authoritative text, not a
+    /// duplicated accumulation of the deltas.
+    #[tokio::test]
+    async fn repair_exhaustion_does_not_duplicate_the_answer() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.observe(&AgentEvent::TextDelta { delta: "answer".into() });
+        tap.observe(&AgentEvent::TextDelta {
+            delta: "answer\n\nTask contract warning: missing SQL deliverable".into(),
+        });
+        tap.observe(&AgentEvent::AgentEnd { input_tokens: None, output_tokens: None });
+        tap.finish(Ok("answer\n\nTask contract warning: missing SQL deliverable"), false);
+
+        let mut terminal = receiver.recv().await.unwrap();
+        while terminal.kind != KIND_AI_AGENT_FINISHED {
+            terminal = receiver.recv().await.unwrap();
+        }
+        assert_eq!(terminal.payload["text"], "answer\n\nTask contract warning: missing SQL deliverable");
+    }
+
+    /// A text-only provider failure returns an error without emitting
+    /// `AgentEnd`; the boundary must still close the run for observers.
+    #[tokio::test]
+    async fn direct_error_without_agent_end_publishes_ai_error() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.finish(Err("provider down"), false);
+
+        let terminal = receiver.recv().await.unwrap();
+        assert_eq!(terminal.kind, KIND_AI_ERROR);
+        assert_eq!(terminal.payload["type"], "error");
+        assert_eq!(terminal.payload["message"], "provider down");
+        assert_eq!(terminal.payload["cancelled"], false);
+        assert_eq!(terminal.payload["sessionId"], "session-1");
+    }
+
+    /// A cancelled CLI/Pi agent returns the explicit cancellation error and the
+    /// runner has already consumed the `Notify` permit, so the boundary must
+    /// classify from the error rather than from a post-run token probe.
+    #[tokio::test]
+    async fn cancelled_direct_error_is_marked_cancelled() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        let outcome = Err(ai::AGENT_CANCELLED_ERROR);
+        tap.finish(outcome, outcome_was_cancelled(outcome, false));
+
+        let terminal = receiver.recv().await.unwrap();
+        assert_eq!(terminal.kind, KIND_AI_ERROR);
+        assert_eq!(terminal.payload["cancelled"], true);
+    }
+
+    #[test]
+    fn cancellation_comes_from_the_error_not_the_consumed_permit() {
+        assert!(outcome_was_cancelled(Err(ai::AGENT_CANCELLED_ERROR), false));
+        // A token probe still counts when it is the only evidence.
+        assert!(outcome_was_cancelled(Err("boom"), true));
+        assert!(!outcome_was_cancelled(Err("boom"), false));
+        assert!(!outcome_was_cancelled(Ok("text"), false));
+    }
+
+    /// Documents the Tokio behavior the helper works around: `notify_one`
+    /// wakes the runner's waiter, which consumes the only permit, so a later
+    /// `notified()` probe sees nothing.
+    #[tokio::test]
+    async fn consumed_cancel_permit_is_invisible_to_a_later_probe() {
+        let notify = Notify::new();
+        let waiter = notify.notified();
+        tokio::join!(waiter, async { notify.notify_one() });
+        assert!(notify.notified().now_or_never().is_none());
+    }
+
+    /// When the loop already emitted `ai.agent_finished` and then failed, the
+    /// boundary must not publish a second one, and the observed error must not
+    /// be duplicated either.
+    #[tokio::test]
+    async fn existing_terminals_are_not_duplicated_on_error() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.observe(&AgentEvent::AgentEnd { input_tokens: None, output_tokens: None });
+        tap.observe(&AgentEvent::Error { message: "boom".into() });
+        tap.finish(Err("boom"), false);
+
+        // The loop's own `ai.error` publishes immediately; the deferred
+        // terminal follows it.
+        let error = receiver.recv().await.unwrap();
+        assert_eq!(error.kind, KIND_AI_ERROR);
+        assert_eq!(error.payload["message"], "boom");
+        let finished = receiver.recv().await.unwrap();
+        assert_eq!(finished.kind, KIND_AI_AGENT_FINISHED);
+        assert!(finished.payload.get("text").is_none());
+        // No third event: `finish` saw the test's `ai.error` and stayed quiet.
+        assert!(receiver.try_recv().is_err());
+    }
+
+    /// A success path that never emitted `AgentEnd` (defensive) still closes
+    /// the run with the authoritative text.
+    #[tokio::test]
+    async fn success_without_agent_end_still_publishes_the_terminal() {
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        tap.finish(Ok("answer"), false);
+
+        let terminal = receiver.recv().await.unwrap();
+        assert_eq!(terminal.kind, KIND_AI_AGENT_FINISHED);
+        assert_eq!(terminal.payload["text"], "answer");
+        // The fallback payload is not an `AgentEnd` echo, so the run context
+        // must be attached here or concurrent runs cannot be correlated.
+        assert_eq!(terminal.payload["sessionId"], "session-1");
+        assert_eq!(terminal.payload["provider"], "openai");
+        assert_eq!(terminal.payload["model"], "gpt-test");
+    }
+
+    /// Deltas and error text are not guaranteed to be small (the repair path
+    /// re-emits the whole answer as one delta; provider errors quote output),
+    /// so the tap caps them like the other text fields.
+    #[tokio::test]
+    async fn oversized_deltas_and_errors_are_capped() {
+        use dbx_types::models::observability::MAX_OBSERVATION_TEXT_BYTES;
+
+        let bus = crate::observability::HostObservationBus::new();
+        let mut receiver = bus.subscribe();
+        let tap = observation_tap(bus.clone());
+        let huge = "x".repeat(MAX_OBSERVATION_TEXT_BYTES * 2);
+
+        tap.observe(&AgentEvent::TextDelta { delta: huge.clone() });
+        let delta = receiver.recv().await.unwrap();
+        assert_eq!(delta.kind, KIND_AI_TEXT_DELTA);
+        assert_eq!(delta.payload["deltaTruncated"], true);
+        assert!(delta.payload["delta"].as_str().unwrap().len() <= MAX_OBSERVATION_TEXT_BYTES);
+
+        tap.observe(&AgentEvent::Error { message: huge.clone() });
+        let error = receiver.recv().await.unwrap();
+        assert_eq!(error.kind, KIND_AI_ERROR);
+        assert_eq!(error.payload["messageTruncated"], true);
+        assert!(error.payload["message"].as_str().unwrap().len() <= MAX_OBSERVATION_TEXT_BYTES);
+    }
+
+    fn plugin_tool_call(id: &str, name: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments: json!({ "topics": ["orders"] }),
+            provider_payload: None,
+        }
+    }
+
+    /// AppState whose saved configs are exactly `connections`, so a scope test
+    /// can tell "saved as a plugin connection" from "unknown id".
+    async fn state_with_connections(connections: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&temp_dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new(storage));
+        let mut configs = state.configs.write().await;
+        for (id, db_type) in connections {
+            let config = serde_json::from_value(json!({
+                "id": id,
+                "name": id,
+                "db_type": db_type,
+                "host": "",
+                "port": 0,
+                "username": "",
+                "password": "",
+                "database": null,
+            }))
+            .unwrap();
+            configs.insert(id.to_string(), config);
+        }
+        drop(configs);
+        (temp_dir, state)
+    }
+
+    #[tokio::test]
+    async fn a_plugin_target_scopes_tools_to_its_own_connection() {
+        let attached = vec!["ssh-1".to_string(), "kafka-1".to_string()];
+        let (_dir, state) =
+            state_with_connections(&[("ssh-1", "plugin"), ("ssh-9", "plugin"), ("db-1", "postgres")]).await;
+        // A plugin target ignores every other attachment, even when a client
+        // sends extras: the boundary is decided here, not by the request shape.
+        assert_eq!(plugin_tool_connection_scope(&state, "ssh-1", &attached).await, ["ssh-1"]);
+        assert_eq!(plugin_tool_connection_scope(&state, "ssh-9", &attached).await, ["ssh-9"]);
+        // Database targets keep the explicit attachment list.
+        assert_eq!(plugin_tool_connection_scope(&state, "db-1", &attached).await, attached);
+        // No target means no plugin scope: an empty connection id must never be
+        // widened to attachments a client supplied directly.
+        assert!(plugin_tool_connection_scope(&state, "", &attached).await.is_empty());
+        // #13978 review P1: an id no saved config names fails closed. Otherwise a
+        // request could invent a target and still receive every attachment's tools.
+        assert!(plugin_tool_connection_scope(&state, "missing", &attached).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_declared_db_type_never_widens_a_plugin_target_scope() {
+        let attached = vec!["ssh-1".to_string(), "kafka-1".to_string()];
+        let (_dir, state) = state_with_connections(&[("ssh-1", "plugin"), ("db-1", "postgres")]).await;
+        // #13978 review P1: the run's declared type is client data. A request
+        // that names a plugin connection while declaring a database type used to
+        // get the whole attachment list; the saved config must win instead.
+        let ctx = AgentLoopContext {
+            state: state.clone(),
+            connection_id: "ssh-1".to_string(),
+            database: String::new(),
+            selected_databases: Vec::new(),
+            plugin_connection_ids: attached.clone(),
+            schema: None,
+            db_type: DatabaseType::Postgres,
+            cli_mcp_server_command: None,
+            sql_permissions: agent_tools::AgentSqlPermissions::default(),
+            max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+            prompt_cache_key: None,
+            session_id: None,
+            host_runtime: None,
+            allow_skills: false,
+        };
+        let scope =
+            plugin_tool_connection_scope(ctx.state.as_ref(), &ctx.connection_id, &ctx.plugin_connection_ids).await;
+        assert_eq!(scope, ["ssh-1"]);
+        assert_ne!(scope, ctx.plugin_connection_ids);
+    }
+
+    async fn gate_context(session_id: Option<&str>) -> (tempfile::TempDir, AgentLoopContext) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&temp_dir.path().join("storage.db")).await.unwrap();
+        let ctx = AgentLoopContext {
+            state: Arc::new(AppState::new(storage)),
+            connection_id: "db".to_string(),
+            database: String::new(),
+            selected_databases: Vec::new(),
+            plugin_connection_ids: Vec::new(),
+            schema: None,
+            db_type: DatabaseType::Postgres,
+            cli_mcp_server_command: None,
+            sql_permissions: agent_tools::AgentSqlPermissions::default(),
+            max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+            prompt_cache_key: None,
+            session_id: session_id.map(str::to_string),
+            host_runtime: None,
+            allow_skills: false,
+        };
+        (temp_dir, ctx)
+    }
+
+    #[tokio::test]
+    async fn plugin_tool_gate_runs_read_only_calls_and_asks_before_the_rest() {
+        let (_dir, ctx) = gate_context(Some("session-gate")).await;
+        let set = plugin_tool_set();
+        let calls = vec![
+            plugin_tool_call("c1", "kafka__kafka_topics_list"),
+            plugin_tool_call("c2", "kafka__kafka_topics_delete"),
+            plugin_tool_call("c3", "list_tables"),
+        ];
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        // The "user" approves as soon as the question appears.
+        let on_event = move |event: AgentEvent| {
+            if let AgentEvent::ToolApprovalRequired { approval_id, .. } = &event {
+                assert!(tool_approval::resolve_tool_approval("session-gate", approval_id, true));
+            }
+            recorded.lock().unwrap().push(event);
+        };
+        let gate = gate_plugin_tool_calls(&set, &calls, &ctx, &on_event, &Notify::new()).await.unwrap();
+
+        assert!(gate[&0].as_ref().is_ok_and(|prepared| prepared.read_only));
+        let approved = gate[&1].as_ref().unwrap();
+        assert_eq!(approved.connection_id, "k1");
+        assert_eq!(approved.arguments, json!({ "topics": ["orders"] }));
+        assert!(!gate.contains_key(&2), "database tools bypass the plugin gate");
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2, "only the non-read-only call asks: {events:?}");
+        assert!(
+            matches!(&events[0], AgentEvent::ToolApprovalRequired { tool_call_id, plugin_tool, .. } if tool_call_id == "c2" && plugin_tool == "kafka_topics_delete")
+        );
+        assert!(matches!(&events[1], AgentEvent::ToolApprovalResolved { outcome: ToolApprovalOutcome::Approved, .. }));
+    }
+
+    #[tokio::test]
+    async fn plugin_tool_gate_refuses_declined_and_unaskable_calls_and_stops_on_cancel() {
+        let set = plugin_tool_set();
+        let calls = vec![plugin_tool_call("c1", "kafka__kafka_topics_delete")];
+
+        let (_dir, ctx) = gate_context(Some("session-deny")).await;
+        let deny = |event: AgentEvent| {
+            if let AgentEvent::ToolApprovalRequired { approval_id, .. } = &event {
+                tool_approval::resolve_tool_approval("session-deny", approval_id, false);
+            }
+        };
+        let gate = gate_plugin_tool_calls(&set, &calls, &ctx, &deny, &Notify::new()).await.unwrap();
+        let declined = gate[&0].as_ref().unwrap_err();
+        assert!(declined.is_error);
+        assert_eq!(declined.content, PLUGIN_TOOL_DECLINED);
+
+        // No client session: nobody can be asked, so the call never runs.
+        let (_dir, headless) = gate_context(None).await;
+        let gate = gate_plugin_tool_calls(&set, &calls, &headless, &|_event| {}, &Notify::new()).await.unwrap();
+        assert_eq!(gate[&0].as_ref().unwrap_err().content, PLUGIN_TOOL_APPROVAL_UNAVAILABLE);
+
+        let (_dir, ctx) = gate_context(Some("session-cancel")).await;
+        let cancelled = Notify::new();
+        cancelled.notify_one();
+        assert!(gate_plugin_tool_calls(&set, &calls, &ctx, &|_event| {}, &cancelled).await.is_none());
+    }
+
+    /// Full tool identity, not just names: two tables differing in a description
+    /// or a schema are not "the same tools".
+    fn describe(tools: &[ToolDefinition]) -> Vec<String> {
+        tools
+            .iter()
+            .map(|tool| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    tool.name, tool.description, tool.parameters, tool.read_only, tool.parallel_ok
+                )
+            })
+            .collect()
+    }
+
+    /// ADR Decision 10: the skill tools ship with the listing, in both modes, and
+    /// a request without one gets exactly the tool table it got before they
+    /// existed.
+    #[test]
+    fn skill_tools_ship_only_with_a_skill_listing() {
+        let permissions = agent_tools::AgentSqlPermissions::default();
+        for is_agent_mode in [false, true] {
+            let plain = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, false);
+            let unchanged = if is_agent_mode {
+                agent_tools::all_tools(DatabaseType::Postgres, permissions.clone())
+            } else {
+                agent_tools::read_only_tools(DatabaseType::Postgres)
+            };
+            assert_eq!(describe(&plain), describe(&unchanged), "a skill-free request must keep its old tool table");
+
+            let with_skills = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, true);
+            let listed = describe(&with_skills);
+            assert_eq!(
+                listed.len(),
+                plain.len() + 2,
+                "both skill tools must be appended in agent_mode={is_agent_mode}"
+            );
+            let names: Vec<&str> = with_skills.iter().map(|tool| tool.name.as_ref()).collect();
+            assert!(names.contains(&skill_tools::USE_SKILL_TOOL), "{names:?}");
+            assert!(names.contains(&skill_tools::READ_SKILL_FILE_TOOL), "{names:?}");
+            // Appending must not disturb the tools that were already there.
+            assert_eq!(&listed[..plain.len()], &describe(&plain)[..]);
+        }
+    }
+
     #[test]
     fn compaction_prompt_preserves_attachment_trust_boundary() {
         assert!(COMPACT_SYSTEM_PROMPT.contains("<attached-text-data>"));
@@ -1508,6 +2514,7 @@ mod tests {
 
     #[test]
     fn minimax_context_windows_follow_official_model_families() {
+        assert_eq!(context_window_for_model("MiniMax-M4"), 1_000_000);
         assert_eq!(context_window_for_model("MiniMax-M3"), 1_000_000);
         assert_eq!(context_window_for_model("vendor/MiniMax-M3.1"), 1_000_000);
         assert_eq!(context_window_for_model("MiniMax-M2.7"), 204_800);
@@ -1809,6 +2816,7 @@ mod tests {
             session_id: "test".to_string(),
             delta: "hello".to_string(),
             reasoning_delta: None,
+            finish_reason: None,
             done: false,
         };
         let events = chunk_to_events(&chunk);
@@ -1822,6 +2830,7 @@ mod tests {
             session_id: "test".to_string(),
             delta: String::new(),
             reasoning_delta: Some("thinking...".to_string()),
+            finish_reason: None,
             done: false,
         };
         let events = chunk_to_events(&chunk);
@@ -1835,6 +2844,7 @@ mod tests {
             session_id: "test".to_string(),
             delta: "answer".to_string(),
             reasoning_delta: Some("thinking...".to_string()),
+            finish_reason: None,
             done: false,
         };
         let events = chunk_to_events(&chunk);
@@ -1845,10 +2855,28 @@ mod tests {
 
     #[test]
     fn chunk_to_events_returns_empty_for_empty_chunk() {
-        let chunk =
-            AiStreamChunk { session_id: "test".to_string(), delta: String::new(), reasoning_delta: None, done: false };
+        let chunk = AiStreamChunk {
+            session_id: "test".to_string(),
+            delta: String::new(),
+            reasoning_delta: None,
+            finish_reason: None,
+            done: false,
+        };
         let events = chunk_to_events(&chunk);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn chunk_to_events_surfaces_output_limit_truncation() {
+        let chunk = AiStreamChunk {
+            session_id: "test".to_string(),
+            delta: String::new(),
+            reasoning_delta: None,
+            finish_reason: Some("length".to_string()),
+            done: true,
+        };
+        let events = chunk_to_events(&chunk);
+        assert!(matches!(&events[0], AgentEvent::OutputTruncated { finish_reason } if finish_reason == "length"));
     }
 
     #[test]
@@ -1857,6 +2885,7 @@ mod tests {
             session_id: "test".to_string(),
             delta: String::new(),
             reasoning_delta: Some("reasoning".to_string()),
+            finish_reason: None,
             done: false,
         };
         let events = chunk_to_events(&chunk);
@@ -1870,6 +2899,7 @@ mod tests {
             session_id: "test".to_string(),
             delta: "text only".to_string(),
             reasoning_delta: None,
+            finish_reason: None,
             done: false,
         };
         let events = chunk_to_events(&chunk);
@@ -1949,5 +2979,223 @@ mod tests {
         };
         let answer = "你好！我是 DBX 的数据库助手。有什么可以帮你的吗？";
         assert_eq!(validate_final_answer(Some(&contract), answer), FinalAnswerCheck::Satisfied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_cli_run_receives_authorized_readonly_sftp_tools_in_enabled_tools() {
+        use crate::ai::{AiApiStyle, AiAuthMethod, AiReasoningLevel};
+        use crate::models::connection::ConnectionConfig;
+        use crate::storage::{McpGlobalPolicy, PluginMcpAccessLevel, PluginMcpGrant};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_root = plugins_dir.join("io.dbx.ssh");
+        std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+        std::fs::write(plugin_root.join("bin").join("ssh-backend"), b"fake").unwrap();
+        std::fs::write(
+            plugin_root.join("manifest.json"),
+            serde_json::to_vec(&json!({
+                "manifest_version": 1,
+                "id": "io.dbx.ssh",
+                "name": "SSH Terminal",
+                "version": "1.2.0",
+                "publisher": "dbx",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+                "contributions": [{
+                    "type": "mcp",
+                    "id": "io.dbx.ssh.mcp",
+                    "external_tools": true,
+                    "toolsets": [{ "id": "files", "title": "SFTP" }],
+                    "tools": {
+                        "sftp_stat": { "toolset": "files", "access": "read" },
+                        "sftp_list_dir": { "toolset": "files", "access": "read" },
+                        "sftp_write_file": { "toolset": "files", "access": "write" },
+                        "ssh_exec": { "access": "full" }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            plugins_dir,
+            dir.path().join("agents"),
+            "1.0.0",
+        ));
+
+        let ssh_allowed: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-1",
+            "name": "Prod SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.1",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        let ssh_denied: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-2",
+            "name": "Blocked SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.2",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        state.storage.save_connections(&[ssh_allowed.clone(), ssh_denied.clone()]).await.unwrap();
+        state.configs.write().await.insert(ssh_allowed.id.clone(), ssh_allowed);
+        state.configs.write().await.insert(ssh_denied.id.clone(), ssh_denied);
+        // Even with a Full external grant saved, Codex CLI must only receive read-only SFTP tools.
+        state
+            .storage
+            .save_plugin_mcp_grant(
+                "io.dbx.ssh",
+                PluginMcpGrant {
+                    external: true,
+                    ceiling: PluginMcpAccessLevel::Full,
+                    approved_tools: [
+                        ("sftp_stat".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_list_dir".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_write_file".to_string(), PluginMcpAccessLevel::Write),
+                        ("ssh_exec".to_string(), PluginMcpAccessLevel::Full),
+                    ]
+                    .into(),
+                    disabled_tools: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["ssh-1".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let captured_args = dir.path().join("codex-args.txt");
+        let fake_codex = dir.path().join("codex");
+        std::fs::write(
+            &fake_codex,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" > \"{}\"\n\
+                 cat >/dev/null\n\
+                 printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\n\
+                 printf '%s\\n' '{{\"type\":\"turn.completed\"}}'\n",
+                captured_args.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&fake_codex).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, permissions).unwrap();
+
+        let config = AiConfig {
+            provider: AiProvider::CodexCli,
+            api_key: String::new(),
+            auth_method: AiAuthMethod::Bearer,
+            endpoint: String::new(),
+            model: "default".to_string(),
+            models: Vec::new(),
+            api_style: AiApiStyle::Completions,
+            custom_headers: Default::default(),
+            proxy_enabled: false,
+            proxy_url: String::new(),
+            skip_tls_verify: false,
+            enable_thinking: true,
+            reasoning_level: AiReasoningLevel::Default,
+            max_output_tokens: None,
+            runtime_effort: None,
+            context_window: None,
+            max_retries: None,
+            codex_cli_path: Some(fake_codex.to_string_lossy().to_string()),
+            codex_cli_env: Default::default(),
+            claude_code_cli_path: None,
+            claude_code_cli_env: Default::default(),
+            pi_agent_cli_path: None,
+            pi_agent_cli_env: Default::default(),
+            opencode_cli_path: None,
+            opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
+            cursor_cli_path: None,
+            cursor_cli_env: Default::default(),
+            grok_cli_path: None,
+            grok_cli_env: Default::default(),
+            codebuddy_cli_path: None,
+            codebuddy_cli_env: Default::default(),
+            qoder_cli_path: None,
+            qoder_cli_env: Default::default(),
+        };
+        let messages = vec![AiMessage {
+            role: "user".to_string(),
+            content: "check /etc/hosts".to_string(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }];
+
+        let run_for = |connection_id: &str| {
+            let state = state.clone();
+            let config = config.clone();
+            let messages = messages.clone();
+            let captured_args = captured_args.clone();
+            let connection_id = connection_id.to_string();
+            async move {
+                let ctx = AgentLoopContext {
+                    state,
+                    connection_id,
+                    database: String::new(),
+                    selected_databases: Vec::new(),
+                    plugin_connection_ids: Vec::new(),
+                    schema: None,
+                    db_type: DatabaseType::Plugin,
+                    cli_mcp_server_command: None,
+                    sql_permissions: agent_tools::AgentSqlPermissions::default(),
+                    max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+                    prompt_cache_key: None,
+                    session_id: None,
+                    host_runtime: None,
+                    allow_skills: false,
+                };
+                let answer = run_agent_loop(&config, "sys", &messages, &ctx, |_| {}, &Notify::new(), None, None, true)
+                    .await
+                    .unwrap();
+                assert_eq!(answer, "ok");
+                std::fs::read_to_string(&captured_args).unwrap()
+            }
+        };
+
+        let allowed_args = run_for("ssh-1").await;
+        let enabled_line = allowed_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(enabled_line.contains("\"dbx_list_connections\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_stat\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_list_dir\""), "{enabled_line}");
+        assert!(!enabled_line.contains("sftp_write_file"), "{enabled_line}");
+        assert!(!enabled_line.contains("ssh_exec"), "{enabled_line}");
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_SCOPE_CONNECTION_ID=\"ssh-1\""));
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_ALLOW_WRITES=\"0\""));
+
+        let denied_args = run_for("ssh-2").await;
+        let denied_enabled_line = denied_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(!denied_enabled_line.contains("dbx_ssh__"), "{denied_enabled_line}");
     }
 }

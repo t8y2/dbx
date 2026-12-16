@@ -1,10 +1,12 @@
-import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { writeContributorSnapshot, writeStarsSnapshot } from "./contributor-snapshot.mjs";
 
 const repository = process.env.DBX_GITHUB_REPOSITORY || "t8y2/dbx";
 const token = process.env.GITHUB_TOKEN;
 const apiBase = "https://api.github.com";
 const outputPath = resolve(import.meta.dirname, "../data/contributors.json");
+// 导航栏星标 pill 只需要数字，单独存一个极小的快照，避免把 155K 的 contributors.json 打进客户端包。
+const starsOutputPath = resolve(import.meta.dirname, "../data/stars.json");
 
 const headers = {
   Accept: "application/vnd.github+json",
@@ -74,11 +76,7 @@ function ensureContributor(contributors, user) {
   return contributor;
 }
 
-const [repositoryInfo, commitContributors, pullRequests] = await Promise.all([
-  request(`${apiBase}/repos/${repository}`).then((response) => response.json()),
-  fetchAll(`/repos/${repository}/contributors?anon=0`),
-  fetchAll(`/repos/${repository}/pulls?state=closed&sort=created&direction=desc`),
-]);
+const [repositoryInfo, commitContributors, pullRequests] = await Promise.all([request(`${apiBase}/repos/${repository}`).then((response) => response.json()), fetchAll(`/repos/${repository}/contributors?anon=0`), fetchAll(`/repos/${repository}/pulls?state=closed&sort=created&direction=desc`)]);
 
 const contributors = new Map();
 
@@ -97,9 +95,11 @@ for (const entry of commitContributors) {
   if (contributor) contributor.commits = entry.contributions || 0;
 }
 
-const rankedContributors = [...contributors.values()].filter((contributor) => contributor.mergedPullRequests > 0).sort((left, right) => {
-  return right.commits - left.commits || right.mergedPullRequests - left.mergedPullRequests || left.login.localeCompare(right.login);
-});
+const rankedContributors = [...contributors.values()]
+  .filter((contributor) => contributor.mergedPullRequests > 0)
+  .sort((left, right) => {
+    return right.commits - left.commits || right.mergedPullRequests - left.mergedPullRequests || left.login.localeCompare(right.login);
+  });
 
 const output = {
   repository,
@@ -108,6 +108,14 @@ const output = {
   contributors: rankedContributors,
 };
 
-await mkdir(resolve(outputPath, ".."), { recursive: true });
-await writeFile(outputPath, `${JSON.stringify(output, null, 2)}\n`);
-console.log(`Wrote ${rankedContributors.length} contributors to ${outputPath}`);
+if (await writeContributorSnapshot(outputPath, output)) {
+  console.log(`Wrote ${rankedContributors.length} contributors to ${outputPath}`);
+} else {
+  console.log("Contributor activity is unchanged");
+}
+
+if (await writeStarsSnapshot(starsOutputPath, output.stars)) {
+  console.log(`Wrote ${output.stars} stars to ${starsOutputPath}`);
+} else {
+  console.log("Star count is unchanged");
+}

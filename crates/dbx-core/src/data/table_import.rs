@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read as IoRead, Seek, SeekFrom, Write as IoWri
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use calamine::{
@@ -14,7 +15,7 @@ use calamine::{
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader as XmlReader;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use sqlparser::ast::{
     DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, Insert, ObjectName, ObjectNamePart,
@@ -24,23 +25,41 @@ use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect, OracleDiale
 use sqlparser::parser::Parser;
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
-use crate::models::connection::DatabaseType;
+#[cfg(feature = "duckdb-sidecar")]
+use crate::db;
+use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
 use crate::transfer::{
-    escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows,
-    generate_insert_typed_sql_batches_from_value_rows, get_columns_for_transfer, normalize_integer_literal,
-    normalize_thousands_numeric_literal, qualified_table, quote_identifier, SqlBatchLimits,
+    escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows, get_columns_for_transfer,
+    normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
+    supports_primary_key_upsert, SqlBatchLimits,
 };
+
+mod delimited_reader;
+use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
 pub const CREATE_TABLE_INFERENCE_ROWS: usize = 100;
-/// `.sql` 脚本已改为流式解析，不再受体积上限约束；该上限只保留给 JSON 等
-/// 仍然需要整份物化的格式。
+/// 分隔文本、`.sql` 脚本与 JSON 都已改为流式解析，不再受体积上限约束；
+/// `.xlsx`/`.xlsm` 的预览与导入同样按增量方式读取工作表；
+/// 该上限只保留给仍然需要整份物化的旧版 `.xls`，以及被显式标记为 Excel 的其他文件。
 pub const MAX_NON_STREAMING_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_LEGACY_XLS_IMPORT_BYTES: u64 = 50 * 1024 * 1024;
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+// JSON 导入的行形状既决定列清单也决定错误文案，内存版与流式版共用同一批常量，
+// 避免两条解析路径对同一种输入给出不同提示。
+const JSON_IMPORT_MUST_BE_OBJECT_OR_ARRAY: &str = "JSON import must be an object or an array";
+const JSON_IMPORT_NO_ROWS: &str = "Import file has no rows";
+const JSON_IMPORT_NO_COLUMNS: &str = "Import file has no columns";
+const JSON_IMPORT_OBJECT_ROWS_REQUIRED: &str =
+    "JSON import is configured for object rows, but at least one row is not an object";
+const JSON_IMPORT_ARRAY_ROWS_REQUIRED: &str =
+    "JSON import is configured for array rows, but at least one row is not an array";
+const JSON_IMPORT_MIXED_ROW_SHAPES: &str =
+    "JSON rows must all be objects or all be arrays; mixed row shapes are not supported";
 // Keep preview parsing bounded even when an XLSX dimension declares a huge sparse range.
 const MAX_FAST_PREVIEW_CELLS: usize = 100_000;
 // Shared strings stay in memory for small workbooks and spill to an indexed temp file for large ones.
@@ -60,9 +79,25 @@ const POSTGRES_COPY_MAX_ROWS: usize = 50_000;
 // NVARCHAR staging values. The source JSON batch remains owned by the parser;
 // the bulk path must never add a second, batch-sized string matrix beside it.
 const SQLSERVER_BULK_ROW_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const SQL_IMPORT_EXPRESSION_KEY: &str = "$dbxSqlImportExpression";
+const SQL_IMPORT_CURRENT_TIMESTAMP: &str = "currentTimestamp";
+/// Upper bound on the failed rows reported back to the UI. A pathological import
+/// can fail on every row, and shipping millions of records through one progress
+/// payload would stall the backend without helping the user.
+const IMPORT_FAILURE_RECORD_LIMIT: usize = 1000;
 
 pub fn table_import_client_session_id(import_id: &str) -> String {
     task_client_session_id("table-import", import_id)
+}
+
+/// Execution id registered with `RunningQueries` for the whole duration of an import.
+///
+/// Background pool maintenance (the keepalive probe, connection health refresh, idle
+/// reclamation) consults `is_pool_active` before touching a pool. An import keeps a
+/// connection checked out for the entire run — a session-scoped pool has exactly one
+/// connection — so without this registration the pool looks idle while it is in use.
+fn table_import_execution_id(import_id: &str) -> String {
+    format!("table-import-exec:{import_id}")
 }
 
 #[derive(Debug, Clone)]
@@ -79,11 +114,90 @@ pub struct ImportSqlBatch {
     pub row_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TableImportGenerator {
+    Uuid,
+    #[serde(rename = "uuid_simple", alias = "uuidNoHyphens", alias = "uuid_no_hyphens", alias = "uuid32")]
+    UuidSimple,
+    #[serde(rename = "current_timestamp", alias = "currentTimestamp", alias = "now")]
+    CurrentTimestamp,
+    #[serde(rename = "current_date", alias = "currentDate")]
+    CurrentDate,
+    #[serde(rename = "sequence", alias = "autoIncrement", alias = "auto_increment")]
+    Sequence,
+    /// 用户手填的固定常量，线路编码为 `fixed:<value>`（issue #14503）。
+    Fixed(String),
+}
+
+impl TableImportGenerator {
+    pub fn parse(raw: &str) -> Option<Self> {
+        // 固定值必须原样保留（大小写、空格、连字符），先于下面的归一化处理
+        if let Some(prefix) = raw.get(..6) {
+            if prefix.eq_ignore_ascii_case("fixed:") {
+                return Some(Self::Fixed(raw[6..].to_string()));
+            }
+        }
+        let trimmed = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match trimmed.as_str() {
+            "uuid" | "uuid_v4" => Some(Self::Uuid),
+            "uuid_simple" | "uuidnohyphens" | "uuid_no_hyphens" | "uuid32" | "uuid_32" => Some(Self::UuidSimple),
+            "current_timestamp" | "currenttimestamp" | "now" | "datetime" => Some(Self::CurrentTimestamp),
+            "current_date" | "currentdate" | "today" | "date" => Some(Self::CurrentDate),
+            "sequence" | "autoincrement" | "auto_increment" => Some(Self::Sequence),
+            _ => None,
+        }
+    }
+
+    pub fn generate_value(&self, sequence: u64) -> serde_json::Value {
+        match self {
+            Self::Uuid => serde_json::Value::String(uuid::Uuid::new_v4().to_string()),
+            Self::UuidSimple => serde_json::Value::String(uuid::Uuid::new_v4().simple().to_string()),
+            Self::CurrentTimestamp => {
+                serde_json::Value::String(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string())
+            }
+            Self::CurrentDate => serde_json::Value::String(chrono::Local::now().format("%Y-%m-%d").to_string()),
+            Self::Sequence => serde_json::json!(sequence),
+            Self::Fixed(value) => serde_json::Value::String(value.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportColumnSource {
+    SourceIndex(usize),
+    Generator(TableImportGenerator),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CompiledImportPlan {
-    mapped_source_indexes: Vec<usize>,
+    column_sources: Vec<ImportColumnSource>,
     target_columns: Vec<String>,
     column_types: Vec<Option<String>>,
+}
+
+impl CompiledImportPlan {
+    #[cfg(test)]
+    pub fn from_source_indexes(
+        mapped_source_indexes: Vec<usize>,
+        target_columns: Vec<String>,
+        column_types: Vec<Option<String>>,
+    ) -> Self {
+        Self {
+            column_sources: mapped_source_indexes.into_iter().map(ImportColumnSource::SourceIndex).collect(),
+            target_columns,
+            column_types,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_columns_and_sources(
+        target_columns: Vec<String>,
+        column_sources: Vec<ImportColumnSource>,
+        column_types: Vec<Option<String>>,
+    ) -> Self {
+        Self { column_sources, target_columns, column_types }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +219,8 @@ pub struct TableImportColumnMapping {
     pub target_column: String,
     #[serde(default)]
     pub target_data_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +239,7 @@ pub enum TableImportSourceFormat {
     Json,
     Excel,
     Sql,
+    Parquet,
 }
 
 impl TableImportSourceFormat {
@@ -134,6 +251,7 @@ impl TableImportSourceFormat {
             TableImportSourceFormat::Json => "json",
             TableImportSourceFormat::Excel => "excel",
             TableImportSourceFormat::Sql => "sql",
+            TableImportSourceFormat::Parquet => "parquet",
         }
     }
 
@@ -156,6 +274,7 @@ pub enum TableImportTextEncoding {
     Auto,
     Utf8,
     Gbk,
+    Windows1252,
     Utf16Le,
     Utf16Be,
 }
@@ -166,6 +285,7 @@ impl TableImportTextEncoding {
             TableImportTextEncoding::Auto => None,
             TableImportTextEncoding::Utf8 => Some(encoding_rs::UTF_8),
             TableImportTextEncoding::Gbk => Some(encoding_rs::GBK),
+            TableImportTextEncoding::Windows1252 => Some(encoding_rs::WINDOWS_1252),
             TableImportTextEncoding::Utf16Le => Some(encoding_rs::UTF_16LE),
             TableImportTextEncoding::Utf16Be => Some(encoding_rs::UTF_16BE),
         }
@@ -176,6 +296,7 @@ impl TableImportTextEncoding {
             TableImportTextEncoding::Auto => "auto",
             TableImportTextEncoding::Utf8 => "UTF-8",
             TableImportTextEncoding::Gbk => "GBK / GB18030",
+            TableImportTextEncoding::Windows1252 => "Windows-1252",
             TableImportTextEncoding::Utf16Le => "UTF-16 LE",
             TableImportTextEncoding::Utf16Be => "UTF-16 BE",
         }
@@ -186,6 +307,7 @@ impl TableImportTextEncoding {
 #[serde(rename_all = "camelCase")]
 pub struct TableImportParseOptions {
     pub delimiter: Option<String>,
+    pub decimal_separator: Option<String>,
     pub encoding: Option<TableImportTextEncoding>,
     pub has_header: Option<bool>,
     pub title_row: Option<usize>,
@@ -193,6 +315,10 @@ pub struct TableImportParseOptions {
     pub last_data_row: Option<usize>,
     pub trim_values: Option<bool>,
     pub empty_string_as_null: Option<bool>,
+    /// 分隔文本里代表 NULL 的字面量。缺省表示使用与导出端一致的默认字面量（`\N`）；
+    /// 显式配置空串表示关闭字面量，退回「空字段即 NULL」的旧行为。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_literal: Option<String>,
     pub sheet_name: Option<String>,
     pub sheet_index: Option<usize>,
     pub json_shape: Option<TableImportJsonShape>,
@@ -205,6 +331,7 @@ impl Default for TableImportParseOptions {
     fn default() -> Self {
         Self {
             delimiter: None,
+            decimal_separator: None,
             encoding: Some(TableImportTextEncoding::Auto),
             has_header: None,
             title_row: None,
@@ -212,6 +339,7 @@ impl Default for TableImportParseOptions {
             last_data_row: None,
             trim_values: Some(false),
             empty_string_as_null: Some(true),
+            null_literal: None,
             sheet_name: None,
             sheet_index: None,
             json_shape: Some(TableImportJsonShape::Auto),
@@ -225,6 +353,10 @@ impl Default for TableImportParseOptions {
 pub struct TableImportPreviewRequest {
     pub file_path: String,
     #[serde(default)]
+    pub connection_id: Option<String>,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
     pub source_ref: Option<String>,
     #[serde(default)]
     pub source_format: Option<TableImportSourceFormat>,
@@ -232,6 +364,15 @@ pub struct TableImportPreviewRequest {
     pub parse_options: TableImportParseOptions,
     #[serde(default)]
     pub preview_limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TableImportConflictPolicy {
+    #[default]
+    Error,
+    Skip,
+    UpdateExisting,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +401,138 @@ pub struct TableImportRequest {
     pub prepared_source: Option<TableImportPreparedSource>,
     #[serde(default)]
     pub retain_source: bool,
+    /// Explicit conflict behavior for new callers. When omitted, the legacy
+    /// `skip_duplicate_rows` flag remains authoritative for compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_policy: Option<TableImportConflictPolicy>,
+    #[serde(default)]
+    pub skip_duplicate_rows: bool,
+    /// Keep importing after a row fails (issue #13683). Off by default so a
+    /// failed statement still aborts the whole import as before. When enabled,
+    /// a failed multi-row batch is retried row by row, and the failed rows are
+    /// reported in the summary/progress instead of silently disappearing.
+    #[serde(default)]
+    pub continue_on_error: bool,
+}
+
+/// One source row that failed to import while `continue_on_error` is enabled.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportFailure {
+    /// Target table, so a multi-table (batch) import can label each failure.
+    pub table: String,
+    /// 1-based data row number in the source (the header row is not counted).
+    pub row: usize,
+    pub error: String,
+}
+
+/// Collects failed rows for one import. The full list is capped so a broken
+/// source cannot exhaust memory; `failed` still counts every failed row.
+#[derive(Debug)]
+struct ImportFailureSink {
+    table: String,
+    failures: Vec<TableImportFailure>,
+    failed: usize,
+    omitted: usize,
+}
+
+impl ImportFailureSink {
+    fn new(table: &str) -> Self {
+        Self { table: table.to_string(), failures: Vec::new(), failed: 0, omitted: 0 }
+    }
+
+    fn record(&mut self, row: usize, error: impl Into<String>) {
+        self.failed = self.failed.saturating_add(1);
+        if self.failures.len() < IMPORT_FAILURE_RECORD_LIMIT {
+            self.failures.push(TableImportFailure { table: self.table.clone(), row, error: error.into() });
+        } else {
+            self.omitted = self.omitted.saturating_add(1);
+        }
+    }
+
+    fn failures_truncated(&self) -> bool {
+        self.omitted > 0
+    }
+}
+
+impl Default for ImportFailureSink {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl TableImportRequest {
+    fn effective_conflict_policy(&self) -> TableImportConflictPolicy {
+        self.conflict_policy.unwrap_or(if self.skip_duplicate_rows {
+            TableImportConflictPolicy::Skip
+        } else {
+            TableImportConflictPolicy::Error
+        })
+    }
+}
+
+fn validate_update_existing_target(
+    conflict_policy: TableImportConflictPolicy,
+    db_type: &DatabaseType,
+    create_table: bool,
+) -> Result<(), String> {
+    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+        return Ok(());
+    }
+    if create_table {
+        return Err("Update-existing import requires an existing target table".to_string());
+    }
+    if !supports_primary_key_upsert(db_type) {
+        return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
+    }
+    Ok(())
+}
+
+fn update_existing_primary_key_columns(
+    conflict_policy: TableImportConflictPolicy,
+    mappings: &[TableImportColumnMapping],
+    target_columns: &[crate::db::ColumnInfo],
+    db_type: &DatabaseType,
+) -> Result<Vec<String>, String> {
+    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+        return Ok(Vec::new());
+    }
+
+    let uses_unique_key_model = matches!(db_type, DatabaseType::Doris | DatabaseType::StarRocks);
+    let primary_key_columns = target_columns
+        .iter()
+        .filter(|column| column.is_primary_key || (uses_unique_key_model && column.is_unique))
+        .collect::<Vec<_>>();
+    if primary_key_columns.is_empty() {
+        return Err("Update-existing import requires target primary-key metadata".to_string());
+    }
+
+    let mut mapped_primary_keys = Vec::with_capacity(primary_key_columns.len());
+    let mut missing_primary_keys = Vec::new();
+    for primary_key in primary_key_columns {
+        if let Some(mapping) =
+            mappings.iter().find(|mapping| mapping.target_column.eq_ignore_ascii_case(&primary_key.name))
+        {
+            mapped_primary_keys.push(mapping.target_column.clone());
+        } else {
+            missing_primary_keys.push(primary_key.name.clone());
+        }
+    }
+    if !missing_primary_keys.is_empty() {
+        return Err(format!(
+            "Update-existing import requires every primary-key column to be mapped; missing: {}",
+            missing_primary_keys.join(", ")
+        ));
+    }
+
+    let has_mapped_non_primary_key = mappings.iter().any(|mapping| {
+        !mapped_primary_keys.iter().any(|primary_key| primary_key.eq_ignore_ascii_case(&mapping.target_column))
+    });
+    if !has_mapped_non_primary_key {
+        return Err("Update-existing import requires at least one mapped non-primary-key column".to_string());
+    }
+
+    Ok(mapped_primary_keys)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,6 +559,8 @@ pub struct TableImportPreview {
     pub size_bytes: u64,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_inference_rows: Vec<Vec<serde_json::Value>>,
     pub total_rows: usize,
     pub total_rows_exact: bool,
     pub source_fingerprint: String,
@@ -302,6 +577,11 @@ pub struct TableImportSummary {
     pub rows_imported: usize,
     pub total_rows: usize,
     pub elapsed_ms: u128,
+    /// Rows skipped because they failed while `continue_on_error` was enabled.
+    pub rows_failed: usize,
+    pub failures: Vec<TableImportFailure>,
+    /// True when `failures` is capped and omits further failed rows.
+    pub failures_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,6 +597,11 @@ pub struct TableImportProgress {
     pub total_bytes: u64,
     pub elapsed_ms: u128,
     pub error: Option<String>,
+    /// Failed-row details are carried on the terminal event; running events
+    /// keep the counters but leave the list empty.
+    pub rows_failed: usize,
+    pub failures: Vec<TableImportFailure>,
+    pub failures_truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -351,6 +636,7 @@ pub enum ImportFileKind {
     Json,
     Xlsx,
     Sql,
+    Parquet,
 }
 
 impl ImportFileKind {
@@ -362,6 +648,7 @@ impl ImportFileKind {
             ImportFileKind::Json => "json",
             ImportFileKind::Xlsx => "xlsx",
             ImportFileKind::Sql => "sql",
+            ImportFileKind::Parquet => "parquet",
         }
     }
 }
@@ -380,6 +667,8 @@ pub fn import_file_kind(path: &str) -> Result<ImportFileKind, String> {
         Ok(ImportFileKind::Xlsx)
     } else if lower.ends_with(".sql") {
         Ok(ImportFileKind::Sql)
+    } else if lower.ends_with(".parquet") {
+        Ok(ImportFileKind::Parquet)
     } else {
         Err("Unsupported import file type".to_string())
     }
@@ -393,6 +682,7 @@ pub fn source_format_for_path(path: &str) -> Result<TableImportSourceFormat, Str
         ImportFileKind::Json => TableImportSourceFormat::Json,
         ImportFileKind::Xlsx => TableImportSourceFormat::Excel,
         ImportFileKind::Sql => TableImportSourceFormat::Sql,
+        ImportFileKind::Parquet => TableImportSourceFormat::Parquet,
     })
 }
 
@@ -403,6 +693,121 @@ pub fn effective_source_format(
     source_format
         .or_else(|| source_format_for_path(path).ok())
         .ok_or_else(|| "Unsupported import file type".to_string())
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+#[derive(Clone)]
+struct DuckDbImportContext {
+    client: Arc<db::duckdb_worker_process::DuckDbWorkerClient>,
+    database: Option<String>,
+    query_timeout: Option<Duration>,
+}
+
+#[cfg(not(feature = "duckdb-sidecar"))]
+#[derive(Clone)]
+struct DuckDbImportContext;
+
+#[cfg(feature = "duckdb-sidecar")]
+impl DuckDbImportContext {
+    async fn execute(&self, sql: String, max_rows: Option<usize>) -> Result<db::QueryResult, String> {
+        self.client.execute(self.database.clone(), sql, max_rows, None, self.query_timeout).await
+    }
+
+    async fn execute_preserving_insertion_order(
+        &self,
+        sql: String,
+        max_rows: Option<usize>,
+    ) -> Result<db::QueryResult, String> {
+        // Each Parquet page is an independent query. Ask the worker to scope
+        // DuckDB's order-preservation setting to that request so OFFSET refers
+        // to the same source order even when the connection configured it off.
+        self.client
+            .execute_preserving_insertion_order(self.database.clone(), sql, max_rows, None, self.query_timeout)
+            .await
+    }
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+async fn duckdb_import_context_for_pool(
+    state: &AppState,
+    pool_key: &str,
+    database: &str,
+) -> Result<DuckDbImportContext, String> {
+    let pool = state.pool_handle(pool_key).await.ok_or_else(|| "Connection pool not found".to_string())?;
+    let client = match pool {
+        PoolKind::DuckDbWorker(client) => client,
+        _ => return Err("Parquet import requires a DuckDB connection".to_string()),
+    };
+    let query_timeout = crate::query::operation_budget_for_pool_key(state, pool_key, None).await.query_timeout;
+    Ok(DuckDbImportContext {
+        client,
+        database: (!database.trim().is_empty()).then_some(database.to_string()),
+        query_timeout,
+    })
+}
+
+async fn duckdb_import_context_for_source(
+    state: &AppState,
+    pool_key: &str,
+    db_type: &DatabaseType,
+    database: &str,
+    source_format: TableImportSourceFormat,
+) -> Result<Option<DuckDbImportContext>, String> {
+    if source_format != TableImportSourceFormat::Parquet {
+        return Ok(None);
+    }
+    if *db_type != DatabaseType::DuckDb {
+        return Err("Parquet import is only supported for DuckDB connections".to_string());
+    }
+    #[cfg(feature = "duckdb-sidecar")]
+    {
+        return duckdb_import_context_for_pool(state, pool_key, database).await.map(Some);
+    }
+    #[cfg(not(feature = "duckdb-sidecar"))]
+    {
+        let _ = (state, pool_key, database);
+        Err("DuckDB worker support is not compiled in this build".to_string())
+    }
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+fn duckdb_sql_string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+fn duckdb_parquet_scan_sql(path: &str, limit: usize, offset: Option<usize>) -> String {
+    let mut sql = format!("SELECT * FROM read_parquet({}) LIMIT {}", duckdb_sql_string_literal(path), limit);
+    if let Some(offset) = offset {
+        sql.push_str(&format!(" OFFSET {offset}"));
+    }
+    sql
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+fn duckdb_parquet_count_sql(path: &str) -> String {
+    format!("SELECT COUNT(*) AS dbx_total_rows FROM read_parquet({})", duckdb_sql_string_literal(path))
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+fn duckdb_count_result(result: &db::QueryResult) -> Result<usize, String> {
+    let value = result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .ok_or_else(|| "DuckDB Parquet row-count query returned no result".to_string())?;
+    match value {
+        serde_json::Value::Number(number) => number
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| "DuckDB Parquet row count is outside the supported range".to_string()),
+        serde_json::Value::String(value) => value
+            .parse::<u64>()
+            .ok()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| "DuckDB Parquet row count is outside the supported range".to_string()),
+        _ => Err("DuckDB Parquet row-count query returned an invalid value".to_string()),
+    }
 }
 
 pub fn normalize_header(value: &str, index: usize) -> String {
@@ -432,12 +837,25 @@ fn unique_import_headers(headers: impl IntoIterator<Item = String>) -> Vec<Strin
         .collect()
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DelimitedParseConfig {
-    pub delimiter: u8,
+    pub delimiter: Vec<u8>,
+    pub decimal_separator: char,
     pub trim_values: bool,
     pub empty_string_as_null: bool,
+    /// 命中的字段按 NULL 处理；`None` 表示不按字面量识别 NULL。
+    pub null_literal: Option<String>,
     pub row_range: ImportRowRange,
+}
+
+/// 分隔文本里 NULL 字面量的默认值：与导出端共用 [`dbx_formats::csv_export::DEFAULT_CSV_NULL_LITERAL`]，
+/// 因此 DBX 自己导出的 CSV 默认即可无损导入。
+fn effective_delimited_null_literal(raw: Option<&str>) -> Option<String> {
+    match raw {
+        None => Some(dbx_formats::csv_export::DEFAULT_CSV_NULL_LITERAL.to_string()),
+        // 显式空串 = 关闭字面量
+        Some(raw) => dbx_formats::csv_export::csv_null_literal(raw).map(str::to_string),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,25 +891,33 @@ pub fn effective_delimited_config(
     options: &TableImportParseOptions,
 ) -> Result<DelimitedParseConfig, String> {
     let default_delimiter = match source_format {
-        TableImportSourceFormat::Tsv => b'\t',
-        _ => b',',
+        TableImportSourceFormat::Tsv => b"\t",
+        _ => b",",
     };
-    let delimiter = match options.delimiter.as_deref() {
+    let delimiter: &[u8] = match options.delimiter.as_deref() {
         None | Some("") => default_delimiter,
-        Some("\\t") | Some("tab") | Some("TAB") => b'\t',
-        Some(value) => {
-            let bytes = value.as_bytes();
-            if bytes.len() != 1 {
-                return Err("Delimiter must be a single-byte character".to_string());
-            }
-            bytes[0]
-        }
+        Some("\\t") | Some("tab") | Some("TAB") => b"\t",
+        Some(value) => value.as_bytes(),
+    };
+    if delimiter.len() > 1 && delimiter.iter().any(|byte| matches!(byte, b'"' | b'\r' | b'\n')) {
+        return Err("A multi-character delimiter cannot contain a double quote or a line break".to_string());
+    }
+
+    let null_literal = effective_delimited_null_literal(options.null_literal.as_deref());
+    let decimal_separator = match options.decimal_separator.as_deref() {
+        None | Some(".") => '.',
+        Some(",") => ',',
+        _ => return Err("Decimal separator must be '.' or ','".to_string()),
     };
 
     Ok(DelimitedParseConfig {
-        delimiter,
+        delimiter: delimiter.to_vec(),
+        decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
-        empty_string_as_null: options.empty_string_as_null.unwrap_or(true),
+        // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
+        // 这里又会把空串重新当成 NULL。
+        empty_string_as_null: null_literal.is_none() && options.empty_string_as_null.unwrap_or(true),
+        null_literal,
         row_range: effective_import_row_range(options)?,
     })
 }
@@ -515,23 +941,38 @@ fn unwrap_csv_force_text(value: &str) -> &str {
     inner
 }
 
-pub fn csv_value_with_config(value: &str, config: DelimitedParseConfig) -> serde_json::Value {
+pub fn csv_value_with_config(value: &str, config: &DelimitedParseConfig) -> serde_json::Value {
     let value = if config.trim_values { value.trim() } else { value };
     let value = unwrap_csv_force_text(value);
+    // 字面量优先：命中即为 NULL，空字段则原样保留为空字符串。
+    if config.null_literal.as_deref() == Some(value) {
+        return serde_json::Value::Null;
+    }
     if config.empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::Value::String(value.to_string())
+        static COMMA_DECIMAL: OnceLock<regex::Regex> = OnceLock::new();
+        let is_comma_decimal = config.decimal_separator == ','
+            && value.contains(',')
+            && COMMA_DECIMAL
+                .get_or_init(|| {
+                    regex::Regex::new(r"^[+-]?(?:[0-9]+(?:,[0-9]*)?|,[0-9]+)(?:[eE][+-]?[0-9]+)?$").unwrap()
+                })
+                .is_match(value);
+        let normalized = if is_comma_decimal { value.replace(',', ".") } else { value.to_string() };
+        serde_json::Value::String(normalized)
     }
 }
 
 pub fn csv_value(value: &str) -> serde_json::Value {
     csv_value_with_config(
         value,
-        DelimitedParseConfig {
-            delimiter: b',',
+        &DelimitedParseConfig {
+            delimiter: b",".to_vec(),
+            decimal_separator: '.',
             trim_values: false,
             empty_string_as_null: true,
+            null_literal: None,
             row_range: ImportRowRange { title_row: Some(1), data_start_row: 2, last_data_row: None },
         },
     )
@@ -702,7 +1143,7 @@ fn auto_detect_text_encoding_from_bytes(bytes: &[u8]) -> Result<(TableImportText
             return Ok((encoding, 0));
         }
     }
-    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string())
+    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string())
 }
 
 pub(crate) fn resolve_text_encoding_from_bytes(
@@ -803,7 +1244,7 @@ fn auto_detect_text_encoding_from_file_with_progress(
     if gbk.valid {
         return Ok((TableImportTextEncoding::Gbk, 0));
     }
-    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string())
+    Err("Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string())
 }
 
 pub(crate) fn resolve_text_encoding_from_file_with_progress(
@@ -856,21 +1297,20 @@ fn open_delimited_csv_reader_with_progress(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     on_encoding_progress: impl FnMut(u64),
-) -> Result<(csv::Reader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
+) -> Result<(DelimitedReader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
     let config = effective_delimited_config(source_format, options)?;
     let (encoding, bom_len) =
         resolve_text_encoding_from_file_with_progress(path, options.encoding, on_encoding_progress)?;
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
     let transcoded = StrictTranscodingReader::new(file, encoding)?;
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(transcoded);
+    let reader = DelimitedReader::new(transcoded, &config.delimiter);
     Ok((reader, config, encoding))
 }
 
 pub fn parse_delimited_reader<R: std::io::Read>(
     reader: R,
-    config: DelimitedParseConfig,
+    config: &DelimitedParseConfig,
     preview_limit: usize,
 ) -> Result<ParsedImportFile, String> {
     parse_decoded_delimited_reader(reader, config, preview_limit, TableImportTextEncoding::Utf8)
@@ -878,12 +1318,11 @@ pub fn parse_delimited_reader<R: std::io::Read>(
 
 fn parse_decoded_delimited_reader<R: IoRead>(
     reader: R,
-    config: DelimitedParseConfig,
+    config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(reader);
+    let reader = DelimitedReader::new(reader, &config.delimiter);
     parse_csv_reader(reader, config, preview_limit, effective_encoding)
 }
 
@@ -895,7 +1334,12 @@ pub fn parse_delimited_bytes_with_options(
 ) -> Result<ParsedImportFile, String> {
     let (encoding, bom_len) = resolve_text_encoding_from_bytes(bytes, options.encoding)?;
     let reader = StrictTranscodingReader::new(std::io::Cursor::new(&bytes[bom_len..]), encoding)?;
-    parse_decoded_delimited_reader(reader, effective_delimited_config(source_format, options)?, preview_limit, encoding)
+    parse_decoded_delimited_reader(
+        reader,
+        &effective_delimited_config(source_format, options)?,
+        preview_limit,
+        encoding,
+    )
 }
 
 pub fn parse_delimited_file_with_options(
@@ -913,7 +1357,7 @@ pub fn parse_delimited_file_with_options(
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
                 open_delimited_csv_reader_with_progress(path, source_format, &explicit_options, |_| {})?;
-            return parse_csv_reader(reader, config, preview_limit, encoding);
+            return parse_csv_reader(reader, &config, preview_limit, encoding);
         }
 
         for encoding in [TableImportTextEncoding::Utf8, TableImportTextEncoding::Gbk] {
@@ -921,22 +1365,24 @@ pub fn parse_delimited_file_with_options(
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
                 open_delimited_csv_reader_with_progress(path, source_format, &explicit_options, |_| {})?;
-            match parse_csv_reader(reader, config, preview_limit, encoding) {
+            match parse_csv_reader(reader, &config, preview_limit, encoding) {
                 Ok(parsed) => return Ok(parsed),
                 Err(error) if error.starts_with("Invalid byte sequence for ") => continue,
                 Err(error) => return Err(error),
             }
         }
-        return Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string());
+        return Err(
+            "Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string()
+        );
     }
 
     let (reader, config, encoding) = open_delimited_csv_reader_with_progress(path, source_format, options, |_| {})?;
-    parse_csv_reader(reader, config, preview_limit, encoding)
+    parse_csv_reader(reader, &config, preview_limit, encoding)
 }
 
 fn parse_csv_reader<R: IoRead>(
-    mut reader: csv::Reader<R>,
-    config: DelimitedParseConfig,
+    mut reader: DelimitedReader<R>,
+    config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
@@ -944,17 +1390,17 @@ fn parse_csv_reader<R: IoRead>(
 }
 
 fn parse_csv_reader_bounded<R: IoRead>(
-    mut reader: csv::Reader<R>,
-    config: DelimitedParseConfig,
+    reader: impl Into<DelimitedReader<R>>,
+    config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    parse_csv_reader_inner(&mut reader, config, preview_limit.max(1), effective_encoding, false)
+    parse_csv_reader_inner(&mut reader.into(), config, preview_limit.max(1), effective_encoding, false)
 }
 
 fn parse_csv_reader_inner<R: IoRead>(
-    reader: &mut csv::Reader<R>,
-    config: DelimitedParseConfig,
+    reader: &mut DelimitedReader<R>,
+    config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
     count_all_rows: bool,
@@ -964,7 +1410,7 @@ fn parse_csv_reader_inner<R: IoRead>(
     let mut columns = Vec::new();
     let mut record = csv::StringRecord::new();
     let mut index = 0usize;
-    while reader.read_record(&mut record).map_err(|e| e.to_string())? {
+    while reader.read_record(&mut record)? {
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
@@ -1017,7 +1463,7 @@ fn parse_delimited_preview_file_with_options(
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
                 open_delimited_csv_reader_with_progress(path, source_format, &explicit_options, |_| {})?;
-            return parse_csv_reader_bounded(reader, config, preview_limit, encoding);
+            return parse_csv_reader_bounded(reader, &config, preview_limit, encoding);
         }
 
         for encoding in [TableImportTextEncoding::Utf8, TableImportTextEncoding::Gbk] {
@@ -1025,17 +1471,19 @@ fn parse_delimited_preview_file_with_options(
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
                 open_delimited_csv_reader_with_progress(path, source_format, &explicit_options, |_| {})?;
-            match parse_csv_reader_bounded(reader, config, preview_limit, encoding) {
+            match parse_csv_reader_bounded(reader, &config, preview_limit, encoding) {
                 Ok(parsed) => return Ok(parsed),
                 Err(error) if error.starts_with("Invalid byte sequence for ") => continue,
                 Err(error) => return Err(error),
             }
         }
-        return Err("Could not detect text encoding; select UTF-8, GBK / GB18030, or UTF-16 manually".to_string());
+        return Err(
+            "Could not detect text encoding; select UTF-8, GBK / GB18030, Windows-1252, or UTF-16 manually".to_string()
+        );
     }
 
     let (reader, config, encoding) = open_delimited_csv_reader_with_progress(path, source_format, options, |_| {})?;
-    parse_csv_reader_bounded(reader, config, preview_limit, encoding)
+    parse_csv_reader_bounded(reader, &config, preview_limit, encoding)
 }
 
 pub fn parse_csv_bytes(bytes: &[u8], preview_limit: usize) -> Result<ParsedImportFile, String> {
@@ -1065,10 +1513,10 @@ pub fn parse_json_bytes_with_options(
     let items = match value {
         serde_json::Value::Array(items) => items,
         serde_json::Value::Object(_) => vec![value],
-        _ => return Err("JSON import must be an object or an array".to_string()),
+        _ => return Err(JSON_IMPORT_MUST_BE_OBJECT_OR_ARRAY.to_string()),
     };
     if items.is_empty() {
-        return Err("Import file has no rows".to_string());
+        return Err(JSON_IMPORT_NO_ROWS.to_string());
     }
 
     let shape = options.json_shape.unwrap_or(TableImportJsonShape::Auto);
@@ -1076,10 +1524,10 @@ pub fn parse_json_bytes_with_options(
     let all_arrays = items.iter().all(|item| item.is_array());
 
     if shape == TableImportJsonShape::Objects && !all_objects {
-        return Err("JSON import is configured for object rows, but at least one row is not an object".to_string());
+        return Err(JSON_IMPORT_OBJECT_ROWS_REQUIRED.to_string());
     }
     if shape == TableImportJsonShape::Arrays && !all_arrays {
-        return Err("JSON import is configured for array rows, but at least one row is not an array".to_string());
+        return Err(JSON_IMPORT_ARRAY_ROWS_REQUIRED.to_string());
     }
 
     if all_objects {
@@ -1094,7 +1542,7 @@ pub fn parse_json_bytes_with_options(
             }
         }
         if columns.is_empty() {
-            return Err("Import file has no columns".to_string());
+            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
         }
         let rows = items
             .iter()
@@ -1113,7 +1561,7 @@ pub fn parse_json_bytes_with_options(
     if all_arrays {
         let max_cols = items.iter().filter_map(|item| item.as_array().map(|row| row.len())).max().unwrap_or(0);
         if max_cols == 0 {
-            return Err("Import file has no columns".to_string());
+            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
         }
         let columns = (0..max_cols).map(|index| format!("column_{}", index + 1)).collect::<Vec<_>>();
         let rows = items
@@ -1129,11 +1577,264 @@ pub fn parse_json_bytes_with_options(
         return Ok(ParsedImportFile { columns, rows, total_rows: items.len(), effective_encoding: None });
     }
 
-    Err("JSON rows must all be objects or all be arrays; mixed row shapes are not supported".to_string())
+    Err(JSON_IMPORT_MIXED_ROW_SHAPES.to_string())
 }
 
 pub fn parse_json_bytes(bytes: &[u8], preview_limit: usize) -> Result<ParsedImportFile, String> {
     parse_json_bytes_with_options(bytes, &TableImportParseOptions::default(), preview_limit)
+}
+
+// ---------------------------------------------------------------------------
+// JSON 文件导入：流式解析
+//
+// 顶层数组逐元素反序列化，内存只保留列名与预览行，因此不再有 100 MB 体积上限。
+// 列清单来自全体行（对象行取字段并集、数组行取最大列数），所以预览要完整扫一遍
+// 文件；这与分隔文本预览的做法一致。
+// ---------------------------------------------------------------------------
+
+/// 对象行按字段名出列，数组行按位置出列（与 [`parse_json_bytes_with_options`] 一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonRowLayout {
+    Objects,
+    Arrays,
+}
+
+/// 流式扫描 JSON 文件过程中得到的列清单与行统计。
+#[derive(Debug, Default)]
+struct JsonStreamScan {
+    columns: Vec<String>,
+    seen_columns: HashSet<String>,
+    max_columns: usize,
+    total_rows: usize,
+    object_rows: usize,
+    array_rows: usize,
+    other_rows: usize,
+}
+
+impl JsonStreamScan {
+    fn push_object_row(&mut self, object: &serde_json::Map<String, serde_json::Value>) {
+        for key in object.keys() {
+            if self.seen_columns.insert(key.clone()) {
+                self.columns.push(key.clone());
+            }
+        }
+    }
+}
+
+/// 逐元素流式读取 JSON 文件的顶层数组（或顶层对象）并把每个元素交给 `visit`。
+///
+/// 顶层既不是数组也不是对象（标量文件）时返回与内存版一致的错误。
+fn visit_json_file_rows<F>(path: &str, bytes_read: Option<Arc<AtomicU64>>, visit: &mut F) -> Result<(), String>
+where
+    F: FnMut(serde_json::Value) -> Result<(), String>,
+{
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let mut prefix = [0u8; 3];
+    let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
+    if prefix_len != 3 || prefix != [0xEF, 0xBB, 0xBF] {
+        file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+    }
+    let reader = CountingJsonReader { inner: BufReader::with_capacity(256 * 1024, file), bytes_read };
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    // serde_json 会给自定义错误补上「at line 1 column N」，直接透出会让流式与
+    // 内存两条路径对同一种输入给出不同提示；这里单独记下原始文案。
+    let mut failure: Option<String> = None;
+    let parsed = {
+        let visitor = JsonTopLevelVisitor { visit, failure: &mut failure };
+        deserializer.deserialize_any(visitor)
+    };
+    if let Err(error) = parsed {
+        return Err(failure.unwrap_or_else(|| error.to_string()));
+    }
+    // 与 `serde_json::from_slice` 保持一致：结尾出现多余内容时报错而不是忽略。
+    deserializer.end().map_err(|error| error.to_string())
+}
+
+/// 计数读取器：JSON 流式导入的字节进度按读取量上报。
+struct CountingJsonReader<R> {
+    inner: R,
+    bytes_read: Option<Arc<AtomicU64>>,
+}
+
+impl<R: IoRead> IoRead for CountingJsonReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        if let Some(bytes_read) = self.bytes_read.as_ref() {
+            bytes_read.fetch_add(read as u64, Ordering::Relaxed);
+        }
+        Ok(read)
+    }
+}
+
+/// 顶层值的 visitor：数组逐元素回调；对象整体作为一行回调；标量直接报错。
+struct JsonTopLevelVisitor<'a, F> {
+    visit: &'a mut F,
+    failure: &'a mut Option<String>,
+}
+
+impl<F> JsonTopLevelVisitor<'_, F> {
+    fn reject_scalar<E: serde::de::Error>(self) -> Result<(), E> {
+        *self.failure = Some(JSON_IMPORT_MUST_BE_OBJECT_OR_ARRAY.to_string());
+        Err(E::custom(JSON_IMPORT_MUST_BE_OBJECT_OR_ARRAY))
+    }
+
+    /// 回调自身返回的错误：记下原始文案再中断解析，避免 serde_json 追加位置后缀。
+    fn reject_row<E: serde::de::Error>(failure: &mut Option<String>, message: String) -> Result<(), E> {
+        *failure = Some(message.clone());
+        Err(E::custom(message))
+    }
+}
+
+impl<'de, 'a, F> serde::de::Visitor<'de> for JsonTopLevelVisitor<'a, F>
+where
+    F: FnMut(serde_json::Value) -> Result<(), String>,
+{
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object or an array")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let Self { visit, failure } = self;
+        while let Some(value) = seq.next_element::<serde_json::Value>()? {
+            if let Err(message) = visit(value) {
+                return Self::reject_row::<A::Error>(failure, message);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let Self { visit, failure } = self;
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = map.next_value::<serde_json::Value>()?;
+            object.insert(key, value);
+        }
+        if let Err(message) = visit(serde_json::Value::Object(object)) {
+            return Self::reject_row::<A::Error>(failure, message);
+        }
+        Ok(())
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        self.reject_scalar()
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _value: bool) -> Result<(), E> {
+        self.reject_scalar()
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _value: i64) -> Result<(), E> {
+        self.reject_scalar()
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _value: u64) -> Result<(), E> {
+        self.reject_scalar()
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _value: f64) -> Result<(), E> {
+        self.reject_scalar()
+    }
+
+    fn visit_str<E: serde::de::Error>(self, _value: &str) -> Result<(), E> {
+        self.reject_scalar()
+    }
+}
+
+/// 单遍扫描 JSON 文件：校验行形状、汇总列清单，并保留前 `preview_limit` 行原始元素。
+fn scan_json_file_rows(
+    path: &str,
+    options: &TableImportParseOptions,
+    preview_limit: usize,
+    bytes_read: Option<Arc<AtomicU64>>,
+) -> Result<(JsonStreamScan, Vec<serde_json::Value>), String> {
+    let shape = options.json_shape.unwrap_or(TableImportJsonShape::Auto);
+    let mut scan = JsonStreamScan::default();
+    let mut preview_rows: Vec<serde_json::Value> = Vec::new();
+    visit_json_file_rows(path, bytes_read, &mut |value| {
+        scan.total_rows += 1;
+        if let Some(object) = value.as_object() {
+            scan.object_rows += 1;
+            if shape == TableImportJsonShape::Arrays {
+                return Err(JSON_IMPORT_ARRAY_ROWS_REQUIRED.to_string());
+            }
+            scan.push_object_row(object);
+        } else if let Some(array) = value.as_array() {
+            scan.array_rows += 1;
+            if shape == TableImportJsonShape::Objects {
+                return Err(JSON_IMPORT_OBJECT_ROWS_REQUIRED.to_string());
+            }
+            scan.max_columns = scan.max_columns.max(array.len());
+        } else {
+            scan.other_rows += 1;
+            match shape {
+                TableImportJsonShape::Objects => return Err(JSON_IMPORT_OBJECT_ROWS_REQUIRED.to_string()),
+                TableImportJsonShape::Arrays => return Err(JSON_IMPORT_ARRAY_ROWS_REQUIRED.to_string()),
+                TableImportJsonShape::Auto => {}
+            }
+        }
+        if preview_rows.len() < preview_limit {
+            preview_rows.push(value);
+        }
+        Ok(())
+    })?;
+    Ok((scan, preview_rows))
+}
+
+/// 由扫描结果推导行布局与列清单，错误文案与内存版逐条对齐。
+fn json_scan_layout_and_columns(scan: &JsonStreamScan) -> Result<(JsonRowLayout, Vec<String>), String> {
+    if scan.total_rows == 0 {
+        return Err(JSON_IMPORT_NO_ROWS.to_string());
+    }
+    let only_objects = scan.object_rows > 0 && scan.array_rows == 0 && scan.other_rows == 0;
+    let only_arrays = scan.array_rows > 0 && scan.object_rows == 0 && scan.other_rows == 0;
+    if only_objects {
+        if scan.columns.is_empty() {
+            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
+        }
+        return Ok((JsonRowLayout::Objects, scan.columns.clone()));
+    }
+    if only_arrays {
+        if scan.max_columns == 0 {
+            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
+        }
+        let columns = (0..scan.max_columns).map(|index| format!("column_{}", index + 1)).collect();
+        return Ok((JsonRowLayout::Arrays, columns));
+    }
+    Err(JSON_IMPORT_MIXED_ROW_SHAPES.to_string())
+}
+
+/// 把一行原始 JSON 元素投影到最终列清单（缺失补 `null`，多余截断）。
+fn project_json_row(value: &serde_json::Value, columns: &[String], layout: JsonRowLayout) -> Vec<serde_json::Value> {
+    match layout {
+        JsonRowLayout::Objects => {
+            let object = value.as_object();
+            columns
+                .iter()
+                .map(|column| object.and_then(|object| object.get(column)).cloned().unwrap_or(serde_json::Value::Null))
+                .collect()
+        }
+        JsonRowLayout::Arrays => {
+            let array = value.as_array();
+            (0..columns.len())
+                .map(|index| array.and_then(|row| row.get(index)).cloned().unwrap_or(serde_json::Value::Null))
+                .collect()
+        }
+    }
+}
+
+/// 流式解析 JSON 文件（预览与建表推断共用）。
+fn parse_json_file_streaming(
+    path: &str,
+    options: &TableImportParseOptions,
+    preview_limit: usize,
+) -> Result<ParsedImportFile, String> {
+    let (scan, preview_rows) = scan_json_file_rows(path, options, preview_limit, None)?;
+    let (layout, columns) = json_scan_layout_and_columns(&scan)?;
+    let rows = preview_rows.iter().map(|value| project_json_row(value, &columns, layout)).collect::<Vec<_>>();
+    Ok(ParsedImportFile { columns, rows, total_rows: scan.total_rows, effective_encoding: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -1293,12 +1994,60 @@ fn sql_import_number_value(raw: &str, context: &str) -> Result<serde_json::Value
     Err(format!("{context}: unsupported numeric literal '{raw}'"))
 }
 
+fn sql_import_is_bit_literal(raw: &str) -> bool {
+    !raw.is_empty() && raw.bytes().all(|byte| byte == b'0' || byte == b'1')
+}
+
+// SQL imports round-trip rows through the preview and prepared-source JSON. Keep
+// allowlisted server-evaluated expressions as a fixed marker so the SQL builder
+// can emit only its own canonical expression, never arbitrary frontend text.
+fn sql_import_current_timestamp_value() -> serde_json::Value {
+    serde_json::json!({ SQL_IMPORT_EXPRESSION_KEY: SQL_IMPORT_CURRENT_TIMESTAMP })
+}
+
+pub(crate) fn sql_import_is_current_timestamp_value(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == 1
+            && object.get(SQL_IMPORT_EXPRESSION_KEY).and_then(serde_json::Value::as_str)
+                == Some(SQL_IMPORT_CURRENT_TIMESTAMP)
+    })
+}
+
+fn sql_import_is_current_timestamp_function(function: &sqlparser::ast::Function) -> bool {
+    let name = function.name.to_string().to_ascii_lowercase();
+    if !matches!(name.as_str(), "now" | "sysdate" | "current_timestamp" | "localtime" | "localtimestamp") {
+        return false;
+    }
+    match &function.args {
+        FunctionArguments::None => true,
+        FunctionArguments::List(list) => {
+            list.args.is_empty() && list.clauses.is_empty() && list.duplicate_treatment.is_none()
+        }
+        _ => false,
+    }
+}
+
+fn sql_import_current_timestamp_sql(db_type: &DatabaseType) -> &'static str {
+    if *db_type == DatabaseType::ClickHouse {
+        "now()"
+    } else {
+        "CURRENT_TIMESTAMP"
+    }
+}
+
 fn sql_import_expr_value(expr: &Expr, context: &str) -> Result<serde_json::Value, String> {
     match expr {
         Expr::Value(value) => match &value.value {
             SqlValue::Number(raw, _) => sql_import_number_value(raw.as_str(), context),
             SqlValue::Boolean(flag) => Ok(serde_json::Value::Bool(*flag)),
             SqlValue::Null => Ok(serde_json::Value::Null),
+            // 位串字面量（如 MySQL/Postgres 的 b'0'、b'1'、B'101'）：由 0 与 1 构成，
+            // 能够无损作为文本导入并在写入目标列（如 bit/bit(1)）时还原为位字面量。
+            SqlValue::SingleQuotedByteStringLiteral(raw) | SqlValue::DoubleQuotedByteStringLiteral(raw)
+                if sql_import_is_bit_literal(raw.as_str()) =>
+            {
+                Ok(serde_json::Value::String(raw.clone()))
+            }
             // 二进制/十六进制字面量无法无损地作为文本导入，明确拒绝而非静默改写。
             SqlValue::HexStringLiteral(_)
             | SqlValue::SingleQuotedByteStringLiteral(_)
@@ -1335,7 +2084,13 @@ fn sql_import_expr_value(expr: &Expr, context: &str) -> Result<serde_json::Value
         // `DATE '...'`、`TIMESTAMP '...'`、`TIME '...'` 等标准字面量：值就是引号里的字符串，无损导入。
         Expr::TypedString(typed) => sql_import_typed_string(typed, context),
         // 白名单字面量日期函数（TO_DATE/TO_TIMESTAMP/...）：参数全为字符串字面量时按第一个参数导入。
-        Expr::Function(function) => sql_import_literal_temporal_function(function, context),
+        Expr::Function(function) => {
+            if sql_import_is_current_timestamp_function(function) {
+                Ok(sql_import_current_timestamp_value())
+            } else {
+                sql_import_literal_temporal_function(function, context)
+            }
+        }
         _ => Err(sql_import_unsupported_expression(context)),
     }
 }
@@ -1675,7 +2430,7 @@ impl SqlImportRowStream {
         .await?;
         Ok(Self {
             decoder,
-            splitter: Some(StreamingSqlFileSplitter::new(options.sql_dialect, parsing_options)),
+            splitter: Some(StreamingSqlFileSplitter::new(options.sql_dialect, parsing_options, false)),
             family,
             target: None,
             rows: Vec::new(),
@@ -1744,14 +2499,178 @@ impl SqlImportRowStream {
     }
 }
 
+/// 流式 JSON 行来源：先整扫一遍拿到列清单与总行数，再由第二个阻塞线程按批推送行。
+///
+/// 列清单来自全体行（字段并集 / 最大列数），所以第一次扫描必须读完整个文件；
+/// 但两次扫描都只保留当前批次的若干行，内存不再随文件体积增长。
+struct JsonImportRowStream {
+    receiver: tokio::sync::mpsc::Receiver<Result<Vec<Vec<serde_json::Value>>, String>>,
+    columns: Vec<String>,
+    total_rows: usize,
+    bytes_read: Arc<AtomicU64>,
+}
+
+impl JsonImportRowStream {
+    async fn open(path: &str, options: &TableImportParseOptions, batch_size: usize) -> Result<Self, String> {
+        let bytes_read = Arc::new(AtomicU64::new(0));
+        let scan_path = path.to_string();
+        let scan_options = options.clone();
+        let scan_bytes_read = bytes_read.clone();
+        let (scan, _) = tokio::task::spawn_blocking(move || {
+            scan_json_file_rows(&scan_path, &scan_options, 0, Some(scan_bytes_read))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+        let (layout, columns) = json_scan_layout_and_columns(&scan)?;
+
+        let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<Vec<serde_json::Value>>, String>>(2);
+        let producer_path = path.to_string();
+        let producer_columns = columns.clone();
+        let producer_bytes_read = bytes_read.clone();
+        tokio::task::spawn_blocking(move || {
+            stream_json_rows_to_channel(
+                &producer_path,
+                &producer_columns,
+                layout,
+                batch_size,
+                sender,
+                producer_bytes_read,
+            );
+        });
+
+        Ok(Self { receiver, columns, total_rows: scan.total_rows, bytes_read })
+    }
+}
+
+/// 第二个扫描遍次：按批把行送进有界通道，消费端跟不上时不会无限堆积内存。
+fn stream_json_rows_to_channel(
+    path: &str,
+    columns: &[String],
+    layout: JsonRowLayout,
+    batch_size: usize,
+    sender: tokio::sync::mpsc::Sender<Result<Vec<Vec<serde_json::Value>>, String>>,
+    bytes_read: Arc<AtomicU64>,
+) {
+    let batch_size = batch_size.max(1);
+    let mut pending: Vec<Vec<serde_json::Value>> = Vec::with_capacity(batch_size);
+    let result = visit_json_file_rows(path, Some(bytes_read), &mut |value| {
+        pending.push(project_json_row(&value, columns, layout));
+        if pending.len() >= batch_size {
+            sender
+                .blocking_send(Ok(std::mem::take(&mut pending)))
+                .map_err(|_| "JSON import consumer closed before the stream finished".to_string())?;
+            pending = Vec::with_capacity(batch_size);
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) if pending.is_empty() => {}
+        Ok(()) => {
+            let _ = sender.blocking_send(Ok(pending));
+        }
+        Err(error) => {
+            let _ = sender.blocking_send(Err(error));
+        }
+    }
+}
+
 /// 表导入的行来源。
 ///
-/// 分隔文本、JSON、Excel 仍然先把行解析进内存；`.sql` 脚本改用
-/// [`SqlImportRowStream`] 增量产出，内存不再随文件体积增长，因此 `.sql`
-/// 不再有 100 MB 的体积上限。
+/// 分隔文本与 Excel 仍然先把行解析进内存；`.sql` 脚本与 JSON 改用流式行来源
+/// 增量产出，内存不再随文件体积增长，因此二者都没有 100 MB 的体积上限。
+// Keep Parquet decoding in the DuckDB worker so compression and logical/nested type handling
+// stay identical to normal DuckDB queries; the import pipeline only owns mapping and writes.
+#[cfg(feature = "duckdb-sidecar")]
+struct DuckDbParquetRowStream {
+    context: DuckDbImportContext,
+    file_path: String,
+    columns: Vec<String>,
+    total_rows: usize,
+    next_offset: usize,
+    pending: Option<Vec<Vec<serde_json::Value>>>,
+}
+
+#[cfg(feature = "duckdb-sidecar")]
+impl DuckDbParquetRowStream {
+    async fn open(context: DuckDbImportContext, file_path: &str, batch_size: usize) -> Result<Self, String> {
+        let total_rows = duckdb_count_result(&context.execute(duckdb_parquet_count_sql(file_path), Some(1)).await?)?;
+        if total_rows == 0 {
+            return Err("Parquet file has no rows".to_string());
+        }
+        let first_batch_size = batch_size.max(1);
+        let first = context
+            .execute_preserving_insertion_order(
+                duckdb_parquet_scan_sql(file_path, first_batch_size, None),
+                Some(first_batch_size),
+            )
+            .await?;
+        if total_rows > 0 && first.rows.is_empty() {
+            return Err("DuckDB Parquet scan returned no rows for a non-empty file".to_string());
+        }
+        Ok(Self {
+            context,
+            file_path: file_path.to_string(),
+            columns: first.columns,
+            total_rows,
+            next_offset: first.rows.len(),
+            pending: (!first.rows.is_empty()).then_some(first.rows),
+        })
+    }
+
+    fn columns(&self) -> Vec<String> {
+        self.columns.clone()
+    }
+
+    fn total_rows(&self) -> usize {
+        self.total_rows
+    }
+
+    async fn next_batch(&mut self, max_rows: usize) -> Result<Option<Vec<Vec<serde_json::Value>>>, String> {
+        if let Some(rows) = self.pending.take() {
+            return Ok(Some(rows));
+        }
+        if self.next_offset >= self.total_rows {
+            return Ok(None);
+        }
+        let limit = max_rows.max(1);
+        // The worker protocol exposes bounded query results but no cursor API. LIMIT/OFFSET keeps
+        // each response bounded and lets the existing import writer retain its batch semantics.
+        let result = self
+            .context
+            .execute_preserving_insertion_order(
+                duckdb_parquet_scan_sql(&self.file_path, limit, Some(self.next_offset)),
+                Some(limit),
+            )
+            .await?;
+        if result.rows.is_empty() {
+            return Err(format!(
+                "DuckDB Parquet scan ended before the expected row count (read {}, expected {})",
+                self.next_offset, self.total_rows
+            ));
+        }
+        self.next_offset = self.next_offset.saturating_add(result.rows.len());
+        Ok(Some(result.rows))
+    }
+}
+
 enum ImportRowSource {
-    Materialized { columns: Vec<String>, rows: std::vec::IntoIter<Vec<serde_json::Value>>, total_rows: usize },
-    Sql { stream: Box<SqlImportRowStream>, bytes_read: Arc<AtomicU64>, pending: Option<Vec<Vec<serde_json::Value>>> },
+    Materialized {
+        columns: Vec<String>,
+        rows: std::vec::IntoIter<Vec<serde_json::Value>>,
+        total_rows: usize,
+    },
+    Sql {
+        stream: Box<SqlImportRowStream>,
+        bytes_read: Arc<AtomicU64>,
+        pending: Option<Vec<Vec<serde_json::Value>>>,
+    },
+    Json {
+        stream: Box<JsonImportRowStream>,
+    },
+    #[cfg(feature = "duckdb-sidecar")]
+    DuckDb {
+        stream: Box<DuckDbParquetRowStream>,
+    },
 }
 
 impl ImportRowSource {
@@ -1765,12 +2684,26 @@ impl ImportRowSource {
         parse_options: &TableImportParseOptions,
         text_source_columns: HashSet<String>,
         first_batch_rows: usize,
+        duckdb_context: Option<DuckDbImportContext>,
     ) -> Result<Self, String> {
+        // Parquet 导入仅在 duckdb-sidecar 构建下读取该上下文。
+        #[cfg(not(feature = "duckdb-sidecar"))]
+        let _ = duckdb_context;
         if source_format == TableImportSourceFormat::Sql {
             let bytes_read = Arc::new(AtomicU64::new(0));
             let mut stream = SqlImportRowStream::open(file_path, parse_options, Some(bytes_read.clone())).await?;
             let pending = stream.next_batch(first_batch_rows).await?;
             return Ok(Self::Sql { stream: Box::new(stream), bytes_read, pending });
+        }
+        if source_format == TableImportSourceFormat::Json {
+            let stream = JsonImportRowStream::open(file_path, parse_options, first_batch_rows).await?;
+            return Ok(Self::Json { stream: Box::new(stream) });
+        }
+        #[cfg(feature = "duckdb-sidecar")]
+        if source_format == TableImportSourceFormat::Parquet {
+            let context = duckdb_context.ok_or_else(|| "Parquet import requires a DuckDB connection".to_string())?;
+            let stream = DuckDbParquetRowStream::open(context, file_path, first_batch_rows).await?;
+            return Ok(Self::DuckDb { stream: Box::new(stream) });
         }
         let parsed = parse_import_file_with_options_and_text_columns(
             file_path,
@@ -1789,6 +2722,9 @@ impl ImportRowSource {
             Self::Sql { stream, .. } => {
                 stream.columns().ok_or_else(|| "No INSERT statements found in SQL file".to_string())
             }
+            Self::Json { stream, .. } => Ok(stream.columns.clone()),
+            #[cfg(feature = "duckdb-sidecar")]
+            Self::DuckDb { stream } => Ok(stream.columns()),
         }
     }
 
@@ -1796,12 +2732,18 @@ impl ImportRowSource {
         match self {
             Self::Materialized { total_rows, .. } => *total_rows,
             Self::Sql { stream, .. } => stream.total_rows(),
+            Self::Json { stream, .. } => stream.total_rows,
+            #[cfg(feature = "duckdb-sidecar")]
+            Self::DuckDb { stream } => stream.total_rows(),
         }
     }
 
-    /// 是否在写入前就已知全部行数。SQL 脚本只有在扫描到 EOF 后才知道总行数。
+    /// 是否在写入前就已知全部行数。
+    ///
+    /// SQL 脚本只有在扫描到 EOF 后才知道总行数；JSON 的第一次扫描已经读完整个
+    /// 文件，因此在写入前就可以给出确定的总行数。
     fn total_rows_known(&self) -> bool {
-        matches!(self, Self::Materialized { .. })
+        matches!(self, Self::Materialized { .. } | Self::Json { .. })
     }
 
     /// 已读取的源字节数，用于大脚本的按字节进度；物化来源在解析阶段已经读完。
@@ -1809,6 +2751,9 @@ impl ImportRowSource {
         match self {
             Self::Materialized { .. } => total_bytes,
             Self::Sql { bytes_read, .. } => bytes_read.load(Ordering::Relaxed).min(total_bytes),
+            Self::Json { stream, .. } => stream.bytes_read.load(Ordering::Relaxed).min(total_bytes),
+            #[cfg(feature = "duckdb-sidecar")]
+            Self::DuckDb { .. } => total_bytes,
         }
     }
 
@@ -1824,6 +2769,9 @@ impl ImportRowSource {
                 }
                 stream.next_batch(max_rows).await
             }
+            Self::Json { stream, .. } => stream.receiver.recv().await.transpose(),
+            #[cfg(feature = "duckdb-sidecar")]
+            Self::DuckDb { stream } => stream.next_batch(max_rows).await,
         }
     }
 }
@@ -1941,11 +2889,115 @@ fn xlsx_datetime_label(value: &ExcelDateTime, temporal_kind: Option<XlsxTemporal
     }
 }
 
-fn xlsx_string_value(value: &str, empty_string_as_null: bool) -> serde_json::Value {
+fn xlsx_escape_code_unit(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
+fn xlsx_escaped_character(value: &str) -> Option<(char, usize)> {
+    let first = xlsx_escape_code_unit(value)?;
+    if let Some(character) = char::from_u32(first.into()) {
+        return Some((character, 7));
+    }
+    let second = xlsx_escape_code_unit(value.get(7..)?)?;
+    let character = char::decode_utf16([first, second]).next()?.ok()?;
+    Some((character, 14))
+}
+
+/// Decode SpreadsheetML ST_Xstring escapes in one pass over the original text.
+/// The underscore in `_x005F_x000D_` protects the literal `_x000D_`.
+fn decode_xlsx_text(value: &str) -> Cow<'_, str> {
+    let mut decoded = None;
+    let mut copied = 0;
+    for (start, _) in value.match_indices("_x") {
+        if start < copied {
+            continue;
+        }
+        let Some((character, length)) = xlsx_escaped_character(&value[start..]) else {
+            continue;
+        };
+        let output = decoded.get_or_insert_with(|| String::with_capacity(value.len()));
+        output.push_str(&value[copied..start]);
+        output.push(character);
+        copied = start + length;
+    }
+    match decoded {
+        Some(mut output) => {
+            output.push_str(&value[copied..]);
+            Cow::Owned(output)
+        }
+        None => Cow::Borrowed(value),
+    }
+}
+
+/// A rich-text run owns its escapes. Joining runs first could turn literal text into a control character.
+fn read_xlsx_rich_text<R: BufRead>(
+    reader: &mut XmlReader<R>,
+    end: &[u8],
+    buffer: &mut Vec<u8>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<String>, String> {
+    let mut value = String::new();
+    let mut has_text = false;
+    let mut run_start = None;
+    let mut phonetic_depth = 0usize;
+    loop {
+        if is_cancelled() {
+            return Err("Import cancelled".to_string());
+        }
+        buffer.clear();
+        let event = reader.read_event_into(buffer).map_err(|error| {
+            if is_cancelled() {
+                "Import cancelled".to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+        match event {
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth += 1;
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth = phonetic_depth.saturating_sub(1);
+            }
+            Event::Eof => return Err("Unexpected end of Excel rich text".to_string()),
+            _ if phonetic_depth > 0 => {}
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+                run_start = Some(value.len());
+            }
+            Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+            }
+            Event::Text(text) if run_start.is_some() => {
+                value.push_str(&text.unescape().map_err(|error| error.to_string())?)
+            }
+            Event::CData(text) if run_start.is_some() => {
+                value.push_str(&text.decode().map_err(|error| error.to_string())?)
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                if let Some(start) = run_start.take() {
+                    if let Cow::Owned(decoded) = decode_xlsx_text(&value[start..]) {
+                        value.replace_range(start.., &decoded);
+                    }
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), end) => {
+                return Ok(has_text.then_some(value))
+            }
+            _ => {}
+        }
+    }
+}
+
+fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
     if empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::Value::String(value.to_string())
+        serde_json::Value::String(value.into_owned())
     }
 }
 
@@ -1966,7 +3018,7 @@ fn xlsx_cell_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         Data::Empty => serde_json::Value::Null,
-        Data::String(s) => xlsx_string_value(s, empty_string_as_null),
+        Data::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
         Data::Float(n) => xlsx_number_value(*n),
         Data::Int(n) => serde_json::Value::Number((*n).into()),
         Data::Bool(v) => serde_json::Value::Bool(*v),
@@ -2030,6 +3082,14 @@ pub fn xlsx_cell_label(cell: &Data) -> String {
     xlsx_cell_label_with_temporal_kind(cell, None)
 }
 
+fn xlsx_cell_is_empty(cell: &Data) -> bool {
+    matches!(cell, Data::Empty)
+}
+
+fn xlsx_cell_ref_is_empty(cell: &DataRef<'_>) -> bool {
+    matches!(cell, DataRef::Empty)
+}
+
 fn xlsx_cell_ref_value_with_temporal_kind(
     cell: &DataRef<'_>,
     temporal_kind: Option<XlsxTemporalKind>,
@@ -2037,8 +3097,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         DataRef::Empty => serde_json::Value::Null,
-        DataRef::String(s) => xlsx_string_value(s, empty_string_as_null),
-        DataRef::SharedString(s) => xlsx_string_value(s, empty_string_as_null),
+        DataRef::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
+        DataRef::SharedString(s) => xlsx_string_value((*s).into(), empty_string_as_null),
         DataRef::Float(n) => xlsx_number_value(*n),
         DataRef::Int(n) => serde_json::Value::Number((*n).into()),
         DataRef::Bool(v) => serde_json::Value::Bool(*v),
@@ -2319,6 +3379,25 @@ fn xlsx_cell_ref_position(reference: &str) -> Option<(usize, usize)> {
     (saw_column && saw_row).then_some((row, column))
 }
 
+fn xlsx_row_number<R>(reader: &XmlReader<R>, row: &BytesStart<'_>, previous: usize) -> usize {
+    xml_attr_value(reader, row, b"r")
+        .and_then(|value| value.parse().ok())
+        .filter(|row| *row > 0)
+        .unwrap_or_else(|| previous.saturating_add(1))
+}
+
+fn xlsx_cell_position<R>(
+    reader: &XmlReader<R>,
+    cell: &BytesStart<'_>,
+    row: usize,
+    previous_column: usize,
+) -> (usize, usize) {
+    xml_attr_value(reader, cell, b"r")
+        .as_deref()
+        .and_then(xlsx_cell_ref_position)
+        .unwrap_or_else(|| (row.max(1), previous_column.saturating_add(1)))
+}
+
 fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     source: R,
     styles: &[XlsxCellStyle],
@@ -2328,11 +3407,20 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut cell_styles = HashMap::new();
+    let (mut row, mut column) = (0, 0);
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                row = xlsx_row_number(&reader, &element, row);
+                column = 0;
+            }
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
                 if xml_local_name_eq(element.name().as_ref(), b"c") =>
             {
+                let position = xlsx_cell_position(&reader, &element, row, column);
+                (row, column) = position;
                 let Some(style_id) =
                     xml_attr_value(&reader, &element, b"s").and_then(|value| value.parse::<usize>().ok())
                 else {
@@ -2343,12 +3431,8 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
                     buf.clear();
                     continue;
                 };
-                if let Some(position) =
-                    xml_attr_value(&reader, &element, b"r").and_then(|reference| xlsx_cell_ref_position(&reference))
-                {
-                    if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
-                        cell_styles.insert(position, style.clone());
-                    }
+                if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
+                    cell_styles.insert(position, style.clone());
                 }
             }
             Ok(Event::Eof) => break,
@@ -2377,6 +3461,20 @@ struct XlsxPreviewRawCell {
     has_inline_value: bool,
 }
 
+impl XlsxPreviewRawCell {
+    /// Whether the worksheet recorded a value for this cell.
+    ///
+    /// Excel and LibreOffice write style-only cells (`<c r="A3" s="4"/>`, no
+    /// `<v>`/`<is>` child) for rows a user inserted and left blank. Such a row
+    /// carries no data and must not be imported as an all-NULL row (#8604),
+    /// while any cell with a value element keeps the row - including explicit
+    /// empty strings (`<is><t></t></is>`), matching the `.xls` parser and dbx's
+    /// own empty-string options.
+    fn has_content(&self) -> bool {
+        self.has_inline_value || self.has_value
+    }
+}
+
 fn xlsx_dimension_bounds(reference: &str) -> Option<((usize, usize), (usize, usize))> {
     let mut parts = reference.split(':');
     let start = xlsx_cell_ref_position(parts.next()?)?;
@@ -2391,54 +3489,40 @@ fn read_xlsx_shared_strings(
     if needed.is_empty() {
         return Ok(HashMap::new());
     }
-    let max_needed = needed.iter().copied().max().unwrap_or_default();
     let file = zip.by_name("xl/sharedStrings.xml").map_err(|error| error.to_string())?;
     let mut reader = XmlReader::from_reader(BufReader::new(file));
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
+    let mut skip_buffer = Vec::new();
     let mut index = 0usize;
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     let mut strings = HashMap::new();
     loop {
+        buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
                 if needed.contains(&index) {
-                    strings.insert(index, current.clone());
+                    strings.insert(
+                        index,
+                        read_xlsx_rich_text(&mut reader, b"si", &mut buf, || false)?.unwrap_or_default(),
+                    );
+                } else {
+                    skip_buffer.clear();
+                    reader.read_to_end_into(element.name(), &mut skip_buffer).map_err(|error| error.to_string())?;
                 }
-                if index >= max_needed && strings.len() == needed.len() {
-                    break;
+            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
+                if needed.contains(&index) {
+                    strings.insert(index, String::new());
                 }
-                index += 1;
-                in_item = false;
-                phonetic_depth = 0;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
-            _ => {}
+            _ => continue,
         }
-        buf.clear();
+        if strings.len() == needed.len() {
+            break;
+        }
+        index += 1;
     }
     Ok(strings)
 }
@@ -2588,39 +3672,16 @@ fn open_xlsx_shared_strings_with_control(
     let mut reader = XmlReader::from_reader(BufReader::new(controlled));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     loop {
         if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
+                strings
+                    .push(&read_xlsx_rich_text(&mut reader, b"si", &mut buffer, is_cancelled)?.unwrap_or_default())?;
             }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                strings.push(&current)?;
-                in_item = false;
-                phonetic_depth = 0;
-            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => strings.push("")?,
             Ok(Event::Eof) => break,
             Err(error) => {
                 return Err(if is_cancelled() { "Import cancelled".to_string() } else { error.to_string() });
@@ -2650,10 +3711,12 @@ fn xlsx_preview_cell_value(
             .parse::<usize>()
             .ok()
             .and_then(|index| shared_strings.get(&index))
-            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value, empty_string_as_null)),
-        "inlineStr" if cell.has_inline_value => xlsx_string_value(&cell.inline_value, empty_string_as_null),
+            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.as_str().into(), empty_string_as_null)),
+        "inlineStr" if cell.has_inline_value => {
+            xlsx_string_value(cell.inline_value.as_str().into(), empty_string_as_null)
+        }
         "inlineStr" => serde_json::Value::Null,
-        "str" if cell.has_value => xlsx_string_value(&cell.value, empty_string_as_null),
+        "str" if cell.has_value => xlsx_string_value(decode_xlsx_text(&cell.value), empty_string_as_null),
         "str" => serde_json::Value::Null,
         "d" | "e" => csv_value(&cell.value),
         "b" => serde_json::Value::Bool(matches!(cell.value.trim(), "1" | "true" | "TRUE")),
@@ -2716,11 +3779,17 @@ fn parse_xlsx_preview_file_with_options(
     let date_1904 = xlsx_workbook_uses_1904_date_system(&workbook_xml);
     let empty_string_as_null = options.empty_string_as_null.unwrap_or(true);
     let row_range = effective_import_row_range(options)?;
+    let min_import_row = row_range.title_row.unwrap_or(row_range.data_start_row);
     let preview_limit = preview_limit.max(1);
     let preview_end_from = |first_row: usize| {
         let preview_last_row = first_row.saturating_add(preview_limit.saturating_sub(1));
         row_range.last_data_row.map_or(preview_last_row, |last| last.min(preview_last_row))
     };
+    // The preview window is anchored at the first data row that actually carries content.
+    // Until one is found we keep scanning (up to the selected row range) instead of stopping
+    // at the provisional window, so a sheet whose only data sits beyond preview_limit is not
+    // misjudged as empty (see review on PR #12738).
+    let mut first_content_row: Option<usize> = None;
     let mut requested_last_row = preview_end_from(row_range.data_start_row);
 
     let mut dimension = None;
@@ -2739,8 +3808,6 @@ fn parse_xlsx_preview_file_with_options(
         let mut current_row = 0usize;
         let mut current_column = 0usize;
         let mut in_value = false;
-        let mut in_inline_text = false;
-        let mut inline_phonetic_depth = 0usize;
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(element)) | Ok(Event::Empty(element))
@@ -2748,39 +3815,34 @@ fn parse_xlsx_preview_file_with_options(
                 {
                     dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                    current_row = xml_attr_value(&reader, &element, b"r")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .filter(|row| *row > 0)
-                        .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+                Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                    if xml_local_name_eq(element.name().as_ref(), b"row") =>
+                {
+                    current_row = xlsx_row_number(&reader, &element, current_row);
                     current_column = 0;
                     if row_range.last_data_row.is_some_and(|last| current_row > last)
-                        || (observed_min_row != usize::MAX
+                        || (first_content_row.is_some()
                             && current_row > requested_last_row.max(row_range.title_row.unwrap_or_default()))
                     {
                         break;
                     }
-                    observed_max_row = observed_max_row.max(current_row);
+                    if current_row >= min_import_row {
+                        observed_max_row = observed_max_row.max(current_row);
+                    }
                 }
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
-                    observed_min_row = observed_min_row.min(position.0);
-                    requested_last_row = preview_end_from(row_range.data_start_row.max(observed_min_row));
-                    observed_min_column = observed_min_column.min(position.1);
-                    observed_max_row = observed_max_row.max(position.0);
-                    observed_max_column = observed_max_column.max(position.1);
+                    if current_row >= min_import_row {
+                        observed_min_row = observed_min_row.min(position.0);
+                        observed_min_column = observed_min_column.min(position.1);
+                        observed_max_row = observed_max_row.max(position.0);
+                        observed_max_column = observed_max_column.max(position.1);
+                    }
                 }
-                Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => continue,
                 Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
                     current_position = Some(position);
@@ -2797,46 +3859,39 @@ fn parse_xlsx_preview_file_with_options(
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     current_cell.has_value = true;
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                    in_inline_text = inline_phonetic_depth == 0;
-                }
-                Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                    if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buf, || false)? {
+                        current_cell.has_inline_value = true;
+                        current_cell.inline_value = text;
+                    }
                 }
                 Ok(Event::Text(text)) if in_value => {
                     current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
                 }
-                Ok(Event::Text(text)) if in_inline_text => {
-                    current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-                }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     in_value = false;
                 }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    in_inline_text = false;
-                }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
-                }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                     if let Some((row, column)) = current_position.take() {
-                        observed_min_row = observed_min_row.min(row);
-                        requested_last_row = preview_end_from(row_range.data_start_row.max(observed_min_row));
-                        observed_min_column = observed_min_column.min(column);
-                        observed_max_column = observed_max_column.max(column);
-                        observed_max_row = observed_max_row.max(row);
-                        if row == row_range.title_row.unwrap_or_default()
-                            || (row >= row_range.data_start_row && row <= requested_last_row)
-                        {
-                            raw_cells.insert((row, column), std::mem::take(&mut current_cell));
+                        if row >= min_import_row {
+                            observed_min_row = observed_min_row.min(row);
+                            observed_min_column = observed_min_column.min(column);
+                            observed_max_column = observed_max_column.max(column);
+                            observed_max_row = observed_max_row.max(row);
+                            if first_content_row.is_none()
+                                && row >= row_range.data_start_row
+                                && current_cell.has_content()
+                            {
+                                first_content_row = Some(row);
+                                requested_last_row = preview_end_from(row);
+                            }
+                            if row == row_range.title_row.unwrap_or_default()
+                                || (row >= row_range.data_start_row && row <= requested_last_row)
+                            {
+                                raw_cells.insert((row, column), std::mem::take(&mut current_cell));
+                            }
                         }
                     }
-                    inline_phonetic_depth = 0;
-                    in_inline_text = false;
                 }
                 Ok(Event::Eof) => break,
                 Err(error) => return Err(error.to_string()),
@@ -2853,14 +3908,20 @@ fn parse_xlsx_preview_file_with_options(
         .collect::<HashSet<_>>();
     let shared_strings = read_xlsx_shared_strings(&mut zip, &needed_shared_strings)?;
     if observed_min_row == usize::MAX || observed_min_column == usize::MAX {
-        return Err("Import file has no data rows in the selected row range".to_string());
+        return Ok((
+            ParsedImportFile { columns: Vec::new(), rows: Vec::new(), total_rows: 0, effective_encoding: None },
+            sheets,
+        ));
     }
     let start_row = observed_min_row;
     let start_column = observed_min_column;
     let observed_end_column = observed_max_column.max(start_column);
     let observed_column_count = observed_end_column.saturating_sub(start_column).saturating_add(1);
+    // Count only the anchored preview window: when the first content row sits far below
+    // data_start_row, the row span up to requested_last_row is mostly skipped blank rows
+    // that are never stored in raw_cells, so counting it would falsely trip the cell limit.
     let preview_row_count = requested_last_row
-        .saturating_sub(row_range.data_start_row.max(start_row))
+        .saturating_sub(first_content_row.unwrap_or(row_range.data_start_row).max(start_row))
         .saturating_add(1)
         .saturating_add(usize::from(row_range.title_row.is_some()));
     if observed_column_count.saturating_mul(preview_row_count) > MAX_FAST_PREVIEW_CELLS {
@@ -2870,8 +3931,10 @@ fn parse_xlsx_preview_file_with_options(
         ));
     }
     let dimension_end_column = dimension
-        .filter(|((dimension_start_row, dimension_start_column), _)| {
-            *dimension_start_row == start_row && *dimension_start_column == start_column
+        .filter(|((dimension_start_row, dimension_start_column), (dimension_end_row, _))| {
+            *dimension_start_row <= start_row
+                && start_row <= *dimension_end_row
+                && *dimension_start_column == start_column
         })
         .map(|(_, (_, end_column))| end_column)
         .filter(|end_column| {
@@ -2902,9 +3965,14 @@ fn parse_xlsx_preview_file_with_options(
     let first_preview_row = row_range.data_start_row.max(start_row);
     let last_preview_row = requested_last_row.min(observed_max_row);
     if last_preview_row < first_preview_row {
-        return Err("Import file has no data rows in the selected row range".to_string());
+        return Ok((ParsedImportFile { columns, rows: Vec::new(), total_rows: 0, effective_encoding: None }, sheets));
     }
+    // Rows made of style-only cells (blank rows inserted by a spreadsheet app) carry no
+    // data and are skipped here as well so the preview matches what the import writes (#8604).
+    let rows_with_content =
+        raw_cells.iter().filter(|(_, cell)| cell.has_content()).map(|((row, _), _)| *row).collect::<HashSet<_>>();
     let rows = (first_preview_row..=last_preview_row)
+        .filter(|absolute_row| rows_with_content.contains(absolute_row))
         .map(|absolute_row| {
             (0..columns.len())
                 .map(|index| {
@@ -2918,9 +3986,6 @@ fn parse_xlsx_preview_file_with_options(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    if rows.is_empty() {
-        return Err("Import file has no data rows in the selected row range".to_string());
-    }
     Ok((ParsedImportFile { columns, total_rows: rows.len(), rows, effective_encoding: None }, sheets))
 }
 
@@ -2951,6 +4016,16 @@ fn is_legacy_xls_path(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("xls"))
+}
+
+/// `.xlsx`/`.xlsm` 由增量解析器处理：预览只读取需要的工作表行，导入按有界批次流式产出，
+/// 内存占用不随工作簿体积增长。calamine 的旧版 `.xls` 读取器会一次读入整个工作簿，
+/// 因此只有这两个扩展名可以跳过非流式体积上限。
+fn excel_path_streams_incrementally(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx") || extension.eq_ignore_ascii_case("xlsm"))
 }
 
 fn xlsx_style_selection_columns<T, Label>(range: &Range<T>, row_range: ImportRowRange, cell_label: Label) -> Vec<String>
@@ -2985,6 +4060,107 @@ pub fn parse_xlsx_file_with_options(
     parse_xlsx_file_with_options_and_text_columns(path, options, preview_limit, &HashSet::new())
 }
 
+/// Calamine flattens rich text. Recover run boundaries from XML only for strings that
+/// look like escapes and will actually be returned to the caller.
+fn resolve_xlsx_range_escapes(
+    path: &str,
+    sheet_name: &str,
+    range: &mut Range<DataRef<'_>>,
+    row_range: ImportRowRange,
+    preview_limit: usize,
+) -> Result<(), String> {
+    let (row_offset, column_offset) = range.start().unwrap_or_default();
+    let mut pending = HashSet::new();
+    let mut data_rows = 0;
+    for (row_index, row) in range.rows().enumerate() {
+        let row_number = row_offset as usize + row_index + 1;
+        if row_range.last_data_row.is_some_and(|last| row_number > last) {
+            break;
+        }
+        if row_range.title_row != Some(row_number) {
+            if row_number < row_range.data_start_row {
+                continue;
+            }
+            if data_rows >= preview_limit {
+                break;
+            }
+            data_rows += usize::from(!row.iter().all(xlsx_cell_ref_is_empty));
+        }
+        for (column_index, cell) in row.iter().enumerate() {
+            let text = match cell {
+                DataRef::SharedString(text) => *text,
+                DataRef::String(text) => text.as_str(),
+                _ => continue,
+            };
+            if text.match_indices("_x").any(|(index, _)| xlsx_escape_code_unit(&text[index..]).is_some()) {
+                pending.insert((row_number, column_offset as usize + column_index + 1));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let workbook = read_xlsx_zip_text(&mut zip, "xl/workbook.xml")?;
+    let rels = read_xlsx_zip_text(&mut zip, "xl/_rels/workbook.xml.rels").unwrap_or_default();
+    let sheet_path = xlsx_sheet_path_for_name(&workbook, &rels, sheet_name)
+        .ok_or_else(|| format!("Workbook sheet not found: {sheet_name}"))?;
+    let sheet = zip.by_name(&sheet_path).map_err(|e| e.to_string())?;
+    let mut reader = XmlReader::from_reader(BufReader::new(sheet));
+    let mut buffer = Vec::new();
+    let mut position = (0usize, 0usize);
+    let mut wanted = false;
+    let mut in_value = false;
+    let mut shared_positions = HashMap::<usize, Vec<(u32, u32)>>::new();
+    while !pending.is_empty() || wanted {
+        match reader.read_event_into(&mut buffer).map_err(|e| e.to_string())? {
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"row") => {
+                position = (xlsx_row_number(&reader, &element, position.0), 0);
+            }
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"c") => {
+                position = xlsx_cell_position(&reader, &element, position.0, position.1);
+                wanted = pending.remove(&position);
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || false)? {
+                    range.set_value((position.0 as u32 - 1, position.1 as u32 - 1), DataRef::String(text));
+                }
+                wanted = false;
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"v") => {
+                let address = (position.0 as u32 - 1, position.1 as u32 - 1);
+                if let Some(DataRef::String(text)) = range.get_value(address) {
+                    let decoded = decode_xlsx_text(text).into_owned();
+                    range.set_value(address, DataRef::String(decoded));
+                    wanted = false;
+                } else {
+                    in_value = true;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
+            Event::Text(text) if wanted && in_value => {
+                if let Ok(index) = text.unescape().map_err(|e| e.to_string())?.trim().parse::<usize>() {
+                    shared_positions.entry(index).or_default().push((position.0 as u32 - 1, position.1 as u32 - 1));
+                    wanted = false;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"c") => wanted = false,
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    drop(reader);
+    let shared = read_xlsx_shared_strings(&mut zip, &shared_positions.keys().copied().collect())?;
+    for (index, positions) in shared_positions {
+        let text = shared.get(&index).ok_or_else(|| format!("Invalid Excel shared string index {index}"))?;
+        for address in positions {
+            range.set_value(address, DataRef::String(text.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn parse_xlsx_file_with_options_and_text_columns(
     path: &str,
     options: &TableImportParseOptions,
@@ -3003,11 +4179,11 @@ fn parse_xlsx_file_with_options_and_text_columns(
     } else {
         sheet_names.first().cloned().ok_or_else(|| "Workbook has no sheets".to_string())?
     };
-    let extension = Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
     let legacy_xls = is_legacy_xls_path(path);
-    if extension.eq_ignore_ascii_case("xlsx") || extension.eq_ignore_ascii_case("xlsm") {
-        let range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
+    if excel_path_streams_incrementally(path) {
+        let mut range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
         let row_range = effective_import_row_range(options)?;
+        resolve_xlsx_range_escapes(path, &sheet_name, &mut range, row_range, preview_limit)?;
         let style_selection_columns =
             xlsx_style_selection_columns(&range, row_range, xlsx_cell_ref_label_with_temporal_kind);
         let text_worksheet_columns = style_selection_columns
@@ -3032,6 +4208,7 @@ fn parse_xlsx_file_with_options_and_text_columns(
             xlsx_cell_ref_value_with_temporal_kind,
             xlsx_cell_ref_text_value,
             xlsx_cell_ref_is_numeric,
+            xlsx_cell_ref_is_empty,
         );
     }
 
@@ -3060,6 +4237,7 @@ fn parse_xlsx_file_with_options_and_text_columns(
         xlsx_cell_value_with_temporal_kind,
         xlsx_cell_text_value,
         xlsx_cell_is_numeric,
+        xlsx_cell_is_empty,
     )
 }
 
@@ -3095,7 +4273,7 @@ fn xlsx_stream_cell_value(
     };
     Ok(shared_strings
         .get(index)?
-        .map_or(serde_json::Value::Null, |value| xlsx_string_value(&value, empty_string_as_null)))
+        .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)))
 }
 
 fn xlsx_cell_ref_text_value(cell: &DataRef<'_>, style: Option<&XlsxCellStyle>) -> Option<String> {
@@ -3124,12 +4302,14 @@ struct XlsxStreamRowsState {
     start_row: Option<usize>,
     start_column: usize,
     declared_column_count: Option<usize>,
+    has_expected_columns: bool,
     columns: Vec<String>,
     header_sent: bool,
     pending_rows: Vec<Vec<serde_json::Value>>,
     rows_seen: usize,
     current_row: Option<usize>,
     current_values: Vec<serde_json::Value>,
+    current_row_has_content: bool,
     batch_size: usize,
 }
 
@@ -3142,6 +4322,7 @@ impl XlsxStreamRowsState {
         batch_size: usize,
     ) -> Self {
         let batch_size = batch_size.max(1);
+        let has_expected_columns = expected_columns.is_some();
         Self {
             sender,
             row_range,
@@ -3149,12 +4330,14 @@ impl XlsxStreamRowsState {
             start_row: None,
             start_column: 0,
             declared_column_count: None,
+            has_expected_columns,
             columns: expected_columns.unwrap_or_default(),
             header_sent: false,
             pending_rows: Vec::with_capacity(batch_size),
             rows_seen: 0,
             current_row: None,
             current_values: Vec::new(),
+            current_row_has_content: false,
             batch_size,
         }
     }
@@ -3167,7 +4350,8 @@ impl XlsxStreamRowsState {
         let dimension = self.dimension.filter(|((start_row, start_column), (end_row, end_column))| {
             let column_count = end_column.saturating_sub(*start_column).saturating_add(1);
             let row_count = end_row.saturating_sub(*start_row).saturating_add(1);
-            *start_row == first_row
+            *start_row <= first_row
+                && first_row <= *end_row
                 && *start_column == first_column
                 && column_count <= MAX_FAST_PREVIEW_CELLS
                 && expected_column_count
@@ -3181,6 +4365,33 @@ impl XlsxStreamRowsState {
             .map(|((_, start_column), (_, end_column))| end_column.saturating_sub(start_column).saturating_add(1));
     }
 
+    fn ensure_column_range(&mut self, absolute_row: usize, absolute_column: usize) -> Result<(), String> {
+        self.initialize_range(absolute_row, absolute_column);
+        if absolute_column < self.start_column {
+            if self.header_sent {
+                return Err(format!(
+                    "Excel row {absolute_row} contains a cell before the confirmed import range start column"
+                ));
+            }
+            let shift = self.start_column.saturating_sub(absolute_column);
+            self.start_column = absolute_column;
+            if shift > 0 {
+                let mut shifted = vec![serde_json::Value::Null; shift];
+                shifted.append(&mut self.current_values);
+                self.current_values = shifted;
+                if !self.has_expected_columns && !self.columns.is_empty() {
+                    let mut shifted_columns: Vec<String> = (1..=shift).map(|index| format!("column_{index}")).collect();
+                    shifted_columns.append(&mut self.columns);
+                    self.columns = unique_import_headers(shifted_columns);
+                }
+                if let Some(count) = self.declared_column_count.as_mut() {
+                    *count = count.saturating_add(shift);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn selected_range_finished(&self, absolute_row: usize) -> bool {
         self.row_range.last_data_row.is_some_and(|last| absolute_row > last)
     }
@@ -3191,7 +4402,7 @@ impl XlsxStreamRowsState {
         absolute_column: usize,
         text_source_columns: &HashSet<String>,
     ) -> bool {
-        self.initialize_range(absolute_row, absolute_column);
+        let _ = self.ensure_column_range(absolute_row, absolute_column);
         absolute_column
             .checked_sub(self.start_column)
             .and_then(|offset| self.columns.get(offset))
@@ -3203,16 +4414,16 @@ impl XlsxStreamRowsState {
         absolute_row: usize,
         absolute_column: usize,
         value: serde_json::Value,
+        has_content: bool,
         progress: u64,
     ) -> Result<(), String> {
-        self.initialize_range(absolute_row, absolute_column);
         if self.current_row != Some(absolute_row) {
             self.flush_current_row(progress)?;
             self.current_row = Some(absolute_row);
         }
-        let column_offset = absolute_column.checked_sub(self.start_column).ok_or_else(|| {
-            format!("Excel row {absolute_row} contains a cell before the detected import range start column")
-        })?;
+        self.ensure_column_range(absolute_row, absolute_column)?;
+        self.current_row_has_content |= has_content;
+        let column_offset = absolute_column.saturating_sub(self.start_column);
         if column_offset >= MAX_FAST_PREVIEW_CELLS {
             return Err(format!("Excel import column {} exceeds the safety limit", column_offset + 1));
         }
@@ -3228,13 +4439,15 @@ impl XlsxStreamRowsState {
             return Ok(());
         };
         let values = std::mem::take(&mut self.current_values);
-        self.flush_row(absolute_row, values, progress)
+        let has_content = std::mem::take(&mut self.current_row_has_content);
+        self.flush_row(absolute_row, values, has_content, progress)
     }
 
     fn flush_row(
         &mut self,
         absolute_row: usize,
         mut values: Vec<serde_json::Value>,
+        has_content: bool,
         progress: u64,
     ) -> Result<(), String> {
         if self.row_range.title_row == Some(absolute_row) {
@@ -3253,6 +4466,12 @@ impl XlsxStreamRowsState {
         if absolute_row < self.row_range.data_start_row
             || self.row_range.last_data_row.is_some_and(|last| absolute_row > last)
         {
+            return Ok(());
+        }
+        // A row whose cells are all blank (Excel keeps style-only cells behind
+        // when a blank row is inserted) is not a data row: importing it would
+        // insert an all-NULL row and fail on NOT NULL columns (#8604).
+        if !has_content {
             return Ok(());
         }
         if self.columns.is_empty() {
@@ -3395,6 +4614,7 @@ fn stream_xlsx_rows_to_channel_with_control(
         &mut on_shared_progress,
     )?;
     let row_range = effective_import_row_range(options)?;
+    let min_import_row = row_range.title_row.unwrap_or(row_range.data_start_row);
     let sheet = zip.by_name(&sheet_path).map_err(|error| error.to_string())?;
     let uncompressed_sheet_bytes = sheet.size().max(1);
     let mut reader = XmlReader::from_reader(BufReader::new(sheet));
@@ -3406,12 +4626,10 @@ fn stream_xlsx_rows_to_channel_with_control(
     let mut current_position = None;
     let mut current_cell = XlsxPreviewRawCell::default();
     let mut in_value = false;
-    let mut in_inline_text = false;
-    let mut inline_phonetic_depth = 0usize;
     loop {
         // Convert the uncompressed worksheet offset into an approximate archive-byte offset so
         // progress remains monotonic without scanning the ZIP twice.
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         let progress = shared_progress_end.saturating_add(
@@ -3428,30 +4646,25 @@ fn stream_xlsx_rows_to_channel_with_control(
             {
                 rows.dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                current_row = xml_attr_value(&reader, &element, b"r")
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|row| *row > 0)
-                    .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                current_row = xlsx_row_number(&reader, &element, current_row);
                 current_column = 0;
                 if !scan_full_worksheet && rows.selected_range_finished(current_row) {
                     break;
                 }
             }
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
-                rows.push_cell(position.0, position.1, serde_json::Value::Null, progress)?;
+                if current_row >= min_import_row && !rows.selected_range_finished(current_row) {
+                    rows.push_cell(position.0, position.1, serde_json::Value::Null, false, progress)?;
+                }
             }
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
                 current_position = Some(position);
@@ -3468,43 +4681,32 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                 current_cell.has_value = true;
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-                in_inline_text = inline_phonetic_depth == 0;
-            }
-            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-            }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, is_cancelled)? {
+                    current_cell.has_inline_value = true;
+                    current_cell.inline_value = text;
+                }
             }
             Ok(Event::Text(text)) if in_value => {
                 current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
             }
-            Ok(Event::Text(text)) if in_inline_text => {
-                current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => in_inline_text = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
-                    let format_as_text = rows.is_text_source_column(row, column, &text_source_columns);
-                    let value = xlsx_stream_cell_value(
-                        &current_cell,
-                        &mut shared_strings,
-                        &styles,
-                        date_1904,
-                        format_as_text,
-                        empty_string_as_null,
-                    )?;
-                    rows.push_cell(row, column, value, progress)?;
+                    if row >= min_import_row && !rows.selected_range_finished(row) {
+                        let format_as_text = rows.is_text_source_column(row, column, &text_source_columns);
+                        let value = xlsx_stream_cell_value(
+                            &current_cell,
+                            &mut shared_strings,
+                            &styles,
+                            date_1904,
+                            format_as_text,
+                            empty_string_as_null,
+                        )?;
+                        rows.push_cell(row, column, value, current_cell.has_content(), progress)?;
+                    }
                     current_cell = XlsxPreviewRawCell::default();
                 }
-                inline_phonetic_depth = 0;
-                in_inline_text = false;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
@@ -3602,7 +4804,8 @@ async fn validate_xlsx_worksheet_for_import(
     columns.ok_or_else(|| "Excel stream ended before providing a header".to_string())
 }
 
-fn parse_xlsx_range<T, Label, Value, TextValue, IsNumeric>(
+#[allow(clippy::too_many_arguments)]
+fn parse_xlsx_range<T, Label, Value, TextValue, IsNumeric, IsEmpty>(
     range: &Range<T>,
     options: &TableImportParseOptions,
     preview_limit: usize,
@@ -3613,6 +4816,7 @@ fn parse_xlsx_range<T, Label, Value, TextValue, IsNumeric>(
     cell_value: Value,
     cell_text_value: TextValue,
     is_numeric: IsNumeric,
+    is_empty: IsEmpty,
 ) -> Result<ParsedImportFile, String>
 where
     T: CellType,
@@ -3620,6 +4824,7 @@ where
     Value: Fn(&T, Option<XlsxTemporalKind>, bool) -> serde_json::Value,
     TextValue: Fn(&T, Option<&XlsxCellStyle>) -> Option<String>,
     IsNumeric: Fn(&T) -> bool,
+    IsEmpty: Fn(&T) -> bool,
 {
     let (range_start_row, range_start_column) =
         range.start().map(|(row, column)| (row as usize, column as usize)).unwrap_or_default();
@@ -3646,6 +4851,11 @@ where
         }
         if row_range.last_data_row.is_some_and(|last| row_number > last) {
             break;
+        }
+        // Style-only cells (blank rows inserted by a spreadsheet app) are not data, so the
+        // row must not be materialized as an all-NULL row (#8604).
+        if source_row.iter().all(&is_empty) {
+            continue;
         }
         if columns.is_empty() {
             columns = (0..source_row.len()).map(|index| format!("column_{}", index + 1)).collect();
@@ -3693,13 +4903,18 @@ pub fn parse_xlsx_file(path: &str, preview_limit: usize) -> Result<ParsedImportF
 }
 
 fn ensure_non_streaming_file_size(path: &str, format: TableImportSourceFormat) -> Result<(), String> {
-    // 分隔文本与 SQL 脚本都是流式解析，内存占用不随文件体积增长，没有体积上限。
-    if format.is_delimited() || format == TableImportSourceFormat::Sql {
+    // 分隔文本、SQL 脚本、JSON、Parquet 与 `.xlsx`/`.xlsm` 都是流式解析，
+    // 内存占用不随文件体积增长，没有体积上限。
+    if format.is_delimited()
+        || format == TableImportSourceFormat::Sql
+        || format == TableImportSourceFormat::Json
+        || format == TableImportSourceFormat::Parquet
+        || (format == TableImportSourceFormat::Excel && excel_path_streams_incrementally(path))
+    {
         return Ok(());
     }
     let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    let extension = Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-    let max_bytes = if format == TableImportSourceFormat::Excel && extension.eq_ignore_ascii_case("xls") {
+    let max_bytes = if format == TableImportSourceFormat::Excel && is_legacy_xls_path(path) {
         MAX_LEGACY_XLS_IMPORT_BYTES
     } else {
         MAX_NON_STREAMING_IMPORT_BYTES
@@ -3744,8 +4959,11 @@ async fn parse_import_file_with_options_and_text_columns(
             .map_err(|e| e.to_string())?
         }
         TableImportSourceFormat::Json => {
-            let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
-            parse_json_bytes_with_options(&bytes, options, preview_limit)
+            let path = path.to_string();
+            let options = options.clone();
+            tokio::task::spawn_blocking(move || parse_json_file_streaming(&path, &options, preview_limit))
+                .await
+                .map_err(|e| e.to_string())?
         }
         TableImportSourceFormat::Sql => {
             // 大脚本走增量解析：只保留前 `preview_limit` 行，内存不随体积增长。
@@ -3760,6 +4978,7 @@ async fn parse_import_file_with_options_and_text_columns(
             .await
             .map_err(|e| e.to_string())?
         }
+        TableImportSourceFormat::Parquet => Err("Parquet import requires a DuckDB connection".to_string()),
     }
 }
 
@@ -3781,17 +5000,15 @@ async fn parse_import_preview_file_with_options(
     }
 
     ensure_non_streaming_file_size(path, format)?;
-    let extension = Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-    if format == TableImportSourceFormat::Excel
-        && (extension.eq_ignore_ascii_case("xlsx") || extension.eq_ignore_ascii_case("xlsm"))
-    {
+    if format == TableImportSourceFormat::Excel && excel_path_streams_incrementally(path) {
         let path = path.to_string();
         let options = options.clone();
         let (parsed, sheets) =
             tokio::task::spawn_blocking(move || parse_xlsx_preview_file_with_options(&path, &options, preview_limit))
                 .await
                 .map_err(|e| e.to_string())??;
-        return Ok((parsed, false, sheets));
+        let total_rows_exact = parsed.total_rows == 0;
+        return Ok((parsed, total_rows_exact, sheets));
     }
 
     let parsed = parse_import_file_with_options(path, Some(format), options, preview_limit).await?;
@@ -3804,6 +5021,52 @@ async fn parse_import_preview_file_with_options(
     Ok((parsed, true, sheets))
 }
 
+#[cfg(feature = "duckdb-sidecar")]
+async fn parse_duckdb_parquet_preview(
+    context: &DuckDbImportContext,
+    path: &str,
+    preview_limit: usize,
+) -> Result<ParsedImportFile, String> {
+    let total_rows = duckdb_count_result(&context.execute(duckdb_parquet_count_sql(path), Some(1)).await?)?;
+    if total_rows == 0 {
+        return Err("Parquet file has no rows".to_string());
+    }
+    let preview_limit = preview_limit.max(1);
+    let result = context
+        .execute_preserving_insertion_order(duckdb_parquet_scan_sql(path, preview_limit, None), Some(preview_limit))
+        .await?;
+    if result.columns.is_empty() {
+        return Err("Parquet file has no columns".to_string());
+    }
+    if total_rows > 0 && result.rows.is_empty() {
+        return Err("DuckDB Parquet scan returned no rows for a non-empty file".to_string());
+    }
+    Ok(ParsedImportFile { columns: result.columns, rows: result.rows, total_rows, effective_encoding: None })
+}
+
+async fn parse_import_preview_file_with_context(
+    path: &str,
+    format: TableImportSourceFormat,
+    options: &TableImportParseOptions,
+    preview_limit: usize,
+    duckdb_context: Option<&DuckDbImportContext>,
+) -> Result<(ParsedImportFile, bool, Vec<String>), String> {
+    if format == TableImportSourceFormat::Parquet {
+        #[cfg(feature = "duckdb-sidecar")]
+        {
+            let context = duckdb_context.ok_or_else(|| "Parquet import requires a DuckDB connection".to_string())?;
+            let parsed = parse_duckdb_parquet_preview(context, path, preview_limit).await?;
+            return Ok((parsed, true, Vec::new()));
+        }
+        #[cfg(not(feature = "duckdb-sidecar"))]
+        {
+            let _ = (path, options, preview_limit, duckdb_context);
+            return Err("DuckDB worker support is not compiled in this build".to_string());
+        }
+    }
+    parse_import_preview_file_with_options(path, format, options, preview_limit).await
+}
+
 pub async fn parse_import_file(path: &str, preview_limit: usize) -> Result<ParsedImportFile, String> {
     parse_import_file_with_options(path, None, &TableImportParseOptions::default(), preview_limit).await
 }
@@ -3811,14 +5074,14 @@ pub async fn parse_import_file(path: &str, preview_limit: usize) -> Result<Parse
 pub fn mapping_indexes(
     data: &ParsedImportFile,
     mappings: &[TableImportColumnMapping],
-) -> Result<Vec<(usize, String)>, String> {
+) -> Result<Vec<(Option<usize>, String)>, String> {
     mapping_indexes_for_columns(&data.columns, mappings)
 }
 
 pub fn mapping_indexes_for_columns(
     columns: &[String],
     mappings: &[TableImportColumnMapping],
-) -> Result<Vec<(usize, String)>, String> {
+) -> Result<Vec<(Option<usize>, String)>, String> {
     mapping_indexes_with_mappings(columns, mappings).map(|mapped| {
         mapped.into_iter().map(|(source_index, mapping)| (source_index, mapping.target_column.clone())).collect()
     })
@@ -3827,17 +5090,18 @@ pub fn mapping_indexes_for_columns(
 fn mapping_indexes_with_mappings<'a>(
     columns: &[String],
     mappings: &'a [TableImportColumnMapping],
-) -> Result<Vec<(usize, &'a TableImportColumnMapping)>, String> {
+) -> Result<Vec<(Option<usize>, &'a TableImportColumnMapping)>, String> {
     if mappings.is_empty() {
         return Err("No columns mapped for import".to_string());
     }
     let mut mapped = Vec::new();
     let mut target_seen = HashSet::new();
     for mapping in mappings {
-        let source_index = columns
-            .iter()
-            .position(|column| column == &mapping.source_column)
-            .ok_or_else(|| format!("Source column not found: {}", mapping.source_column))?;
+        let generator = mapping.generator.as_deref().and_then(TableImportGenerator::parse);
+        let source_index = columns.iter().position(|column| column == &mapping.source_column);
+        if generator.is_none() && source_index.is_none() {
+            return Err(format!("Source column not found: {}", mapping.source_column));
+        }
         if mapping.target_column.trim().is_empty() {
             return Err("Target column cannot be empty".to_string());
         }
@@ -3854,9 +5118,20 @@ fn compile_import_plan(
     mappings: &[TableImportColumnMapping],
     target_column_types: &[(String, String)],
 ) -> Result<CompiledImportPlan, String> {
-    let mapped = mapping_indexes_for_columns(columns, mappings)?;
-    let mapped_source_indexes = mapped.iter().map(|(source_index, _)| *source_index).collect::<Vec<_>>();
-    let target_columns = mapped.into_iter().map(|(_, target)| target).collect::<Vec<_>>();
+    let mapped = mapping_indexes_with_mappings(columns, mappings)?;
+    let mut column_sources = Vec::with_capacity(mapped.len());
+    let mut target_columns = Vec::with_capacity(mapped.len());
+    for (source_index, mapping) in mapped {
+        let source = if let Some(gen) = mapping.generator.as_deref().and_then(TableImportGenerator::parse) {
+            ImportColumnSource::Generator(gen)
+        } else if let Some(idx) = source_index {
+            ImportColumnSource::SourceIndex(idx)
+        } else {
+            return Err(format!("Source column not found: {}", mapping.source_column));
+        };
+        column_sources.push(source);
+        target_columns.push(mapping.target_column.clone());
+    }
     let column_types = target_columns
         .iter()
         .map(|column| {
@@ -3866,7 +5141,7 @@ fn compile_import_plan(
                 .map(|(_, data_type)| data_type.clone())
         })
         .collect::<Vec<_>>();
-    Ok(CompiledImportPlan { mapped_source_indexes, target_columns, column_types })
+    Ok(CompiledImportPlan { column_sources, target_columns, column_types })
 }
 
 pub fn build_import_insert_batch_from_rows(
@@ -3913,10 +5188,11 @@ fn build_import_insert_batch_from_rows_with_format(
             table,
             schema,
             rows.len(),
+            0,
         );
     }
     let plan = compile_import_plan(columns, mappings, target_column_types)?;
-    build_import_insert_batch_with_plan(rows, &plan, table, schema, db_type, false, date_time_format)
+    build_import_insert_batch_with_plan(rows, &plan, table, schema, db_type, false, date_time_format, 0)
 }
 
 fn build_import_insert_batch_with_plan(
@@ -3927,15 +5203,18 @@ fn build_import_insert_batch_with_plan(
     db_type: &DatabaseType,
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
+    start_row_offset: usize,
 ) -> Result<Option<ImportSqlBatch>, String> {
     if rows.is_empty() {
         return Ok(None);
     }
-    let value_rows = import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format);
+    let value_rows =
+        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
     let sql = generate_insert_typed_from_value_rows(&plan.target_columns, &value_rows, table, schema, db_type, None);
     Ok((!sql.trim().is_empty()).then_some(ImportSqlBatch { sql, row_count: rows.len() }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_import_insert_batches_with_plan(
     rows: &[Vec<serde_json::Value>],
     plan: &CompiledImportPlan,
@@ -3943,22 +5222,76 @@ fn build_import_insert_batches_with_plan(
     schema: &str,
     db_type: &DatabaseType,
     kingbase_oracle_mode: bool,
+    conflict_policy: TableImportConflictPolicy,
+    primary_key_columns: &[String],
     date_time_format: Option<&str>,
     hard_sql_bytes: Option<usize>,
+    start_row_offset: usize,
+) -> Result<Vec<ImportSqlBatch>, String> {
+    build_import_insert_batches_with_plan_and_identifier_quote(
+        rows,
+        plan,
+        table,
+        schema,
+        db_type,
+        kingbase_oracle_mode,
+        None,
+        conflict_policy,
+        primary_key_columns,
+        date_time_format,
+        hard_sql_bytes,
+        start_row_offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_import_insert_batches_with_plan_and_identifier_quote(
+    rows: &[Vec<serde_json::Value>],
+    plan: &CompiledImportPlan,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    kingbase_oracle_mode: bool,
+    identifier_quote: Option<&str>,
+    conflict_policy: TableImportConflictPolicy,
+    primary_key_columns: &[String],
+    date_time_format: Option<&str>,
+    hard_sql_bytes: Option<usize>,
+    start_row_offset: usize,
 ) -> Result<Vec<ImportSqlBatch>, String> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let value_rows = import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format);
-    let batches = generate_insert_typed_sql_batches_from_value_rows(
-        &plan.target_columns,
-        &value_rows,
-        table,
-        schema,
-        db_type,
-        None,
-        SqlBatchLimits::for_database(db_type, rows.len()).with_hard_sql_bytes(hard_sql_bytes),
-    )?;
+    let value_rows =
+        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
+    let limits = SqlBatchLimits::for_database(db_type, rows.len()).with_hard_sql_bytes(hard_sql_bytes);
+    let batches = match conflict_policy {
+        TableImportConflictPolicy::Error | TableImportConflictPolicy::Skip => {
+            crate::data::transfer::generate_insert_typed_sql_batches_from_value_rows_with_options(
+                &plan.target_columns,
+                &value_rows,
+                table,
+                schema,
+                db_type,
+                None,
+                limits,
+                conflict_policy == TableImportConflictPolicy::Skip,
+                identifier_quote,
+            )?
+        }
+        TableImportConflictPolicy::UpdateExisting => {
+            crate::data::transfer::generate_primary_key_upsert_sql_batches_from_value_rows(
+                &plan.target_columns,
+                &value_rows,
+                table,
+                schema,
+                db_type,
+                None,
+                limits,
+                primary_key_columns,
+            )?
+        }
+    };
     Ok(batches.into_iter().map(|(sql, row_count)| ImportSqlBatch { sql, row_count }).collect())
 }
 
@@ -3968,20 +5301,69 @@ fn import_value_rows_sql(
     db_type: &DatabaseType,
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
+    start_row_offset: usize,
 ) -> Vec<String> {
     let mut value_rows = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut values = String::with_capacity(plan.mapped_source_indexes.len().saturating_mul(16).saturating_add(2));
+    for (row_idx, row) in rows.iter().enumerate() {
+        let row_sequence = (start_row_offset + row_idx + 1) as u64;
+        let mut values = String::with_capacity(plan.column_sources.len().saturating_mul(16).saturating_add(2));
         values.push('(');
-        for (target_index, source_index) in plan.mapped_source_indexes.iter().enumerate() {
+        for (target_index, source) in plan.column_sources.iter().enumerate() {
             if target_index > 0 {
                 values.push_str(", ");
             }
-            let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
             let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
-            let normalized =
-                normalize_import_value_cow(source_value, data_type, db_type, kingbase_oracle_mode, date_time_format);
-            values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
+            match source {
+                ImportColumnSource::SourceIndex(source_index) => {
+                    let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
+                    if sql_import_is_current_timestamp_value(source_value) {
+                        values.push_str(sql_import_current_timestamp_sql(db_type));
+                        continue;
+                    }
+                    let normalized = normalize_import_value_cow(
+                        source_value,
+                        data_type,
+                        db_type,
+                        kingbase_oracle_mode,
+                        date_time_format,
+                    );
+                    values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
+                }
+                ImportColumnSource::Generator(generator) => match generator {
+                    TableImportGenerator::Uuid => {
+                        let uuid_str = uuid::Uuid::new_v4().to_string();
+                        let owned = serde_json::Value::String(uuid_str);
+                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
+                    }
+                    TableImportGenerator::UuidSimple => {
+                        let uuid_str = uuid::Uuid::new_v4().simple().to_string();
+                        let owned = serde_json::Value::String(uuid_str);
+                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
+                    }
+                    TableImportGenerator::CurrentTimestamp => {
+                        values.push_str(sql_import_current_timestamp_sql(db_type));
+                    }
+                    TableImportGenerator::CurrentDate => {
+                        let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+                        let owned = serde_json::Value::String(date_str);
+                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
+                    }
+                    TableImportGenerator::Sequence => {
+                        values.push_str(&row_sequence.to_string());
+                    }
+                    TableImportGenerator::Fixed(value) => {
+                        let owned = serde_json::Value::String(value.clone());
+                        let normalized = normalize_import_value_cow(
+                            &owned,
+                            data_type,
+                            db_type,
+                            kingbase_oracle_mode,
+                            date_time_format,
+                        );
+                        values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
+                    }
+                },
+            }
         }
         values.push(')');
         value_rows.push(values);
@@ -3995,19 +5377,20 @@ fn map_import_row_with_plan(
     db_type: &DatabaseType,
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
+    row_sequence: u64,
 ) -> Vec<serde_json::Value> {
-    plan.mapped_source_indexes
+    plan.column_sources
         .iter()
         .enumerate()
-        .map(|(target_index, source_index)| {
-            let value = row.get(*source_index).cloned().unwrap_or(serde_json::Value::Null);
-            normalize_import_value(
-                &value,
-                plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref()),
-                db_type,
-                kingbase_oracle_mode,
-                date_time_format,
-            )
+        .map(|(target_index, source)| {
+            let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
+            let value = match source {
+                ImportColumnSource::SourceIndex(source_index) => {
+                    row.get(*source_index).cloned().unwrap_or(serde_json::Value::Null)
+                }
+                ImportColumnSource::Generator(generator) => generator.generate_value(row_sequence),
+            };
+            normalize_import_value(&value, data_type, db_type, kingbase_oracle_mode, date_time_format)
         })
         .collect()
 }
@@ -4023,22 +5406,30 @@ fn build_import_execution_batches(
     schema: &str,
     db_type: &DatabaseType,
     kingbase_oracle_mode: bool,
+    identifier_quote: Option<&str>,
+    conflict_policy: TableImportConflictPolicy,
+    primary_key_columns: &[String],
     date_time_format: Option<&str>,
     hard_sql_bytes: Option<usize>,
+    start_row_offset: usize,
 ) -> Result<Vec<ImportSqlBatch>, String> {
     if let Some(plan) = plan {
-        return build_import_insert_batches_with_plan(
+        return build_import_insert_batches_with_plan_and_identifier_quote(
             rows,
             plan,
             table,
             schema,
             db_type,
             kingbase_oracle_mode,
+            identifier_quote,
+            conflict_policy,
+            primary_key_columns,
             date_time_format,
             hard_sql_bytes,
+            start_row_offset,
         );
     }
-    if *db_type == DatabaseType::CloudflareD1 {
+    if *db_type == DatabaseType::CloudflareD1 && conflict_policy != TableImportConflictPolicy::UpdateExisting {
         return crate::db::cloudflare_d1::build_import_insert_batches(
             rows,
             columns,
@@ -4047,18 +5438,23 @@ fn build_import_execution_batches(
             table,
             schema,
             rows.len().max(1),
+            start_row_offset,
         );
     }
     let plan = compile_import_plan(columns, mappings, target_column_types)?;
-    build_import_insert_batches_with_plan(
+    build_import_insert_batches_with_plan_and_identifier_quote(
         rows,
         &plan,
         table,
         schema,
         db_type,
         kingbase_oracle_mode,
+        identifier_quote,
+        conflict_policy,
+        primary_key_columns,
         date_time_format,
         hard_sql_bytes,
+        start_row_offset,
     )
 }
 
@@ -4066,9 +5462,11 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     // Some backends impose stricter limits than the UI batch setting; clamp here so every
     // import path, including streaming producers, uses the same safe value.
     let max_rows = match db_type {
-        DatabaseType::Oracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
-        DatabaseType::OceanbaseOracle | DatabaseType::Iris => 1,
-        DatabaseType::CloudflareD1 => 100,
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
+        DatabaseType::Iris => 1,
+        DatabaseType::SapHana => 1,
+        DatabaseType::Oscar => 1,
+        DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
         _ => usize::MAX,
@@ -4142,6 +5540,7 @@ fn textual_source_columns_for_import(
 ) -> HashSet<String> {
     mappings
         .iter()
+        .filter(|mapping| mapping.generator.is_none())
         .filter(|mapping| {
             target_column_types
                 .iter()
@@ -4166,7 +5565,7 @@ fn normalize_import_value_cow<'a>(
     // Strip validated thousands separators before integer canonicalization so "1,234.00"
     // still collapses to a plain integer literal for integer targets.
     let thousands_canonical =
-        normalized.as_str().and_then(|value| normalize_thousands_numeric_literal(value, db_type, data_type));
+        normalized.as_str().and_then(|value| normalize_thousands_numeric_literal(value, data_type));
     if let Some(integer_text) = thousands_canonical
         .as_deref()
         .or_else(|| normalized.as_str())
@@ -4242,11 +5641,13 @@ fn build_import_insert_batches_with_format(
             table,
             schema,
             effective_import_batch_size(db_type, batch_size),
+            0,
         );
     }
     let plan = compile_import_plan(&data.columns, mappings, target_column_types)?;
     let batch_size = effective_import_batch_size(db_type, batch_size);
     let mut batches = Vec::new();
+    let mut start_row_offset = 0usize;
     for rows in data.rows.chunks(batch_size) {
         batches.extend(build_import_insert_batches_with_plan(
             rows,
@@ -4255,9 +5656,13 @@ fn build_import_insert_batches_with_format(
             schema,
             db_type,
             kingbase_oracle_mode,
+            TableImportConflictPolicy::Error,
+            &[],
             date_time_format,
             None,
+            start_row_offset,
         )?);
+        start_row_offset += rows.len();
     }
     Ok(batches)
 }
@@ -4266,6 +5671,10 @@ pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String
     let full_table = qualified_table(table, schema, db_type, None);
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
+        // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
+        // syntax error (SQLSTATE 42601 / SQLCODE=-104). The import truncate always runs as
+        // its own statement, so the "must be the first statement in a transaction" rule holds.
+        DatabaseType::Db2 => format!("TRUNCATE TABLE {full_table} IMMEDIATE"),
         _ => format!("TRUNCATE TABLE {full_table}"),
     }
 }
@@ -4344,6 +5753,9 @@ fn infer_string_type(value: &str) -> ImportInferredType {
 }
 
 fn infer_value_type(value: &serde_json::Value) -> Option<ImportInferredType> {
+    if sql_import_is_current_timestamp_value(value) {
+        return Some(ImportInferredType::Timestamp);
+    }
     match value {
         serde_json::Value::Null => None,
         serde_json::Value::Bool(_) => Some(ImportInferredType::Boolean),
@@ -4376,9 +5788,15 @@ fn infer_column_type(rows: &[Vec<serde_json::Value>], source_index: usize) -> Im
 fn text_data_type(db_type: &DatabaseType) -> &'static str {
     match db_type {
         DatabaseType::SqlServer => "NVARCHAR(MAX)",
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => "CLOB",
+        DatabaseType::SapHana => "NCLOB",
+        DatabaseType::Oracle
+        | DatabaseType::OceanbaseOracle
+        | DatabaseType::Dameng
+        | DatabaseType::Db2
+        | DatabaseType::Oscar => "CLOB",
         DatabaseType::ClickHouse => "String",
         DatabaseType::Hive
+        | DatabaseType::Transwarp
         | DatabaseType::Kyuubi
         | DatabaseType::Trino
         | DatabaseType::PrestoSql
@@ -4560,6 +5978,17 @@ pub fn build_import_create_table_plan(
     schema: &str,
     db_type: &DatabaseType,
 ) -> Result<ImportCreateTablePlan, String> {
+    build_import_create_table_plan_with_identifier_quote(data, mappings, table, schema, db_type, None)
+}
+
+fn build_import_create_table_plan_with_identifier_quote(
+    data: &ParsedImportFile,
+    mappings: &[TableImportColumnMapping],
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+) -> Result<ImportCreateTablePlan, String> {
     if table.trim().is_empty() {
         return Err("Target table name is required".to_string());
     }
@@ -4569,7 +5998,23 @@ pub fn build_import_create_table_plan(
         let data_type = match normalize_import_target_data_type(mapping, db_type)? {
             Some(data_type) => data_type,
             None => {
-                let inferred_type = infer_column_type(&data.rows, source_index);
+                let inferred_type = match source_index {
+                    Some(idx) => infer_column_type(&data.rows, idx),
+                    None => match mapping.generator.as_deref().and_then(TableImportGenerator::parse) {
+                        Some(TableImportGenerator::Uuid | TableImportGenerator::UuidSimple) => ImportInferredType::Text,
+                        Some(TableImportGenerator::CurrentTimestamp) => ImportInferredType::Timestamp,
+                        Some(TableImportGenerator::CurrentDate) => ImportInferredType::Date,
+                        Some(TableImportGenerator::Sequence) => ImportInferredType::Integer,
+                        Some(TableImportGenerator::Fixed(value)) => {
+                            if value.trim().parse::<i64>().is_ok() {
+                                ImportInferredType::Integer
+                            } else {
+                                ImportInferredType::Text
+                            }
+                        }
+                        None => ImportInferredType::Text,
+                    },
+                };
                 import_data_type(inferred_type, db_type)
             }
         };
@@ -4579,10 +6024,22 @@ pub fn build_import_create_table_plan(
         return Err("No columns mapped for import".to_string());
     }
 
-    let full_table = qualified_table(table.trim(), schema, db_type, None);
+    let full_table = crate::data::transfer::qualified_table_with_explicit_quote(
+        table.trim(),
+        schema,
+        db_type,
+        None,
+        identifier_quote,
+    );
     let column_sql = columns
         .iter()
-        .map(|column| format!("{} {}", quote_identifier(&column.name, db_type), column.data_type))
+        .map(|column| {
+            format!(
+                "{} {}",
+                crate::data::transfer::quote_identifier_with_explicit_quote(&column.name, db_type, identifier_quote),
+                column.data_type
+            )
+        })
         .collect::<Vec<_>>()
         .join(",\n  ");
     let engine_clause =
@@ -4590,8 +6047,59 @@ pub fn build_import_create_table_plan(
     Ok(ImportCreateTablePlan { sql: format!("CREATE TABLE {full_table} (\n  {column_sql}\n){engine_clause}"), columns })
 }
 
+/// A generic JDBC connection can reach any engine, so the static `Jdbc` mapping (ANSI double
+/// quotes) breaks write SQL on MySQL-family servers, where a double quote starts a string literal.
+/// The JDBC plugin does not report an identifier quote, so this recognises the MySQL family from
+/// the same connection fields the frontend's `inferJdbcDialect` reads. That inference is also what
+/// offers table import for these connections in the first place.
+///
+/// NOTE: `TRUNCATE` deliberately keeps the static quoting. Generic JDBC truncates in a separate
+/// statement and then writes the batches in a transaction the JDBC plugin cannot open, so a
+/// MySQL-valid `TRUNCATE` would empty the table before the import fails.
+fn jdbc_import_identifier_quote(config: &ConnectionConfig) -> Option<&'static str> {
+    if config.db_type != DatabaseType::Jdbc {
+        return None;
+    }
+    let info = config.database_info.as_ref();
+    let haystack = [
+        config.driver_profile.as_deref(),
+        config.driver_label.as_deref(),
+        config.connection_string.as_deref(),
+        config.jdbc_driver_class.as_deref(),
+        info.and_then(|info| info.product_name.as_deref()),
+        info.and_then(|info| info.server_comment.as_deref()),
+        info.and_then(|info| info.driver_name.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(config.jdbc_driver_paths.iter().map(String::as_str))
+    .collect::<Vec<_>>()
+    .join("\n")
+    .to_ascii_lowercase();
+    // `inferJdbcDialect` checks Phoenix before MySQL and keeps it on generic JDBC SQL.
+    if haystack.contains("phoenix") {
+        return None;
+    }
+    (haystack.contains("mysql") || haystack.contains("mariadb")).then_some("`")
+}
+
+async fn import_target_identifier_quote(state: &AppState, connection_id: &str) -> Option<&'static str> {
+    state.configs.read().await.get(connection_id).and_then(jdbc_import_identifier_quote)
+}
+
 fn import_error_message(request: &TableImportRequest, rows_imported: usize, error: impl AsRef<str>) -> String {
     format!("Import into table '{}' failed after {} imported rows: {}", request.table, rows_imported, error.as_ref())
+}
+
+/// A standalone truncate (continue-on-error, or an engine whose truncate cannot join the
+/// chunk transaction) commits before any row is written, so a later fatal error cannot roll
+/// it back and the target table stays emptied. The terminal error must say so explicitly.
+fn append_truncate_note(message: String, table_truncated: bool) -> String {
+    if table_truncated {
+        format!("{message}; the table was already truncated before the failure")
+    } else {
+        message
+    }
 }
 
 fn import_progress(
@@ -4633,15 +6141,40 @@ fn import_progress_with_details(
         total_bytes,
         elapsed_ms: started_at.elapsed().as_millis(),
         error,
+        rows_failed: 0,
+        failures: Vec::new(),
+        failures_truncated: false,
     }
 }
 
+/// Attaches the accumulated failed-row report to a terminal progress event.
+fn with_import_failures(mut progress: TableImportProgress, sink: &ImportFailureSink) -> TableImportProgress {
+    progress.rows_failed = sink.failed;
+    progress.failures = sink.failures.clone();
+    progress.failures_truncated = sink.failures_truncated();
+    progress
+}
+
+#[cfg(test)]
 fn import_summary(import_id: &str, rows_imported: usize, total_rows: usize, started_at: Instant) -> TableImportSummary {
+    import_summary_with_failures(import_id, rows_imported, total_rows, started_at, &ImportFailureSink::default())
+}
+
+fn import_summary_with_failures(
+    import_id: &str,
+    rows_imported: usize,
+    total_rows: usize,
+    started_at: Instant,
+    sink: &ImportFailureSink,
+) -> TableImportSummary {
     TableImportSummary {
         import_id: import_id.to_string(),
         rows_imported,
         total_rows,
         elapsed_ms: started_at.elapsed().as_millis(),
+        rows_failed: sink.failed,
+        failures: sink.failures.clone(),
+        failures_truncated: sink.failures_truncated(),
     }
 }
 
@@ -4787,8 +6320,9 @@ fn build_postgres_copy_text_batch(
     date_time_format: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
     let mut data = Vec::new();
-    for row in rows {
-        data.extend_from_slice(&build_postgres_copy_text_row(row, plan, date_time_format)?);
+    for (row_idx, row) in rows.iter().enumerate() {
+        let row_sequence = (row_idx + 1) as u64;
+        data.extend_from_slice(&build_postgres_copy_text_row(row, plan, date_time_format, row_sequence)?);
     }
     Ok((postgres_copy_sql(plan, table, schema), data))
 }
@@ -4797,8 +6331,10 @@ fn build_postgres_copy_text_row(
     row: &[serde_json::Value],
     plan: &CompiledImportPlan,
     date_time_format: Option<&str>,
+    row_sequence: u64,
 ) -> Result<Vec<u8>, String> {
-    let mapped_row = map_import_row_with_plan(row, plan, &DatabaseType::Postgres, false, date_time_format);
+    let mapped_row =
+        map_import_row_with_plan(row, plan, &DatabaseType::Postgres, false, date_time_format, row_sequence);
     let mut data = Vec::new();
     for (index, value) in mapped_row.iter().enumerate() {
         if index > 0 {
@@ -4905,12 +6441,14 @@ async fn append_postgres_copy_rows(
     plan: &CompiledImportPlan,
     date_time_format: Option<&str>,
     accumulator: &mut PostgresCopyAccumulator,
+    start_row_offset: usize,
     db_write_ms: &mut u128,
     statement_count: &mut usize,
 ) -> Result<usize, ImportRowsBatchError> {
     let mut rows_imported = 0usize;
-    for row in rows {
-        let encoded = build_postgres_copy_text_row(row, plan, date_time_format)
+    for (row_idx, row) in rows.iter().enumerate() {
+        let row_sequence = (start_row_offset + row_idx + 1) as u64;
+        let encoded = build_postgres_copy_text_row(row, plan, date_time_format, row_sequence)
             .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
         if accumulator.should_flush_before(encoded.len()) {
             ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
@@ -5058,8 +6596,13 @@ impl SqliteAppendTransaction {
 fn sqlite_append_transaction_for_import(
     mode: &TableImportMode,
     db_type: &DatabaseType,
+    continue_on_error: bool,
 ) -> Option<SqliteAppendTransaction> {
-    (matches!(mode, TableImportMode::Append) && *db_type == DatabaseType::Sqlite).then(SqliteAppendTransaction::new)
+    // The buffered transaction commits a whole chunk at once, which turns one
+    // bad row into a failure for the entire chunk. Continue-on-error must keep
+    // per-row attribution, so it writes through the ordinary statement path.
+    (!continue_on_error && matches!(mode, TableImportMode::Append) && *db_type == DatabaseType::Sqlite)
+        .then(SqliteAppendTransaction::new)
 }
 
 fn supports_transactional_import_truncate(db_type: &DatabaseType) -> bool {
@@ -5090,6 +6633,18 @@ fn import_batch_execution_policy(
         transactional,
         include_truncate,
         allow_postgres_copy: *db_type == DatabaseType::Postgres && !include_truncate,
+    }
+}
+
+fn completed_import_rows(
+    conflict_policy: TableImportConflictPolicy,
+    submitted_rows: usize,
+    affected_rows: u64,
+) -> usize {
+    if conflict_policy == TableImportConflictPolicy::Skip {
+        affected_rows as usize
+    } else {
+        submitted_rows
     }
 }
 
@@ -5229,31 +6784,46 @@ async fn execute_import_rows_batch(
     postgres_copy_accumulator: &mut Option<PostgresCopyAccumulator>,
     sqlite_append_transaction: &mut Option<SqliteAppendTransaction>,
     kingbase_oracle_mode: bool,
+    identifier_quote: Option<&str>,
+    conflict_policy: TableImportConflictPolicy,
+    primary_key_columns: &[String],
     date_time_format: Option<&str>,
     hard_sql_bytes: Option<usize>,
+    start_row_offset: usize,
+    continue_on_error: bool,
+    failures: &mut ImportFailureSink,
     db_write_ms: &mut u128,
     statement_count: &mut usize,
 ) -> Result<usize, ImportRowsBatchError> {
     let execution_policy = import_batch_execution_policy(mode, pending_truncate, db_type);
-    if let Some((import_plan, bulk_plan)) = sqlserver_bulk_plans_for_rows(db_type, plan, sqlserver_bulk_plan, rows) {
-        return execute_sqlserver_bulk_rows_batch(
-            state,
-            pool_key,
-            import_id,
-            is_cancelled,
-            rows,
-            import_plan,
-            bulk_plan,
-            execution_policy.include_truncate,
-            date_time_format,
-            db_write_ms,
-            statement_count,
-        )
-        .await;
+    // Both fast paths write a whole chunk through one backend operation, so a
+    // single bad row fails the batch with no way to tell which row it was.
+    // Continue-on-error has to fall back to the portable INSERT generator.
+    if !continue_on_error && conflict_policy == TableImportConflictPolicy::Error {
+        if let Some((import_plan, bulk_plan)) = sqlserver_bulk_plans_for_rows(db_type, plan, sqlserver_bulk_plan, rows)
+        {
+            return execute_sqlserver_bulk_rows_batch(
+                state,
+                pool_key,
+                import_id,
+                is_cancelled,
+                rows,
+                import_plan,
+                bulk_plan,
+                execution_policy.include_truncate,
+                date_time_format,
+                start_row_offset,
+                db_write_ms,
+                statement_count,
+            )
+            .await;
+        }
     }
     // COPY is used only for plain scalar PostgreSQL rows and ordinary tables. Any unsupported
     // value or table feature falls through to the portable INSERT generator below.
-    if execution_policy.allow_postgres_copy
+    if !continue_on_error
+        && conflict_policy == TableImportConflictPolicy::Error
+        && execution_policy.allow_postgres_copy
         && *db_type == DatabaseType::Postgres
         && !rows
             .iter()
@@ -5270,6 +6840,7 @@ async fn execute_import_rows_batch(
                 plan,
                 date_time_format,
                 accumulator,
+                start_row_offset,
                 db_write_ms,
                 statement_count,
             )
@@ -5296,76 +6867,216 @@ async fn execute_import_rows_batch(
         schema,
         db_type,
         kingbase_oracle_mode,
+        identifier_quote,
+        conflict_policy,
+        primary_key_columns,
         date_time_format,
         hard_sql_bytes,
+        start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-    if let Some(transaction) = sqlite_append_transaction.as_mut() {
+    if !continue_on_error {
+        if let Some(transaction) = sqlite_append_transaction.as_mut() {
+            for batch in batches {
+                ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+                if transaction.should_flush_before(&batch) {
+                    rows_imported = flush_sqlite_append_transaction(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        connection_id,
+                        database,
+                        schema,
+                        transaction,
+                        rows_imported,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?;
+                }
+                transaction.push(batch);
+                if transaction.is_ready() {
+                    rows_imported = flush_sqlite_append_transaction(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        connection_id,
+                        database,
+                        schema,
+                        transaction,
+                        rows_imported,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?;
+                }
+            }
+            return Ok(rows_imported);
+        }
+        if execution_policy.transactional {
+            ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+            let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
+            if execution_policy.include_truncate {
+                statements.push(truncate_sql(table, schema, db_type));
+            }
+            statements.extend(batches.into_iter().map(|batch| batch.sql));
+            let result = execute_import_transaction(
+                state,
+                pool_key,
+                connection_id,
+                database,
+                schema,
+                &statements,
+                db_write_ms,
+                statement_count,
+            )
+            .await
+            .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+            return Ok(rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                rows.len(),
+                result.affected_rows,
+            )));
+        }
         for batch in batches {
             ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-            if transaction.should_flush_before(&batch) {
-                rows_imported = flush_sqlite_append_transaction(
-                    state,
-                    pool_key,
-                    import_id,
-                    is_cancelled,
-                    connection_id,
-                    database,
-                    schema,
-                    transaction,
-                    rows_imported,
-                    db_write_ms,
-                    statement_count,
-                )
-                .await?;
-            }
-            transaction.push(batch);
-            if transaction.is_ready() {
-                rows_imported = flush_sqlite_append_transaction(
-                    state,
-                    pool_key,
-                    import_id,
-                    is_cancelled,
-                    connection_id,
-                    database,
-                    schema,
-                    transaction,
-                    rows_imported,
-                    db_write_ms,
-                    statement_count,
-                )
-                .await?;
-            }
+            let result = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count)
+                .await
+                .map_err(|error| ImportRowsBatchError::with_rows_imported(rows_imported, error))?;
+            rows_imported = rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                batch.row_count,
+                result.affected_rows,
+            ));
         }
         return Ok(rows_imported);
     }
-    if execution_policy.transactional {
-        ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
-        if execution_policy.include_truncate {
-            statements.push(truncate_sql(table, schema, db_type));
-        }
-        statements.extend(batches.into_iter().map(|batch| batch.sql));
-        execute_import_transaction(
-            state,
-            pool_key,
-            connection_id,
-            database,
-            schema,
-            &statements,
-            db_write_ms,
-            statement_count,
-        )
-        .await
-        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-        return Ok(rows_imported.saturating_add(rows.len()));
-    }
+    // Continue-on-error runs one statement per batch and retries a failed batch
+    // row by row. It deliberately avoids the chunk-wide transaction above: a
+    // rollback there would also undo batches that already succeeded, and
+    // replaying those rows would insert them twice.
+    let mut batch_start = 0usize;
     for batch in batches {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        if let Err(error) = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count).await {
-            return Err(ImportRowsBatchError::with_rows_imported(rows_imported, error));
+        let batch_end = (batch_start + batch.row_count).min(rows.len());
+        let result = execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count).await;
+        match result {
+            Ok(result) => {
+                rows_imported = rows_imported.saturating_add(completed_import_rows(
+                    conflict_policy,
+                    batch.row_count,
+                    result.affected_rows,
+                ));
+            }
+            Err(_) => {
+                // Keep the batch error private: each retried row gets the
+                // backend's own per-row message, which is what the user needs.
+                rows_imported = rows_imported.saturating_add(
+                    import_failed_batch_rows(
+                        state,
+                        pool_key,
+                        import_id,
+                        is_cancelled,
+                        &rows[batch_start..batch_end],
+                        plan,
+                        columns,
+                        mappings,
+                        target_column_types,
+                        table,
+                        schema,
+                        db_type,
+                        kingbase_oracle_mode,
+                        identifier_quote,
+                        conflict_policy,
+                        primary_key_columns,
+                        date_time_format,
+                        hard_sql_bytes,
+                        start_row_offset + batch_start,
+                        failures,
+                        db_write_ms,
+                        statement_count,
+                    )
+                    .await?,
+                );
+            }
         }
-        rows_imported = rows_imported.saturating_add(batch.row_count);
+        batch_start = batch_end;
+    }
+    Ok(rows_imported)
+}
+
+/// Retries the rows of a failed batch one statement at a time, recording each
+/// row that still fails instead of aborting the import.
+#[allow(clippy::too_many_arguments)]
+async fn import_failed_batch_rows(
+    state: &AppState,
+    pool_key: &str,
+    import_id: &str,
+    is_cancelled: &impl Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>,
+    rows: &[Vec<serde_json::Value>],
+    plan: Option<&CompiledImportPlan>,
+    columns: &[String],
+    mappings: &[TableImportColumnMapping],
+    target_column_types: &[(String, String)],
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    kingbase_oracle_mode: bool,
+    identifier_quote: Option<&str>,
+    conflict_policy: TableImportConflictPolicy,
+    primary_key_columns: &[String],
+    date_time_format: Option<&str>,
+    hard_sql_bytes: Option<usize>,
+    start_row_offset: usize,
+    failures: &mut ImportFailureSink,
+    db_write_ms: &mut u128,
+    statement_count: &mut usize,
+) -> Result<usize, ImportRowsBatchError> {
+    let mut rows_imported = 0usize;
+    for (local_index, row) in rows.iter().enumerate() {
+        ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+        let source_row = start_row_offset.saturating_add(local_index).saturating_add(1);
+        let row_start_offset = start_row_offset.saturating_add(local_index);
+        let row_batches = match build_import_execution_batches(
+            std::slice::from_ref(row),
+            plan,
+            columns,
+            mappings,
+            target_column_types,
+            table,
+            schema,
+            db_type,
+            kingbase_oracle_mode,
+            identifier_quote,
+            conflict_policy,
+            primary_key_columns,
+            date_time_format,
+            hard_sql_bytes,
+            row_start_offset,
+        ) {
+            Ok(batches) => batches,
+            Err(error) => {
+                failures.record(source_row, error);
+                continue;
+            }
+        };
+        for batch in row_batches {
+            match execute_import_statement(state, pool_key, &batch.sql, db_write_ms, statement_count).await {
+                Ok(result) => {
+                    rows_imported = rows_imported.saturating_add(completed_import_rows(
+                        conflict_policy,
+                        batch.row_count,
+                        result.affected_rows,
+                    ));
+                }
+                Err(error) => {
+                    failures.record(source_row, error);
+                    break;
+                }
+            }
+        }
     }
     Ok(rows_imported)
 }
@@ -5432,8 +7143,86 @@ fn emit_import_error_with_total_rows_exact<F>(
 where
     F: FnMut(TableImportProgress),
 {
+    emit_import_error_and_sink(
+        progress_callback,
+        request,
+        rows_imported,
+        total_rows,
+        total_rows_exact,
+        started_at,
+        error,
+        None,
+    )
+}
+
+/// Error terminal for an import that may already have skipped failed rows.
+#[allow(clippy::too_many_arguments)]
+fn emit_import_error_with_failures<F>(
+    progress_callback: &mut F,
+    request: &TableImportRequest,
+    rows_imported: usize,
+    total_rows: usize,
+    started_at: Instant,
+    error: impl AsRef<str>,
+    failures: &ImportFailureSink,
+) -> String
+where
+    F: FnMut(TableImportProgress),
+{
+    emit_import_error_and_sink(
+        progress_callback,
+        request,
+        rows_imported,
+        total_rows,
+        true,
+        started_at,
+        error,
+        Some(failures),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_import_error_with_total_rows_exact_with_failures<F>(
+    progress_callback: &mut F,
+    request: &TableImportRequest,
+    rows_imported: usize,
+    total_rows: usize,
+    total_rows_exact: bool,
+    started_at: Instant,
+    error: impl AsRef<str>,
+    failures: &ImportFailureSink,
+) -> String
+where
+    F: FnMut(TableImportProgress),
+{
+    emit_import_error_and_sink(
+        progress_callback,
+        request,
+        rows_imported,
+        total_rows,
+        total_rows_exact,
+        started_at,
+        error,
+        Some(failures),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_import_error_and_sink<F>(
+    progress_callback: &mut F,
+    request: &TableImportRequest,
+    rows_imported: usize,
+    total_rows: usize,
+    total_rows_exact: bool,
+    started_at: Instant,
+    error: impl AsRef<str>,
+    failures: Option<&ImportFailureSink>,
+) -> String
+where
+    F: FnMut(TableImportProgress),
+{
     let message = import_error_message(request, rows_imported, error);
-    progress_callback(import_progress_with_details(
+    let progress = import_progress_with_details(
         &request.import_id,
         TableImportStatus::Error,
         TableImportPhase::Done,
@@ -5444,7 +7233,11 @@ where
         0,
         started_at,
         Some(message.clone()),
-    ));
+    );
+    progress_callback(match failures {
+        Some(failures) => with_import_failures(progress, failures),
+        None => progress,
+    });
     message
 }
 
@@ -5470,10 +7263,25 @@ fn import_cancelled_progress(
     )
 }
 
+/// Cancellation terminal for an import that may already have skipped failed rows.
+fn import_cancelled_progress_with_failures(
+    import_id: &str,
+    rows_imported: usize,
+    total_rows: usize,
+    total_rows_exact: bool,
+    started_at: Instant,
+    failures: &ImportFailureSink,
+) -> TableImportProgress {
+    with_import_failures(
+        import_cancelled_progress(import_id, rows_imported, total_rows, total_rows_exact, started_at),
+        failures,
+    )
+}
+
 fn delimited_record_to_row(
     record: &csv::StringRecord,
     columns_len: usize,
-    config: DelimitedParseConfig,
+    config: &DelimitedParseConfig,
 ) -> Vec<serde_json::Value> {
     (0..columns_len)
         .map(|index| {
@@ -5483,13 +7291,14 @@ fn delimited_record_to_row(
 }
 
 fn delimited_columns_and_first_record<R: std::io::Read>(
-    reader: &mut csv::Reader<R>,
-    config: DelimitedParseConfig,
+    reader: &mut DelimitedReader<R>,
+    config: &DelimitedParseConfig,
 ) -> Result<(Vec<String>, Option<csv::StringRecord>), String> {
     let mut columns = Vec::new();
-    for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| e.to_string())?;
-        let row_number = index + 1;
+    let mut record = csv::StringRecord::new();
+    let mut row_number = 0;
+    while reader.read_record(&mut record)? {
+        row_number += 1;
         if config.row_range.title_row == Some(row_number) {
             columns = unique_import_headers(
                 record
@@ -5533,7 +7342,7 @@ fn stream_delimited_rows_to_channel(
     // Keep CSV parsing off the async executor while the bounded channel prevents unbounded
     // accumulation when the database consumer is under load.
     let (mut reader, config, _) = open_delimited_csv_reader_with_progress(path, source_format, options, |_| {})?;
-    let (columns, first_record) = delimited_columns_and_first_record(&mut reader, config)?;
+    let (columns, first_record) = delimited_columns_and_first_record(&mut reader, &config)?;
     sender
         .blocking_send(Ok(DelimitedStreamMessage::Header(columns.clone())))
         .map_err(|_| "Delimited import consumer closed before the stream started".to_string())?;
@@ -5547,7 +7356,7 @@ fn stream_delimited_rows_to_channel(
             record
         } else {
             let mut record = csv::StringRecord::new();
-            if !reader.read_record(&mut record).map_err(|error| error.to_string())? {
+            if !reader.read_record(&mut record)? {
                 break;
             }
             record
@@ -5556,7 +7365,7 @@ fn stream_delimited_rows_to_channel(
         if config.row_range.last_data_row.is_some_and(|last| source_row_number > last) {
             break;
         }
-        pending_rows.push(delimited_record_to_row(&record, columns.len(), config));
+        pending_rows.push(delimited_record_to_row(&record, columns.len(), &config));
         if pending_rows.len() >= batch_size {
             sender
                 .blocking_send(Ok(DelimitedStreamMessage::Rows {
@@ -5624,17 +7433,44 @@ fn validated_prepared_import_source(
     })
 }
 
-pub async fn preview_table_import_file_with_request(
+fn prepared_create_table_sample(
+    prepared: Option<&ParsedImportFile>,
+    total_rows_exact: bool,
+) -> Option<&ParsedImportFile> {
+    let prepared = prepared?;
+    let required_rows = if total_rows_exact {
+        prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        CREATE_TABLE_INFERENCE_ROWS
+    };
+    (!prepared.columns.is_empty() && !prepared.rows.is_empty() && prepared.rows.len() >= required_rows)
+        .then_some(prepared)
+}
+
+async fn preview_table_import_file_with_context(
     request: TableImportPreviewRequest,
+    duckdb_context: Option<&DuckDbImportContext>,
 ) -> Result<TableImportPreview, String> {
     let format = effective_source_format(&request.file_path, request.source_format)?;
-    let (parsed, total_rows_exact, sheets) = parse_import_preview_file_with_options(
+    let visible_limit = request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
+    let sample_limit = if format == TableImportSourceFormat::Sql {
+        visible_limit.max(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        visible_limit
+    };
+    let (mut parsed, total_rows_exact, sheets) = parse_import_preview_file_with_context(
         &request.file_path,
         format,
         &request.parse_options,
-        request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT),
+        sample_limit,
+        duckdb_context,
     )
     .await?;
+    let additional_inference_rows = if format == TableImportSourceFormat::Sql && parsed.rows.len() > visible_limit {
+        parsed.rows.split_off(visible_limit)
+    } else {
+        Vec::new()
+    };
     let metadata = tokio::fs::metadata(&request.file_path).await.map_err(|e| e.to_string())?;
     let source_fingerprint = import_source_fingerprint(&request.file_path, format, &request.parse_options)?;
     let file_name = Path::new(&request.file_path)
@@ -5650,6 +7486,7 @@ pub async fn preview_table_import_file_with_request(
         size_bytes: metadata.len(),
         columns: parsed.columns,
         rows: parsed.rows,
+        additional_inference_rows,
         total_rows: parsed.total_rows,
         total_rows_exact,
         source_fingerprint,
@@ -5658,9 +7495,50 @@ pub async fn preview_table_import_file_with_request(
     })
 }
 
+pub async fn preview_table_import_file_with_request(
+    request: TableImportPreviewRequest,
+) -> Result<TableImportPreview, String> {
+    preview_table_import_file_with_context(request, None).await
+}
+
+pub async fn preview_table_import_file_with_state(
+    state: &AppState,
+    request: TableImportPreviewRequest,
+) -> Result<TableImportPreview, String> {
+    let format = effective_source_format(&request.file_path, request.source_format)?;
+    if format != TableImportSourceFormat::Parquet {
+        return preview_table_import_file_with_request(request).await;
+    }
+    let connection_id = request
+        .connection_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Parquet import preview requires a DuckDB connection".to_string())?
+        .to_string();
+    let db_type = crate::transfer::get_db_type(state, &connection_id).await?;
+    if db_type != DatabaseType::DuckDb {
+        return Err("Parquet import is only supported for DuckDB connections".to_string());
+    }
+    let database = request.database.clone().filter(|value| !value.trim().is_empty());
+    let client_session_id = format!("table-import-preview-{}", uuid::Uuid::new_v4());
+    let pool_key =
+        state.get_or_create_pool_for_session(&connection_id, database.as_deref(), Some(&client_session_id)).await?;
+    let context =
+        duckdb_import_context_for_source(state, &pool_key, &db_type, database.as_deref().unwrap_or_default(), format)
+            .await;
+    let result = match context {
+        Ok(context) => preview_table_import_file_with_context(request, context.as_ref()).await,
+        Err(error) => Err(error),
+    };
+    let _ = state.detach_client_session_pool(&connection_id, database.as_deref(), &client_session_id).await;
+    result
+}
+
 pub async fn preview_table_import_file_core(file_path: &str) -> Result<TableImportPreview, String> {
     preview_table_import_file_with_request(TableImportPreviewRequest {
         file_path: file_path.to_string(),
+        connection_id: None,
+        database: None,
         source_ref: None,
         source_format: None,
         parse_options: TableImportParseOptions::default(),
@@ -5868,10 +7746,15 @@ fn sqlserver_bulk_plans_for_rows<'a>(
         .enumerate()
         .filter(|(_, data_type)| sqlserver_bulk_type_kind(data_type) == Some(SqlServerBulkTypeKind::Binary));
     for (target_index, _) in binary_columns {
-        let source_index = *import_plan.mapped_source_indexes.get(target_index)?;
+        let Some(ImportColumnSource::SourceIndex(source_index)) = import_plan.column_sources.get(target_index) else {
+            // Generator values (UUID/timestamp strings, sequence numbers) are never
+            // hex-encoded, so the staging CONVERT(..., 1) would fail per row at write
+            // time; fall back to INSERT batches like any other non-hex source value.
+            return None;
+        };
         if rows
             .iter()
-            .map(|row| row.get(source_index).unwrap_or(&serde_json::Value::Null))
+            .map(|row| row.get(*source_index).unwrap_or(&serde_json::Value::Null))
             .any(|value| !sqlserver_bulk_binary_value_compatible(value))
         {
             return None;
@@ -5951,13 +7834,22 @@ fn sqlserver_bulk_text_row(
     memory_limit: usize,
 ) -> Result<Vec<Option<String>>, String> {
     let memory_limit = memory_limit.max(1);
-    let mut memory_bytes = plan.mapped_source_indexes.len().saturating_mul(std::mem::size_of::<Option<String>>());
+    let mut memory_bytes = plan.column_sources.len().saturating_mul(std::mem::size_of::<Option<String>>());
     if memory_bytes > memory_limit {
         return Err(sqlserver_bulk_row_memory_error(row_index, memory_bytes, memory_limit));
     }
-    let mut values = Vec::with_capacity(plan.mapped_source_indexes.len());
-    for (target_index, source_index) in plan.mapped_source_indexes.iter().enumerate() {
-        let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
+    let mut values = Vec::with_capacity(plan.column_sources.len());
+    for (target_index, source) in plan.column_sources.iter().enumerate() {
+        let (source_value, owned_value);
+        match source {
+            ImportColumnSource::SourceIndex(source_index) => {
+                source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
+            }
+            ImportColumnSource::Generator(generator) => {
+                owned_value = generator.generate_value(row_index as u64 + 1);
+                source_value = &owned_value;
+            }
+        }
         if let serde_json::Value::String(value) = source_value {
             // Check before cloning so a single oversized source cell cannot create an
             // unbounded duplicate allocation merely to discover that it is too large.
@@ -6052,6 +7944,7 @@ async fn execute_sqlserver_bulk_rows_batch(
     bulk_plan: &SqlServerBulkImportPlan,
     truncate_target: bool,
     date_time_format: Option<&str>,
+    start_row_offset: usize,
     db_write_ms: &mut u128,
     statement_count: &mut usize,
 ) -> Result<usize, ImportRowsBatchError> {
@@ -6089,7 +7982,13 @@ async fn execute_sqlserver_bulk_rows_batch(
         rows,
         import_plan.target_columns.len(),
         |row_index, row| {
-            sqlserver_bulk_text_row(row, import_plan, date_time_format, row_index, SQLSERVER_BULK_ROW_MEMORY_BYTES)
+            sqlserver_bulk_text_row(
+                row,
+                import_plan,
+                date_time_format,
+                start_row_offset + row_index,
+                SQLSERVER_BULK_ROW_MEMORY_BYTES,
+            )
         },
     )
     .await
@@ -6165,11 +8064,32 @@ pub async fn import_table_file_core<F>(
 where
     F: FnMut(TableImportProgress),
 {
+    crate::query::mysql_data_charset_policy::reject_operation(
+        state,
+        &request.connection_id,
+        crate::query::mysql_data_charset_policy::READ_ONLY,
+    )
+    .await?;
     let started_at = Instant::now();
     let mut db_write_ms = 0u128;
     let mut statement_count = 0usize;
     let batch_size = if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size };
+    // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
+    // connection, and the transactional batch path holds it for an entire chunk, so the
+    // keepalive probe cannot check out a connection on time. Without this registration the
+    // probe treats that healthy-but-busy pool as dead, invalidates it, and the next chunk
+    // fails with "Connection not found for transaction".
+    let import_execution_id = table_import_execution_id(&request.import_id);
+    let _import_activity = state.running_queries.register(import_execution_id.clone());
+    state.running_queries.set_pool_key(&import_execution_id, pool_key);
+    state.touch_pool_activity(pool_key).await;
+    let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
+    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+    let conflict_policy = request.effective_conflict_policy();
+    if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
+        return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
+    }
     let source_format = match effective_source_format(&request.file_path, request.source_format) {
         Ok(format) => format,
         Err(error) => {
@@ -6187,6 +8107,11 @@ where
             format!("Import source is no longer available: {error}"),
         ));
     }
+    let duckdb_context =
+        match duckdb_import_context_for_source(state, pool_key, db_type, &request.database, source_format).await {
+            Ok(context) => context,
+            Err(error) => return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error)),
+        };
     let import_sql_hard_limit = mysql_import_sql_hard_limit(state, pool_key).await;
     let prepared_source = validated_prepared_import_source(request, source_format);
     let prepared_source_total_exact =
@@ -6259,6 +8184,10 @@ where
     let mut import_parse_options = request.parse_options.clone();
     if let Some((encoding, _)) = validated_text_encoding {
         import_parse_options.encoding = Some(encoding);
+    } else if source_format == TableImportSourceFormat::Sql {
+        if let Some(encoding) = prepared_source.as_ref().and_then(|prepared| prepared.effective_encoding) {
+            import_parse_options.encoding = Some(encoding);
+        }
     }
 
     let mut create_table_sample: Option<ParsedImportFile> = None;
@@ -6274,24 +8203,14 @@ where
                 "Cannot truncate a table that is being created by the import",
             ));
         }
-        let required_sample_rows = if prepared_source_total_exact {
-            prepared_source
-                .as_ref()
-                .map(|prepared| prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS))
-                .unwrap_or(CREATE_TABLE_INFERENCE_ROWS)
-        } else {
-            CREATE_TABLE_INFERENCE_ROWS
-        };
-        let parsed = if let Some(prepared) =
-            prepared_source.as_ref().filter(|prepared| prepared.rows.len() >= required_sample_rows).cloned()
-        {
-            prepared
-        } else {
-            match parse_import_preview_file_with_options(
+        let parsed = match prepared_create_table_sample(prepared_source.as_ref(), prepared_source_total_exact) {
+            Some(prepared) => prepared.clone(),
+            None => match parse_import_preview_file_with_context(
                 &request.file_path,
                 source_format,
                 &import_parse_options,
                 CREATE_TABLE_INFERENCE_ROWS,
+                duckdb_context.as_ref(),
             )
             .await
             {
@@ -6299,15 +8218,16 @@ where
                 Err(error) => {
                     return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
                 }
-            }
+            },
         };
         let total_rows = parsed.total_rows;
-        let plan = match build_import_create_table_plan(
+        let plan = match build_import_create_table_plan_with_identifier_quote(
             &parsed,
             &request.mappings,
             &request.table,
             &request.schema,
             db_type,
+            identifier_quote,
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -6324,6 +8244,43 @@ where
         created_column_types =
             Some(plan.columns.iter().map(|column| (column.name.clone(), column.data_type.clone())).collect());
         create_table_sample = Some(parsed);
+    }
+
+    let target_columns = match get_columns_for_transfer(
+        state,
+        pool_key,
+        &request.connection_id,
+        &request.database,
+        &request.schema,
+        &request.table,
+        None,
+    )
+    .await
+    {
+        Ok(columns) => columns,
+        Err(error) if conflict_policy == TableImportConflictPolicy::UpdateExisting => {
+            return Err(emit_import_error(
+                &mut progress_callback,
+                request,
+                0,
+                0,
+                started_at,
+                format!("Update-existing import could not load target primary-key metadata: {error}"),
+            ));
+        }
+        Err(_) => Vec::new(),
+    };
+    let primary_key_columns =
+        match update_existing_primary_key_columns(conflict_policy, &request.mappings, &target_columns, db_type) {
+            Ok(columns) => columns,
+            Err(error) => {
+                return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
+            }
+        };
+    let mut target_column_types =
+        target_columns.iter().map(|column| (column.name.clone(), column.data_type.clone())).collect::<Vec<_>>();
+    if target_column_types.is_empty() {
+        target_column_types = created_column_types.clone().unwrap_or_default();
     }
 
     if source_format.is_delimited() {
@@ -6349,23 +8306,6 @@ where
 
         let total_bytes = tokio::fs::metadata(&request.file_path).await.map(|metadata| metadata.len()).unwrap_or(0);
 
-        let mut target_column_types = get_columns_for_transfer(
-            state,
-            pool_key,
-            &request.connection_id,
-            &request.database,
-            &request.schema,
-            &request.table,
-            None,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|column| (column.name, column.data_type))
-        .collect::<Vec<_>>();
-        if target_column_types.is_empty() {
-            target_column_types = created_column_types.clone().unwrap_or_default();
-        }
         let (resolved_encoding, _) =
             validated_text_encoding.ok_or_else(|| "Delimited import encoding was not validated".to_string())?;
         let mut streaming_options = import_parse_options.clone();
@@ -6462,9 +8402,14 @@ where
             &request.table,
             &request.schema,
         );
-        let mut sqlite_append_transaction = sqlite_append_transaction_for_import(&request.mode, db_type);
-        let mut pending_truncate =
-            matches!(request.mode, TableImportMode::Truncate) && supports_transactional_import_truncate(db_type);
+        let mut sqlite_append_transaction =
+            sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
+        // Continue-on-error skips the chunk-wide transaction, so the truncate
+        // must run on its own (below) or it would never execute.
+        let mut pending_truncate = matches!(request.mode, TableImportMode::Truncate)
+            && supports_transactional_import_truncate(db_type)
+            && !request.continue_on_error;
+        let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
             let sql = truncate_sql(&request.table, &request.schema, db_type);
             if let Err(error) =
@@ -6474,8 +8419,12 @@ where
                 let _ = producer.await;
                 return Err(emit_import_error(&mut progress_callback, request, 0, total_rows, started_at, error));
             }
+            // The truncate committed on its own, so no later failure can roll it back.
+            table_truncated = true;
         }
         let mut rows_imported = 0usize;
+        let mut import_failures = ImportFailureSink::new(&request.table);
+        let mut sequence_offset = 0usize;
         let mut last_bytes_read = 0u64;
         let mut last_progress_emit = Instant::now();
         loop {
@@ -6490,17 +8439,20 @@ where
                     if is_cancelled(&request.import_id).await {
                         drop(receiver);
                         let _ = producer.await;
-                        progress_callback(import_progress_with_details(
-                            &request.import_id,
-                            TableImportStatus::Cancelled,
-                            TableImportPhase::Done,
-                            rows_imported,
-                            total_rows,
-                            total_rows_exact,
-                            last_bytes_read.min(total_bytes),
-                            total_bytes,
-                            started_at,
-                            None,
+                        progress_callback(with_import_failures(
+                            import_progress_with_details(
+                                &request.import_id,
+                                TableImportStatus::Cancelled,
+                                TableImportPhase::Done,
+                                rows_imported,
+                                total_rows,
+                                total_rows_exact,
+                                last_bytes_read.min(total_bytes),
+                                total_bytes,
+                                started_at,
+                                None,
+                            ),
+                            &import_failures,
                         ));
                         return Err("Import cancelled".to_string());
                     }
@@ -6525,40 +8477,53 @@ where
                         &mut postgres_copy_accumulator,
                         &mut sqlite_append_transaction,
                         kingbase_oracle_mode,
+                        identifier_quote,
+                        conflict_policy,
+                        &primary_key_columns,
                         request.date_time_format.as_deref(),
                         import_sql_hard_limit,
+                        sequence_offset,
+                        request.continue_on_error,
+                        &mut import_failures,
                         &mut db_write_ms,
                         &mut statement_count,
                     )
                     .await
                     {
-                        Ok(row_count) => row_count,
+                        Ok(row_count) => {
+                            sequence_offset += rows.len();
+                            row_count
+                        }
                         Err(error) => {
                             drop(receiver);
                             let _ = producer.await;
                             rows_imported = rows_imported.saturating_add(error.rows_imported);
                             if error.cancelled {
-                                progress_callback(import_progress_with_details(
-                                    &request.import_id,
-                                    TableImportStatus::Cancelled,
-                                    TableImportPhase::Done,
-                                    rows_imported,
-                                    total_rows,
-                                    total_rows_exact,
-                                    last_bytes_read.min(total_bytes),
-                                    total_bytes,
-                                    started_at,
-                                    None,
+                                progress_callback(with_import_failures(
+                                    import_progress_with_details(
+                                        &request.import_id,
+                                        TableImportStatus::Cancelled,
+                                        TableImportPhase::Done,
+                                        rows_imported,
+                                        total_rows,
+                                        total_rows_exact,
+                                        last_bytes_read.min(total_bytes),
+                                        total_bytes,
+                                        started_at,
+                                        None,
+                                    ),
+                                    &import_failures,
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error(
+                            return Err(emit_import_error_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 total_rows,
                                 started_at,
-                                error.message,
+                                append_truncate_note(error.message, table_truncated),
+                                &import_failures,
                             ));
                         }
                     };
@@ -6587,13 +8552,14 @@ where
                 Err(error) => {
                     drop(receiver);
                     let _ = producer.await;
-                    return Err(emit_import_error(
+                    return Err(emit_import_error_with_failures(
                         &mut progress_callback,
                         request,
                         rows_imported,
                         total_rows,
                         started_at,
-                        error,
+                        append_truncate_note(error, table_truncated),
+                        &import_failures,
                     ));
                 }
             }
@@ -6601,23 +8567,25 @@ where
         match producer.await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                return Err(emit_import_error(
+                return Err(emit_import_error_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     total_rows,
                     started_at,
-                    error,
+                    append_truncate_note(error, table_truncated),
+                    &import_failures,
                 ));
             }
             Err(error) => {
-                return Err(emit_import_error(
+                return Err(emit_import_error_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     total_rows,
                     started_at,
-                    error.to_string(),
+                    append_truncate_note(error.to_string(), table_truncated),
+                    &import_failures,
                 ));
             }
         }
@@ -6648,28 +8616,32 @@ where
         {
             Ok(rows) => rows,
             Err(error) if error.cancelled => {
-                progress_callback(import_progress_with_details(
-                    &request.import_id,
-                    TableImportStatus::Cancelled,
-                    TableImportPhase::Done,
-                    rows_imported,
-                    total_rows,
-                    total_rows_exact,
-                    last_bytes_read.min(total_bytes),
-                    total_bytes,
-                    started_at,
-                    None,
+                progress_callback(with_import_failures(
+                    import_progress_with_details(
+                        &request.import_id,
+                        TableImportStatus::Cancelled,
+                        TableImportPhase::Done,
+                        rows_imported,
+                        total_rows,
+                        total_rows_exact,
+                        last_bytes_read.min(total_bytes),
+                        total_bytes,
+                        started_at,
+                        None,
+                    ),
+                    &import_failures,
                 ));
                 return Err(error.message);
             }
             Err(error) => {
-                return Err(emit_import_error(
+                return Err(emit_import_error_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     total_rows,
                     started_at,
-                    error.message,
+                    append_truncate_note(error.message, table_truncated),
+                    &import_failures,
                 ));
             }
         };
@@ -6678,28 +8650,33 @@ where
             rows_imported = rows_imported.min(known_total_rows);
         }
 
-        progress_callback(import_progress_with_details(
-            &request.import_id,
-            TableImportStatus::Done,
-            TableImportPhase::Done,
-            rows_imported,
-            rows_imported,
-            true,
-            total_bytes,
-            total_bytes,
-            started_at,
-            None,
+        progress_callback(with_import_failures(
+            import_progress_with_details(
+                &request.import_id,
+                TableImportStatus::Done,
+                TableImportPhase::Done,
+                rows_imported,
+                rows_imported,
+                true,
+                total_bytes,
+                total_bytes,
+                started_at,
+                None,
+            ),
+            &import_failures,
         ));
         log_import_metrics(request, source_format, rows_imported, started_at, db_write_ms, statement_count);
 
-        return Ok(import_summary(&request.import_id, rows_imported, rows_imported, started_at));
+        return Ok(import_summary_with_failures(
+            &request.import_id,
+            rows_imported,
+            rows_imported,
+            started_at,
+            &import_failures,
+        ));
     }
 
-    let extension =
-        Path::new(&request.file_path).extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-    if source_format == TableImportSourceFormat::Excel
-        && (extension.eq_ignore_ascii_case("xlsx") || extension.eq_ignore_ascii_case("xlsm"))
-    {
+    if source_format == TableImportSourceFormat::Excel && excel_path_streams_incrementally(&request.file_path) {
         let total_bytes = tokio::fs::metadata(&request.file_path).await.map(|metadata| metadata.len()).unwrap_or(0);
         progress_callback(import_progress_with_details(
             &request.import_id,
@@ -6716,23 +8693,6 @@ where
         let effective_batch_size = effective_import_batch_size(db_type, batch_size);
         let expected_columns =
             create_table_sample.as_ref().or(prepared_source.as_ref()).map(|source| source.columns.clone());
-        let mut target_column_types = get_columns_for_transfer(
-            state,
-            pool_key,
-            &request.connection_id,
-            &request.database,
-            &request.schema,
-            &request.table,
-            None,
-        )
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|column| (column.name, column.data_type))
-        .collect::<Vec<_>>();
-        if target_column_types.is_empty() {
-            target_column_types = created_column_types.clone().unwrap_or_default();
-        }
         let text_source_columns = textual_source_columns_for_import(&request.mappings, &target_column_types);
         // No truncate, INSERT, or COPY may run until the selected worksheet parses to EOF.
         let mut last_xlsx_read_bytes = 0u64;
@@ -6941,9 +8901,14 @@ where
             &request.table,
             &request.schema,
         );
-        let mut sqlite_append_transaction = sqlite_append_transaction_for_import(&request.mode, db_type);
-        let mut pending_truncate =
-            matches!(request.mode, TableImportMode::Truncate) && supports_transactional_import_truncate(db_type);
+        let mut sqlite_append_transaction =
+            sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
+        // Continue-on-error skips the chunk-wide transaction, so the truncate
+        // must run on its own (below) or it would never execute.
+        let mut pending_truncate = matches!(request.mode, TableImportMode::Truncate)
+            && supports_transactional_import_truncate(db_type)
+            && !request.continue_on_error;
+        let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
             let sql = truncate_sql(&request.table, &request.schema, db_type);
             if let Err(error) =
@@ -6954,8 +8919,12 @@ where
                 let _ = producer.await;
                 return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
             }
+            // The truncate committed on its own, so no later failure can roll it back.
+            table_truncated = true;
         }
         let mut rows_imported = 0usize;
+        let mut import_failures = ImportFailureSink::new(&request.table);
+        let mut sequence_offset = 0usize;
         loop {
             let message = match receive_xlsx_stream_message(
                 &mut receiver,
@@ -6970,17 +8939,20 @@ where
                 Err(()) => {
                     drop(receiver);
                     let _ = producer.await;
-                    progress_callback(import_progress_with_details(
-                        &request.import_id,
-                        TableImportStatus::Cancelled,
-                        TableImportPhase::Done,
-                        rows_imported,
-                        0,
-                        false,
-                        last_xlsx_read_bytes,
-                        total_bytes,
-                        started_at,
-                        None,
+                    progress_callback(with_import_failures(
+                        import_progress_with_details(
+                            &request.import_id,
+                            TableImportStatus::Cancelled,
+                            TableImportPhase::Done,
+                            rows_imported,
+                            0,
+                            false,
+                            last_xlsx_read_bytes,
+                            total_bytes,
+                            started_at,
+                            None,
+                        ),
+                        &import_failures,
                     ));
                     return Err("Import cancelled".to_string());
                 }
@@ -6992,17 +8964,20 @@ where
                         producer_cancelled.store(true, Ordering::Release);
                         drop(receiver);
                         let _ = producer.await;
-                        progress_callback(import_progress_with_details(
-                            &request.import_id,
-                            TableImportStatus::Cancelled,
-                            TableImportPhase::Done,
-                            rows_imported,
-                            0,
-                            false,
-                            last_xlsx_read_bytes,
-                            total_bytes,
-                            started_at,
-                            None,
+                        progress_callback(with_import_failures(
+                            import_progress_with_details(
+                                &request.import_id,
+                                TableImportStatus::Cancelled,
+                                TableImportPhase::Done,
+                                rows_imported,
+                                0,
+                                false,
+                                last_xlsx_read_bytes,
+                                total_bytes,
+                                started_at,
+                                None,
+                            ),
+                            &import_failures,
                         ));
                         return Err("Import cancelled".to_string());
                     }
@@ -7027,41 +9002,54 @@ where
                         &mut postgres_copy_accumulator,
                         &mut sqlite_append_transaction,
                         kingbase_oracle_mode,
+                        identifier_quote,
+                        conflict_policy,
+                        &primary_key_columns,
                         request.date_time_format.as_deref(),
                         import_sql_hard_limit,
+                        sequence_offset,
+                        request.continue_on_error,
+                        &mut import_failures,
                         &mut db_write_ms,
                         &mut statement_count,
                     )
                     .await
                     {
-                        Ok(row_count) => row_count,
+                        Ok(row_count) => {
+                            sequence_offset += rows.len();
+                            row_count
+                        }
                         Err(error) => {
                             producer_cancelled.store(true, Ordering::Release);
                             drop(receiver);
                             let _ = producer.await;
                             rows_imported = rows_imported.saturating_add(error.rows_imported);
                             if error.cancelled {
-                                progress_callback(import_progress_with_details(
-                                    &request.import_id,
-                                    TableImportStatus::Cancelled,
-                                    TableImportPhase::Done,
-                                    rows_imported,
-                                    0,
-                                    false,
-                                    0,
-                                    total_bytes,
-                                    started_at,
-                                    None,
+                                progress_callback(with_import_failures(
+                                    import_progress_with_details(
+                                        &request.import_id,
+                                        TableImportStatus::Cancelled,
+                                        TableImportPhase::Done,
+                                        rows_imported,
+                                        0,
+                                        false,
+                                        0,
+                                        total_bytes,
+                                        started_at,
+                                        None,
+                                    ),
+                                    &import_failures,
                                 ));
                                 return Err(error.message);
                             }
-                            return Err(emit_import_error(
+                            return Err(emit_import_error_with_failures(
                                 &mut progress_callback,
                                 request,
                                 rows_imported,
                                 0,
                                 started_at,
-                                error.message,
+                                append_truncate_note(error.message, table_truncated),
+                                &import_failures,
                             ));
                         }
                     };
@@ -7101,13 +9089,14 @@ where
                     producer_cancelled.store(true, Ordering::Release);
                     drop(receiver);
                     let _ = producer.await;
-                    return Err(emit_import_error(
+                    return Err(emit_import_error_with_failures(
                         &mut progress_callback,
                         request,
                         rows_imported,
                         0,
                         started_at,
-                        error,
+                        append_truncate_note(error, table_truncated),
+                        &import_failures,
                     ));
                 }
             }
@@ -7115,16 +9104,25 @@ where
         match producer.await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                return Err(emit_import_error(&mut progress_callback, request, rows_imported, 0, started_at, error));
-            }
-            Err(error) => {
-                return Err(emit_import_error(
+                return Err(emit_import_error_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     0,
                     started_at,
-                    error.to_string(),
+                    append_truncate_note(error, table_truncated),
+                    &import_failures,
+                ));
+            }
+            Err(error) => {
+                return Err(emit_import_error_with_failures(
+                    &mut progress_callback,
+                    request,
+                    rows_imported,
+                    0,
+                    started_at,
+                    append_truncate_note(error.to_string(), table_truncated),
+                    &import_failures,
                 ));
             }
         }
@@ -7155,46 +9153,59 @@ where
         {
             Ok(rows) => rows,
             Err(error) if error.cancelled => {
-                progress_callback(import_progress_with_details(
-                    &request.import_id,
-                    TableImportStatus::Cancelled,
-                    TableImportPhase::Done,
-                    rows_imported,
-                    0,
-                    false,
-                    total_bytes,
-                    total_bytes,
-                    started_at,
-                    None,
+                progress_callback(with_import_failures(
+                    import_progress_with_details(
+                        &request.import_id,
+                        TableImportStatus::Cancelled,
+                        TableImportPhase::Done,
+                        rows_imported,
+                        0,
+                        false,
+                        total_bytes,
+                        total_bytes,
+                        started_at,
+                        None,
+                    ),
+                    &import_failures,
                 ));
                 return Err(error.message);
             }
             Err(error) => {
-                return Err(emit_import_error(
+                return Err(emit_import_error_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     0,
                     started_at,
-                    error.message,
+                    append_truncate_note(error.message, table_truncated),
+                    &import_failures,
                 ));
             }
         };
         rows_imported = rows_imported.saturating_add(flushed_rows);
-        progress_callback(import_progress_with_details(
-            &request.import_id,
-            TableImportStatus::Done,
-            TableImportPhase::Done,
-            rows_imported,
-            rows_imported,
-            true,
-            total_bytes,
-            total_bytes,
-            started_at,
-            None,
+        progress_callback(with_import_failures(
+            import_progress_with_details(
+                &request.import_id,
+                TableImportStatus::Done,
+                TableImportPhase::Done,
+                rows_imported,
+                rows_imported,
+                true,
+                total_bytes,
+                total_bytes,
+                started_at,
+                None,
+            ),
+            &import_failures,
         ));
         log_import_metrics(request, source_format, rows_imported, started_at, db_write_ms, statement_count);
-        return Ok(import_summary(&request.import_id, rows_imported, rows_imported, started_at));
+        return Ok(import_summary_with_failures(
+            &request.import_id,
+            rows_imported,
+            rows_imported,
+            started_at,
+            &import_failures,
+        ));
     }
 
     let total_bytes = tokio::fs::metadata(&request.file_path).await.map(|metadata| metadata.len()).unwrap_or(0);
@@ -7210,23 +9221,6 @@ where
         started_at,
         None,
     ));
-    let mut target_column_types = get_columns_for_transfer(
-        state,
-        pool_key,
-        &request.connection_id,
-        &request.database,
-        &request.schema,
-        &request.table,
-        None,
-    )
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|column| (column.name, column.data_type))
-    .collect::<Vec<_>>();
-    if target_column_types.is_empty() {
-        target_column_types = created_column_types.clone().unwrap_or_default();
-    }
     let text_source_columns = textual_source_columns_for_import(&request.mappings, &target_column_types);
     let effective_batch_size = effective_import_batch_size(db_type, batch_size);
     let mut row_source = match ImportRowSource::open(
@@ -7235,6 +9229,7 @@ where
         &import_parse_options,
         text_source_columns,
         effective_batch_size,
+        duckdb_context.clone(),
     )
     .await
     {
@@ -7313,10 +9308,15 @@ where
         &request.table,
         &request.schema,
     );
-    let mut sqlite_append_transaction = sqlite_append_transaction_for_import(&request.mode, db_type);
+    let mut sqlite_append_transaction =
+        sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
 
-    let mut pending_truncate =
-        matches!(request.mode, TableImportMode::Truncate) && supports_transactional_import_truncate(db_type);
+    // Continue-on-error skips the chunk-wide transaction, so the truncate must
+    // run on its own (below) or it would never execute.
+    let mut pending_truncate = matches!(request.mode, TableImportMode::Truncate)
+        && supports_transactional_import_truncate(db_type)
+        && !request.continue_on_error;
+    let mut table_truncated = false;
     if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
         let sql = truncate_sql(&request.table, &request.schema, db_type);
         if let Err(error) =
@@ -7324,32 +9324,38 @@ where
         {
             return Err(emit_import_error(&mut progress_callback, request, 0, total_rows, started_at, error));
         }
+        // The truncate committed on its own, so no later failure can roll it back.
+        table_truncated = true;
     }
 
     let mut rows_imported = 0;
+    let mut import_failures = ImportFailureSink::new(&request.table);
+    let mut sequence_offset = 0usize;
     loop {
         let rows = match row_source.next_batch(effective_batch_size).await {
             Ok(Some(rows)) => rows,
             Ok(None) => break,
             Err(error) => {
-                return Err(emit_import_error_with_total_rows_exact(
+                return Err(emit_import_error_with_total_rows_exact_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     total_rows,
                     total_rows_exact,
                     started_at,
-                    error,
+                    append_truncate_note(error, table_truncated),
+                    &import_failures,
                 ));
             }
         };
         if is_cancelled(&request.import_id).await {
-            progress_callback(import_cancelled_progress(
+            progress_callback(import_cancelled_progress_with_failures(
                 &request.import_id,
                 rows_imported,
                 total_rows,
                 total_rows_exact,
                 started_at,
+                &import_failures,
             ));
             return Err("Import cancelled".to_string());
         }
@@ -7375,34 +9381,45 @@ where
             &mut postgres_copy_accumulator,
             &mut sqlite_append_transaction,
             kingbase_oracle_mode,
+            identifier_quote,
+            conflict_policy,
+            &primary_key_columns,
             request.date_time_format.as_deref(),
             import_sql_hard_limit,
+            sequence_offset,
+            request.continue_on_error,
+            &mut import_failures,
             &mut db_write_ms,
             &mut statement_count,
         )
         .await
         {
-            Ok(row_count) => row_count,
+            Ok(row_count) => {
+                sequence_offset += rows.len();
+                row_count
+            }
             Err(error) => {
                 rows_imported = (rows_imported + error.rows_imported).min(total_rows_cap);
                 if error.cancelled {
-                    progress_callback(import_cancelled_progress(
+                    progress_callback(import_cancelled_progress_with_failures(
                         &request.import_id,
                         rows_imported,
                         total_rows,
                         total_rows_exact,
                         started_at,
+                        &import_failures,
                     ));
                     return Err(error.message);
                 }
-                return Err(emit_import_error_with_total_rows_exact(
+                return Err(emit_import_error_with_total_rows_exact_with_failures(
                     &mut progress_callback,
                     request,
                     rows_imported,
                     total_rows,
                     total_rows_exact,
                     started_at,
-                    error.message,
+                    append_truncate_note(error.message, table_truncated),
+                    &import_failures,
                 ));
             }
         };
@@ -7465,24 +9482,26 @@ where
     let flushed_rows = match flushed_rows {
         Ok(rows) => rows,
         Err(error) if error.cancelled => {
-            progress_callback(import_cancelled_progress(
+            progress_callback(import_cancelled_progress_with_failures(
                 &request.import_id,
                 rows_imported,
                 total_rows,
                 total_rows_exact,
                 started_at,
+                &import_failures,
             ));
             return Err(error.message);
         }
         Err(error) => {
-            return Err(emit_import_error_with_total_rows_exact(
+            return Err(emit_import_error_with_total_rows_exact_with_failures(
                 &mut progress_callback,
                 request,
                 rows_imported,
                 total_rows,
                 total_rows_exact,
                 started_at,
-                error.message,
+                append_truncate_note(error.message, table_truncated),
+                &import_failures,
             ));
         }
     };
@@ -7490,24 +9509,32 @@ where
 
     // 流式脚本到 EOF 才能确认总行数；写入全部成功时它就是已导入的行数。
     let reported_total_rows = if total_rows_exact { total_rows } else { rows_imported };
-    progress_callback(import_progress(
-        &request.import_id,
-        TableImportStatus::Done,
-        rows_imported,
-        reported_total_rows,
-        started_at,
-        None,
+    progress_callback(with_import_failures(
+        import_progress(
+            &request.import_id,
+            TableImportStatus::Done,
+            rows_imported,
+            reported_total_rows,
+            started_at,
+            None,
+        ),
+        &import_failures,
     ));
     log_import_metrics(request, source_format, rows_imported, started_at, db_write_ms, statement_count);
 
-    Ok(import_summary(&request.import_id, rows_imported, reported_total_rows, started_at))
+    Ok(import_summary_with_failures(
+        &request.import_id,
+        rows_imported,
+        reported_total_rows,
+        started_at,
+        &import_failures,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::connection::{ConnectionConfig, DatabaseType};
-    use crate::storage::Storage;
     use crate::xlsx_export::{build_xlsx_workbook_multi, XlsxWorksheetData};
     use std::io::{Cursor, Write};
 
@@ -7519,6 +9546,31 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with("dbx-xlsx-shared-"))
             .map(|entry| entry.path())
             .collect()
+    }
+
+    #[test]
+    fn parquet_extension_maps_to_the_duckdb_source_format() {
+        assert_eq!(source_format_for_path("sales.PARQUET").unwrap(), TableImportSourceFormat::Parquet);
+        assert_eq!(import_file_kind("sales.parquet").unwrap(), ImportFileKind::Parquet);
+    }
+
+    #[cfg(feature = "duckdb-sidecar")]
+    #[test]
+    fn parquet_scan_sql_escapes_paths_and_adds_offset_after_limit() {
+        let sql = duckdb_parquet_scan_sql(r"C:\data\customer's.parquet", 250, Some(500));
+
+        assert_eq!(sql, "SELECT * FROM read_parquet('C:\\data\\customer''s.parquet') LIMIT 250 OFFSET 500");
+    }
+
+    #[test]
+    fn parquet_source_size_is_not_rejected_by_the_materialized_file_limit() {
+        let path =
+            std::env::temp_dir().join(format!("dbx-table-import-parquet-limit-{}.parquet", uuid::Uuid::new_v4()));
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_NON_STREAMING_IMPORT_BYTES + 1).unwrap();
+
+        ensure_non_streaming_file_size(&path.to_string_lossy(), TableImportSourceFormat::Parquet).unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -7539,6 +9591,170 @@ mod tests {
     }
 
     #[test]
+    fn error_and_cancel_terminals_carry_recorded_failures() {
+        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId": "import-1",
+            "connectionId": "connection-1",
+            "database": "db",
+            "schema": "public",
+            "table": "items",
+            "filePath": "items.csv",
+            "mappings": [],
+            "mode": "append",
+            "batchSize": 500
+        }))
+        .unwrap();
+        let mut failures = ImportFailureSink::new("items");
+        failures.record(2, "value too long");
+        let mut events = Vec::new();
+        {
+            let mut callback = |progress: TableImportProgress| events.push(progress);
+            let message =
+                emit_import_error_with_failures(&mut callback, &request, 1, 3, Instant::now(), "fatal", &failures);
+            assert!(message.contains("fatal"));
+            events.push(import_cancelled_progress_with_failures(
+                &request.import_id,
+                1,
+                3,
+                true,
+                Instant::now(),
+                &failures,
+            ));
+        }
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].status, TableImportStatus::Error);
+        assert_eq!(events[1].status, TableImportStatus::Cancelled);
+        for event in events {
+            assert_eq!(event.rows_failed, 1);
+            assert_eq!(event.failures.len(), 1);
+            assert_eq!(event.failures[0].table, "items");
+            assert_eq!(event.failures[0].row, 2);
+            assert_eq!(event.failures[0].error, "value too long");
+            assert!(!event.failures_truncated);
+        }
+    }
+
+    #[test]
+    fn table_import_conflict_policy_preserves_legacy_skip_requests() {
+        let request_json = serde_json::json!({
+            "importId": "import-1",
+            "connectionId": "connection-1",
+            "database": "db",
+            "schema": "public",
+            "table": "users",
+            "filePath": "users.csv",
+            "mappings": [],
+            "mode": "append",
+            "batchSize": 500
+        });
+
+        let default_request: TableImportRequest = serde_json::from_value(request_json.clone()).unwrap();
+        assert_eq!(default_request.effective_conflict_policy(), TableImportConflictPolicy::Error);
+
+        let mut legacy_skip_json = request_json.clone();
+        legacy_skip_json["skipDuplicateRows"] = serde_json::json!(true);
+        let legacy_skip: TableImportRequest = serde_json::from_value(legacy_skip_json).unwrap();
+        assert_eq!(legacy_skip.effective_conflict_policy(), TableImportConflictPolicy::Skip);
+
+        let mut explicit_json = request_json;
+        explicit_json["skipDuplicateRows"] = serde_json::json!(true);
+        explicit_json["conflictPolicy"] = serde_json::json!("updateExisting");
+        let explicit: TableImportRequest = serde_json::from_value(explicit_json).unwrap();
+        assert_eq!(explicit.effective_conflict_policy(), TableImportConflictPolicy::UpdateExisting);
+    }
+
+    #[test]
+    fn update_existing_progress_counts_source_rows_not_database_affected_rows() {
+        assert_eq!(completed_import_rows(TableImportConflictPolicy::Error, 3, 3), 3);
+        assert_eq!(completed_import_rows(TableImportConflictPolicy::Skip, 3, 1), 1);
+        // MySQL reports two affected rows for a changed row handled by ON DUPLICATE KEY UPDATE.
+        assert_eq!(completed_import_rows(TableImportConflictPolicy::UpdateExisting, 3, 6), 3);
+    }
+
+    #[test]
+    fn update_existing_requires_supported_dialect_and_complete_primary_key_mapping() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "tenant".to_string(),
+                target_column: "tenant_id".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "name".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let target_columns = vec![
+            crate::db::ColumnInfo { name: "tenant_id".to_string(), is_primary_key: true, ..Default::default() },
+            crate::db::ColumnInfo { name: "id".to_string(), is_primary_key: true, ..Default::default() },
+            crate::db::ColumnInfo { name: "name".to_string(), ..Default::default() },
+        ];
+
+        let missing_key = update_existing_primary_key_columns(
+            TableImportConflictPolicy::UpdateExisting,
+            &mappings,
+            &target_columns,
+            &DatabaseType::Postgres,
+        )
+        .unwrap_err();
+        assert!(missing_key.contains("id"));
+
+        let missing_metadata = update_existing_primary_key_columns(
+            TableImportConflictPolicy::UpdateExisting,
+            &mappings,
+            &[crate::db::ColumnInfo { name: "name".to_string(), ..Default::default() }],
+            &DatabaseType::Postgres,
+        )
+        .unwrap_err();
+        assert!(missing_metadata.contains("primary-key metadata"));
+
+        let doris_unique_columns = vec![
+            crate::db::ColumnInfo {
+                name: "id".to_string(),
+                is_unique: true,
+                is_primary_key: false,
+                ..Default::default()
+            },
+            crate::db::ColumnInfo { name: "name".to_string(), ..Default::default() },
+        ];
+        // The Doris unique-key column still has to be mapped, like any key column —
+        // only the key discovery itself differs (is_unique instead of is_primary_key).
+        let mut doris_mappings = mappings.clone();
+        doris_mappings.push(TableImportColumnMapping {
+            source_column: "uid".to_string(),
+            target_column: "id".to_string(),
+            target_data_type: None,
+            generator: None,
+        });
+        let doris_keys = update_existing_primary_key_columns(
+            TableImportConflictPolicy::UpdateExisting,
+            &doris_mappings,
+            &doris_unique_columns,
+            &DatabaseType::Doris,
+        )
+        .expect("Doris unique key column should qualify as an update-existing key");
+        assert_eq!(doris_keys, vec!["id"]);
+
+        let mysql_without_pk = update_existing_primary_key_columns(
+            TableImportConflictPolicy::UpdateExisting,
+            &mappings,
+            &doris_unique_columns,
+            &DatabaseType::Mysql,
+        )
+        .unwrap_err();
+        assert!(mysql_without_pk.contains("primary-key metadata"));
+
+        let unsupported =
+            validate_update_existing_target(TableImportConflictPolicy::UpdateExisting, &DatabaseType::Oracle, false)
+                .unwrap_err();
+        assert!(unsupported.contains("not supported for oracle"));
+    }
+
+    #[test]
     fn compiled_import_plan_reuses_source_indexes_and_target_types() {
         let columns = vec!["name".to_string(), "id".to_string()];
         let mappings = vec![
@@ -7546,11 +9762,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "user_id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "display_name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
 
@@ -7561,7 +9779,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(plan.mapped_source_indexes, vec![1, 0]);
+        assert_eq!(plan.column_sources, vec![ImportColumnSource::SourceIndex(1), ImportColumnSource::SourceIndex(0)]);
         assert_eq!(plan.target_columns, vec!["user_id", "display_name"]);
         assert_eq!(plan.column_types, vec![Some("BIGINT".to_string()), Some("VARCHAR(255)".to_string())]);
     }
@@ -7620,7 +9838,10 @@ mod tests {
                 total_rows_exact: true,
                 effective_encoding: Some(TableImportTextEncoding::Utf8),
             }),
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
 
         let prepared = validated_prepared_import_source(&request, TableImportSourceFormat::Csv).unwrap();
@@ -7632,6 +9853,73 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    #[tokio::test]
+    async fn csv_preview_with_zero_limit_keeps_first_row_visible() {
+        let path = std::env::temp_dir().join(format!("dbx-import-zero-limit-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"name\nAda\nGrace\n").unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Csv),
+            preview_limit: Some(0),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows, vec![vec![serde_json::json!("Ada")]]);
+        assert!(preview.additional_inference_rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sql_preview_retains_type_inference_rows_beyond_the_display_limit() {
+        let path = std::env::temp_dir().join(format!("dbx-import-inference-{}.sql", uuid::Uuid::new_v4()));
+        let values = (1..=100)
+            .map(|id| if id == 51 { format!("({id}, 'late text')") } else { format!("({id}, {id})") })
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(&path, format!("INSERT INTO sample (id, amount) VALUES {values};")).unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Sql),
+            preview_limit: Some(50),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows[0][1], serde_json::json!("late text"));
+        let mut prepared = ParsedImportFile {
+            columns: preview.columns,
+            rows: preview.rows,
+            total_rows: preview.total_rows,
+            effective_encoding: preview.effective_encoding,
+        };
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_none());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
+        prepared.rows.extend(preview.additional_inference_rows);
+        let sample = prepared_create_table_sample(Some(&prepared), true).unwrap();
+        let mapping = TableImportColumnMapping {
+            source_column: "amount".to_string(),
+            target_column: "amount".to_string(),
+            target_data_type: None,
+            generator: None,
+        };
+        let plan = build_import_create_table_plan(sample, &[mapping], "target", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(plan.columns[0].data_type, "TEXT");
+        prepared.rows.truncate(3);
+        prepared.total_rows = 3;
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_some());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
+    }
+
     fn write_xlsx_test_entry<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, path: &str, content: &str) {
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file(path, options).unwrap();
@@ -7639,9 +9927,14 @@ mod tests {
     }
 
     fn build_styled_test_xlsx<S: AsRef<str>>(date1904: bool, cells: &[(S, usize, f64)]) -> Vec<u8> {
-        let cursor = Cursor::new(Vec::new());
-        let mut zip = zip::ZipWriter::new(cursor);
-        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
+        build_styled_test_xlsx_with_dimension(date1904, None, cells)
+    }
+
+    fn build_styled_test_xlsx_with_dimension<S: AsRef<str>>(
+        date1904: bool,
+        dimension_ref: Option<&str>,
+        cells: &[(S, usize, f64)],
+    ) -> Vec<u8> {
         let mut rows = std::collections::BTreeMap::<usize, String>::new();
         for (reference, style_id, value) in cells {
             let reference = reference.as_ref();
@@ -7650,7 +9943,13 @@ mod tests {
         }
         let rows_xml =
             rows.into_iter().map(|(row, cells)| format!(r#"<row r="{row}">{cells}</row>"#)).collect::<String>();
+        build_styled_test_xlsx_with_sheet_data(date1904, dimension_ref, &rows_xml)
+    }
 
+    fn build_styled_test_xlsx_with_sheet_data(date1904: bool, dimension_ref: Option<&str>, rows_xml: &str) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(cursor);
+        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
         write_xlsx_test_entry(
             &mut zip,
             "[Content_Types].xml",
@@ -7730,14 +10029,16 @@ mod tests {
     <xf numFmtId="175" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
-</styleSheet>"##,
+  </styleSheet>"##,
         );
+        let dimension_xml = dimension_ref.map(|d| format!(r#"<dimension ref="{d}"/>"#)).unwrap_or_default();
         write_xlsx_test_entry(
             &mut zip,
             "xl/worksheets/sheet1.xml",
             &format!(
                 r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  {dimension_xml}
   <sheetData>{rows_xml}</sheetData>
 </worksheet>"#
             ),
@@ -7925,7 +10226,10 @@ mod tests {
         assert_eq!(preview.rows, parsed.rows);
         assert_eq!(parsed.total_rows, 2);
         let limited = TableImportParseOptions { last_data_row: Some(99), ..options };
-        assert!(parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &limited, 1).is_err());
+        let (empty_preview, sheets) =
+            parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &limited, 1).unwrap();
+        assert!(empty_preview.rows.is_empty());
+        assert!(!sheets.is_empty());
         assert!(parse_xlsx_file_with_options(&path.to_string_lossy(), &limited, 1).is_err());
         let _ = std::fs::remove_file(path);
     }
@@ -8006,6 +10310,244 @@ mod tests {
         state.initialize_range(7, 3);
         assert!(!state.selected_range_finished(10));
         assert!(state.selected_range_finished(11));
+    }
+
+    #[test]
+    fn xlsx_stream_custom_title_row_with_leading_row_cells() {
+        // Reproduces #11525: Row 1 has cells starting at column B (e.g. B1 banner),
+        // title_row is 2 (starting at column A: A2, B2), and data_start_row is 3 (A3, B3).
+        let path = std::env::temp_dir().join(format!("dbx-excel-leading-row-cells-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            build_styled_test_xlsx(
+                false,
+                &[
+                    ("B1", 0, 999.0),
+                    ("A2", 0, 10.0),
+                    ("B2", 0, 20.0),
+                    ("A3", 0, 1.0),
+                    ("B3", 0, 2.0),
+                    ("A4", 0, 3.0),
+                    ("B4", 0, 4.0),
+                ],
+            ),
+        )
+        .unwrap();
+        let options = TableImportParseOptions {
+            title_row: Some(2),
+            data_start_row: Some(3),
+            ..TableImportParseOptions::default()
+        };
+        let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &options, 50).unwrap();
+        assert_eq!(preview.columns, vec!["10", "20"]);
+        assert_eq!(
+            preview.rows,
+            vec![vec![serde_json::json!(1), serde_json::json!(2)], vec![serde_json::json!(3), serde_json::json!(4)],]
+        );
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let stream_result = stream_xlsx_rows_to_channel(
+            &path.to_string_lossy(),
+            &options,
+            500,
+            Some(preview.columns.clone()),
+            HashSet::new(),
+            false,
+            sender,
+        );
+        assert!(stream_result.is_ok(), "stream_xlsx_rows_to_channel failed: {:?}", stream_result.err());
+
+        let mut streamed_header = None;
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(header) => streamed_header = Some(header),
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_header, Some(preview.columns));
+        assert_eq!(streamed_rows, preview.rows);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_stream_title_row_with_empty_leading_cell() {
+        // Title row 1 only has cell B1; data row 2 has cells A2 and B2.
+        let path = std::env::temp_dir().join(format!("dbx-excel-empty-leading-cell-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(&path, build_styled_test_xlsx(false, &[("B1", 0, 20.0), ("A2", 0, 1.0), ("B2", 0, 2.0)]))
+            .unwrap();
+        let options = TableImportParseOptions {
+            title_row: Some(1),
+            data_start_row: Some(2),
+            ..TableImportParseOptions::default()
+        };
+        let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &options, 50).unwrap();
+        assert_eq!(preview.columns, vec!["column_1", "20"]);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let stream_result = stream_xlsx_rows_to_channel(
+            &path.to_string_lossy(),
+            &options,
+            500,
+            Some(preview.columns.clone()),
+            HashSet::new(),
+            false,
+            sender,
+        );
+        assert!(stream_result.is_ok());
+
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                streamed_rows.extend(rows);
+            }
+        }
+        assert_eq!(streamed_rows, vec![vec![serde_json::json!(1), serde_json::json!(2)]]);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_stream_initialize_range_dimension_column_equality() {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(16);
+        let options = TableImportParseOptions::default();
+        let row_range = effective_import_row_range(&options).unwrap();
+
+        // 1. Dimension ((1, 1), (10, 5)) starts at column 1, but first cell is at column 2 (B).
+        // Since column axis requires equality (*start_column == first_column), the dimension
+        // is rejected so streaming start_column matches first_column without being pulled left.
+        let mut state = XlsxStreamRowsState::new(sender.clone(), row_range, Some(((1, 1), (10, 5))), None, 500);
+        state.initialize_range(2, 2);
+        assert_eq!(state.start_row, Some(2));
+        assert_eq!(state.start_column, 2);
+        assert_eq!(state.declared_column_count, None);
+
+        // 2. Dimension ((1, 2), (10, 5)) starts at column 2, and first cell is at row 3, column 2.
+        // Row axis containment (*start_row <= first_row <= *end_row) holds and column axis matches (*start_column == first_column).
+        // Dimension is accepted: declared_column_count = 5 - 2 + 1 = 4.
+        let mut state = XlsxStreamRowsState::new(sender, row_range, Some(((1, 2), (10, 5))), None, 500);
+        state.initialize_range(3, 2);
+        assert_eq!(state.start_row, Some(3));
+        assert_eq!(state.start_column, 2);
+        assert_eq!(state.declared_column_count, Some(4));
+    }
+
+    #[test]
+    fn xlsx_stream_custom_title_row_with_dimension() {
+        // Covers initialize_range and preview when worksheet contains a <dimension> element.
+        // Row 1 is a banner row, title_row is 2, data_start_row is 3.
+        let path = std::env::temp_dir().join(format!("dbx-excel-dimension-custom-title-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            build_styled_test_xlsx_with_dimension(
+                false,
+                Some("A1:B4"),
+                &[
+                    ("A1", 0, 999.0),
+                    ("A2", 0, 10.0),
+                    ("B2", 0, 20.0),
+                    ("A3", 0, 1.0),
+                    ("B3", 0, 2.0),
+                    ("A4", 0, 3.0),
+                    ("B4", 0, 4.0),
+                ],
+            ),
+        )
+        .unwrap();
+        let options = TableImportParseOptions {
+            title_row: Some(2),
+            data_start_row: Some(3),
+            ..TableImportParseOptions::default()
+        };
+        let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &options, 50).unwrap();
+        assert_eq!(preview.columns, vec!["10", "20"]);
+        assert_eq!(
+            preview.rows,
+            vec![vec![serde_json::json!(1), serde_json::json!(2)], vec![serde_json::json!(3), serde_json::json!(4)],]
+        );
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let stream_result = stream_xlsx_rows_to_channel(
+            &path.to_string_lossy(),
+            &options,
+            500,
+            Some(preview.columns.clone()),
+            HashSet::new(),
+            false,
+            sender,
+        );
+        assert!(stream_result.is_ok(), "stream_xlsx_rows_to_channel failed: {:?}", stream_result.err());
+
+        let mut streamed_header = None;
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(header) => streamed_header = Some(header),
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_header, Some(preview.columns));
+        assert_eq!(streamed_rows, preview.rows);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_stream_leading_empty_column_with_dimension() {
+        // Dimension declares A1:C3, but column A is completely empty across all rows.
+        // Data only occupies columns B and C.
+        // Column equality prevents streaming start_column from being pulled to column A.
+        let path =
+            std::env::temp_dir().join(format!("dbx-excel-dimension-empty-leading-col-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            build_styled_test_xlsx_with_dimension(
+                false,
+                Some("A1:C3"),
+                &[("B1", 0, 10.0), ("C1", 0, 20.0), ("B2", 0, 1.0), ("C2", 0, 2.0), ("B3", 0, 3.0), ("C3", 0, 4.0)],
+            ),
+        )
+        .unwrap();
+        let options = TableImportParseOptions {
+            title_row: Some(1),
+            data_start_row: Some(2),
+            ..TableImportParseOptions::default()
+        };
+        let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &options, 50).unwrap();
+        assert_eq!(preview.columns, vec!["10", "20"]);
+        assert_eq!(
+            preview.rows,
+            vec![vec![serde_json::json!(1), serde_json::json!(2)], vec![serde_json::json!(3), serde_json::json!(4)],]
+        );
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let stream_result = stream_xlsx_rows_to_channel(
+            &path.to_string_lossy(),
+            &options,
+            500,
+            Some(preview.columns.clone()),
+            HashSet::new(),
+            false,
+            sender,
+        );
+        assert!(stream_result.is_ok(), "stream_xlsx_rows_to_channel failed: {:?}", stream_result.err());
+
+        let mut streamed_header = None;
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(header) => streamed_header = Some(header),
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_header, Some(preview.columns));
+        assert_eq!(streamed_rows, preview.rows);
+
+        let _ = std::fs::remove_file(path);
     }
 
     fn assert_xlsx_empty_string_option(options: TableImportParseOptions, expected_row: Vec<serde_json::Value>) {
@@ -8125,6 +10667,237 @@ mod tests {
     }
 
     #[test]
+    fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
+        for (encoded, expected) in [
+            ("a_x000D_\nb", "a\r\nb"),
+            ("a_x000d__x000A_b", "a\r\nb"),
+            ("_x005F_x000D_", "_x000D_"),
+            ("_x005f__x000D_", "_\r"),
+            ("你好_xD83D__xDE00_", "你好😀"),
+            ("_xD83D__x0041__xDE00_", "_xD83D_A_xDE00_"),
+            ("_x+001_ _x000G_ _x0好_ _x000D", "_x+001_ _x000G_ _x0好_ _x000D"),
+        ] {
+            assert_eq!(decode_xlsx_text(encoded), expected);
+        }
+        assert!(matches!(decode_xlsx_text("a\nb"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn xlsx_text_escapes_decode_in_preview_parse_and_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("escaped-text.xlsx");
+        let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:E2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>2</v></c>
+      <c r="B1" t="inlineStr"><is><t>inline</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>literal</t></is></c>
+      <c r="E1" t="inlineStr"><is><r><t>lf_x00</t></r><r><t>41_</t></r></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>0</v></c>
+      <c r="B2" t="inlineStr"><is><t xml:space="preserve">first_x000D_
+second</t></is></c>
+      <c r="C2" t="str"><f>"first"&amp;CHAR(13)&amp;"second"</f><v>first_x000D_second</v></c>
+      <c r="D2" t="s"><v>1</v></c>
+      <c r="E2" t="inlineStr"><is><t xml:space="preserve">first
+second</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t xml:space="preserve">first_x000d_
+second</t></si>
+  <si><r><t>_x005F_x000D_:tag_x00</t></r><r><t>41_&amp;<![CDATA[<literal>]]></t></r><rPh sb="0" eb="1"><t>phonetic</t></rPh></si>
+  <si><r><t>shared_x005F_x000D_:tag_x00</t></r><r><t>41_</t></r></si>
+</sst>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+        let path = path.to_str().unwrap();
+        let options = TableImportParseOptions::default();
+        let expected_columns = ["shared_x000D_:tag_x0041_", "inline", "formula", "literal", "lf_x0041_"];
+        let expected_rows = serde_json::json!([[
+            "first\r\nsecond",
+            "first\r\nsecond",
+            "first\rsecond",
+            "_x000D_:tag_x0041_&<literal>",
+            "first\nsecond"
+        ]]);
+
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, expected_columns);
+        assert_eq!(serde_json::json!(parsed.rows), expected_rows);
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 500, None, HashSet::new(), false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, parsed.columns);
+        assert_eq!(streamed_rows, parsed.rows);
+
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut disk_strings = open_xlsx_shared_strings(&mut zip, 0).unwrap();
+        assert!(matches!(disk_strings, XlsxSharedStrings::Disk(_)));
+        assert_eq!(disk_strings.get(0).unwrap().as_deref(), Some("first\r\nsecond"));
+        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_:tag_x0041_&<literal>"));
+    }
+
+    #[test]
+    fn xlsx_rich_text_checks_for_cancellation_inside_phonetic_runs() {
+        let xml = "<is><rPh><t>phonetic</t></rPh><t>text</t></is>";
+        let mut reader = XmlReader::from_str(xml);
+        let mut buffer = Vec::new();
+        assert!(matches!(reader.read_event_into(&mut buffer).unwrap(), Event::Start(_)));
+        let checks = std::cell::Cell::new(0);
+        let error = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 4
+        })
+        .unwrap_err();
+        assert_eq!(error, "Import cancelled");
+        assert!(reader.buffer_position() < xml.find("</rPh>").unwrap() as u64);
+    }
+
+    #[test]
+    fn xlsx_shared_string_lookup_stops_at_requested_empty_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty-shared-item.xlsx");
+        let shared_strings_xml = "<sst><si><t>skip</t></si><si/></broken>";
+        std::fs::write(&path, build_preview_test_xlsx("", Some(shared_strings_xml))).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let strings = read_xlsx_shared_strings(&mut zip, &HashSet::from([1])).unwrap();
+        assert_eq!(strings, HashMap::from([(1, String::new())]));
+    }
+
+    #[test]
+    fn xlsx_full_reader_preserves_calamine_untyped_string_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("untyped-text.xlsx");
+        let rows_xml = "<row><c><v>old_x0041_</v></c></row>";
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, None, rows_xml)).unwrap();
+        let options = TableImportParseOptions { has_header: Some(false), ..Default::default() };
+        let parsed = parse_xlsx_file_with_options(path.to_str().unwrap(), &options, 10).unwrap();
+        assert_eq!(parsed.rows, vec![vec![serde_json::json!("oldA")]]);
+    }
+
+    #[test]
+    fn xlsx_preserves_implicit_positions_after_empty_rows_and_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("implicit-positions.xlsx");
+        let rows_xml = r#"
+            <row r="1"><c t="inlineStr"><is><t>id</t></is></c><c t="inlineStr"><is><t>text</t></is></c><c t="inlineStr"><is><t>code</t></is></c></row>
+            <row/>
+            <row><c/><c t="inlineStr"><is><t>old_x0041_</t></is></c><c s="7"><v>20</v></c></row>
+            <row><c/><c t="inlineStr"><is><t>new_x0042_</t></is></c><c s="7"><v>30</v></c></row>
+        "#;
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, Some("A1:C4"), rows_xml)).unwrap();
+        let options = TableImportParseOptions { data_start_row: Some(3), last_data_row: Some(3), ..Default::default() };
+        let path = path.to_str().unwrap();
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, ["id", "text", "code"]);
+        assert_eq!(serde_json::json!(parsed.rows), serde_json::json!([[null, "oldA", 20]]));
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let text_source_columns = HashSet::from(["code".to_string()]);
+        let mapped = parse_xlsx_file_with_options_and_text_columns(path, &options, 10, &text_source_columns).unwrap();
+        assert_eq!(serde_json::json!(mapped.rows), serde_json::json!([[null, "oldA", "00020"]]));
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 10, None, text_source_columns, false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, mapped.columns);
+        assert_eq!(streamed_rows, mapped.rows);
+    }
+
+    /// Excel/LibreOffice keep style-only cells behind when a user inserts a row and leaves it
+    /// blank. Such a row has no data and must not be imported as an all-NULL row - it used to
+    /// fail on NOT NULL target columns (#8604) - and the preview must agree with the import.
+    #[test]
+    fn xlsx_style_only_blank_rows_are_skipped_by_preview_parse_and_streaming() {
+        let blank_rows = [
+            r#"<c r="A3" s="0"/><c r="B3" s="0"/>"#,
+            r#"<c r="A3" s="0"></c><c r="B3" s="0"></c>"#,
+            r#"<c r="A3"/><c r="B3"/>"#,
+        ];
+        for blank_row in blank_rows {
+            let path = std::env::temp_dir().join(format!("dbx-table-import-blank-rows-{}.xlsx", uuid::Uuid::new_v4()));
+            let sheet_xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:B4"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>id</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>other</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>1</v></c>
+      <c r="B2" t="inlineStr"><is><t>a</t></is></c>
+    </row>
+    <row r="3">{blank_row}</row>
+    <row r="4">
+      <c r="A4"><v>2</v></c>
+      <c r="B4" t="inlineStr"><is><t>b</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#
+            );
+            std::fs::write(&path, build_preview_test_xlsx(&sheet_xml, None)).unwrap();
+            let options = TableImportParseOptions::default();
+            let expected_rows = vec![
+                vec![serde_json::json!(1), serde_json::json!("a")],
+                vec![serde_json::json!(2), serde_json::json!("b")],
+            ];
+
+            let parsed = parse_xlsx_file_with_options(&path.to_string_lossy(), &options, 10).unwrap();
+            let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), &options, 10).unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+            stream_xlsx_rows_to_channel(&path.to_string_lossy(), &options, 500, None, HashSet::new(), false, sender)
+                .unwrap();
+            let mut streamed_columns = Vec::new();
+            let mut streamed_rows = Vec::new();
+            while let Some(message) = receiver.blocking_recv() {
+                match message.unwrap() {
+                    XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                    XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                    _ => {}
+                }
+            }
+
+            assert_eq!(parsed.columns, vec!["id", "other"], "{blank_row}");
+            assert_eq!(parsed.rows, expected_rows, "{blank_row}");
+            assert_eq!(parsed.total_rows, 2, "{blank_row}");
+            assert_eq!(preview.columns, parsed.columns, "{blank_row}");
+            assert_eq!(preview.rows, parsed.rows, "{blank_row}");
+            assert_eq!(preview.total_rows, 2, "{blank_row}");
+            assert_eq!(streamed_columns, parsed.columns, "{blank_row}");
+            assert_eq!(streamed_rows, parsed.rows, "{blank_row}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn dbx_exported_xlsx_round_trip_preserves_empty_strings_when_configured() {
         let path =
             std::env::temp_dir().join(format!("dbx-table-import-empty-round-trip-{}.xlsx", uuid::Uuid::new_v4()));
@@ -8135,6 +10908,8 @@ mod tests {
             column_comments: vec![],
             rows: vec![vec![serde_json::json!(""), serde_json::Value::Null]],
             numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
         }])
         .unwrap();
         std::fs::write(&path, workbook).unwrap();
@@ -8340,10 +11115,91 @@ mod tests {
             parsed.rows[1],
             vec![
                 serde_json::Value::String("2".to_string()),
-                serde_json::Value::Null,
+                // 默认 NULL 字面量生效后，空字段保留为空字符串，只有字面量才是 NULL
+                serde_json::Value::String(String::new()),
                 serde_json::Value::String("false".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn effective_delimited_config_shares_the_export_null_literal_by_default() {
+        let config =
+            effective_delimited_config(TableImportSourceFormat::Csv, &TableImportParseOptions::default()).unwrap();
+        assert_eq!(config.null_literal.as_deref(), Some(dbx_formats::csv_export::DEFAULT_CSV_NULL_LITERAL));
+        assert!(!config.empty_string_as_null, "NULL 字面量生效时不再把空字段当作 NULL");
+
+        // 显式空串 = 关闭字面量，退回「空字段即 NULL」的旧行为
+        let legacy =
+            TableImportParseOptions { null_literal: Some(String::new()), ..TableImportParseOptions::default() };
+        let config = effective_delimited_config(TableImportSourceFormat::Csv, &legacy).unwrap();
+        assert_eq!(config.null_literal, None);
+        assert!(config.empty_string_as_null);
+    }
+
+    #[test]
+    fn csv_null_literal_separates_null_from_an_empty_string() {
+        // `\N` 是 NULL；`""` 与裸空字段都是空字符串
+        let parsed = parse_csv_bytes(b"id,name\n1,\\N\n2,\"\"\n3,\n", 10).unwrap();
+
+        assert_eq!(parsed.total_rows, 3);
+        assert_eq!(parsed.rows[0][1], serde_json::Value::Null);
+        assert_eq!(parsed.rows[1][1], serde_json::json!(""));
+        assert_eq!(parsed.rows[2][1], serde_json::json!(""));
+    }
+
+    #[test]
+    fn tsv_export_with_null_literal_round_trips_through_the_importer() {
+        // 导出端（push_tsv_row + 默认字面量）写出的 TSV，按 TSV 规则导入：
+        // NULL 仍是 NULL、空字符串仍是空字符串
+        let mut text = String::from("id\tnote\n");
+        dbx_formats::csv_export::push_tsv_row(
+            &mut text,
+            &[serde_json::json!(1), serde_json::Value::Null],
+            Some(dbx_formats::csv_export::DEFAULT_CSV_NULL_LITERAL),
+        );
+        text.push('\n');
+        dbx_formats::csv_export::push_tsv_row(
+            &mut text,
+            &[serde_json::json!(2), serde_json::json!("")],
+            Some(dbx_formats::csv_export::DEFAULT_CSV_NULL_LITERAL),
+        );
+
+        let parsed = parse_delimited_bytes_with_options(
+            text.as_bytes(),
+            TableImportSourceFormat::Tsv,
+            &TableImportParseOptions::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(parsed.rows[0][1], serde_json::Value::Null);
+        assert_eq!(parsed.rows[1][1], serde_json::json!(""));
+    }
+
+    #[test]
+    fn csv_null_literal_can_be_replaced_or_disabled() {
+        let custom =
+            TableImportParseOptions { null_literal: Some("(null)".to_string()), ..TableImportParseOptions::default() };
+        let parsed =
+            parse_delimited_bytes_with_options(b"id,name\n1,(null)\n2,\n", TableImportSourceFormat::Csv, &custom, 10)
+                .unwrap();
+        assert_eq!(parsed.rows[0][1], serde_json::Value::Null);
+        assert_eq!(parsed.rows[1][1], serde_json::json!(""));
+
+        let legacy =
+            TableImportParseOptions { null_literal: Some(String::new()), ..TableImportParseOptions::default() };
+        let parsed =
+            parse_delimited_bytes_with_options(b"id,name\n1,\n2,Ada\n", TableImportSourceFormat::Csv, &legacy, 10)
+                .unwrap();
+        assert_eq!(parsed.rows[0][1], serde_json::Value::Null);
+        assert_eq!(parsed.rows[1][1], serde_json::json!("Ada"));
+    }
+
+    #[test]
+    fn csv_null_literal_is_not_reported_as_a_missing_value() {
+        // 字面量只按整字段匹配：夹带空格的 `\N ` 不是 NULL，避免误伤真实数据
+        let parsed = parse_csv_bytes(b"id,name\n1, \\N \n", 10).unwrap();
+        assert_eq!(parsed.rows[0][1], serde_json::json!(" \\N "));
     }
 
     #[test]
@@ -8354,11 +11210,13 @@ mod tests {
                 source_column: "name".to_string(),
                 target_column: "first_name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name_1".to_string(),
                 target_column: "last_name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
 
@@ -8401,6 +11259,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_windows_1252_csv_when_selected_explicitly() {
+        // The byte for "Å" before the newline is invalid UTF-8 and GBK.
+        let (bytes, _, had_errors) = encoding_rs::WINDOWS_1252.encode("id,city\n1,Å\n2,Ålesund\n");
+        assert!(!had_errors);
+
+        assert!(auto_detect_text_encoding_from_bytes(bytes.as_ref()).is_err());
+
+        let parsed = parse_delimited_bytes_with_options(
+            bytes.as_ref(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions { encoding: Some(TableImportTextEncoding::Windows1252), ..Default::default() },
+            10,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.effective_encoding, Some(TableImportTextEncoding::Windows1252));
+        assert_eq!(parsed.columns, vec!["id", "city"]);
+        assert_eq!(parsed.rows[0], vec![serde_json::json!("1"), serde_json::json!("Å")]);
+        assert_eq!(parsed.rows[1], vec![serde_json::json!("2"), serde_json::json!("Ålesund")]);
+    }
+
+    #[test]
     fn file_encoding_detection_validates_utf8_and_gbk_in_one_monotonic_scan() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-encoding-{}.csv", uuid::Uuid::new_v4()));
         let bytes = b"id,name\n1,\xD6\xD0\n";
@@ -8415,6 +11295,40 @@ mod tests {
 
         assert_eq!(encoding, TableImportTextEncoding::Gbk);
         assert_eq!(bom_len, 0);
+        assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
+        assert!(progress.windows(2).all(|window| window[0] <= window[1]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn windows_1252_file_requires_explicit_encoding_for_preview_and_import() {
+        // The byte for "Å" before the newline is invalid UTF-8 and GBK.
+        let (bytes, _, had_errors) = encoding_rs::WINDOWS_1252.encode("id,city\n1,Å\n2,Ålesund\n");
+        assert!(!had_errors);
+        let path = std::env::temp_dir().join(format!("dbx-table-import-encoding-1252-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, bytes.as_ref()).unwrap();
+        let mut progress = Vec::new();
+
+        let error = auto_detect_text_encoding_from_file_with_progress(&path.to_string_lossy(), |bytes_read| {
+            progress.push(bytes_read)
+        })
+        .unwrap_err();
+        assert!(error.contains("Windows-1252"), "{error}");
+        let options =
+            TableImportParseOptions { encoding: Some(TableImportTextEncoding::Windows1252), ..Default::default() };
+        let preview = parse_delimited_preview_file_with_options(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            10,
+        )
+        .unwrap();
+        let imported =
+            parse_delimited_file_with_options(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 10)
+                .unwrap();
+        assert_eq!(preview.effective_encoding, Some(TableImportTextEncoding::Windows1252));
+        assert_eq!(preview.rows, imported.rows);
+        assert_eq!(imported.rows[1], vec![serde_json::json!("2"), serde_json::json!("Ålesund")]);
         assert_eq!(progress.last().copied(), Some(bytes.len() as u64));
         assert!(progress.windows(2).all(|window| window[0] <= window[1]));
         let _ = std::fs::remove_file(path);
@@ -8568,6 +11482,8 @@ mod tests {
 
         let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
             file_path: path.to_string_lossy().to_string(),
+            connection_id: None,
+            database: None,
             source_ref: None,
             source_format: Some(TableImportSourceFormat::Csv),
             parse_options: TableImportParseOptions::default(),
@@ -8593,7 +11509,7 @@ mod tests {
         let config =
             effective_delimited_config(TableImportSourceFormat::Csv, &TableImportParseOptions::default()).unwrap();
 
-        let preview = parse_csv_reader_bounded(reader, config, 1, TableImportTextEncoding::Utf8).unwrap();
+        let preview = parse_csv_reader_bounded(reader, &config, 1, TableImportTextEncoding::Utf8).unwrap();
 
         assert_eq!(preview.columns, vec!["id", "name"]);
         assert_eq!(preview.rows, vec![vec![serde_json::json!("1"), serde_json::json!("Ada")]]);
@@ -8701,6 +11617,82 @@ mod tests {
     }
 
     #[test]
+    fn comma_decimal_separator_matches_preview_and_streamed_rows() {
+        let huge = format!("{},25", "9".repeat(400));
+        let bytes = format!("amount;note\n12,50;part,number\n-0,25;\\N\n1,2e3;\n1.234,50;plain\n{huge};large\n");
+        let path = std::env::temp_dir().join(format!("dbx-comma-decimal-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, &bytes).unwrap();
+        let options = TableImportParseOptions {
+            delimiter: Some(";".into()),
+            decimal_separator: Some(",".into()),
+            encoding: Some(TableImportTextEncoding::Utf8),
+            ..TableImportParseOptions::default()
+        };
+        let preview =
+            parse_delimited_bytes_with_options(bytes.as_bytes(), TableImportSourceFormat::Delimited, &options, 10)
+                .unwrap();
+        assert_eq!(
+            preview.rows,
+            vec![
+                vec![serde_json::json!("12.50"), serde_json::json!("part,number")],
+                vec![serde_json::json!("-0.25"), serde_json::Value::Null],
+                vec![serde_json::json!("1.2e3"), serde_json::json!("")],
+                vec![serde_json::json!("1.234,50"), serde_json::json!("plain")],
+                vec![serde_json::json!(huge.replace(',', ".")), serde_json::json!("large")],
+            ]
+        );
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Delimited,
+            &options,
+            2,
+            sender,
+        )
+        .unwrap();
+        let rows = std::iter::from_fn(|| receiver.blocking_recv())
+            .map(|message| message.unwrap())
+            .filter_map(|message| match message {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(rows, preview.rows);
+
+        let default = parse_delimited_bytes_with_options(
+            bytes.as_bytes(),
+            TableImportSourceFormat::Delimited,
+            &TableImportParseOptions { delimiter: Some(";".into()), ..TableImportParseOptions::default() },
+            10,
+        )
+        .unwrap();
+        assert_eq!(default.rows[0][0], serde_json::json!("12,50"));
+
+        for (format, bytes) in [
+            (TableImportSourceFormat::Csv, &b"amount,note\n\"12,50\",plain\n"[..]),
+            (TableImportSourceFormat::Tsv, &b"amount\tnote\n12,50\tplain\n"[..]),
+        ] {
+            let parsed = parse_delimited_bytes_with_options(
+                bytes,
+                format,
+                &TableImportParseOptions { decimal_separator: Some(",".into()), ..TableImportParseOptions::default() },
+                10,
+            )
+            .unwrap();
+            assert_eq!(parsed.rows[0], vec![serde_json::json!("12.50"), serde_json::json!("plain")]);
+        }
+        let invalid = effective_delimited_config(
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions { decimal_separator: Some(";".into()), ..TableImportParseOptions::default() },
+        )
+        .unwrap_err();
+        assert!(invalid.contains("Decimal separator"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn parses_delimited_text_without_header_and_trims_values() {
         let options = TableImportParseOptions {
             delimiter: Some("|".to_string()),
@@ -8720,7 +11712,9 @@ mod tests {
         assert_eq!(parsed.columns, vec!["column_1", "column_2"]);
         assert_eq!(parsed.total_rows, 2);
         assert_eq!(parsed.rows[0], vec![serde_json::json!("1"), serde_json::json!("Ada")]);
-        assert_eq!(parsed.rows[1], vec![serde_json::json!("2"), serde_json::Value::Null]);
+        // 默认 NULL 字面量生效时，显式打开的「空字符串作为 NULL」不再接管空字段：
+        // 否则字面量刚把 NULL 和空串分开，这里又会把空串重新写成 NULL。
+        assert_eq!(parsed.rows[1], vec![serde_json::json!("2"), serde_json::json!("")]);
     }
 
     #[test]
@@ -8787,6 +11781,112 @@ mod tests {
         assert!(error.contains("configured for object rows"));
     }
 
+    fn json_streaming_fixture(tag: &str, body: &[u8]) -> String {
+        let path = std::env::temp_dir().join(format!("dbx-table-import-json-{tag}-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    /// 流式解析必须与内存版给出完全一致的列清单、行数与行内容。
+    #[test]
+    fn streaming_json_file_parse_matches_the_in_memory_parser() {
+        let fixtures: [String; 7] = [
+            r#"[{"id":1,"name":"Ada"},{"id":2,"active":true}]"#.to_string(),
+            r#"[["id","name"],[1,"Ada"],[2]]"#.to_string(),
+            r#"{"id":1,"nested":{"a":[1,2]},"list":[true,null]}"#.to_string(),
+            "[{\"id\":1,\"name\":\"Ada\"}]".to_string(),
+            r#"[{"名称":"中文"},{"名称":"emoji 😀"}]"#.to_string(),
+            r#"[{"n":1.5},{"n":-2},{"n":9007199254740993}]"#.to_string(),
+            r#"[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]"#.to_string(),
+        ];
+        for (index, text) in fixtures.iter().enumerate() {
+            let mut body = text.as_bytes().to_vec();
+            if index == 3 {
+                body.splice(0..0, [0xEF, 0xBB, 0xBF]);
+            }
+            let path = json_streaming_fixture("match", &body);
+            // 预览行数小于总行数时，两条路径都必须按“全体行推列、只保留前 N 行”处理。
+            let expected = parse_json_bytes_with_options(&body, &TableImportParseOptions::default(), 2).unwrap();
+            let parsed = parse_json_file_streaming(&path, &TableImportParseOptions::default(), 2).unwrap();
+
+            assert_eq!(parsed.columns, expected.columns, "columns for {text}");
+            assert_eq!(parsed.total_rows, expected.total_rows, "rows for {text}");
+            assert_eq!(parsed.rows, expected.rows, "preview for {text}");
+            assert_eq!(parsed.effective_encoding, None);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// 流式路径的错误文案与内存版逐条对齐，避免同一种文件给出两种提示。
+    #[test]
+    fn streaming_json_file_parse_reports_the_same_errors_as_the_in_memory_parser() {
+        let cases: [(&[u8], &str); 6] = [
+            (b"[]", JSON_IMPORT_NO_ROWS),
+            (b"{}", JSON_IMPORT_NO_COLUMNS),
+            (b"[[],[]]", JSON_IMPORT_NO_COLUMNS),
+            (b"[1,2]", JSON_IMPORT_MIXED_ROW_SHAPES),
+            (br#"[{"id":1},[1]]"#, JSON_IMPORT_MIXED_ROW_SHAPES),
+            (b"null", JSON_IMPORT_MUST_BE_OBJECT_OR_ARRAY),
+        ];
+        for (body, needle) in cases {
+            let path = json_streaming_fixture("error", body);
+            let expected = parse_json_bytes_with_options(body, &TableImportParseOptions::default(), 10).unwrap_err();
+            let error = parse_json_file_streaming(&path, &TableImportParseOptions::default(), 10).unwrap_err();
+
+            assert!(expected.contains(needle), "{expected} for {}", String::from_utf8_lossy(body));
+            assert_eq!(error, expected, "for {}", String::from_utf8_lossy(body));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// 语法错误（截断、多余内容）在流式路径上同样报错，且提示与内存版一致。
+    #[test]
+    fn streaming_json_file_parse_rejects_malformed_input() {
+        for body in [&b"[{\"id\":1}]{}"[..], b"[{\"id\":1}", b"", b"[{\"id\":1},]"] {
+            let path = json_streaming_fixture("invalid", body);
+            let expected = parse_json_bytes_with_options(body, &TableImportParseOptions::default(), 10).unwrap_err();
+            let error = parse_json_file_streaming(&path, &TableImportParseOptions::default(), 10).unwrap_err();
+
+            assert_eq!(error, expected, "for {}", String::from_utf8_lossy(body));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn streaming_json_file_parse_honors_the_configured_row_shape() {
+        let options = TableImportParseOptions {
+            json_shape: Some(TableImportJsonShape::Arrays),
+            ..TableImportParseOptions::default()
+        };
+        let path = json_streaming_fixture("shape", br#"[{"id":1}]"#);
+        let error = parse_json_file_streaming(&path, &options, 10).unwrap_err();
+
+        assert_eq!(error, JSON_IMPORT_ARRAY_ROWS_REQUIRED);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// 导入行来源按批产出，不把整个 JSON 文件的行同时留在内存里。
+    #[tokio::test]
+    async fn streaming_json_import_source_batches_rows() {
+        let body = br#"[{"id":1,"name":"Ada"},{"id":2},{"id":3,"name":"Grace"},{"id":4,"name":"Linus"}]"#;
+        let path = json_streaming_fixture("stream", body);
+        let expected = parse_json_bytes_with_options(body, &TableImportParseOptions::default(), 10).unwrap();
+
+        let mut stream = JsonImportRowStream::open(&path, &TableImportParseOptions::default(), 2).await.unwrap();
+        assert_eq!(stream.columns, expected.columns);
+        assert_eq!(stream.total_rows, expected.total_rows);
+
+        let mut rows = Vec::new();
+        let mut batch_sizes = Vec::new();
+        while let Some(batch) = stream.receiver.recv().await.transpose().unwrap() {
+            batch_sizes.push(batch.len());
+            rows.extend(batch);
+        }
+        assert_eq!(batch_sizes, vec![2, 2]);
+        assert_eq!(rows, expected.rows);
+        let _ = std::fs::remove_file(path);
+    }
+
     fn sql_import_options(dialect: DatabaseType) -> TableImportParseOptions {
         TableImportParseOptions { sql_dialect: Some(dialect), ..TableImportParseOptions::default() }
     }
@@ -8841,6 +11941,55 @@ mod tests {
     }
 
     #[test]
+    fn sql_import_preserves_current_timestamp_functions() {
+        let options = sql_import_options(DatabaseType::Mysql);
+        let script = b"INSERT INTO sai_user (id, created_at, updated_at) VALUES (1, NOW(), SYSDATE());";
+        let parsed = parse_sql_bytes_with_options(script, &options, 10).unwrap();
+
+        assert_eq!(
+            parsed.rows[0],
+            vec![
+                serde_json::json!(1),
+                serde_json::json!({ "$dbxSqlImportExpression": "currentTimestamp" }),
+                serde_json::json!({ "$dbxSqlImportExpression": "currentTimestamp" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn sql_import_emits_current_timestamp_without_quoting_the_marker() {
+        let options = sql_import_options(DatabaseType::Mysql);
+        let parsed =
+            parse_sql_bytes_with_options(b"INSERT INTO sai_user (id, created_at) VALUES (1, NOW());", &options, 10)
+                .unwrap();
+        let mappings = parsed
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+        let target_types =
+            vec![("id".to_string(), "bigint".to_string()), ("created_at".to_string(), "datetime".to_string())];
+
+        let batches =
+            build_import_insert_batches(&parsed, &mappings, &target_types, "sai_user", "", &DatabaseType::Mysql, 500)
+                .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        let generated_sql = batches[0].sql.replace('\n', " ");
+        assert!(
+            generated_sql.contains("VALUES (1, CURRENT_TIMESTAMP)"),
+            "generated SQL should preserve the server-side time expression: {}",
+            batches[0].sql
+        );
+        assert!(!batches[0].sql.contains(SQL_IMPORT_EXPRESSION_KEY));
+    }
+
+    #[test]
     fn sql_import_rejects_replace() {
         let error = parse_sql_bytes(b"REPLACE INTO users (id) VALUES (1);", 10).unwrap_err();
         assert!(error.contains("REPLACE"));
@@ -8848,7 +11997,7 @@ mod tests {
 
     #[test]
     fn sql_import_rejects_expressions() {
-        let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (NOW());", 10).unwrap_err();
+        let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (UUID());", 10).unwrap_err();
         assert!(error.contains("not supported"));
     }
 
@@ -8893,15 +12042,57 @@ mod tests {
 
     #[test]
     fn sql_import_rejects_unlisted_function_still() {
-        // 非白名单函数（如 NOW()）仍按表达式拒绝。
+        // 非白名单函数（如 RAND()）仍按表达式拒绝。
         let options = sql_import_options(DatabaseType::Mysql);
-        let error = parse_sql_bytes_with_options(b"INSERT INTO t (a) VALUES (NOW());", &options, 10).unwrap_err();
+        let error = parse_sql_bytes_with_options(b"INSERT INTO t (a) VALUES (RAND());", &options, 10).unwrap_err();
         assert!(error.contains("not supported"));
     }
 
     #[test]
     fn sql_import_rejects_binary_literals() {
         let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (X'1A2B');", 10).unwrap_err();
+        assert!(error.contains("binary/hex"));
+    }
+
+    #[test]
+    fn sql_import_supports_bit_literals() {
+        let script = b"INSERT INTO t_calendar (id, workday) VALUES (1, b'1'), (2, b'0'), (3, B'1'), (4, b'101');";
+        let options = sql_import_options(DatabaseType::Mysql);
+        let parsed = parse_sql_bytes_with_options(script, &options, 10).unwrap();
+        assert_eq!(parsed.columns, vec!["id", "workday"]);
+        assert_eq!(parsed.rows[0], vec![serde_json::json!(1), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[1], vec![serde_json::json!(2), serde_json::json!("0")]);
+        assert_eq!(parsed.rows[2], vec![serde_json::json!(3), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[3], vec![serde_json::json!(4), serde_json::json!("101")]);
+
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "id".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "workday".to_string(),
+                target_column: "workday".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let target_types = vec![("id".to_string(), "int".to_string()), ("workday".to_string(), "bit(8)".to_string())];
+        let batches =
+            build_import_insert_batches(&parsed, &mappings, &target_types, "t_calendar", "", &DatabaseType::Mysql, 500)
+                .unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO `t_calendar` (`id`, `workday`) VALUES\n(1, b'1'),\n(2, b'0'),\n(3, b'1'),\n(4, b'101')"
+        );
+    }
+
+    #[test]
+    fn sql_import_rejects_non_bit_byte_literals() {
+        let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (B'xyz');", 10).unwrap_err();
         assert!(error.contains("binary/hex"));
     }
 
@@ -9118,17 +12309,46 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// `.sql` 已经改成流式解析，不应再受 100 MB 非流式上限约束。
+    /// `.sql`、JSON 与 `.xlsx`/`.xlsm` 都已经改成流式解析，不应再受 100 MB 非流式上限约束。
     #[test]
-    fn sql_import_is_not_size_capped() {
+    fn streaming_imports_are_not_size_capped() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-limit-{}.sql", uuid::Uuid::new_v4()));
         let file = File::create(&path).unwrap();
         file.set_len(MAX_NON_STREAMING_IMPORT_BYTES + 1).unwrap();
         drop(file);
 
         ensure_non_streaming_file_size(&path.to_string_lossy(), TableImportSourceFormat::Sql).unwrap();
-        ensure_non_streaming_file_size(&path.to_string_lossy(), TableImportSourceFormat::Json).unwrap_err();
+        ensure_non_streaming_file_size(&path.to_string_lossy(), TableImportSourceFormat::Json).unwrap();
+        let xlsx_path = std::env::temp_dir().join(format!("dbx-table-import-limit-{}.xlsx", uuid::Uuid::new_v4()));
+        let xlsx_file = File::create(&xlsx_path).unwrap();
+        xlsx_file.set_len(MAX_NON_STREAMING_IMPORT_BYTES + 1).unwrap();
+        drop(xlsx_file);
+        ensure_non_streaming_file_size(&xlsx_path.to_string_lossy(), TableImportSourceFormat::Excel).unwrap();
+        ensure_non_streaming_file_size(&xlsx_path.to_string_lossy(), TableImportSourceFormat::Json).unwrap();
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(xlsx_path);
+    }
+
+    /// `.xlsm` 与 `.xlsx` 走同一条流式解析路径，因此同样不受非流式上限约束；
+    /// 其他被显式标记为 Excel 的路径仍然由 calamine 整份读入，必须保留上限。
+    #[test]
+    fn macro_enabled_workbooks_stream_but_materialized_excel_paths_stay_capped() {
+        let xlsm_path = std::env::temp_dir().join(format!("dbx-table-import-limit-{}.xlsm", uuid::Uuid::new_v4()));
+        let xlsm_file = File::create(&xlsm_path).unwrap();
+        xlsm_file.set_len(MAX_NON_STREAMING_IMPORT_BYTES + 1).unwrap();
+        drop(xlsm_file);
+        ensure_non_streaming_file_size(&xlsm_path.to_string_lossy(), TableImportSourceFormat::Excel).unwrap();
+
+        let mislabeled_path = std::env::temp_dir().join(format!("dbx-table-import-limit-{}.txt", uuid::Uuid::new_v4()));
+        let mislabeled_file = File::create(&mislabeled_path).unwrap();
+        mislabeled_file.set_len(MAX_NON_STREAMING_IMPORT_BYTES + 1).unwrap();
+        drop(mislabeled_file);
+        let error = ensure_non_streaming_file_size(&mislabeled_path.to_string_lossy(), TableImportSourceFormat::Excel)
+            .unwrap_err();
+        assert!(error.contains("File too large for excel import"), "{error}");
+
+        let _ = std::fs::remove_file(xlsm_path);
+        let _ = std::fs::remove_file(mislabeled_path);
     }
 
     /// 流式 `.sql` 在读完整份脚本之前，`total_rows` 只是已解析的部分行数。
@@ -9152,7 +12372,10 @@ mod tests {
             batch_size: 500,
             date_time_format: None,
             prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
         let started_at = Instant::now();
         let mut events = vec![import_cancelled_progress(&request.import_id, 19_000, 2_771, false, started_at)];
@@ -9186,6 +12409,8 @@ mod tests {
                 column_comments: vec![],
                 rows: vec![vec![serde_json::json!(1)]],
                 numeric_column_right_align: false,
+                auto_filter: None,
+                header_comment_rows: false,
             },
             XlsxWorksheetData {
                 sheet_name: Some("Second".to_string()),
@@ -9194,6 +12419,8 @@ mod tests {
                 column_comments: vec![],
                 rows: vec![vec![serde_json::json!("Ada")]],
                 numeric_column_right_align: false,
+                auto_filter: None,
+                header_comment_rows: false,
             },
         ])
         .unwrap();
@@ -9213,10 +12440,11 @@ mod tests {
                     source_column: "name".to_string(),
                     target_column: "display_name".to_string(),
                     target_data_type: None,
+                    generator: None,
                 }],
             )
             .unwrap(),
-            vec![(0, "display_name".to_string())]
+            vec![(Some(0), "display_name".to_string())]
         );
         let _ = std::fs::remove_file(path);
     }
@@ -9232,6 +12460,8 @@ mod tests {
                 column_comments: vec![],
                 rows: vec![vec![serde_json::json!(1)]],
                 numeric_column_right_align: false,
+                auto_filter: None,
+                header_comment_rows: false,
             },
             XlsxWorksheetData {
                 sheet_name: Some("Second".to_string()),
@@ -9240,6 +12470,8 @@ mod tests {
                 column_comments: vec![],
                 rows: vec![vec![serde_json::json!("Ada")], vec![serde_json::json!("Grace")]],
                 numeric_column_right_align: false,
+                auto_filter: None,
+                header_comment_rows: false,
             },
         ])
         .unwrap();
@@ -9453,6 +12685,8 @@ mod tests {
                 vec![serde_json::json!(2), serde_json::json!("Grace")],
             ],
             numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
         }])
         .unwrap();
         std::fs::write(&path, workbook).unwrap();
@@ -9493,7 +12727,7 @@ mod tests {
     #[tokio::test]
     async fn truncate_xlsx_with_malformed_tail_preserves_existing_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let connection_id = "xlsx-truncate-tail";
         let pool_key = format!("{connection_id}:session:import");
@@ -9550,11 +12784,13 @@ mod tests {
                     source_column: "id".to_string(),
                     target_column: "id".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
                 TableImportColumnMapping {
                     source_column: "name".to_string(),
                     target_column: "name".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
             ],
             mode: TableImportMode::Truncate,
@@ -9562,7 +12798,10 @@ mod tests {
             batch_size: 1,
             date_time_format: None,
             prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
 
         let error = import_table_file_core(
@@ -9585,7 +12824,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_xlsx_after_validation_prevents_non_transactional_truncate() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let connection_id = "cancel-xlsx-after-validation";
         let pool_key = format!("{connection_id}:session:import");
@@ -9639,11 +12878,13 @@ mod tests {
                     source_column: "id".to_string(),
                     target_column: "id".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
                 TableImportColumnMapping {
                     source_column: "name".to_string(),
                     target_column: "name".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
             ],
             mode: TableImportMode::Truncate,
@@ -9651,7 +12892,10 @@ mod tests {
             batch_size: 1,
             date_time_format: None,
             prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
 
         let error = import_table_file_core(
@@ -9673,7 +12917,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_before_first_truncate_batch_preserves_existing_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let connection_id = "cancel-truncate-first-batch";
         let pool_key = format!("{connection_id}:session:import");
@@ -9719,11 +12963,13 @@ mod tests {
                     source_column: "id".to_string(),
                     target_column: "id".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
                 TableImportColumnMapping {
                     source_column: "name".to_string(),
                     target_column: "name".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
             ],
             mode: TableImportMode::Truncate,
@@ -9731,7 +12977,10 @@ mod tests {
             batch_size: 1,
             date_time_format: None,
             prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
 
         let error = import_table_file_core(
@@ -9824,6 +13073,8 @@ mod tests {
                 vec![serde_json::json!("summary"), serde_json::json!(2)],
             ],
             numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
         }])
         .unwrap();
         std::fs::write(&path, workbook).unwrap();
@@ -10077,6 +13328,14 @@ mod tests {
         rows: Vec<Vec<serde_json::Value>>,
         target_types: &[(&str, &str)],
     ) -> Vec<ImportSqlBatch> {
+        import_batches_for(rows, target_types, &DatabaseType::Postgres)
+    }
+
+    fn import_batches_for(
+        rows: Vec<Vec<serde_json::Value>>,
+        target_types: &[(&str, &str)],
+        db_type: &DatabaseType,
+    ) -> Vec<ImportSqlBatch> {
         let data = ParsedImportFile {
             columns: target_types.iter().map(|(column, _)| column.to_string()).collect(),
             rows,
@@ -10089,22 +13348,14 @@ mod tests {
                 source_column: column.to_string(),
                 target_column: column.to_string(),
                 target_data_type: None,
+                generator: None,
             })
             .collect::<Vec<_>>();
         let target_column_types = target_types
             .iter()
             .map(|(column, data_type)| (column.to_string(), data_type.to_string()))
             .collect::<Vec<_>>();
-        build_import_insert_batches(
-            &data,
-            &mappings,
-            &target_column_types,
-            "issue_6491",
-            "",
-            &DatabaseType::Postgres,
-            500,
-        )
-        .unwrap()
+        build_import_insert_batches(&data, &mappings, &target_column_types, "issue_6491", "", db_type, 500).unwrap()
     }
 
     #[test]
@@ -10127,6 +13378,59 @@ mod tests {
                 format!("INSERT INTO \"issue_6491\" (\"amount\") VALUES\n({expected})"),
                 "{value} -> {data_type}"
             );
+        }
+    }
+
+    #[test]
+    fn mysql_import_converts_valid_thousands_separators_for_numeric_targets() {
+        // #11993: MySQL/TiDB imports previously kept "123,456" as text, so a
+        // numeric target column rejected the row.
+        for (value, data_type, expected) in [
+            ("123,456", "bigint", "123456"),
+            ("1,234.56", "decimal(18,2)", "1234.56"),
+            ("-1,234.56", "decimal(18,2)", "-1234.56"),
+            ("1,234,567,890", "bigint", "1234567890"),
+            ("1,234.5", "double", "1234.5"),
+        ] {
+            let batches = import_batches_for(
+                vec![vec![serde_json::json!(value)]],
+                &[("amount", data_type)],
+                &DatabaseType::Mysql,
+            );
+            assert_eq!(
+                batches[0].sql,
+                format!("INSERT INTO `issue_6491` (`amount`) VALUES\n({expected})"),
+                "{value} -> {data_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_import_preserves_thousands_separators_for_text_targets() {
+        // A text column must keep the literal characters the user wrote.
+        for data_type in ["varchar(64)", "text"] {
+            let batches = import_batches_for(
+                vec![vec![serde_json::json!("123,456")]],
+                &[("amount", data_type)],
+                &DatabaseType::Mysql,
+            );
+            assert_eq!(
+                batches[0].sql,
+                format!("INSERT INTO `issue_6491` (`amount`) VALUES\n('123,456')"),
+                "{data_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_import_keeps_malformed_grouping_untouched() {
+        for value in ["1,23,4", "12,34.56", "1,,234", ",123", "123,", "1,234,", "1,234.5.6", "abc,123", "1,234abc"] {
+            let batches = import_batches_for(
+                vec![vec![serde_json::json!(value)]],
+                &[("amount", "decimal(18,2)")],
+                &DatabaseType::Mysql,
+            );
+            assert_eq!(batches[0].sql, format!("INSERT INTO `issue_6491` (`amount`) VALUES\n('{value}')"), "{value}");
         }
     }
 
@@ -10174,11 +13478,11 @@ mod tests {
 
     #[test]
     fn postgres_copy_import_uses_canonical_numeric_text() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["amount".to_string()],
-            column_types: vec![Some("numeric(18,2)".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["amount".to_string()],
+            vec![Some("numeric(18,2)".to_string())],
+        );
         let (_, data) =
             build_postgres_copy_text_batch(&[vec![serde_json::json!("1,234.56")]], &plan, "issue_6491", "", None)
                 .unwrap();
@@ -10206,6 +13510,7 @@ mod tests {
             source_column: "amount".to_string(),
             target_column: "amount".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let batches = build_import_insert_batches(
             &data,
@@ -10223,12 +13528,53 @@ mod tests {
     }
 
     #[test]
+    fn excel_text_cell_with_thousands_separator_imports_to_mysql_numeric() {
+        // #11993: the same spreadsheet into a MySQL/TiDB numeric column used to be
+        // inserted as the literal string "123,456".
+        let path = std::env::temp_dir().join(format!("dbx-table-import-11993-{}.xlsx", uuid::Uuid::new_v4()));
+        let sheet_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:A3"/>
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>amount</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>123,456</t></is></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>1,234.56</t></is></c></row>
+  </sheetData>
+</worksheet>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, None)).unwrap();
+        let options = TableImportParseOptions::default();
+
+        let data = parse_xlsx_file_with_options(&path.to_string_lossy(), &options, 10).unwrap();
+        assert_eq!(data.rows, vec![vec![serde_json::json!("123,456")], vec![serde_json::json!("1,234.56")]]);
+        let mappings = vec![TableImportColumnMapping {
+            source_column: "amount".to_string(),
+            target_column: "amount".to_string(),
+            target_data_type: None,
+            generator: None,
+        }];
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[("amount".to_string(), "decimal(18,2)".to_string())],
+            "issue_11993",
+            "",
+            &DatabaseType::Mysql,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(batches[0].sql, "INSERT INTO `issue_11993` (`amount`) VALUES\n(123456),\n(1234.56)");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn csv_thousands_separator_uses_same_numeric_normalization() {
         let parsed = parse_csv_bytes(b"amount\n\"1,234.56\"\n\"12,345\"\n", 10).unwrap();
         let mappings = vec![TableImportColumnMapping {
             source_column: "amount".to_string(),
             target_column: "amount".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let batches = build_import_insert_batches(
             &parsed,
@@ -10269,11 +13615,13 @@ mod tests {
                 source_column: "insert_time".to_string(),
                 target_column: "insert_time".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "id".to_string(),
                 target_column: "id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let batches = build_import_insert_batches(
@@ -10428,6 +13776,8 @@ mod tests {
                 vec![serde_json::json!(2), serde_json::json!(2.25)],
             ],
             numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
         }])
         .unwrap();
         std::fs::write(&path, workbook).unwrap();
@@ -10441,6 +13791,7 @@ mod tests {
                 source_column: column.clone(),
                 target_column: column.clone(),
                 target_data_type: None,
+                generator: None,
             })
             .collect::<Vec<_>>();
         let plan = build_import_create_table_plan(&parsed, &mappings, "numbers", "app", &DatabaseType::Mysql).unwrap();
@@ -10527,6 +13878,8 @@ mod tests {
                 vec![serde_json::json!("summary"), serde_json::json!(2)],
             ],
             numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
         }])
         .unwrap();
         std::fs::write(&path, workbook).unwrap();
@@ -10586,6 +13939,7 @@ mod tests {
                 source_column: column.clone(),
                 target_column: column.clone(),
                 target_data_type: None,
+                generator: None,
             })
             .collect::<Vec<_>>();
 
@@ -10621,6 +13975,7 @@ mod tests {
             source_column: "id".to_string(),
             target_column: "id".to_string(),
             target_data_type: None,
+            generator: None,
         }];
 
         let error = build_import_create_table_plan(&data, &mappings, " ", "", &DatabaseType::Mysql).unwrap_err();
@@ -10640,11 +13995,101 @@ mod tests {
             source_column: "notes".to_string(),
             target_column: "notes".to_string(),
             target_data_type: None,
+            generator: None,
         }];
 
         let plan = build_import_create_table_plan(&data, &mappings, "events", "dbo", &DatabaseType::SqlServer).unwrap();
 
         assert_eq!(plan.sql, "CREATE TABLE [dbo].[events] (\n  [notes] NVARCHAR(MAX)\n)");
+    }
+
+    #[test]
+    fn hana_create_table_plan_uses_nclob_for_inferred_text() {
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "notes".to_string()],
+            rows: vec![vec![serde_json::json!(1), serde_json::json!("long text")]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = data
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+
+        let plan = build_import_create_table_plan(&data, &mappings, "events", "RACE", &DatabaseType::SapHana).unwrap();
+
+        assert_eq!(plan.sql, "CREATE TABLE \"RACE\".\"events\" (\n  \"id\" BIGINT,\n  \"notes\" NCLOB\n)");
+    }
+
+    #[test]
+    fn db2_create_table_plan_uses_clob_for_inferred_text() {
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "notes".to_string()],
+            rows: vec![vec![serde_json::json!(1), serde_json::json!("long text")]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = data
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+
+        let plan = build_import_create_table_plan(&data, &mappings, "events", "APP", &DatabaseType::Db2).unwrap();
+
+        assert_eq!(plan.sql, "CREATE TABLE \"APP\".\"events\" (\n  \"id\" BIGINT,\n  \"notes\" CLOB\n)");
+    }
+
+    #[test]
+    fn oscar_create_table_plan_uses_clob_and_native_oscar_types() {
+        let data = ParsedImportFile {
+            columns: vec![
+                "id".to_string(),
+                "active".to_string(),
+                "amount".to_string(),
+                "created_on".to_string(),
+                "created_at".to_string(),
+                "notes".to_string(),
+            ],
+            rows: vec![vec![
+                serde_json::json!(1),
+                serde_json::json!(true),
+                serde_json::json!("12.5"),
+                serde_json::json!("2026-07-07"),
+                serde_json::json!("2026-07-07 08:15:00"),
+                serde_json::json!("long text"),
+            ]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = data
+            .columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+
+        let plan = build_import_create_table_plan(&data, &mappings, "events", "SYSDBA", &DatabaseType::Oscar).unwrap();
+
+        assert_eq!(
+            plan.sql,
+            "CREATE TABLE \"SYSDBA\".\"events\" (\n  \"id\" BIGINT,\n  \"active\" BOOLEAN,\n  \"amount\" DOUBLE,\n  \"created_on\" DATE,\n  \"created_at\" TIMESTAMP,\n  \"notes\" CLOB\n)"
+        );
     }
 
     #[test]
@@ -10674,6 +14119,7 @@ mod tests {
                 source_column: column.clone(),
                 target_column: column.clone(),
                 target_data_type: None,
+                generator: None,
             })
             .collect::<Vec<_>>();
 
@@ -10703,11 +14149,13 @@ mod tests {
                 source_column: "code".to_string(),
                 target_column: "code".to_string(),
                 target_data_type: Some("VARCHAR(32)".to_string()),
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "amount".to_string(),
                 target_column: "amount".to_string(),
                 target_data_type: Some("DECIMAL(10,2)".to_string()),
+                generator: None,
             },
         ];
 
@@ -10735,6 +14183,7 @@ mod tests {
             source_column: "name".to_string(),
             target_column: "name".to_string(),
             target_data_type: Some("VARCHAR".to_string()),
+            generator: None,
         }];
 
         for db_type in [
@@ -10756,6 +14205,115 @@ mod tests {
     }
 
     #[test]
+    fn jdbc_import_identifier_quote_recognises_mysql_family_connections() {
+        let jdbc = |fields: serde_json::Value| -> ConnectionConfig {
+            let mut config = serde_json::json!({
+                "id": "jdbc-import",
+                "name": "jdbc import",
+                "db_type": "jdbc",
+                "host": "",
+                "port": 0,
+                "username": "",
+                "password": ""
+            });
+            config.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            serde_json::from_value(config).unwrap()
+        };
+
+        // #13575: a gateway wrapper driver whose URL does not name MySQL, identified only by the
+        // product the driver reported on connect.
+        let wrapped = jdbc(serde_json::json!({
+            "connection_string": "jdbc:gateway://10.0.0.1:3306/app",
+            "database_info": { "productName": "MySQL", "driverName": "MySQL Connector/J" }
+        }));
+        assert_eq!(jdbc_import_identifier_quote(&wrapped), Some("`"));
+        assert_eq!(
+            jdbc_import_identifier_quote(&jdbc(serde_json::json!({ "connection_string": "jdbc:mariadb://db/app" }))),
+            Some("`")
+        );
+        assert_eq!(
+            jdbc_import_identifier_quote(&jdbc(serde_json::json!({ "connection_string": "jdbc:postgresql://db/app" }))),
+            None
+        );
+        assert_eq!(
+            jdbc_import_identifier_quote(&jdbc(serde_json::json!({
+                "connection_string": "jdbc:phoenix:zk1",
+                "jdbc_driver_paths": ["/drivers/phoenix-mysql-shim.jar"]
+            }))),
+            None
+        );
+        let mut native_mysql = wrapped.clone();
+        native_mysql.db_type = DatabaseType::Mysql;
+        assert_eq!(jdbc_import_identifier_quote(&native_mysql), None);
+    }
+
+    #[test]
+    fn jdbc_import_write_sql_uses_the_mysql_identifier_quote() {
+        // #13575: a generic JDBC connection to MySQL wrote ANSI double-quoted identifiers,
+        // which MySQL rejects without `ANSI_QUOTES`.
+        let columns = vec!["id".to_string(), "col_name".to_string()];
+        let mappings = columns
+            .iter()
+            .map(|column| TableImportColumnMapping {
+                source_column: column.clone(),
+                target_column: column.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+        let target_column_types =
+            vec![("id".to_string(), "INT".to_string()), ("col_name".to_string(), "VARCHAR(100)".to_string())];
+        let rows = vec![vec![serde_json::json!("1"), serde_json::json!("Ada")]];
+        let insert_sql = |identifier_quote: Option<&str>| {
+            build_import_execution_batches(
+                &rows,
+                None,
+                &columns,
+                &mappings,
+                &target_column_types,
+                "table_b",
+                "",
+                &DatabaseType::Jdbc,
+                false,
+                identifier_quote,
+                TableImportConflictPolicy::Error,
+                &[],
+                None,
+                None,
+                0,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|batch| batch.sql)
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(insert_sql(Some("`")), vec!["INSERT INTO `table_b` (`id`, `col_name`) VALUES\n('1', 'Ada')"]);
+        let data =
+            ParsedImportFile { columns: columns.clone(), rows: rows.clone(), total_rows: 1, effective_encoding: None };
+        let typed_mappings = mappings
+            .iter()
+            .map(|mapping| TableImportColumnMapping {
+                target_data_type: Some("VARCHAR(100)".to_string()),
+                ..mapping.clone()
+            })
+            .collect::<Vec<_>>();
+        let plan = build_import_create_table_plan_with_identifier_quote(
+            &data,
+            &typed_mappings,
+            "table_b",
+            "",
+            &DatabaseType::Jdbc,
+            Some("`"),
+        )
+        .unwrap();
+        assert_eq!(plan.sql, "CREATE TABLE `table_b` (\n  `id` VARCHAR(100),\n  `col_name` VARCHAR(100)\n)");
+
+        // Other generic JDBC targets keep the previous SQL.
+        assert_eq!(insert_sql(None), vec!["INSERT INTO \"table_b\" (\"id\", \"col_name\") VALUES\n('1', 'Ada')"]);
+    }
+
+    #[test]
     fn create_table_plan_rejects_unsafe_user_defined_column_type() {
         let data = ParsedImportFile {
             columns: vec!["name".to_string()],
@@ -10767,6 +14325,7 @@ mod tests {
             source_column: "name".to_string(),
             target_column: "name".to_string(),
             target_data_type: Some("TEXT, injected INT".to_string()),
+            generator: None,
         }];
 
         let error = build_import_create_table_plan(&data, &mappings, "users", "", &DatabaseType::Mysql).unwrap_err();
@@ -10781,11 +14340,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "user_id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "display_name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let data = ParsedImportFile {
@@ -10815,11 +14376,323 @@ mod tests {
     }
 
     #[test]
+    fn hana_import_uses_schema_qualified_single_row_insert() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "ID".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "NAME".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "name".to_string()],
+            rows: vec![
+                vec![serde_json::json!(1), serde_json::json!("Ada")],
+                vec![serde_json::json!(2), serde_json::json!("Grace")],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[("ID".to_string(), "BIGINT".to_string()), ("NAME".to_string(), "NCLOB".to_string())],
+            "USERS",
+            "RACE",
+            &DatabaseType::SapHana,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"RACE\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(),
+                    row_count: 1,
+                },
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"RACE\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(),
+                    row_count: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn db2_import_uses_schema_qualified_multi_row_insert() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "ID".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "NAME".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "name".to_string()],
+            rows: vec![
+                vec![serde_json::json!(1), serde_json::json!("Ada")],
+                vec![serde_json::json!(2), serde_json::json!("Grace")],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[("ID".to_string(), "BIGINT".to_string()), ("NAME".to_string(), "VARCHAR(128)".to_string())],
+            "USERS",
+            "APP",
+            &DatabaseType::Db2,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![ImportSqlBatch {
+                sql: "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada'),\n(2, 'Grace')".to_string(),
+                row_count: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn oscar_import_uses_schema_qualified_single_row_inserts_with_literal_backslashes() {
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "ID".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "active".to_string(),
+                target_column: "ACTIVE".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "path".to_string(),
+                target_column: "PATH".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string(), "active".to_string(), "path".to_string()],
+            rows: vec![
+                vec![serde_json::json!(1), serde_json::json!(true), serde_json::json!(r"C:\tmp\o'clock")],
+                vec![serde_json::json!(2), serde_json::json!(false), serde_json::json!("Grace")],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[
+                ("ID".to_string(), "BIGINT".to_string()),
+                ("ACTIVE".to_string(), "BOOLEAN".to_string()),
+                ("PATH".to_string(), "CLOB".to_string()),
+            ],
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            500,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(1, TRUE, 'C:\\tmp\\o''clock')"
+                        .to_string(),
+                    row_count: 1,
+                },
+                ImportSqlBatch {
+                    sql: "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"ACTIVE\", \"PATH\") VALUES\n(2, FALSE, 'Grace')"
+                        .to_string(),
+                    row_count: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn transwarp_import_batches_preserve_values_across_multiple_statements() {
+        let mappings = vec!["id", "label", "payload"]
+            .into_iter()
+            .map(|name| TableImportColumnMapping {
+                source_column: name.to_string(),
+                target_column: name.to_string(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+        let data = ParsedImportFile {
+            columns: vec!["id".into(), "label".into(), "payload".into()],
+            rows: (0..205)
+                .map(|index| {
+                    vec![
+                        serde_json::json!(index),
+                        if index == 101 { serde_json::Value::Null } else { serde_json::json!("dbx\u{4e2d}\u{6587}'s") },
+                        serde_json::json!(r#"{"key":[1,2]}"#),
+                    ]
+                })
+                .collect(),
+            total_rows: 205,
+            effective_encoding: None,
+        };
+        let batches =
+            build_import_insert_batches(&data, &mappings, &[], "events", "analytics", &DatabaseType::Transwarp, 500)
+                .unwrap();
+        assert_eq!(batches.iter().map(|batch| batch.row_count).collect::<Vec<_>>(), vec![100, 100, 5]);
+        assert!(batches.iter().all(|batch| batch
+            .sql
+            .starts_with("INSERT INTO `analytics`.`events` (`id`, `label`, `payload`)\nSELECT ")));
+        assert!(batches[0].sql.contains("dbx\u{4e2d}\u{6587}''s"));
+        assert!(batches[1].sql.contains("SELECT 101, NULL"));
+        assert!(batches[2].sql.contains("SELECT 204,"));
+    }
+
+    #[test]
+    fn starrocks_csv_json_array_import_uses_typed_json_expression() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["organization_path".to_string()],
+            vec![Some("array<json>".to_string())],
+        );
+        let rows = vec![vec![serde_json::json!(r#"[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]"#)]];
+
+        assert_eq!(
+            import_value_rows_sql(&rows, &plan, &DatabaseType::StarRocks, false, None, 0),
+            vec![r#"(CAST(PARSE_JSON('[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]') AS ARRAY<JSON>))"#]
+        );
+    }
+
+    #[test]
+    fn import_conflict_policy_keeps_default_and_skip_sql_unchanged() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["id".to_string(), "name".to_string()],
+            vec![Some("integer".to_string()), Some("text".to_string())],
+        );
+        let rows = vec![vec![serde_json::json!(1), serde_json::json!("Ada")]];
+
+        let default_batches = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(default_batches[0].sql, "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES\n(1, 'Ada')");
+
+        let skip_batches = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Skip,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            skip_batches[0].sql,
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES\n(1, 'Ada')\nON CONFLICT DO NOTHING"
+        );
+    }
+
+    #[test]
+    fn update_existing_sql_uses_composite_primary_key_and_only_updates_non_keys() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2, 3],
+            vec!["tenant_id".to_string(), "id".to_string(), "name".to_string(), "status".to_string()],
+            vec![None, None, None, None],
+        );
+        let rows = vec![vec![
+            serde_json::json!(7),
+            serde_json::json!(42),
+            serde_json::json!("Ada"),
+            serde_json::json!("active"),
+        ]];
+
+        let postgres = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::UpdateExisting,
+            &["tenant_id".to_string(), "id".to_string()],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        assert!(postgres[0].sql.contains("ON CONFLICT (\"tenant_id\", \"id\") DO UPDATE SET"));
+        assert!(postgres[0].sql.contains("\"name\" = EXCLUDED.\"name\""));
+        assert!(postgres[0].sql.contains("\"status\" = EXCLUDED.\"status\""));
+        assert!(!postgres[0].sql.contains("\"id\" = EXCLUDED.\"id\""));
+        assert_eq!(postgres[0].row_count, 1);
+
+        let mysql = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "",
+            &DatabaseType::Mysql,
+            false,
+            TableImportConflictPolicy::UpdateExisting,
+            &["tenant_id".to_string(), "id".to_string()],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        assert!(mysql[0].sql.contains("ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `status` = VALUES(`status`)"));
+        assert!(!mysql[0].sql.contains("`id` = VALUES(`id`)"));
+    }
+
+    #[test]
     fn iris_import_uses_single_row_values_statements() {
         let mappings = vec![TableImportColumnMapping {
             source_column: "id".to_string(),
             target_column: "id".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let data = ParsedImportFile {
             columns: vec!["id".to_string()],
@@ -10839,10 +14712,66 @@ mod tests {
     }
 
     #[test]
+    fn oceanbase_oracle_import_batches_rows_through_insert_all() {
+        let mappings = vec![TableImportColumnMapping {
+            source_column: "id".to_string(),
+            target_column: "id".to_string(),
+            target_data_type: None,
+            generator: None,
+        }];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string()],
+            rows: vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)], vec![serde_json::json!(3)]],
+            total_rows: 3,
+            effective_encoding: None,
+        };
+
+        let batches =
+            build_import_insert_batches(&data, &mappings, &[], "items", "SQLUSER", &DatabaseType::OceanbaseOracle, 100)
+                .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT ALL\nINTO \"SQLUSER\".\"items\" (\"id\") VALUES (1)\nINTO \"SQLUSER\".\"items\" (\"id\") VALUES (2)\nINTO \"SQLUSER\".\"items\" (\"id\") VALUES (3)\nSELECT 1 FROM dual"
+        );
+        assert_eq!(batches[0].row_count, 3);
+    }
+
+    #[test]
+    fn oceanbase_oracle_import_keeps_single_row_values_statement() {
+        let mappings = vec![TableImportColumnMapping {
+            source_column: "id".to_string(),
+            target_column: "id".to_string(),
+            target_data_type: None,
+            generator: None,
+        }];
+        let data = ParsedImportFile {
+            columns: vec!["id".to_string()],
+            rows: vec![vec![serde_json::json!(1)]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+
+        let batches =
+            build_import_insert_batches(&data, &mappings, &[], "items", "SQLUSER", &DatabaseType::OceanbaseOracle, 100)
+                .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].sql, "INSERT INTO \"SQLUSER\".\"items\" (\"id\") VALUES\n(1)");
+        assert_eq!(batches[0].row_count, 1);
+    }
+
+    #[test]
     fn import_batch_row_limits_match_database_dialects() {
         assert_eq!(effective_import_batch_size(&DatabaseType::Oracle, 1000), 500);
-        assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1000), 1);
+        // OceanBase's Oracle mode shares the INSERT ALL template with Oracle, so the
+        // importer may batch rows instead of issuing one INSERT per row.
+        assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1000), 500);
+        assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Postgres, 1000), 1000);
@@ -10857,11 +14786,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "target".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "target".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
 
@@ -10878,11 +14809,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let rows = vec![vec![serde_json::json!(1), serde_json::json!("Ada")]];
@@ -10905,11 +14838,11 @@ mod tests {
 
     #[test]
     fn postgres_copy_text_batch_preserves_nulls_and_control_characters() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0, 1],
-            target_columns: vec!["id".to_string(), "payload".to_string()],
-            column_types: vec![Some("integer".to_string()), Some("text".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["id".to_string(), "payload".to_string()],
+            vec![Some("integer".to_string()), Some("text".to_string())],
+        );
         let (sql, data) = build_postgres_copy_text_batch(
             &[
                 vec![serde_json::json!(1), serde_json::json!("a\\b\tline\nnext\u{000B}")],
@@ -11004,19 +14937,17 @@ mod tests {
             is_computed,
             is_hidden,
             generated_always_type: i32::from(is_hidden),
+            computed_clause: None,
         }
     }
 
     #[test]
     fn sqlserver_bulk_plan_uses_staging_conversions_and_identity_scope() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0, 1, 2, 3, 4],
-            target_columns: vec!["id", "occurred_at", "amount", "name", "payload"]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            column_types: vec![None; 5],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2, 3, 4],
+            vec!["id", "occurred_at", "amount", "name", "payload"].into_iter().map(str::to_string).collect(),
+            vec![None; 5],
+        );
         let metadata = vec![
             sqlserver_test_column("id", "int", true, false, false),
             sqlserver_test_column("occurred_at", "datetime2(7)", false, false, false),
@@ -11042,11 +14973,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_binary_route_accepts_only_unambiguous_hex_values() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["payload".to_string()],
-            column_types: vec![Some("varbinary(max)".to_string())],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["payload".to_string()],
+            vec![Some("varbinary(max)".to_string())],
+        );
         let bulk_plan = SqlServerBulkImportPlan {
             target_table: "[dbo].[events]".to_string(),
             target_columns: vec!["payload".to_string()],
@@ -11085,14 +15016,73 @@ mod tests {
             "dbo",
             &DatabaseType::SqlServer,
             false,
+            TableImportConflictPolicy::Error,
+            &[],
             None,
             None,
+            0,
         )
         .unwrap();
         assert_eq!(
             fallback[0].sql,
             "INSERT INTO [dbo].[events] ([payload]) VALUES\n(CONVERT(varbinary(max), N'plain'))"
         );
+    }
+
+    #[test]
+    fn sqlserver_bulk_binary_route_rejects_generator_mapped_binary_columns() {
+        let generated_binary_plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["payload".to_string()],
+            vec![ImportColumnSource::Generator(TableImportGenerator::Uuid)],
+            vec![Some("varbinary(max)".to_string())],
+        );
+        let binary_bulk_plan = SqlServerBulkImportPlan {
+            target_table: "[dbo].[events]".to_string(),
+            target_columns: vec!["payload".to_string()],
+            target_types: vec!["varbinary(max)".to_string()],
+            requires_identity_insert: false,
+        };
+
+        // Generator values are not hex-encoded, so the staging CONVERT(..., 1)
+        // would fail per row at write time; the bulk route must decline.
+        assert!(sqlserver_bulk_plans_for_rows(
+            &DatabaseType::SqlServer,
+            Some(&generated_binary_plan),
+            Some(&binary_bulk_plan),
+            &[vec![serde_json::json!("0x00ff")], vec![serde_json::Value::Null]],
+        )
+        .is_none());
+
+        let generated_text_plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["name".to_string()],
+            vec![ImportColumnSource::Generator(TableImportGenerator::Uuid)],
+            vec![Some("nvarchar(100)".to_string())],
+        );
+        let text_bulk_plan = SqlServerBulkImportPlan {
+            target_table: "[dbo].[events]".to_string(),
+            target_columns: vec!["name".to_string()],
+            target_types: vec!["nvarchar(100)".to_string()],
+            requires_identity_insert: false,
+        };
+
+        // Non-binary generator columns stay on the bulk route.
+        assert!(sqlserver_bulk_plans_for_rows(
+            &DatabaseType::SqlServer,
+            Some(&generated_text_plan),
+            Some(&text_bulk_plan),
+            &[vec![serde_json::json!("row1")]],
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn import_truncate_uses_db2_immediate_and_keeps_other_engines_unchanged() {
+        assert_eq!(
+            truncate_sql("WORKFLOW_MATCH_LIST", "DB2INST1", &DatabaseType::Db2),
+            "TRUNCATE TABLE \"DB2INST1\".\"WORKFLOW_MATCH_LIST\" IMMEDIATE"
+        );
+        assert_eq!(truncate_sql("events", "public", &DatabaseType::Postgres), "TRUNCATE TABLE \"public\".\"events\"");
+        assert_eq!(truncate_sql("events", "main", &DatabaseType::Sqlite), "DELETE FROM \"main\".\"events\"");
     }
 
     #[test]
@@ -11137,11 +15127,7 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_plan_omits_unmapped_identity_and_default_columns() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["name".to_string()],
-            column_types: vec![None],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(vec![0], vec!["name".to_string()], vec![None]);
         let metadata = vec![
             sqlserver_test_column("id", "int", true, false, false),
             sqlserver_test_column("name", "nvarchar(100)", false, false, false),
@@ -11159,11 +15145,7 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_plan_rejects_non_insertable_and_unsupported_columns() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["version".to_string()],
-            column_types: vec![None],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(vec![0], vec!["version".to_string()], vec![None]);
 
         let rowversion = vec![sqlserver_test_column("version", "rowversion", false, false, false)];
         let error = compile_sqlserver_bulk_import_plan(&import_plan, &rowversion, "events", "dbo").unwrap_err();
@@ -11180,11 +15162,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_rows_are_textual_and_reject_structured_values_before_write() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0, 1, 2],
-            target_columns: vec!["enabled", "amount", "name"].into_iter().map(str::to_string).collect(),
-            column_types: vec![Some("bit".to_string()), Some("decimal(38,10)".to_string()), None],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2],
+            vec!["enabled", "amount", "name"].into_iter().map(str::to_string).collect(),
+            vec![Some("bit".to_string()), Some("decimal(38,10)".to_string()), None],
+        );
         let row = vec![serde_json::json!(true), serde_json::json!("12.3400"), serde_json::Value::Null];
 
         assert_eq!(
@@ -11200,11 +15182,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_normalizes_zero_fraction_values_for_integer_targets() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0, 1, 2],
-            target_columns: vec!["id".to_string(), "enabled".to_string(), "amount".to_string()],
-            column_types: vec![Some("bigint".to_string()), Some("bit".to_string()), Some("decimal(10,2)".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2],
+            vec!["id".to_string(), "enabled".to_string(), "amount".to_string()],
+            vec![Some("bigint".to_string()), Some("bit".to_string()), Some("decimal(10,2)".to_string())],
+        );
 
         assert_eq!(
             sqlserver_bulk_text_row(
@@ -11221,11 +15203,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_converts_wide_large_batches_one_row_at_a_time() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["payload".to_string()],
-            column_types: vec![Some("nvarchar(max)".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["payload".to_string()],
+            vec![Some("nvarchar(max)".to_string())],
+        );
         let wide_value = "x".repeat(1024 * 1024);
         let rows = (0..32).map(|_| vec![serde_json::json!(&wide_value)]).collect::<Vec<_>>();
 
@@ -11239,11 +15221,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_rejects_a_single_row_over_the_converted_memory_limit_before_cloning() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["payload".to_string()],
-            column_types: vec![Some("nvarchar(max)".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["payload".to_string()],
+            vec![Some("nvarchar(max)".to_string())],
+        );
         let value = "x".repeat(SQLSERVER_BULK_ROW_MEMORY_BYTES / 3 + 1);
 
         let error =
@@ -11257,11 +15239,11 @@ mod tests {
 
     #[test]
     fn sqlserver_bulk_route_requires_native_plan_and_scalar_rows() {
-        let import_plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["name".to_string()],
-            column_types: vec![Some("nvarchar(100)".to_string())],
-        };
+        let import_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["name".to_string()],
+            vec![Some("nvarchar(100)".to_string())],
+        );
         let bulk_plan = SqlServerBulkImportPlan {
             target_table: "[dbo].[events]".to_string(),
             target_columns: vec!["name".to_string()],
@@ -11312,7 +15294,7 @@ mod tests {
     #[tokio::test]
     async fn sqlserver_staging_cleanup_failure_invalidates_cached_pool() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let pool_key = "sqlserver-cleanup-failure";
         let database_path = dir.path().join("target.db");
@@ -11360,7 +15342,7 @@ mod tests {
         use std::sync::Arc;
 
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let pool_key = "cancel-sql-sub-batches:session:import";
         let database_path = dir.path().join("target.db");
@@ -11374,15 +15356,16 @@ mod tests {
 
         let rows =
             vec![vec![serde_json::json!("a".repeat(300 * 1024))], vec![serde_json::json!("b".repeat(300 * 1024))]];
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["payload".to_string()],
-            column_types: vec![Some("text".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["payload".to_string()],
+            vec![Some("text".to_string())],
+        );
         let cancellation_checks = Arc::new(AtomicUsize::new(0));
         let checks_for_import = cancellation_checks.clone();
         let mut postgres_copy_accumulator = None;
         let mut sqlite_append_transaction = None;
+        let mut import_failures = ImportFailureSink::default();
         let mut db_write_ms = 0;
         let mut statement_count = 0;
 
@@ -11407,11 +15390,19 @@ mod tests {
             &DatabaseType::Sqlite,
             &TableImportMode::Append,
             false,
-            &mut postgres_copy_accumulator,
             &mut sqlite_append_transaction,
+            &mut postgres_copy_accumulator,
             false,
             None,
+            TableImportConflictPolicy::Error,
+            &[],
             None,
+            // Pin the legacy 512 KiB cap so the two 300 KiB rows form separate
+            // batches and the cancellation check lands between writes.
+            Some(512 * 1024),
+            0,
+            false,
+            &mut import_failures,
             &mut db_write_ms,
             &mut statement_count,
         )
@@ -11427,7 +15418,7 @@ mod tests {
     #[tokio::test]
     async fn pending_postgres_copy_is_not_flushed_after_cancellation() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let mut accumulator = Some(PostgresCopyAccumulator::with_limits("COPY items".to_string(), 1024, 100));
         accumulator.as_mut().unwrap().append_row(b"1\n");
@@ -11455,13 +15446,10 @@ mod tests {
     #[tokio::test]
     async fn postgres_copy_internal_flush_stops_before_write_when_cancelled() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["id".to_string()],
-            column_types: vec![Some("integer".to_string())],
-        };
+        let plan =
+            CompiledImportPlan::from_source_indexes(vec![0], vec!["id".to_string()], vec![Some("integer".to_string())]);
         let rows = vec![vec![serde_json::json!(1)]];
         let mut accumulator = PostgresCopyAccumulator::with_limits("COPY items".to_string(), 1, 100);
         let mut db_write_ms = 0;
@@ -11476,6 +15464,7 @@ mod tests {
             &plan,
             None,
             &mut accumulator,
+            0,
             &mut db_write_ms,
             &mut statement_count,
         )
@@ -11490,11 +15479,11 @@ mod tests {
 
     #[test]
     fn postgres_copy_normalizes_zero_fraction_integer_values_for_integer_targets() {
-        let plan = CompiledImportPlan {
-            mapped_source_indexes: vec![0, 1, 2],
-            target_columns: vec!["small_value".to_string(), "big_value".to_string(), "label".to_string()],
-            column_types: vec![Some("smallint".to_string()), Some("bigint".to_string()), Some("text".to_string())],
-        };
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2],
+            vec!["small_value".to_string(), "big_value".to_string(), "label".to_string()],
+            vec![Some("smallint".to_string()), Some("bigint".to_string()), Some("text".to_string())],
+        );
         let (sql, data) = build_postgres_copy_text_batch(
             &[vec![serde_json::json!("1.0"), serde_json::json!(2.0), serde_json::json!("3.0")]],
             &plan,
@@ -11557,11 +15546,7 @@ mod tests {
     }
 
     fn sqlite_append_test_plan() -> CompiledImportPlan {
-        CompiledImportPlan {
-            mapped_source_indexes: vec![0],
-            target_columns: vec!["id".to_string()],
-            column_types: vec![Some("integer".to_string())],
-        }
+        CompiledImportPlan::from_source_indexes(vec![0], vec!["id".to_string()], vec![Some("integer".to_string())])
     }
 
     struct SqliteAppendTestContext {
@@ -11579,7 +15564,7 @@ mod tests {
     impl SqliteAppendTestContext {
         async fn new(test_name: &str, max_rows: usize) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+            let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
             let state = AppState::new(storage);
             let pool_key = format!("{test_name}:session:import");
             let database_path = dir.path().join("target.db");
@@ -11606,6 +15591,7 @@ mod tests {
 
         async fn append(&mut self, ids: &[i64]) -> Result<usize, ImportRowsBatchError> {
             let rows = ids.iter().map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>();
+            let mut import_failures = ImportFailureSink::default();
             execute_import_rows_batch(
                 &self.state,
                 &self.pool_key,
@@ -11628,7 +15614,13 @@ mod tests {
                 &mut self.transaction,
                 false,
                 None,
+                TableImportConflictPolicy::Error,
+                &[],
                 None,
+                None,
+                0,
+                false,
+                &mut import_failures,
                 &mut self.db_write_ms,
                 &mut self.statement_count,
             )
@@ -11695,7 +15687,7 @@ mod tests {
     #[tokio::test]
     async fn delimited_sqlite_append_import_flushes_the_final_window() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let connection_id = "sqlite-delimited-append";
         let pool_key = format!("{connection_id}:session:import");
@@ -11739,11 +15731,13 @@ mod tests {
                     source_column: "id".to_string(),
                     target_column: "id".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
                 TableImportColumnMapping {
                     source_column: "name".to_string(),
                     target_column: "name".to_string(),
                     target_data_type: None,
+                    generator: None,
                 },
             ],
             mode: TableImportMode::Append,
@@ -11751,7 +15745,10 @@ mod tests {
             batch_size: 2,
             date_time_format: None,
             prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
             retain_source: false,
+            continue_on_error: false,
         };
 
         let summary = import_table_file_core(
@@ -11778,11 +15775,544 @@ mod tests {
         );
     }
 
+    // A session-scoped pool keeps a single connection, and the transactional batch path holds
+    // it for a whole chunk, so the keepalive probe cannot check out a connection while the
+    // import is running. The import must therefore advertise its pool as busy for its whole
+    // run; otherwise the probe invalidates the healthy pool and the next chunk fails with
+    // "Connection not found for transaction".
+    #[tokio::test]
+    async fn truncate_import_marks_its_pool_active_until_it_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-truncate-activity";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER, name TEXT)").await.unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite truncate activity test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        let data_path = dir.path().join("rows.txt");
+        std::fs::write(&data_path, b"id%name\n1%Ada\n2%Grace\n3%Linus\n").unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-truncate-activity".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Delimited),
+            parse_options: TableImportParseOptions {
+                delimiter: Some("%".to_string()),
+                ..TableImportParseOptions::default()
+            },
+            mappings: vec![
+                TableImportColumnMapping {
+                    source_column: "id".to_string(),
+                    target_column: "id".to_string(),
+                    target_data_type: None,
+                    generator: None,
+                },
+                TableImportColumnMapping {
+                    source_column: "name".to_string(),
+                    target_column: "name".to_string(),
+                    target_data_type: None,
+                    generator: None,
+                },
+            ],
+            mode: TableImportMode::Truncate,
+            create_table: false,
+            batch_size: 2,
+            date_time_format: None,
+            prepared_source: None,
+            skip_duplicate_rows: false,
+            conflict_policy: None,
+            retain_source: false,
+            continue_on_error: false,
+        };
+
+        let mut active_during_import = Vec::new();
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |progress| {
+                active_during_import.push((progress.status, state.running_queries.is_pool_active(&pool_key)));
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.rows_imported, 3);
+        assert!(!active_during_import.is_empty(), "the import must report progress while it owns the pool");
+        for (status, active) in &active_during_import {
+            assert!(active, "progress event {status:?} happened while the import's pool was idle to sweeps");
+        }
+        assert!(
+            !state.running_queries.is_pool_active(&pool_key),
+            "the import must release its pool registration when it finishes"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_update_existing_import_counts_updated_rows_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-update-existing";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(
+            &sqlite,
+            "CREATE TABLE items (tenant_id INTEGER, id INTEGER, name TEXT, PRIMARY KEY (tenant_id, id))",
+        )
+        .await
+        .unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "INSERT INTO items (tenant_id, id, name) VALUES (1, 1, 'Old')")
+            .await
+            .unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite update-existing test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        let data_path = dir.path().join("rows.csv");
+        std::fs::write(&data_path, b"tenant_id,id,name\n1,1,Updated\n1,2,Inserted\n").unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-update-existing".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Csv),
+            parse_options: TableImportParseOptions::default(),
+            mappings: ["tenant_id", "id", "name"]
+                .into_iter()
+                .map(|column| TableImportColumnMapping {
+                    source_column: column.to_string(),
+                    target_column: column.to_string(),
+                    target_data_type: None,
+                    generator: None,
+                })
+                .collect(),
+            mode: TableImportMode::Append,
+            create_table: false,
+            batch_size: 2,
+            date_time_format: None,
+            prepared_source: None,
+            retain_source: false,
+            conflict_policy: Some(TableImportConflictPolicy::UpdateExisting),
+            skip_duplicate_rows: false,
+            continue_on_error: false,
+        };
+
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.rows_imported, 2);
+        let rows =
+            crate::db::sqlite::execute_query(&sqlite, "SELECT tenant_id, id, name FROM items ORDER BY tenant_id, id")
+                .await
+                .unwrap()
+                .rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![serde_json::json!(1), serde_json::json!(1), serde_json::json!("Updated")],
+                vec![serde_json::json!(1), serde_json::json!(2), serde_json::json!("Inserted")],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_continue_on_error_skips_failed_rows_and_reports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-continue-on-error";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite continue-on-error test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        let data_path = dir.path().join("rows.csv");
+        // Row 2 duplicates the primary key, so it fails while rows 1 and 3 must land.
+        std::fs::write(&data_path, b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n").unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-continue-on-error".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Csv),
+            parse_options: TableImportParseOptions::default(),
+            mappings: ["id", "name"]
+                .into_iter()
+                .map(|column| TableImportColumnMapping {
+                    source_column: column.to_string(),
+                    target_column: column.to_string(),
+                    target_data_type: None,
+                    generator: None,
+                })
+                .collect(),
+            mode: TableImportMode::Append,
+            create_table: false,
+            batch_size: 500,
+            date_time_format: None,
+            prepared_source: None,
+            retain_source: false,
+            conflict_policy: Some(TableImportConflictPolicy::Error),
+            skip_duplicate_rows: false,
+            continue_on_error: true,
+        };
+
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.rows_imported, 2);
+        assert_eq!(summary.rows_failed, 1);
+        assert!(!summary.failures_truncated);
+        assert_eq!(summary.failures.len(), 1);
+        assert_eq!(summary.failures[0].row, 2);
+        assert_eq!(summary.failures[0].table, "items");
+        assert!(
+            summary.failures[0].error.to_ascii_lowercase().contains("unique")
+                || summary.failures[0].error.to_ascii_lowercase().contains("constraint"),
+            "unexpected failure message: {}",
+            summary.failures[0].error
+        );
+        let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
+        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_import_still_aborts_on_a_failed_batch_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-stop-on-error";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite stop-on-error test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        let data_path = dir.path().join("rows.csv");
+        std::fs::write(&data_path, b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n").unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-stop-on-error".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Csv),
+            parse_options: TableImportParseOptions::default(),
+            mappings: ["id", "name"]
+                .into_iter()
+                .map(|column| TableImportColumnMapping {
+                    source_column: column.to_string(),
+                    target_column: column.to_string(),
+                    target_data_type: None,
+                    generator: None,
+                })
+                .collect(),
+            mode: TableImportMode::Append,
+            create_table: false,
+            batch_size: 500,
+            date_time_format: None,
+            prepared_source: None,
+            retain_source: false,
+            conflict_policy: Some(TableImportConflictPolicy::Error),
+            skip_duplicate_rows: false,
+            continue_on_error: false,
+        };
+
+        let error = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            error.to_ascii_lowercase().contains("unique") || error.to_ascii_lowercase().contains("constraint"),
+            "unexpected error: {error}"
+        );
+        let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT COUNT(*) FROM items").await.unwrap().rows;
+        assert_eq!(rows, vec![vec![serde_json::json!(0)]]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_truncate_import_with_continue_on_error_notes_truncated_table_on_fatal_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-truncate-note-continue";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "INSERT INTO items VALUES (999, 'old')").await.unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite truncate note continue-on-error test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        // The valid INSERTs are prefetched before the truncate; the trailing unterminated
+        // literal only surfaces at EOF, which is a fatal error even under continue-on-error
+        // (it kills the source stream, not a single row).
+        let data_path = dir.path().join("rows.sql");
+        std::fs::write(
+            &data_path,
+            b"INSERT INTO items (id, name) VALUES (1, 'Ada');\nINSERT INTO items (id, name) VALUES (2, 'Grace');\nINSERT INTO items (id, name) VALUES (3, 'Linus');\nINSERT INTO items (id, name) VALUES (4, 'Broken\n",
+        )
+        .unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-truncate-note-continue".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Sql),
+            parse_options: TableImportParseOptions::default(),
+            mappings: ["id", "name"]
+                .into_iter()
+                .map(|column| TableImportColumnMapping {
+                    source_column: column.to_string(),
+                    target_column: column.to_string(),
+                    target_data_type: None,
+                    generator: None,
+                })
+                .collect(),
+            mode: TableImportMode::Truncate,
+            create_table: false,
+            batch_size: 2,
+            date_time_format: None,
+            prepared_source: None,
+            retain_source: false,
+            conflict_policy: Some(TableImportConflictPolicy::Error),
+            skip_duplicate_rows: false,
+            continue_on_error: true,
+        };
+
+        let error = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.contains("Import into table 'items' failed"), "unexpected terminal error: {error}");
+        assert!(error.contains("the table was already truncated"), "terminal error must explain the truncate: {error}");
+        // The standalone truncate cannot be rolled back; only rows delivered before the
+        // fatal error remain, which is exactly why the error message must mention it.
+        // (Row 3 was still buffered in the stream when the EOF error surfaced, so the
+        // stream drops it together with the failure — pre-existing behavior.)
+        let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT id FROM items ORDER BY id").await.unwrap().rows;
+        assert_eq!(rows, vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_truncate_import_without_continue_on_error_keeps_error_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let connection_id = "sqlite-truncate-note-default";
+        let pool_key = format!("{connection_id}:session:import");
+        let database_path = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database_path.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        crate::db::sqlite::execute_query(&sqlite, "INSERT INTO items VALUES (999, 'old')").await.unwrap();
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(pool_key.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": "SQLite truncate note default test",
+            "db_type": "sqlite",
+            "host": "",
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": database_path.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert(connection_id.to_string(), config);
+        // The transactional path rolls the truncate back with the failed batch, so the
+        // pre-existing row survives and the error must not claim the table was truncated.
+        let data_path = dir.path().join("rows.csv");
+        std::fs::write(&data_path, b"id,name\n1,Ada\n1,Duplicate\n2,Bob\n").unwrap();
+        let request = TableImportRequest {
+            import_id: "sqlite-truncate-note-default".to_string(),
+            connection_id: connection_id.to_string(),
+            database: String::new(),
+            schema: String::new(),
+            table: "items".to_string(),
+            file_path: data_path.to_string_lossy().to_string(),
+            source_ref: None,
+            source_format: Some(TableImportSourceFormat::Csv),
+            parse_options: TableImportParseOptions::default(),
+            mappings: ["id", "name"]
+                .into_iter()
+                .map(|column| TableImportColumnMapping {
+                    source_column: column.to_string(),
+                    target_column: column.to_string(),
+                    target_data_type: None,
+                    generator: None,
+                })
+                .collect(),
+            mode: TableImportMode::Truncate,
+            create_table: false,
+            batch_size: 500,
+            date_time_format: None,
+            prepared_source: None,
+            retain_source: false,
+            conflict_policy: Some(TableImportConflictPolicy::Error),
+            skip_duplicate_rows: false,
+            continue_on_error: false,
+        };
+
+        let error = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            &pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.contains("Import into table 'items' failed"), "unexpected terminal error: {error}");
+        assert!(!error.contains("truncated"), "error must not mention a truncate that rolled back: {error}");
+        let rows =
+            crate::db::sqlite::execute_query(&sqlite, "SELECT id, name FROM items ORDER BY id").await.unwrap().rows;
+        assert_eq!(rows, vec![vec![serde_json::json!(999), serde_json::json!("old")]]);
+    }
+
     #[tokio::test]
     async fn preview_missing_source_fails_before_parsing() {
         let path = std::env::temp_dir().join(format!("dbx-missing-import-{}.csv", uuid::Uuid::new_v4()));
         let error = preview_table_import_file_with_request(TableImportPreviewRequest {
             file_path: path.to_string_lossy().to_string(),
+            connection_id: None,
+            database: None,
             source_ref: Some("missing".to_string()),
             source_format: Some(TableImportSourceFormat::Csv),
             parse_options: TableImportParseOptions::default(),
@@ -11801,11 +16331,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let data = ParsedImportFile {
@@ -11830,11 +16362,6 @@ mod tests {
 
     #[test]
     fn import_insert_batches_split_long_rows_by_sql_size() {
-        let mappings = vec![TableImportColumnMapping {
-            source_column: "payload".to_string(),
-            target_column: "payload".to_string(),
-            target_data_type: None,
-        }];
         let data = ParsedImportFile {
             columns: vec!["payload".to_string()],
             rows: (0..4).map(|index| vec![serde_json::json!(format!("{index}{}", "x".repeat(180 * 1024)))]).collect(),
@@ -11842,9 +16369,27 @@ mod tests {
             effective_encoding: None,
         };
 
-        let batches =
-            build_import_insert_batches(&data, &mappings, &[], "events", "public", &DatabaseType::Postgres, 500)
-                .unwrap();
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["payload".to_string()],
+            vec![Some("text".to_string())],
+        );
+        // The default target now allows one large multi-row INSERT; pin the
+        // legacy 512 KiB cap so row-count-based splitting keeps being exercised.
+        let batches = build_import_insert_batches_with_plan(
+            &data.rows,
+            &plan,
+            "events",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            Some(512 * 1024),
+            0,
+        )
+        .unwrap();
 
         assert!(batches.len() > 1);
         assert_eq!(batches.iter().map(|batch| batch.row_count).sum::<usize>(), 4);
@@ -11858,11 +16403,13 @@ mod tests {
                 source_column: "start".to_string(),
                 target_column: "insurance_start_time".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "raw".to_string(),
                 target_column: "raw_text".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let data = ParsedImportFile {
@@ -11901,6 +16448,7 @@ mod tests {
             source_column: "created_at".to_string(),
             target_column: "created_at".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let data = ParsedImportFile {
             columns: vec!["created_at".to_string()],
@@ -11929,7 +16477,7 @@ mod tests {
     #[tokio::test]
     async fn oracle_jdbc_import_maps_xls_rows_to_insert_all() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
         let connection_id = "oracle-jdbc-import";
         let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
@@ -11954,11 +16502,13 @@ mod tests {
                 source_column: "id".to_string(),
                 target_column: "id".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "name".to_string(),
                 target_column: "name".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let data = ParsedImportFile {
@@ -11994,6 +16544,7 @@ mod tests {
             source_column: "created_at".to_string(),
             target_column: "created_at".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let excel_date_time =
             Data::DateTime(ExcelDateTime::new(45959.686111111, calamine::ExcelDateTimeType::DateTime, false));
@@ -12046,16 +16597,19 @@ mod tests {
                 source_column: "event_id".to_string(),
                 target_column: "EVENT_ID".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "created_at".to_string(),
                 target_column: "CREATED_AT".to_string(),
                 target_data_type: None,
+                generator: None,
             },
             TableImportColumnMapping {
                 source_column: "updated_at".to_string(),
                 target_column: "UPDATED_AT".to_string(),
                 target_data_type: None,
+                generator: None,
             },
         ];
         let rows = vec![vec![
@@ -12093,6 +16647,7 @@ mod tests {
             source_column: "name".to_string(),
             target_column: "name".to_string(),
             target_data_type: None,
+            generator: None,
         }];
         let data = ParsedImportFile {
             columns: vec!["name".to_string()],
@@ -12119,5 +16674,440 @@ mod tests {
                 row_count: 1,
             }]
         );
+    }
+
+    #[test]
+    fn xugu_import_insert_batches_preserve_backslashes_and_json_text() {
+        let columns = vec!["V".to_string(), "L".to_string(), "J".to_string()];
+        let types = vec![
+            ("V".to_string(), "VARCHAR(500)".to_string()),
+            ("L".to_string(), "CLOB".to_string()),
+            ("J".to_string(), "JSON".to_string()),
+        ];
+        let mappings = columns
+            .iter()
+            .map(|name| TableImportColumnMapping {
+                source_column: name.clone(),
+                target_column: name.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+        let text = "中文\\path\\o'clock\\\nnext\tline";
+        let document = r#"{"path":"C:\\tmp\\file","line":"a\nb","quote":"\"O'Brien\""}"#;
+        let data = ParsedImportFile {
+            columns,
+            rows: vec![
+                vec![serde_json::json!(text), serde_json::json!(text), serde_json::json!(document)],
+                vec![serde_json::json!(""), serde_json::Value::Null, serde_json::Value::Null],
+            ],
+            total_rows: 2,
+            effective_encoding: None,
+        };
+        let batches =
+            build_import_insert_batches(&data, &mappings, &types, "ESCAPE_TEST", "APP", &DatabaseType::Xugu, 500)
+                .unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].row_count, 2);
+        assert_eq!(
+            batches[0].sql,
+            format!(
+                "INSERT INTO \"APP\".\"ESCAPE_TEST\" (\"V\", \"L\", \"J\") VALUES\n({}, {}, {})\n('', NULL, NULL)",
+                crate::transfer::quote_string_literal(text),
+                crate::transfer::quote_string_literal(text),
+                crate::transfer::quote_string_literal(document)
+            )
+        );
+    }
+
+    #[test]
+    fn table_import_generator_parses_supported_keys() {
+        assert_eq!(TableImportGenerator::parse("uuid"), Some(TableImportGenerator::Uuid));
+        assert_eq!(TableImportGenerator::parse("uuid_v4"), Some(TableImportGenerator::Uuid));
+        assert_eq!(TableImportGenerator::parse("uuid_simple"), Some(TableImportGenerator::UuidSimple));
+        assert_eq!(TableImportGenerator::parse("uuidNoHyphens"), Some(TableImportGenerator::UuidSimple));
+        assert_eq!(TableImportGenerator::parse("current_timestamp"), Some(TableImportGenerator::CurrentTimestamp));
+        assert_eq!(TableImportGenerator::parse("now"), Some(TableImportGenerator::CurrentTimestamp));
+        assert_eq!(TableImportGenerator::parse("current_date"), Some(TableImportGenerator::CurrentDate));
+        assert_eq!(TableImportGenerator::parse("sequence"), Some(TableImportGenerator::Sequence));
+        assert_eq!(TableImportGenerator::parse("auto_increment"), Some(TableImportGenerator::Sequence));
+        assert_eq!(TableImportGenerator::parse("unknown_gen"), None);
+    }
+
+    #[test]
+    fn table_import_fixed_generator_preserves_value_verbatim() {
+        // 固定值不做大小写/连字符归一化，冒号后的内容原样保留（issue #14503）
+        assert_eq!(
+            TableImportGenerator::parse("fixed:Hello-World"),
+            Some(TableImportGenerator::Fixed("Hello-World".to_string()))
+        );
+        assert_eq!(TableImportGenerator::parse("fixed:a:b:c"), Some(TableImportGenerator::Fixed("a:b:c".to_string())));
+        assert_eq!(TableImportGenerator::parse("fixed: x "), Some(TableImportGenerator::Fixed(" x ".to_string())));
+        assert_eq!(TableImportGenerator::parse("fixed:"), Some(TableImportGenerator::Fixed(String::new())));
+        assert_eq!(TableImportGenerator::parse("FIXED:x"), Some(TableImportGenerator::Fixed("x".to_string())));
+        assert_eq!(TableImportGenerator::parse("fixed"), None);
+        assert_eq!(TableImportGenerator::Fixed("42".to_string()).generate_value(7), serde_json::json!("42"));
+    }
+
+    #[test]
+    fn import_fixed_generator_writes_escaped_constant_for_every_row() {
+        let columns = vec!["name".to_string()];
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "name".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "tag".to_string(),
+                target_data_type: None,
+                generator: Some("fixed:O'Brien-x".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "num".to_string(),
+                target_data_type: None,
+                generator: Some("fixed:42".to_string()),
+            },
+        ];
+        let plan = compile_import_plan(&columns, &mappings, &[("num".to_string(), "integer".to_string())]).unwrap();
+        let rows = vec![vec![serde_json::json!("Alice")], vec![serde_json::json!("Bob")]];
+        let batches = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].row_count, 2);
+        let sql = &batches[0].sql;
+        assert_eq!(sql.matches("'O''Brien-x'").count(), 2, "sql: {sql}");
+        // 与源数据单元格同一套字面量规则：文本形式的数字按字符串字面量写入，由数据库隐式转换
+        assert_eq!(sql.matches("'42'").count(), 2, "sql: {sql}");
+    }
+
+    #[test]
+    fn import_create_table_plan_infers_types_for_fixed_generator() {
+        let data = ParsedImportFile {
+            columns: vec!["username".to_string()],
+            rows: vec![vec![serde_json::json!("alice")]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "num".to_string(),
+                target_data_type: None,
+                generator: Some("fixed:42".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "tag".to_string(),
+                target_data_type: None,
+                generator: Some("fixed:batch-A".to_string()),
+            },
+        ];
+        let plan = build_import_create_table_plan(&data, &mappings, "accounts", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(
+            plan.columns,
+            vec![
+                ImportCreateTableColumn {
+                    name: "num".to_string(),
+                    data_type: integer_data_type(&DatabaseType::Mysql).to_string()
+                },
+                ImportCreateTableColumn { name: "tag".to_string(), data_type: "TEXT".to_string() },
+            ]
+        );
+    }
+
+    #[test]
+    fn import_plan_compiles_with_generator_without_source_column() {
+        let columns = vec!["name".to_string()];
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "id".to_string(),
+                target_data_type: None,
+                generator: Some("uuid".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "name".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "created_at".to_string(),
+                target_data_type: None,
+                generator: Some("current_timestamp".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "seq".to_string(),
+                target_data_type: None,
+                generator: Some("sequence".to_string()),
+            },
+        ];
+
+        let plan = compile_import_plan(&columns, &mappings, &[]).unwrap();
+        assert_eq!(plan.target_columns, vec!["id", "name", "created_at", "seq"]);
+        assert_eq!(
+            plan.column_sources,
+            vec![
+                ImportColumnSource::Generator(TableImportGenerator::Uuid),
+                ImportColumnSource::SourceIndex(0),
+                ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp),
+                ImportColumnSource::Generator(TableImportGenerator::Sequence),
+            ]
+        );
+
+        let rows = vec![vec![serde_json::json!("Alice")], vec![serde_json::json!("Bob")]];
+        let batches = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "users",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].row_count, 2);
+        let sql = &batches[0].sql;
+        assert!(sql.contains("INSERT INTO \"public\".\"users\" (\"id\", \"name\", \"created_at\", \"seq\") VALUES"));
+        assert!(sql.contains("'Alice'"));
+        assert!(sql.contains("'Bob'"));
+        assert!(sql.contains("CURRENT_TIMESTAMP"));
+    }
+
+    #[test]
+    fn import_create_table_plan_infers_types_for_generators() {
+        let data = ParsedImportFile {
+            columns: vec!["username".to_string()],
+            rows: vec![vec![serde_json::json!("alice")]],
+            total_rows: 1,
+            effective_encoding: None,
+        };
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "id".to_string(),
+                target_data_type: None,
+                generator: Some("uuid".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "username".to_string(),
+                target_column: "username".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "created_at".to_string(),
+                target_data_type: None,
+                generator: Some("current_timestamp".to_string()),
+            },
+        ];
+
+        let plan = build_import_create_table_plan(&data, &mappings, "accounts", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(
+            plan.columns,
+            vec![
+                ImportCreateTableColumn { name: "id".to_string(), data_type: "TEXT".to_string() },
+                ImportCreateTableColumn { name: "username".to_string(), data_type: "TEXT".to_string() },
+                ImportCreateTableColumn { name: "created_at".to_string(), data_type: "DATETIME".to_string() },
+            ]
+        );
+    }
+
+    #[test]
+    fn import_sequence_generator_continues_monotonically_across_insert_batches() {
+        let plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["seq".to_string(), "name".to_string()],
+            vec![ImportColumnSource::Generator(TableImportGenerator::Sequence), ImportColumnSource::SourceIndex(0)],
+            vec![Some("integer".to_string()), Some("text".to_string())],
+        );
+
+        let chunk1 = vec![vec![serde_json::json!("Ada")], vec![serde_json::json!("Grace")]];
+        let chunk2 = vec![vec![serde_json::json!("Linus")], vec![serde_json::json!("Margaret")]];
+
+        let batch1 = build_import_insert_batches_with_plan(
+            &chunk1,
+            &plan,
+            "coders",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+
+        let batch2 = build_import_insert_batches_with_plan(
+            &chunk2,
+            &plan,
+            "coders",
+            "public",
+            &DatabaseType::Postgres,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            2,
+        )
+        .unwrap();
+
+        assert_eq!(batch1.len(), 1);
+        assert_eq!(batch2.len(), 1);
+        assert!(batch1[0].sql.contains("(1, 'Ada')"), "sql: {}", batch1[0].sql);
+        assert!(batch1[0].sql.contains("(2, 'Grace')"), "sql: {}", batch1[0].sql);
+        assert!(batch2[0].sql.contains("(3, 'Linus')"), "sql: {}", batch2[0].sql);
+        assert!(batch2[0].sql.contains("(4, 'Margaret')"), "sql: {}", batch2[0].sql);
+    }
+
+    #[test]
+    fn import_sequence_generator_multi_row_postgres_copy() {
+        let plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["seq".to_string(), "name".to_string()],
+            vec![ImportColumnSource::Generator(TableImportGenerator::Sequence), ImportColumnSource::SourceIndex(0)],
+            vec![Some("integer".to_string()), Some("text".to_string())],
+        );
+
+        let rows =
+            vec![vec![serde_json::json!("first")], vec![serde_json::json!("second")], vec![serde_json::json!("third")]];
+
+        let (_, data) = build_postgres_copy_text_batch(&rows, &plan, "items", "public", None).unwrap();
+        let text = String::from_utf8(data).unwrap();
+        assert_eq!(text, "1\tfirst\n2\tsecond\n3\tthird\n");
+
+        // Test offset continuity with build_postgres_copy_text_row
+        let row_offset_2 = build_postgres_copy_text_row(&rows[0], &plan, None, 4).unwrap();
+        assert_eq!(String::from_utf8(row_offset_2).unwrap(), "4\tfirst\n");
+    }
+
+    #[test]
+    fn import_multiple_sequence_columns_in_same_row_do_not_interleave() {
+        let plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["seq_a".to_string(), "seq_b".to_string(), "val".to_string()],
+            vec![
+                ImportColumnSource::Generator(TableImportGenerator::Sequence),
+                ImportColumnSource::Generator(TableImportGenerator::Sequence),
+                ImportColumnSource::SourceIndex(0),
+            ],
+            vec![Some("integer".to_string()), Some("integer".to_string()), Some("text".to_string())],
+        );
+
+        let rows = vec![vec![serde_json::json!("alpha")], vec![serde_json::json!("beta")]];
+        let batches = build_import_insert_batches_with_plan(
+            &rows,
+            &plan,
+            "dual_seq",
+            "",
+            &DatabaseType::Mysql,
+            false,
+            TableImportConflictPolicy::Error,
+            &[],
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(batches.len(), 1);
+        assert!(batches[0].sql.contains("(1, 1, 'alpha')"), "sql: {}", batches[0].sql);
+        assert!(batches[0].sql.contains("(2, 2, 'beta')"), "sql: {}", batches[0].sql);
+    }
+
+    #[test]
+    fn import_sqlserver_bulk_sequence_generator_with_offset() {
+        let plan = CompiledImportPlan::from_columns_and_sources(
+            vec!["seq".to_string(), "name".to_string()],
+            vec![ImportColumnSource::Generator(TableImportGenerator::Sequence), ImportColumnSource::SourceIndex(0)],
+            vec![Some("integer".to_string()), Some("nvarchar(100)".to_string())],
+        );
+
+        let row1 = vec![serde_json::json!("item1")];
+        let row2 = vec![serde_json::json!("item2")];
+
+        // start_row_offset = 0: row_index 0 -> seq 1; row_index 1 -> seq 2
+        let text1 = sqlserver_bulk_text_row(&row1, &plan, None, 0, SQLSERVER_BULK_ROW_MEMORY_BYTES).unwrap();
+        let text2 = sqlserver_bulk_text_row(&row2, &plan, None, 1, SQLSERVER_BULK_ROW_MEMORY_BYTES).unwrap();
+        assert_eq!(text1, vec![Some("1".to_string()), Some("item1".to_string())]);
+        assert_eq!(text2, vec![Some("2".to_string()), Some("item2".to_string())]);
+
+        // start_row_offset = 5: row_index 5 + 0 = 5 -> seq 6
+        let text_offset = sqlserver_bulk_text_row(&row1, &plan, None, 5, SQLSERVER_BULK_ROW_MEMORY_BYTES).unwrap();
+        assert_eq!(text_offset, vec![Some("6".to_string()), Some("item1".to_string())]);
+    }
+
+    #[test]
+    fn build_import_insert_batches_sequence_continuous_across_chunks() {
+        let data = ParsedImportFile {
+            columns: vec!["name".to_string()],
+            rows: vec![
+                vec![serde_json::json!("a")],
+                vec![serde_json::json!("b")],
+                vec![serde_json::json!("c")],
+                vec![serde_json::json!("d")],
+            ],
+            total_rows: 4,
+            effective_encoding: None,
+        };
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "".to_string(),
+                target_column: "seq".to_string(),
+                target_data_type: Some("integer".to_string()),
+                generator: Some("sequence".to_string()),
+            },
+            TableImportColumnMapping {
+                source_column: "name".to_string(),
+                target_column: "name".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+
+        let batches = build_import_insert_batches(
+            &data,
+            &mappings,
+            &[("seq".to_string(), "integer".to_string()), ("name".to_string(), "text".to_string())],
+            "items",
+            "",
+            &DatabaseType::Mysql,
+            2,
+        )
+        .unwrap();
+
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].row_count, 2);
+        assert_eq!(batches[1].row_count, 2);
+        assert!(batches[0].sql.contains("(1, 'a')"), "batch 0: {}", batches[0].sql);
+        assert!(batches[0].sql.contains("(2, 'b')"), "batch 0: {}", batches[0].sql);
+        assert!(batches[1].sql.contains("(3, 'c')"), "batch 1: {}", batches[1].sql);
+        assert!(batches[1].sql.contains("(4, 'd')"), "batch 1: {}", batches[1].sql);
     }
 }

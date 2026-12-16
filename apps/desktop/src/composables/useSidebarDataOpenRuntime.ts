@@ -2,23 +2,30 @@ import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { TreeNode } from "@/types/database";
+import { requestDetachedTableOpen } from "@/lib/tabs/detachedTableOpen";
+import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
+import type { QueryTab, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
-import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta } from "@/lib/metadata/tableMetadataCache";
+import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
+import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
-import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
+import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
+import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWithoutTableDataQueryDefaults } from "@/lib/table/tableDataQueryDefaults";
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
-import { physicalTablePrimaryKeys, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
 import { canActivateExistingDataTableTab } from "@/lib/tabs/dataTabActivation";
 import { beginDataTabNavigation, endDataTabNavigation, isCurrentDataTabNavigation } from "@/lib/tabs/dataTabNavigationGeneration";
+import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
+import type { NavigationOpenOptions } from "@/composables/useNavigationTargets";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
+type TablePreviewMetadata = Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
 
 function hasNodeDatabaseContext(node: TreeNode): node is TreeNode & { connectionId: string; database: string } {
   return !!node.connectionId && hasTreeNodeDatabaseContext(node);
@@ -28,18 +35,22 @@ export function useSidebarDataOpenRuntime() {
   const connectionStore = useConnectionStore();
   const queryStore = useQueryStore();
   const settingsStore = useSettingsStore();
+  const tunnelProfileStore = useTunnelProfileStore();
 
-  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: { reuseMode?: DataTabReuseMode } = {}) {
+  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: NavigationOpenOptions & { reuseMode?: DataTabReuseMode; revealColumn?: string } = {}) {
+    if (options.isCurrent?.() === false) return;
     if (!(node.type === "table" || node.type === "view" || node.type === "materialized_view") || !hasNodeDatabaseContext(node)) return;
     const config = connectionStore.getConfig(node.connectionId);
     const reuseMode = options.reuseMode ?? settingsStore.editorSettings.dataTabReuseMode;
     if (config?.db_type === "hbase") {
       await connectionStore.ensureConnected(node.connectionId);
+      if (request?.isCurrent() === false || options.isCurrent?.() === false) return;
       const tabId = queryStore.createTab(node.connectionId, node.database, node.label, "hbase", undefined, node.label, undefined, {
         forceNew: openMode === "new-tab" || reuseMode === "always-new",
         insertAfterActive: settingsStore.editorSettings.openDataTabsNextToActive,
       });
       queryStore.updateSql(tabId, node.label);
+      options.onOpened?.(tabId);
       return;
     }
     const traceId = uuid().slice(0, 8);
@@ -60,6 +71,21 @@ export function useSidebarDataOpenRuntime() {
       });
       lastPhaseAt = now;
     };
+    // Each data tab executes on its own session-scoped pool
+    // (`<connection>:<database>[:catalog:..]:session:<tabId>`), so its first Run
+    // pays a fresh database connection. On a remote link that setup costs
+    // hundreds of milliseconds of round trips and lands on the critical path of
+    // the page fetch the user is waiting for. Start it in the background as soon
+    // as the tab exists (and again once the connection is up) so it overlaps the
+    // table-metadata load instead of the visible loading spinner.
+    const warmTabSessionPool = (targetTabId: string) => {
+      if (!config) return;
+      connectionStore.warmConnection(node.connectionId, {
+        database: dataTabExecutionDatabase(config, node.database, node.catalog),
+        catalog: node.catalog,
+        clientSessionId: targetTabId,
+      });
+    };
     openDataLog("info", "start", {
       traceId,
       type: node.type,
@@ -72,6 +98,18 @@ export function useSidebarDataOpenRuntime() {
     const querySchema = config ? connectionObjectTreeQuerySchema(config, node.database, tableSchema) : (tableSchema ?? "");
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
     const metadataDatabaseType = effectiveDbType || config?.db_type || "";
+    // Navicat's and SQLyog's PHP tunnels turn every pooled MySQL session into a
+    // separate HTTP request. Loading columns and indexes before the first data
+    // page therefore creates several competing handshakes and makes the table
+    // appear stuck in "loading" even when SELECT itself is already fast.
+    // Keep the existing eager metadata behavior for every other transport.
+    const isMysqlHttpTunnel =
+      config?.transport_layers?.some((layer) => {
+        if (layer.type !== "http_tunnel") return false;
+        if (layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql") return true;
+        const profile = tunnelProfileStore.profileById(layer.profile_id);
+        return profile?.type === "http_tunnel" && (profile.protocol === "navicat_mysql" || profile.protocol === "sqlyog_mysql");
+      }) ?? false;
     const dataTabTarget = {
       connectionId: node.connectionId,
       database: node.database,
@@ -85,7 +123,7 @@ export function useSidebarDataOpenRuntime() {
         dataTabTarget,
         request?.signal,
       );
-    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false) => {
+    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"]) => {
       if (!config) return;
       const metadataStartedAt = performance.now();
       openDataLog("info", "metadata:start", {
@@ -109,6 +147,13 @@ export function useSidebarDataOpenRuntime() {
           driverProfile: config.driver_profile || config.db_type,
           catalog: node.catalog,
           traceLogger: isDebugLoggingEnabled() ? (event) => openDataLog("debug", "metadata:trace", { sourceTraceId: traceId, ...event }) : undefined,
+          ...(onColumnsReady
+            ? {
+                onColumnsReady: (columns) => {
+                  if (connectionStore.metadataGenerationFor(node.connectionId, node.database) === metadataGenerationAtStart && canApplyTableMetadata(targetTabId)) onColumnsReady(columns);
+                },
+              }
+            : {}),
         });
         if (connectionStore.metadataGenerationFor(node.connectionId, node.database) !== metadataGenerationAtStart) {
           openDataLog("info", "metadata:superseded-by-connection-generation", {
@@ -153,6 +198,7 @@ export function useSidebarDataOpenRuntime() {
       tab.schema = tableSchema;
       tab.whereInput = undefined;
       tab.orderByInput = undefined;
+      tab.structuredOrderByInput = undefined;
       tab.previewSql = undefined;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
@@ -160,6 +206,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultSortMode = undefined;
       tab.resultLocalSortOriginalRows = undefined;
       tab.resultLocalSortOriginalLargeValueCells = undefined;
+      tab.resultLocalSortOriginalRawKeyCells = undefined;
       tab.resultLocalSortOriginalMongoDocuments = undefined;
       tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
       tab.resultSortedSql = undefined;
@@ -183,7 +230,11 @@ export function useSidebarDataOpenRuntime() {
           tableType,
         });
       }
+      if (options.revealColumn) {
+        queryStore.requestGridRevealColumn(existingSameTableTab.id, options.revealColumn);
+      }
       queryStore.switchTab(existingSameTableTab.id);
+      options.onOpened?.(existingSameTableTab.id);
       logPhase("existing-tab-activated", { table: node.label });
       // 代次失配视同冷缓存（即使位于 30s TTL 窗口内也要重建）：disconnect /
       // 关库 / 死池重连都可能不改变 timestamp 判定而改变连接生命周期
@@ -203,6 +254,9 @@ export function useSidebarDataOpenRuntime() {
         queryStore.switchTab(existingDataTabCandidate.tab.id);
         resetReusedDataTabState(existingDataTabCandidate.tab);
         existingDataTabCandidate.tab.tableComment = node.comment;
+        if (options.revealColumn) {
+          queryStore.requestGridRevealColumn(existingDataTabCandidate.tab.id, options.revealColumn);
+        }
         return existingDataTabCandidate.tab.id;
       }
       const createdTabId = queryStore.createTab(node.connectionId, node.database, node.label, "data", tableSchema, undefined, node.catalog, {
@@ -210,14 +264,21 @@ export function useSidebarDataOpenRuntime() {
         insertAfterActive: settingsStore.editorSettings.openDataTabsNextToActive,
       });
       const createdTab = queryStore.tabs.find((tab) => tab.id === createdTabId);
-      if (createdTab) createdTab.tableComment = node.comment;
+      if (createdTab) {
+        createdTab.tableComment = node.comment;
+        if (options.revealColumn) {
+          queryStore.requestGridRevealColumn(createdTab.id, options.revealColumn);
+        }
+      }
       return createdTabId;
     })();
     openDataLog("info", "tab-created", { traceId, tabId, elapsed: elapsed() });
     logPhase("tab-created", { tabId });
+    warmTabSessionPool(tabId);
     // 接管该 tab：登记本次导航代次，作废在途的 openTableTarget/openData 旧代次
     // ——旧导航即使目标身份相同（同表不同 whereInput）也不得再落地
     const navigationToken = beginDataTabNavigation(tabId);
+    const ownsNavigation = () => isCurrentDataTabNavigation(tabId, navigationToken) && (request?.isCurrent() ?? true) && options.isCurrent?.() !== false;
 
     // Cancel any previous execution on this tab before starting a new one
     const existingTab = queryStore.tabs.find((t) => t.id === tabId);
@@ -226,14 +287,12 @@ export function useSidebarDataOpenRuntime() {
       logPhase("previous-execution-cancelled", { tabId });
       // 取消等待期间可能有更晚的导航（openTableTarget/openData）接管本 tab：
       // 本代次已作废，不得再写占位元数据/executionId 覆盖新导航
-      if (!isCurrentDataTabNavigation(tabId, navigationToken)) {
+      if (!ownsNavigation()) {
         logPhase("superseded-during-cancel", { tabId });
+        endDataTabNavigation(tabId, navigationToken);
         return;
       }
     }
-    // 取消窗口之后由 executionId 比对（isActive）保护，代次使命完成即注销；
-    // 已作废的旧 token 不因删除而复活（比对按 token 同一性）
-    endDataTabNavigation(tabId, navigationToken);
 
     const openDataId = uuid();
     // Clear previous result so DataGrid doesn't show its internal loading overlay (without stop button)
@@ -286,6 +345,13 @@ export function useSidebarDataOpenRuntime() {
       if (pendingTab) pendingTab.tableMetaPending = true;
     }
     queryStore.setExecutingWithId(tabId, openDataId);
+    // #13308: with the detached-open setting on, the freshly opened table moves
+    // into its own window once the first load settles. Ask only after the reused
+    // tab's previous result is cleared and this load is scheduled, so a stale
+    // errored result cannot satisfy the settle check before the reload starts.
+    if (settingsStore.editorSettings.openTablesInDetachedWindow) {
+      requestDetachedTableOpen(() => queryStore.tabs.find((entry) => entry.id === tabId));
+    }
     request?.registerCancel(async () => {
       const current = queryStore.tabs.find((item) => item.id === tabId);
       if (current?.isExecuting && current.executionId === openDataId) {
@@ -293,6 +359,7 @@ export function useSidebarDataOpenRuntime() {
       }
     });
     logPhase("state-prepared", { tabId });
+    options.onOpened?.(tabId);
 
     // Yield to Vue's scheduler so the new tab becomes visible in the UI (tab
     // bar activates, content area switches) before the first blocking network
@@ -301,7 +368,21 @@ export function useSidebarDataOpenRuntime() {
     await nextTick();
 
     // Helper to check if this openData call is still active (not superseded by a newer click)
-    const isActive = () => (request?.isCurrent() ?? true) && queryStore.tabs.find((t) => t.id === tabId)?.executionId === openDataId;
+    const isActive = () => ownsNavigation() && queryStore.tabs.find((t) => t.id === tabId)?.executionId === openDataId;
+
+    // 执行发布后的结果身份：executeTabSql 启动即把 tab.executionId 换成其内部
+    // 执行 id，此后 isActive 不再可用。执行后的错误落地改按"本流程发布的
+    // 结果仍在 tab 上"判定，而不是仅靠导航 token——导航 token 识别不了
+    // 同页签新手动执行对 executionId 的替换（#13007 复审 P1）。
+    let publishedTab: (typeof queryStore.tabs)[number] | undefined;
+    let publishedResult: (typeof queryStore.tabs)[number]["result"];
+    let publishedResultGeneration: (typeof queryStore.tabs)[number]["resultViewGeneration"];
+    let ownsPublishedResult = false;
+    const stillOwnsPublishedResult = () => {
+      if (!ownsPublishedResult) return false;
+      const current = queryStore.tabs.find((item) => item.id === tabId);
+      return !!current && ownsNavigation() && current === publishedTab && !current.isExecuting && current.executionId === undefined && current.result === publishedResult && current.resultViewGeneration === publishedResultGeneration;
+    };
 
     try {
       openDataLog("info", "ensure-connected:start", { traceId, elapsed: elapsed() });
@@ -312,9 +393,10 @@ export function useSidebarDataOpenRuntime() {
       }
       openDataLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       logPhase("ensure-connected", { tabId });
+      warmTabSessionPool(tabId);
       if (!config) throw new Error("Connection config not found");
 
-      const limit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize);
+      const limit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, dataTabTarget);
       const defaultSortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
       const shouldRefreshTableMeta = !cachedTableMeta;
       // Dameng metadata calls must remain serialized behind the table query.
@@ -335,11 +417,34 @@ export function useSidebarDataOpenRuntime() {
         logPhase("metadata-started", { tabId });
       }
 
-      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId) : undefined;
-      if (!cachedTableMeta && (effectiveDbType === "mysql" || effectiveDbType === "postgres" || defaultSortMode !== "none")) {
+      let resolveFirstPageMetadata: ((preview: TablePreviewMetadata) => void) | undefined;
+      // A confirmed MySQL primary key is sufficient for the first page and
+      // large-value previews. Full metadata still owns the row-editing gate.
+      const firstPageMetadataReady =
+        shouldRefreshTableMeta && config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !isMysqlHttpTunnel && defaultSortMode === "none"
+          ? new Promise<TablePreviewMetadata>((resolve) => {
+              resolveFirstPageMetadata = resolve;
+            })
+          : undefined;
+      const metadataRefresh =
+        shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel
+          ? refreshTableMetaInBackground(
+              tabId,
+              false,
+              resolveFirstPageMetadata
+                ? (columns) => {
+                    const primaryKeys = physicalTablePrimaryKeys(columns, undefined, effectiveDbType);
+                    if (primaryKeys.length > 0 && isActive()) resolveFirstPageMetadata?.({ columns, primaryKeys });
+                  }
+                : undefined,
+            )
+          : undefined;
+      let firstPageMetadata: TablePreviewMetadata | undefined;
+      if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
         // No query is in flight yet, so deferred drivers can safely load metadata serially.
         if (deferTableMetaRefresh) await refreshTableMetaInBackground(tabId);
-        await metadataRefresh;
+        if (firstPageMetadataReady && metadataRefresh) firstPageMetadata = await Promise.race([firstPageMetadataReady, metadataRefresh.then(() => undefined)]);
+        else await metadataRefresh;
       }
 
       // Check if superseded by a newer openData call
@@ -349,29 +454,39 @@ export function useSidebarDataOpenRuntime() {
       }
 
       const loadedTableMeta = cachedTableMeta ?? queryStore.tabs.find((item) => item.id === tabId)?.tableMeta;
-      const columns = loadedTableMeta?.columns ?? [];
-      const primaryKeys = loadedTableMeta?.primaryKeys ?? [];
-      const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, loadedTableMeta?.physicalPrimaryKeys ?? physicalTablePrimaryKeys(columns), connectionStore.connectionIdentifierQuote?.(node.connectionId));
-      const defaultOrderBy = defaultSort.orderBy;
-      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableType);
-      const sql = await buildTableSelectSql({
-        databaseType: effectiveDbType,
-        driverProfile: config?.driver_profile,
-        identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
-        schema: tableSchema,
-        database: node.database,
-        tableName: node.label,
-        tableType,
-        catalog: node.catalog,
-        columns: columns.map((column) => column.name),
-        primaryKeys,
-        ...tableDataLargeValuePreviewOptions(effectiveDbType, columns, primaryKeys, limit),
-        includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-        limit,
-        includeRowId,
-        injectDefaultTimeSeriesWhere: true,
-        orderBy: defaultOrderBy,
-      });
+      const columns = firstPageMetadata?.columns ?? loadedTableMeta?.columns ?? [];
+      const primaryKeys = firstPageMetadata?.primaryKeys ?? loadedTableMeta?.primaryKeys ?? [];
+      const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, loadedTableMeta?.physicalPrimaryKeys ?? physicalTablePrimaryKeys(columns, undefined, effectiveDbType), connectionStore.connectionIdentifierQuote?.(node.connectionId));
+      const savedQuery = loadTableDataQueryDefaults(dataTabTarget);
+      const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
+      const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
+      // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
+      // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
+      const locatorTableKey = rowIdLocatorTableKey(node.connectionId, node.database, tableSchema, node.catalog, node.label);
+      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableType, loadedTableMeta?.accessMethod) && !rowIdLocatorUnsupported(node.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(node.connectionId));
+      const buildOpenSql = (withRowId: boolean, withSavedDefaults = true) =>
+        buildTableSelectSql({
+          databaseType: effectiveDbType,
+          driverProfile: config?.driver_profile || (config?.db_type === "gbase8s" ? "gbase8s" : undefined),
+          serverVersion: connectionStore.getConfig(node.connectionId)?.database_info?.productVersion,
+          identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
+          schema: connectionTableSqlSchema(config, tableSchema),
+          database: node.database,
+          tableName: node.label,
+          tableType,
+          catalog: node.catalog,
+          columns: columns.map((column) => column.name),
+          primaryKeys,
+          ...tableDataLargeValuePreviewOptions(effectiveDbType, columns, primaryKeys, limit, config?.db_type === "jdbc"),
+          includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+          limit,
+          includeRowId: withRowId,
+          guardUnboundedScan: true,
+          whereInput: withSavedDefaults ? savedQuery?.whereInput : undefined,
+          orderBy: withSavedDefaults ? initialOrderBy : defaultSort.orderBy,
+        });
+      const sql = await buildOpenSql(includeRowId);
+      let finalExecutedSql = sql;
       // SQL 构建是异步后端调用：期间更晚的导航（openData/openTableTarget）
       // 接管会替换 executionId，旧流程不得再覆盖 SQL/启动查询
       if (!isActive()) {
@@ -388,33 +503,111 @@ export function useSidebarDataOpenRuntime() {
       logPhase("sql-built", { tabId, columnCount: columns.length, primaryKeyCount: primaryKeys.length });
       queryStore.updateSql(tabId, sql);
       const openedTab = queryStore.tabs.find((item) => item.id === tabId);
-      if (openedTab && defaultOrderBy) openedTab.orderByInput = defaultOrderBy;
+      if (openedTab) {
+        if (savedQuery?.whereInput) openedTab.whereInput = savedQuery.whereInput;
+        if (initialOrderBy) openedTab.orderByInput = initialOrderBy;
+      }
       logPhase("sql-updated", { tabId });
 
       openDataLog("info", "execute:start", { traceId, tabId, elapsed: elapsed() });
-      await queryStore.executeTabSql(tabId, sql, {
-        sourceTraceId: traceId,
-        skipEnsureConnected: true,
-        pagination: { limit, offset: 0 },
-      });
+      const executeOptions = { sourceTraceId: traceId, skipEnsureConnected: true, pagination: { limit, offset: 0 }, ...(firstPageMetadata ? { tablePreviewMetadata: firstPageMetadata } : {}) };
+      let openExecuteError: unknown = undefined;
+      let openExecutePublished: boolean | undefined;
+      let landedOpenExecuteError = false;
+      try {
+        openExecutePublished = await queryStore.executeTabSql(tabId, sql, executeOptions);
+      } catch (error) {
+        openExecuteError = error;
+      }
+      // 行定位器被引擎拒绝时的降级（#12647）：首开路径与 reload 路径保持同一
+      // 降级语义——去掉定位器重试一次，成功后才记住该连接；失败不更新能力
+      // 标记，让真实的服务端错误可见。执行失败既可能以异常上抛，也可能落成带
+      // execution_error 的结果，两种形态都归一到结果上再判定。
+      if (openExecuteError !== undefined) {
+        const failedTab = queryStore.tabs.find((item) => item.id === tabId);
+        if (ownsNavigation() && failedTab && openedTab && failedTab === openedTab && !failedTab.isExecuting && !failedTab.result) {
+          queryStore.setErrorResult(tabId, openExecuteError);
+          landedOpenExecuteError = true;
+        }
+      }
+      const failedTab = queryStore.tabs.find((item) => item.id === tabId);
+      if (openExecutePublished === false || !ownsNavigation() || !failedTab || !openedTab || failedTab !== openedTab || failedTab.isExecuting) return;
+      // 只有能证明当前结果是本流程发布/归一的，才把它登记为本流程的结果身
+      // 份：执行以异常收场且上方的 setErrorResult 没有落地（结果已被占用，
+      // 可能属于已完成的同页签新执行）时，本流程不得再基于当前结果降级或
+      // 落地错误。执行成功发布（true）或结果为空时当前结果即本流程的。
+      if (openExecuteError !== undefined && !landedOpenExecuteError) return;
+      publishedTab = failedTab;
+      publishedResult = failedTab.result;
+      publishedResultGeneration = failedTab.resultViewGeneration;
+      ownsPublishedResult = true;
+      if (shouldRetryWithoutRowIdLocator(sql, publishedResult)) {
+        try {
+          const fallbackSql = await buildOpenSql(false);
+          if (!stillOwnsPublishedResult()) return;
+          queryStore.updateSql(tabId, fallbackSql);
+          const fallbackPublished = await queryStore.executeTabSql(tabId, fallbackSql, executeOptions);
+          const retryTab = queryStore.tabs.find((item) => item.id === tabId);
+          if (fallbackPublished === false || !ownsNavigation() || !retryTab || retryTab !== openedTab || retryTab.isExecuting) {
+            return;
+          }
+          finalExecutedSql = fallbackSql;
+          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupportedForError(node.connectionId, locatorTableKey, queryResultErrorText(publishedResult));
+        } catch {
+          // Fallback execution keeps its own error result visible and must not
+          // change the connection capability memory.
+        }
+      } else if (shouldRetryWithoutTableDataQueryDefaults(savedQuery, publishedResult)) {
+        // 保存的默认筛选/排序随首开失败（列被删/改名，schema 漂移）：镜像
+        // #12647 的降级契约——清掉过期默认值并不带它们重试一次，表仍能打开；
+        // 与行定位器降级互斥（else-if），同一次失败只归一个降级路径管。
+        try {
+          removeTableDataQueryDefaults(dataTabTarget);
+          const plainSql = await buildOpenSql(includeRowId, false);
+          if (plainSql === sql) return; // 保存默认值本就未参与（显式 whereInput 等），保留原错误可见
+          if (!stillOwnsPublishedResult()) return;
+          queryStore.updateSql(tabId, plainSql);
+          if (openedTab) {
+            openedTab.whereInput = undefined;
+            openedTab.orderByInput = defaultSort.orderBy;
+          }
+          const plainPublished = await queryStore.executeTabSql(tabId, plainSql, executeOptions);
+          const plainTab = queryStore.tabs.find((item) => item.id === tabId);
+          if (plainPublished === false || !ownsNavigation() || !plainTab || plainTab !== openedTab || plainTab.isExecuting) {
+            return;
+          }
+          finalExecutedSql = plainSql;
+        } catch {
+          // Fallback execution keeps its own error result visible.
+        }
+      } else if (openExecuteError !== undefined) {
+        throw openExecuteError;
+      }
       openDataLog("info", "execute:done", { traceId, tabId, elapsed: elapsed() });
       const sortedTab = queryStore.tabs.find((item) => item.id === tabId);
-      if ((request?.isCurrent() ?? true) && sortedTab && sortedTab === openedTab && sortedTab.sql === sql) {
+      if (!savedOrderBy && (request?.isCurrent() ?? true) && sortedTab && sortedTab === openedTab && sortedTab.sql === finalExecutedSql) {
         applyTableDefaultSortResult(sortedTab, defaultSort, queryStore.sortTabResultLocally);
       }
       logPhase("execute-tab-sql", { tabId });
-      if (shouldRefreshTableMeta && deferTableMetaRefresh && canApplyTableMetadata(tabId)) {
+      if (shouldRefreshTableMeta && (deferTableMetaRefresh || isMysqlHttpTunnel) && canApplyTableMetadata(tabId)) {
         void refreshTableMetaInBackground(tabId);
-        logPhase("metadata-started", { tabId });
+        logPhase("metadata-started", { tabId, deferredForTransport: isMysqlHttpTunnel ? "mysql_http" : "driver" });
       }
     } catch (e: any) {
-      if (!isActive()) {
+      // 准备阶段（连接/元数据/SQL 构建）的失败仍按执行身份判定所有权：同页签
+      // 的新手动执行会替换 executionId，导航 token 看不见这次替换，旧流程不得
+      // 用 setErrorResult 覆盖新执行的执行状态。执行已发布后的失败（上面的
+      // openExecuteError 重抛、结果后处理）改按结果身份判定。
+      const ownsErrorLanding = ownsPublishedResult ? stillOwnsPublishedResult() : isActive();
+      if (!ownsErrorLanding) {
         logPhase("superseded-after-error", { tabId });
         return;
       }
       openDataLog("error", "error", { traceId, elapsed: elapsed(), error: e });
       logPhase("error", { tabId });
       queryStore.setErrorResult(tabId, e);
+    } finally {
+      endDataTabNavigation(tabId, navigationToken);
     }
   }
 

@@ -1,42 +1,40 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONNECTION_PICKER_OPTIONS, CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
-
-const dialogSource = readFileSync(new URL("../../../components/connection/ConnectionDialog.vue", import.meta.url), "utf8");
+import { connectionUrlPlaceholder } from "@/lib/connection/connectionPresentation";
+import { h2FileJdbcUrlWithPath, parseH2JdbcUrl } from "@/lib/database/h2Connection";
 
 describe("H2 connection dialog driver profiles", () => {
-  it("offers auto, bundled compatibility ranges, and a custom JAR fallback", () => {
-    expect(dialogSource).toContain("@click=\"switchH2DriverProfile('h2')\"");
-    expect(dialogSource).toContain("@click=\"switchH2DriverProfile('h2-v1')\"");
-    expect(dialogSource).toContain("@click=\"switchH2DriverProfile('h2-v2')\"");
-    expect(dialogSource).toContain("@click=\"switchH2DriverProfile('h2-v3')\"");
-    expect(dialogSource).toContain("@click=\"switchH2DriverProfile('h2-custom')\"");
-    expect(dialogSource).toContain(">Custom JAR</Button>");
-  });
-
-  it("reuses the JDBC classpath picker only for the custom profile", () => {
-    expect(dialogSource).toContain('const isH2CustomDriver = computed(() => form.value.db_type === "h2" && form.value.driver_profile === "h2-custom");');
-    expect(dialogSource).toContain('<template v-if="isH2CustomDriver">');
-    expect(dialogSource).toContain('v-model="jdbcDriverPathsInput"');
-    expect(dialogSource).toContain('@click="browseJdbcDriverPaths"');
-    expect(dialogSource).toContain('placeholder="org.h2.Driver"');
-  });
-
-  it("defaults the custom class and clears stale classpath data for bundled profiles", () => {
-    const switchBlock = dialogSource.match(/function switchH2DriverProfile[\s\S]*?\n\}/)?.[0] ?? "";
-    expect(switchBlock).toContain('form.value.jdbc_driver_class = form.value.jdbc_driver_class?.trim() || "org.h2.Driver";');
-    expect(switchBlock).toContain("form.value.jdbc_driver_paths = [];");
-    expect(switchBlock).toContain('jdbcDriverPathsInput.value = "";');
-
-    const submitBlock = dialogSource.match(/if \(config\.db_type === "h2"\) \{[\s\S]*?const h2Mode/)?.[0] ?? "";
-    expect(submitBlock).toContain('config.driver_profile === "h2-custom"');
-    expect(submitBlock).toContain("config.jdbc_driver_paths = parsedJdbcDriverPaths();");
-    expect(submitBlock).toContain("config.jdbc_driver_paths = [];");
-  });
-
   it("keeps legacy profile hydration without exposing a second H2 catalog entry", () => {
     expect(CONNECTION_PROFILES["h2-legacy"]).toMatchObject({ type: "h2", port: 9092, user: "sa" });
     expect(CONNECTION_PICKER_OPTIONS.find((option) => option.value === "h2")?.category).toBe("lightweight");
     expect(CONNECTION_PICKER_OPTIONS.some((option) => option.value === "h2-legacy")).toBe(false);
+  });
+
+  it("provides H2 connection URL placeholders for TCP and file modes", () => {
+    expect(connectionUrlPlaceholder("h2")).toBe("jdbc:h2:tcp://host:9092/database");
+    expect(connectionUrlPlaceholder("h2", "file")).toBe("jdbc:h2:file:/path/to/database");
+    expect(connectionUrlPlaceholder("h2", "h2")).toBe("jdbc:h2:tcp://host:9092/database");
+  });
+});
+
+describe("H2 file URL construction", () => {
+  it.each([undefined, "jdbc:h2:file:/old/db", "jdbc:h2:file:/old/db;"])("uses AUTO_SERVER for a file connection without options (%s)", (source) => {
+    expect(h2FileJdbcUrlWithPath(source, "/new/db.mv.db")).toBe("jdbc:h2:file:/new/db;AUTO_SERVER=TRUE");
+  });
+
+  it("preserves an explicit AUTO_SERVER option", () => {
+    expect(h2FileJdbcUrlWithPath("jdbc:h2:file:/old/db;auto_server=FALSE;DATABASE_TO_LOWER=TRUE", "/new/db.mv.db")).toBe("jdbc:h2:file:/new/db;auto_server=FALSE;DATABASE_TO_LOWER=TRUE");
+  });
+
+  it("keeps escaped option text and extracts credentials into separate fields", () => {
+    const options = String.raw`SCHEMA=part\;PASSWORD=label;MODE=MySQL`;
+    const source = String.raw`jdbc:h2:file:/old/db;${options};USER=sa;PASSWORD=one\;two`;
+    expect(parseH2JdbcUrl(source)).toMatchObject({ username: "sa", password: "one;two", urlParams: options });
+    expect(h2FileJdbcUrlWithPath(source, "/new/db.mv.db")).toBe(`jdbc:h2:file:/new/db;AUTO_SERVER=TRUE;${options}`);
+  });
+
+  it("preserves the split block size and options when replacing the path", () => {
+    expect(h2FileJdbcUrlWithPath("jdbc:h2:split:28:/old/db;DATABASE_TO_LOWER=TRUE", "/new/db.mv.db")).toBe("jdbc:h2:split:28:/new/db;DATABASE_TO_LOWER=TRUE");
+    expect(h2FileJdbcUrlWithPath("jdbc:h2:split:/old/db", "/new/db.mv.db")).toBe("jdbc:h2:split:/new/db");
   });
 });

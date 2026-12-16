@@ -1,6 +1,4 @@
-use dbx_core::xlsx_export::{
-    build_xlsx_workbook_multi_with_auto_filter, build_xlsx_workbook_with_auto_filter, XlsxWorksheetData,
-};
+use dbx_core::xlsx_export::{build_xlsx_workbook_multi_with_options, XlsxWorksheetData};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,6 +12,12 @@ pub struct QueryResultXlsxExportRequest {
     pub column_types: Vec<String>,
     #[serde(default)]
     pub column_comments: Vec<Option<String>>,
+    /// Render comments as a second header row (names row 1, comments row 2,
+    /// data from row 3) instead of overriding the header text.
+    #[serde(default)]
+    pub header_comment_rows: bool,
+    #[serde(default)]
+    pub bigint_as_text: bool,
     pub rows: Vec<Vec<Value>>,
     #[serde(default)]
     pub numeric_column_right_align: bool,
@@ -35,6 +39,8 @@ pub struct QueryResultsXlsxExportRequest {
     pub auto_filter: Option<bool>,
     #[serde(default)]
     pub date_time_format: Option<String>,
+    #[serde(default)]
+    pub bigint_as_text: bool,
 }
 
 #[tauri::command]
@@ -47,15 +53,18 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
             column_comments: request.column_comments,
             rows: request.rows,
             numeric_column_right_align: request.numeric_column_right_align,
+            auto_filter: request.auto_filter,
+            header_comment_rows: request.header_comment_rows,
         };
         // Ensure consistency: if the feature is disabled, clear the flag.
         if !data.numeric_column_right_align {
             data.numeric_column_right_align = false;
         }
-        let workbook = build_xlsx_workbook_with_auto_filter(
-            &data,
+        let workbook = build_xlsx_workbook_multi_with_options(
+            &[data],
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
+            request.bigint_as_text,
         )?;
         std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
     })
@@ -66,10 +75,11 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
 #[tauri::command]
 pub async fn export_query_results_xlsx(request: QueryResultsXlsxExportRequest) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workbook = build_xlsx_workbook_multi_with_auto_filter(
+        let workbook = build_xlsx_workbook_multi_with_options(
             &request.worksheets,
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
+            request.bigint_as_text,
         )?;
         std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
     })

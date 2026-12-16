@@ -1,15 +1,19 @@
 import { computed, ref } from "vue";
 import * as api from "@/lib/backend/api";
 import { currentLocale } from "@/i18n";
-import { buildMarketplacePluginListings, pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
+import { buildMarketplacePluginListings, markPluginRequiresNewerDbx, parsePluginIncompatibility, pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdatePreviewMockEnabled, previewDriverUpdates, previewJdbcUpdate, previewMcpUpdate, previewPluginUpdates } from "@/lib/updates/updatePreviewMock";
 import type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
-import type { AgentDriverInfo, McpServerStatus } from "@/lib/backend/tauri";
+import type { AgentDriverInfo, AgentUpdateBlocker, McpServerStatus } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
+import { uuid } from "@/lib/common/utils";
+import { isDriverInstallProgressForOperation, updatePerDriverProgress, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 
 export type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
+
+export type PluginUpdateBlock = { pluginName: string; reason: "connections"; connections: string } | { pluginName: string; reason: "operations" | "inProgress" };
 
 export interface ComponentUpdateResult {
   drivers: number;
@@ -17,7 +21,9 @@ export interface ComponentUpdateResult {
   mcp: boolean;
   plugins: number;
   skippedDrivers: number;
+  blockedDrivers: AgentUpdateBlocker[];
   failed: string[];
+  blockedPlugins: PluginUpdateBlock[];
 }
 
 interface ComponentUpdateRefreshOptions {
@@ -25,7 +31,21 @@ interface ComponentUpdateRefreshOptions {
 }
 
 function emptyResult(): ComponentUpdateResult {
-  return { drivers: 0, jdbc: false, mcp: false, plugins: 0, skippedDrivers: 0, failed: [] };
+  return { drivers: 0, jdbc: false, mcp: false, plugins: 0, skippedDrivers: 0, blockedDrivers: [], failed: [], blockedPlugins: [] };
+}
+
+function pluginUpdateBlock(pluginName: string, message: string): PluginUpdateBlock | null {
+  const connectionsPrefix = "Plugin update blocked by active connections: ";
+  if (message.startsWith(connectionsPrefix)) {
+    return { pluginName, reason: "connections", connections: message.slice(connectionsPrefix.length) };
+  }
+  if (message === "Plugin update blocked by active operations. Please wait for them to finish.") {
+    return { pluginName, reason: "operations" };
+  }
+  if (message === "Plugin update is in progress. Please try again after it finishes.") {
+    return { pluginName, reason: "inProgress" };
+  }
+  return null;
 }
 
 export function useComponentUpdates(options: { isDesktop: boolean }) {
@@ -38,6 +58,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
   const updating = ref(false);
   const updatingCategory = ref<ComponentUpdateCategory | null>(null);
   const lastError = ref("");
+  const driverBatchCompleted = ref(0);
+  const driverBatchTotal = ref(0);
+  const driverProgressMap = ref<Record<string, DriverInstallProgress>>({});
 
   const driverUpdates = computed(() => drivers.value.filter((driver) => driver.update_available));
   const pluginUpdates = computed(() => pluginListings.value.filter((listing) => listing.status === "update"));
@@ -122,11 +145,39 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     const blockers = await api.checkAgentUpdateBlockers(updatable);
     if (blockers.length) {
       result.skippedDrivers = blockers.length;
+      result.blockedDrivers = blockers;
       return;
     }
-    const upgraded = await api.upgradeAllAgents();
-    result.drivers += upgraded.upgraded;
-    if (upgraded.failed.length) result.failed.push(...upgraded.failed.map((item) => `${item.db_type}: ${item.error}`));
+    const operationId = uuid();
+    driverBatchCompleted.value = 0;
+    driverBatchTotal.value = updatable.length;
+    driverProgressMap.value = {};
+
+    let unlisten: (() => void) | null = null;
+    try {
+      if (typeof api.listenAgentInstallProgress === "function") {
+        unlisten = await api.listenAgentInstallProgress((payload) => {
+          const incoming = payload as DriverInstallProgress;
+          if (!isDriverInstallProgressForOperation(incoming, operationId)) return;
+          if (incoming.total_drivers) {
+            driverBatchTotal.value = incoming.total_drivers;
+          }
+          if (incoming.step === "done" && incoming.db_type) {
+            driverBatchCompleted.value++;
+          }
+          updatePerDriverProgress(driverProgressMap.value, incoming);
+          driverProgressMap.value = { ...driverProgressMap.value };
+        });
+      }
+      const upgraded = await api.upgradeAllAgents(operationId);
+      result.drivers += upgraded.upgraded;
+      if (upgraded.failed.length) result.failed.push(...upgraded.failed.map((item) => `${item.db_type}: ${item.error}`));
+    } finally {
+      unlisten?.();
+      driverProgressMap.value = {};
+      driverBatchCompleted.value = 0;
+      driverBatchTotal.value = 0;
+    }
   }
 
   async function updateJdbc(result: ComponentUpdateResult) {
@@ -167,7 +218,22 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
         });
         result.plugins += 1;
       } catch (error) {
-        result.failed.push(`${listing.name}: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        const incompatibility = parsePluginIncompatibility(message);
+        if (incompatibility) {
+          // The catalog did not warn, so the package manifest refused the update. Remember the
+          // exact version for this session: the refreshed listing turns it into
+          // "requires-newer-dbx" (or "incompatible" when upgrading cannot help), which drops it
+          // from the update count and from the next auto pass.
+          markPluginRequiresNewerDbx(listing.repository.id, listing.plugin.id, listing.plugin.latestVersion, {
+            requirement: incompatibility.requirement,
+            hostApi: incompatibility.hostApi,
+            upgradeRequired: incompatibility.upgradeRequired,
+          });
+        }
+        const block = pluginUpdateBlock(listing.name, message);
+        if (block) result.blockedPlugins.push(block);
+        result.failed.push(`${listing.name}: ${message}`);
       }
     }
   }
@@ -193,6 +259,10 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     if (!options.isDesktop) return result;
     if (activeUpdatePromise) return activeUpdatePromise;
     updating.value = true;
+    // 作废更新窗口开始前发出的刷新：旧的 refreshPromise 带的是升级前快照，
+    // 必须一并清掉，否则更新流程会复用它而拿不到安装后的权威状态。
+    refreshVersion += 1;
+    refreshPromise = null;
     const operation = (async () => {
       await refresh();
       const initialCheckError = lastError.value;
@@ -207,6 +277,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       return await operation;
     } finally {
       if (activeUpdatePromise === operation) activeUpdatePromise = null;
+      // 安装结束后同样作废在途刷新，确保权威状态不会被旧快照覆盖。
+      refreshVersion += 1;
+      refreshPromise = null;
       updating.value = false;
       updatingCategory.value = null;
     }
@@ -241,6 +314,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     updatingCategory,
     lastError,
     driverUpdateCount,
+    driverBatchCompleted,
+    driverBatchTotal,
+    driverProgressMap,
     jdbcUpdateAvailable,
     mcpUpdateAvailable,
     pluginUpdateCount,

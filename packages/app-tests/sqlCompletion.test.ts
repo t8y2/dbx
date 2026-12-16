@@ -8,6 +8,7 @@ import {
   isSqlCommentContext,
   isSqlStringLiteralContext,
   shouldAutoOpenSqlCompletion,
+  sqlWhitespaceCompletionContext,
   extractCteDefinitions,
   getSqlCompletionContext,
   prepareSqlCompletionReplacement,
@@ -20,6 +21,7 @@ import {
 } from "../../apps/desktop/src/lib/sql/sqlCompletion.ts";
 import { sqlCompletionContextFromSemantic } from "../../apps/desktop/src/lib/sql/semantic/completion.ts";
 import { buildSqlSemanticModel } from "../../apps/desktop/src/lib/sql/semantic/model.ts";
+import { sqlSnippetDatabaseTypeForConnection } from "../../apps/desktop/src/lib/database/jdbcDialect.ts";
 import type { DatabaseType } from "../../apps/desktop/src/types/database.ts";
 
 const tables: SqlCompletionTable[] = [
@@ -316,6 +318,41 @@ test("suggests MySQL VERSION and REVERSE without broadening other dialects", () 
     false,
   );
   assert.equal(buildFunctionItems("reve").find((item) => item.label === "REVERSE")?.apply, "REVERSE(${string})");
+});
+
+test("suggests MySQL AES functions with required arguments, including through JDBC MySQL", () => {
+  const jdbcMysqlType = sqlSnippetDatabaseTypeForConnection({ db_type: "jdbc", connection_string: "jdbc:mysql://localhost:3306/app" });
+  assert.equal(jdbcMysqlType, "mysql");
+
+  for (const databaseType of ["mysql", jdbcMysqlType] as const) {
+    for (const [name, parameters] of [
+      ["AES_ENCRYPT", ["str", "key_str"]],
+      ["AES_DECRYPT", ["crypt_str", "key_str"]],
+    ] as const) {
+      const sql = `SELECT ${name.slice(0, -3)}`;
+      const items = buildSqlCompletionItems(sql, sql.length, {
+        tables: [],
+        columnsByTable: new Map(),
+        databaseType,
+      });
+      assert.equal(items.find((item) => item.type === "function" && item.label === name)?.apply, `${name}(${parameters.map((parameter) => `\${${parameter}}`).join(", ")})`);
+      const call = `SELECT ${name}(`;
+      assert.deepEqual(getSqlFunctionSignatureHelp(call, call.length, databaseType)?.parameters, parameters);
+    }
+  }
+
+  for (const databaseType of ["postgres", "sqlserver"] as const) {
+    const sql = "SELECT AES_";
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables: [],
+      columnsByTable: new Map(),
+      databaseType,
+    });
+    assert.equal(
+      items.some((item) => item.type === "function" && (item.label === "AES_ENCRYPT" || item.label === "AES_DECRYPT")),
+      false,
+    );
+  }
 });
 
 test("suggests the reported MySQL 5.7 built-in functions with dialect-specific signatures", () => {
@@ -1343,6 +1380,44 @@ test("uses the full Unicode prefix as the replacement range without result reuse
   assert.equal(getSqlCompletionResultValidFor(sql, sql.length), undefined);
 });
 
+test("keeps FROM tables when the select list is separated from FROM by a blank line (#10196)", () => {
+  const sql = "SELECT id, name\n\nFROM users";
+  const cursor = "SELECT id, name".length;
+  const context = getSqlCompletionContext(sql, cursor, { databaseType: "mysql" });
+
+  assert.deepEqual(
+    context.referencedTables.map((table) => table.name),
+    ["users"],
+  );
+  assert.equal(context.suggestColumns, true);
+  assert.equal(shouldAutoOpenSqlCompletion(sql, cursor, { databaseType: "mysql" }), true);
+});
+
+test("keeps column hints while typing a select-list prefix before a blank-line FROM (#10196)", () => {
+  const sql = "SELECT id, na\n\nFROM users";
+  const cursor = sql.indexOf("na") + 2;
+  const context = getSqlCompletionContext(sql, cursor, { databaseType: "mysql" });
+
+  assert.equal(context.suggestColumns, true);
+  assert.deepEqual(
+    context.referencedTables.map((table) => table.name),
+    ["users"],
+  );
+  assert.equal(shouldAutoOpenSqlCompletion(sql, cursor, { databaseType: "mysql" }), true);
+});
+
+test("select-list column context still works without a blank line before FROM", () => {
+  const sql = "SELECT id, name\nFROM users";
+  const cursor = "SELECT id, name".length;
+  const context = getSqlCompletionContext(sql, cursor, { databaseType: "mysql" });
+
+  assert.equal(context.suggestColumns, true);
+  assert.deepEqual(
+    context.referencedTables.map((table) => table.name),
+    ["users"],
+  );
+});
+
 test("ranks prefix matches above substring matches for table names", () => {
   const sql = "select * from user";
   const items = buildSqlCompletionItems(sql, sql.length, {
@@ -1876,7 +1951,10 @@ test("scopes database-qualified table column suggestions to the matching databas
 
   assert.deepEqual(
     items.map((item) => [item.label, item.type, item.detail]),
-    [["status", "column", "orders  [varchar]"]],
+    [
+      ["status", "column", "orders  [varchar]"],
+      ["status = ''", "snippet", "orders  [varchar]"],
+    ],
   );
 });
 
@@ -2017,11 +2095,83 @@ test("suggests SQL Server data types in CREATE TABLE column definitions", () => 
   const items = buildSqlCompletionItems(sql, sql.length, {
     tables,
     columnsByTable,
+    databaseType: "sqlserver",
   });
 
   assert.ok(items.some((item) => item.type === "keyword" && item.label === "INT"));
   assert.ok(items.some((item) => item.type === "keyword" && item.label === "BIGINT"));
   assert.ok(items.some((item) => item.type === "keyword" && item.label === "NVARCHAR"));
+  assert.ok(items.some((item) => item.type === "keyword" && item.label === "UNIQUEIDENTIFIER"));
+  const intItem = items.find((item) => item.label === "INT");
+  assert.equal(intItem?.detail, "data type");
+  assert.equal(items[0]?.detail, "data type");
+});
+
+test("prioritizes UNIQUEIDENTIFIER above UNION and UPDATE and suppresses external columns in SQL Server temp table (#8300)", () => {
+  const customColumns = new Map<string, SqlCompletionColumn[]>([
+    [
+      "dbo.Bills",
+      [
+        { name: "UpdateDate", table: "Bills", schema: "dbo", dataType: "datetime" },
+        { name: "UserId", table: "Bills", schema: "dbo", dataType: "int" },
+      ],
+    ],
+  ]);
+  const sql = "SELECT * FROM dbo.Bills\nCREATE TABLE #Tables (\n  Id U";
+  const items = buildSqlCompletionItems(sql, sql.length, {
+    tables: [{ name: "Bills", schema: "dbo", type: "table" }],
+    columnsByTable: customColumns,
+    databaseType: "sqlserver",
+  });
+
+  // Should NOT suggest columns from other tables when defining column types
+  assert.equal(
+    items.some((item) => item.label === "UpdateDate"),
+    false,
+  );
+
+  // UNIQUEIDENTIFIER must rank above UNION and UPDATE
+  const uniqueIdIdx = items.findIndex((item) => item.label === "UNIQUEIDENTIFIER");
+  const unionIdx = items.findIndex((item) => item.label === "UNION");
+  const updateIdx = items.findIndex((item) => item.label === "UPDATE");
+
+  assert.ok(uniqueIdIdx >= 0, "UNIQUEIDENTIFIER should be suggested");
+  assert.equal(items[uniqueIdIdx]?.detail, "data type");
+  if (unionIdx >= 0) {
+    assert.ok(uniqueIdIdx < unionIdx, "UNIQUEIDENTIFIER should rank before UNION");
+  }
+  if (updateIdx >= 0) {
+    assert.ok(uniqueIdIdx < updateIdx, "UNIQUEIDENTIFIER should rank before UPDATE");
+  }
+});
+
+test("suggests data types in ALTER TABLE ADD and ALTER COLUMN definitions", () => {
+  const addSql = "ALTER TABLE dbo.jobs ADD col ";
+  const addItems = buildSqlCompletionItems(addSql, addSql.length, {
+    databaseType: "sqlserver",
+    tables,
+    columnsByTable,
+  });
+  assert.ok(addItems.some((item) => item.label === "INT" && item.detail === "data type"));
+
+  const alterSql = "ALTER TABLE dbo.jobs ALTER COLUMN col ";
+  const alterItems = buildSqlCompletionItems(alterSql, alterSql.length, {
+    databaseType: "sqlserver",
+    tables,
+    columnsByTable,
+  });
+  assert.ok(alterItems.some((item) => item.label === "NVARCHAR" && item.detail === "data type"));
+});
+
+test("auto-opens completion on space after column name in CREATE TABLE", () => {
+  const sql = "CREATE TABLE #Tables (\n  Id ";
+  assert.equal(shouldAutoOpenSqlCompletion(sql, sql.length, { databaseType: "sqlserver" }), true);
+
+  const regularTableSql = "CREATE TABLE jobs (\n  Id ";
+  assert.equal(shouldAutoOpenSqlCompletion(regularTableSql, regularTableSql.length), true);
+
+  const afterTypeSql = "CREATE TABLE #Tables (\n  Id INT ";
+  assert.equal(shouldAutoOpenSqlCompletion(afterTypeSql, afterTypeSql.length, { databaseType: "sqlserver" }), false);
 });
 
 test("does not auto-open completion after structural punctuation", () => {
@@ -2091,6 +2241,72 @@ test("auto-opens column completion immediately after condition context whitespac
   ]) {
     assert.equal(shouldAutoOpenSqlCompletion(sql, cursor), true, sql);
   }
+});
+
+test("auto-opens column completion after SELECT and UPDATE column-list keywords", () => {
+  const cases = [
+    { sql: "SELECT  FROM public.users", cursor: "SELECT ".length },
+    { sql: "UPDATE public.users SET  WHERE id = 1", cursor: "UPDATE public.users SET ".length },
+  ];
+
+  for (const { sql, cursor } of cases) {
+    assert.equal(shouldAutoOpenSqlCompletion(sql, cursor), true, sql);
+    const items = buildSqlCompletionItems(sql, cursor, { tables, columnsByTable });
+    assert.ok(
+      items.some((item) => item.type === "column" && item.label === "id"),
+      sql,
+    );
+  }
+
+  assert.equal(shouldAutoOpenSqlCompletion("SELECT ", "SELECT ".length), false);
+});
+
+test("whitespace completion context recognizes clause slots and skips layout edits", () => {
+  const cases: Array<[string, ReturnType<typeof sqlWhitespaceCompletionContext>]> = [
+    ["SELECT | FROM public.users", "select-list"],
+    ["SELECT DISTINCT | FROM public.users", "select-list"],
+    ["SELECT id, | FROM public.users", "select-list"],
+    ["UPDATE public.users SET | WHERE id = 1", "update-set"],
+    ["UPDATE public.users SET id = 1, | WHERE id = 1", "update-set"],
+    ["UPDATE public.users SET id = 1 |", null],
+    ["UPDATE public.users SET id = COALESCE(1, | WHERE id = 1", null],
+    ["SELECT (SELECT 1 WHERE|) FROM public.users", null],
+    ["SELECT CASE WHEN id = 1 AND | END FROM public.users", null],
+    ["SELECT * FROM |", "from"],
+    ["SELECT * FROM public.users WHERE |", "where"],
+    ["SELECT * FROM |  public.users", null],
+    ["SELECT * FROM public.users WHERE |  id = 1", null],
+    ["UPDATE users SET id = (SELECT 1), label = COALESCE(1, | NULL)", null],
+    ["UPDATE users SET id = CASE WHEN id = 1 THEN 2 ELSE 3 END, | label = 'x'", "update-set"],
+    ["SELECT CASE WHEN id = 1 THEN 2 ELSE 3 END, | label FROM users", "select-list"],
+    ["SELECT id FROM users UNION SELECT | FROM users", "select-list"],
+    ["SELECT [case], | [label] FROM users", "select-list"],
+    ["UPDATE users SET [case] = 1, | [label] = 2", "update-set"],
+    ["SELECT -- comment|", null],
+    ["SELECT 'x| y' FROM users", null],
+    ["SELECT 'x' | FROM users", null],
+    ["SELECT id, 'x' | FROM users", null],
+    ["SELECT id, |name FROM users", null],
+    ["UPDATE users SET id = 1, |label = 'x'", null],
+    ["SELECT id, |テスト FROM users", null],
+    ["UPDATE users SET id = 1, |имя = 2", null],
+  ];
+
+  for (const [markedSql, expected] of cases) {
+    assert.ok(markedSql.includes("|"), `cursor marker missing: ${markedSql}`);
+    const cursor = markedSql.indexOf("|");
+    const sql = markedSql.slice(0, cursor) + " " + markedSql.slice(cursor + 1);
+    assert.equal(sqlWhitespaceCompletionContext(sql, cursor + 1), expected, sql);
+  }
+
+  assert.equal(sqlWhitespaceCompletionContext("SELECT * EXCEPT (secret),  FROM users", "SELECT * EXCEPT (secret),".length + 1, { databaseType: "clickhouse" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT id FROM users EXCEPT SELECT | FROM teams", "SELECT id FROM users EXCEPT SELECT".length + 1, { databaseType: "clickhouse" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT ALL  (SELECT id FROM users)", "SELECT 1 EXCEPT ALL".length + 1, { databaseType: "clickhouse" }), null);
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 1 EXCEPT DISTINCT  (SELECT id FROM users)", "SELECT 1 EXCEPT DISTINCT".length + 1, { databaseType: "clickhouse" }), null);
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "mysql" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "doris" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "starrocks" }), "select-list");
+  assert.equal(sqlWhitespaceCompletionContext("SELECT 'it\\'s',  FROM t", "SELECT 'it\\'s',".length + 1, { databaseType: "clickhouse" }), "select-list");
 });
 
 test("does not auto-open column completion immediately after comparison operators", () => {
@@ -2821,6 +3037,43 @@ test("prioritizes current Oracle schema tables and safely qualifies other schema
   );
 });
 
+test("prioritizes current OceanBase Oracle schema tables and safely qualifies other schemas", () => {
+  const sql = "select * from orders";
+  const items = buildSqlCompletionItems(sql, sql.length, {
+    tables: [
+      { name: "ORDERS", schema: "STAGING", type: "table", applyName: "STAGING.ORDERS", boost: 0 },
+      { name: "ORDERS", schema: "DWD", type: "table", applyName: "ORDERS", boost: 2400 },
+    ],
+    columnsByTable,
+    databaseType: "oceanbase-oracle",
+    currentSchema: "DWD",
+  });
+  const matches = items.filter((item) => item.label === "ORDERS");
+
+  assert.deepEqual(
+    matches.map((item) => item.apply),
+    ["ORDERS", "STAGING.ORDERS"],
+  );
+});
+
+test("qualifies OceanBase Oracle tables outside the current schema without applyName", () => {
+  const sql = "select * from orders";
+  const items = buildSqlCompletionItems(sql, sql.length, {
+    tables: [
+      { name: "ORDERS", schema: "STAGING", type: "table", boost: 0 },
+      { name: "ORDERS", schema: "DWD", type: "table", boost: 2400 },
+    ],
+    columnsByTable,
+    databaseType: "oceanbase-oracle",
+    currentSchema: "DWD",
+  });
+
+  assert.deepEqual(
+    items.filter((item) => item.label === "ORDERS").map((item) => item.apply),
+    ["ORDERS", "STAGING.ORDERS"],
+  );
+});
+
 test("does not duplicate an Oracle schema qualifier when applying a scoped table", () => {
   const sql = "select * from COMM.DEPT_D";
   const items = buildSqlCompletionItems(sql, sql.length, {
@@ -3123,6 +3376,22 @@ test("adds CTE tables to referenced tables in context", () => {
   assert.ok(cteRef.columns!.includes("name"));
 });
 
+test("expands nested CTE columns referencing earlier CTE (#11479)", () => {
+  const sql = `with test_a as (
+    select '1' as 字段
+)
+, test_b as (
+    select ta.*
+        , '2' as 追加字段
+    from test_a ta
+)
+select * from test_b`;
+  const ctes = extractCteDefinitions(sql);
+  assert.equal(ctes.length, 2);
+  assert.deepEqual(ctes[0]?.columns, ["字段"]);
+  assert.deepEqual(ctes[1]?.columns, ["字段", "追加字段"]);
+});
+
 // --- INSERT column list detection ---
 
 test("detects INSERT INTO column list context", () => {
@@ -3354,6 +3623,36 @@ test("referenced-table columns rank above keywords (#801)", () => {
   }
 });
 
+test("referenced-table columns rank above sequences in WHERE clause (#12927)", () => {
+  for (const databaseType of ["dameng", "oracle"] as const) {
+    const sql = "select * from xx where col";
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables: [{ name: "xx", type: "table" }],
+      columnsByTable: new Map([["xx", [{ name: "col_value", table: "xx" }]]]),
+      objects: [{ name: "col_seq", type: "sequence" }],
+      databaseType,
+    });
+
+    const columnIdx = items.findIndex((item) => item.type === "column" && item.label === "col_value");
+    const sequenceIdx = items.findIndex((item) => item.type === "sequence" && item.label === "col_seq");
+
+    assert.ok(columnIdx >= 0, `column col_value should be suggested for ${databaseType}`);
+    assert.ok(sequenceIdx >= 0, `sequence col_seq should be suggested for ${databaseType}`);
+    assert.ok(columnIdx < sequenceIdx, `column col_value (index ${columnIdx}) should sort before sequence col_seq (index ${sequenceIdx}) for ${databaseType}`);
+
+    // In contexts where columns are not expected, sequence still appears and retains priority
+    const noTableSql = "select col";
+    const noTableItems = buildSqlCompletionItems(noTableSql, noTableSql.length, {
+      tables: [],
+      columnsByTable: new Map(),
+      objects: [{ name: "col_seq", type: "sequence" }],
+      databaseType,
+    });
+    const noTableSeqIdx = noTableItems.findIndex((item) => item.type === "sequence" && item.label === "col_seq");
+    assert.equal(noTableSeqIdx, 0, `sequence col_seq should rank first when columns are not expected for ${databaseType}`);
+  }
+});
+
 // --- Schema name completion ---
 
 test("suggests schema names alongside tables in FROM context", () => {
@@ -3386,23 +3685,25 @@ test("schema items include apply value with trailing dot", () => {
   assert.equal(shouldChainSqlCompletionAfterAccept({ type: "table", apply: "users" }), false);
 });
 
-test.each([
-  ["Foo", "FooDB"],
-  ["Bar", "BarDB"],
-])("suggests SQL Server database name %s as a chained qualifier", (prefix, database) => {
-  const sql = `select * from ${prefix}`;
-  const items = buildSqlCompletionItems(sql, sql.length, {
-    tables: [],
-    columnsByTable: new Map(),
-    schemas: ["FooDB", "BarDB"],
-    databaseType: "sqlserver",
-    dialect: "sqlserver",
-  });
-  const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
+test("suggests SQL Server database name %s as a chained qualifier", () => {
+  for (const [prefix, database] of [
+    ["Foo", "FooDB"],
+    ["Bar", "BarDB"],
+  ]) {
+    const sql = `select * from ${prefix}`;
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables: [],
+      columnsByTable: new Map(),
+      schemas: ["FooDB", "BarDB"],
+      databaseType: "sqlserver",
+      dialect: "sqlserver",
+    });
+    const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
 
-  assert.ok(databaseItem);
-  assert.equal(databaseItem.apply, `${database}.`);
-  assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+    assert.ok(databaseItem);
+    assert.equal(databaseItem.apply, `${database}.`);
+    assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+  }
 });
 
 test("suggests SQL Server schemas after a database qualifier", () => {
@@ -3821,8 +4122,10 @@ test("boosts non-aggregated SELECT columns in GROUP BY context", () => {
     tables,
     columnsByTable,
   });
-  const nonAggItem = items.find((item) => item.label === "name" && item.detail?.includes("non-aggregated"));
+  const nonAggItem = items.find((item) => item.label === "u.name" && item.detail?.includes("non-aggregated"));
   assert.ok(nonAggItem, "non-aggregated column should appear with GROUP BY hint");
+  assert.equal(nonAggItem.filterText, "name");
+  assert.equal(nonAggItem.apply, "u.name");
 });
 
 test("does not boost aggregated columns in GROUP BY context", () => {
@@ -3967,6 +4270,55 @@ test("suggests explicit foreign-key join when the joined table owns the key", ()
 
   const fkJoin = items.find((item) => item.label === "o.customer_id = c.id");
   assert.ok(fkJoin, "should suggest FK join when the right side owns the foreign key");
+});
+
+// The editor keys metadata as `schema.table` even when the query leaves the schema out.
+const unqualifiedJoinTables: SqlCompletionTable[] = [
+  { name: "ac_tables", schema: "public", type: "table" },
+  { name: "cdc_columns", schema: "public", type: "table" },
+  { name: "cdc_columns", schema: "audit", type: "table" },
+];
+const unqualifiedJoinColumnsByTable = new Map<string, SqlCompletionColumn[]>([
+  ["public.ac_tables", [{ name: "id", table: "ac_tables", dataType: "integer" }]],
+  [
+    "public.cdc_columns",
+    [
+      { name: "id", table: "cdc_columns", dataType: "integer" },
+      { name: "table_id", table: "cdc_columns", dataType: "integer" },
+    ],
+  ],
+]);
+const publicCdcForeignKey: SqlCompletionForeignKey = { name: "cdc_columns_table_id_fkey", column: "table_id", ref_table: "ac_tables", ref_column: "id" };
+const auditCdcForeignKey: SqlCompletionForeignKey = { name: "cdc_columns_source_id_fkey", column: "source_id", ref_table: "ac_tables", ref_column: "id" };
+
+test("suggests foreign-key join conditions after ON for unqualified tables in the current schema", () => {
+  const foreignKeysByTable = new Map<string, SqlCompletionForeignKey[]>([["public.cdc_columns", [publicCdcForeignKey]]]);
+  for (const currentSchema of ["public", undefined]) {
+    for (const sql of ["select * from ac_tables ac join cdc_columns cdc on ", "select *\nfrom ac_tables ac\njoin cdc_columns cdc\non "]) {
+      const items = buildSqlCompletionItems(sql, sql.length, { tables: unqualifiedJoinTables, columnsByTable: unqualifiedJoinColumnsByTable, foreignKeysByTable, currentSchema });
+      assert.equal(items[0]?.label, "cdc.table_id = ac.id", `${sql} (${currentSchema})`);
+      assert.equal(items[0]?.detail, "JOIN condition from foreign key", `${sql} (${currentSchema})`);
+    }
+  }
+
+  const prefixSql = "select * from ac_tables ac join cdc_columns cdc on cdc";
+  const prefixItems = buildSqlCompletionItems(prefixSql, prefixSql.length, { tables: unqualifiedJoinTables, columnsByTable: unqualifiedJoinColumnsByTable, foreignKeysByTable, currentSchema: "public" });
+  assert.ok(prefixItems.some((item) => item.label === "cdc.table_id = ac.id" && item.detail === "JOIN condition from foreign key"));
+});
+
+test("resolves unqualified foreign-key joins through the current schema when a table name spans schemas", () => {
+  const foreignKeysByTable = new Map<string, SqlCompletionForeignKey[]>([
+    ["public.cdc_columns", [publicCdcForeignKey]],
+    ["audit.cdc_columns", [auditCdcForeignKey]],
+  ]);
+  const sql = "select * from ac_tables ac join cdc_columns cdc on ";
+
+  const scoped = buildSqlCompletionItems(sql, sql.length, { tables: unqualifiedJoinTables, columnsByTable: new Map(), foreignKeysByTable, currentSchema: "public" });
+  const fkLabels = (items: typeof scoped) => items.filter((item) => item.detail === "JOIN condition from foreign key").map((item) => item.label);
+  assert.deepEqual(fkLabels(scoped), ["cdc.table_id = ac.id"]);
+
+  const unscoped = buildSqlCompletionItems(sql, sql.length, { tables: unqualifiedJoinTables, columnsByTable: new Map(), foreignKeysByTable });
+  assert.deepEqual(fkLabels(unscoped), [], "an ambiguous table name must not borrow foreign keys from either schema");
 });
 
 test("boosts foreign-key related table candidates in JOIN table context", () => {
@@ -4494,4 +4846,422 @@ test("recordCompletionSelection boosts future ranking", () => {
   const tableItems = items.filter((item) => item.type === "table");
   // user_profiles should now rank higher than users due to history boost
   assert.equal(tableItems[0]?.label, "user_profiles");
+});
+
+// --- Table completion identifierCase (#11400) ---
+
+test("table completions follow identifierCase lower (#11400)", () => {
+  const oracleTables = [
+    { name: "USERS", schema: "SCOTT", type: "table" as const },
+    { name: "DEPARTMENT", schema: "SCOTT", type: "table" as const },
+  ];
+  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: oracleTables,
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    currentSchema: "SCOTT",
+    identifierCase: "lower",
+    autoAliasTables: true,
+  });
+  const userItem = items.find((item) => item.label === "users");
+  assert.ok(userItem, "should provide lowercase table label");
+  assert.equal(userItem?.apply, "users us", "should apply bare lowercase table name and alias in Oracle");
+});
+
+test("table completions follow identifierCase upper (#11400)", () => {
+  const pgTables = [{ name: "users", schema: "public", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: pgTables,
+    columnsByTable: new Map(),
+    databaseType: "postgres",
+    currentSchema: "public",
+    identifierCase: "upper",
+    autoAliasTables: true,
+  });
+  const userItem = items.find((item) => item.label === "USERS");
+  assert.ok(userItem, "should provide uppercase table label");
+  assert.equal(userItem?.apply, "USERS us", "should apply bare uppercase table name and alias");
+});
+
+test("table completions preserve identifier case by default (#11400)", () => {
+  const oracleTables = [{ name: "USERS", schema: "SCOTT", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: oracleTables,
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    currentSchema: "SCOTT",
+    identifierCase: "preserve",
+    autoAliasTables: false,
+  });
+  const userItem = items.find((item) => item.label === "USERS");
+  assert.ok(userItem, "should keep original uppercase label");
+  assert.equal(userItem?.apply, "USERS", "should apply original table name");
+});
+
+test("MySQL table completions preserve catalog case under identifierCase lower (#12938)", () => {
+  const mysqlTables = [{ name: "SETTLE_MZ", schema: "tmp_fj", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from s", "select * from s".length, {
+    tables: mysqlTables,
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+    currentSchema: "tmp_fj",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const tableItem = items.find((item) => item.label === "SETTLE_MZ");
+  assert.ok(tableItem, "should provide table item with original uppercase label");
+  assert.equal(tableItem?.apply, "SETTLE_MZ", "should preserve original table casing in MySQL");
+});
+
+test("MySQL schema-qualified table completions preserve catalog case (#12938)", () => {
+  const mysqlTables = [
+    { name: "SETTLE_MZ", schema: "tmp_fj", type: "table" as const },
+    { name: "SETTLE_MZ", schema: "other_schema", type: "table" as const },
+  ];
+  const items = buildSqlCompletionItems("select * from s", "select * from s".length, {
+    tables: mysqlTables,
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+    currentSchema: "other_schema",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const settleItem = items.find((item) => item.apply === "tmp_fj.SETTLE_MZ");
+  assert.ok(settleItem, "should qualify tmp_fj.SETTLE_MZ preserving original table case");
+});
+
+test("PostgreSQL mixed-case table completions preserve case and quotes under identifierCase (#12938)", () => {
+  const pgTables = [{ name: "Users", schema: "public", type: "table" as const }];
+  const itemsLower = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: pgTables,
+    columnsByTable: new Map(),
+    databaseType: "postgres",
+    currentSchema: "public",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const userItemLower = itemsLower.find((item) => item.label === "Users");
+  assert.ok(userItemLower, "should keep original mixed-case label");
+  assert.equal(userItemLower?.apply, '"Users"', "should keep double quotes and original case for mixed-case Postgres table");
+
+  const itemsUpper = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: pgTables,
+    columnsByTable: new Map(),
+    databaseType: "postgres",
+    currentSchema: "public",
+    identifierCase: "upper",
+    autoAliasTables: false,
+  });
+  const userItemUpper = itemsUpper.find((item) => item.label === "Users");
+  assert.ok(userItemUpper, "should keep original mixed-case label");
+  assert.equal(userItemUpper?.apply, '"Users"', "should not emit unquoted users or quoted USERS for mixed-case Postgres table");
+});
+
+test("SQL Server table completions preserve catalog case under identifierCase (#12938)", () => {
+  const sqlserverTables = [{ name: "SETTLE_MZ", schema: "dbo", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from s", "select * from s".length, {
+    tables: sqlserverTables,
+    columnsByTable: new Map(),
+    databaseType: "sqlserver",
+    currentSchema: "dbo",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const tableItem = items.find((item) => item.label === "SETTLE_MZ");
+  assert.ok(tableItem, "should keep original table label in SQL Server");
+  assert.equal(tableItem?.apply, "SETTLE_MZ", "should preserve original table casing in SQL Server");
+});
+
+test("Oracle mixed-case table completions preserve case and quotes under identifierCase (#12938)", () => {
+  const oracleTables = [{ name: "Users", schema: "SCOTT", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+    tables: oracleTables,
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    currentSchema: "SCOTT",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const userItem = items.find((item) => item.label === "Users");
+  assert.ok(userItem, "should keep original mixed-case label in Oracle");
+  assert.equal(userItem?.apply, '"Users"', "should keep double quotes and original case for mixed-case Oracle table");
+});
+
+test("folding dialect %s still applies identifierCase when quoting is disabled (#12938)", () => {
+  for (const databaseType of ["oracle", "dameng", "db2"] as const) {
+    const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+      tables: [{ name: "USERS", type: "table" as const }],
+      columnsByTable: new Map(),
+      databaseType,
+      identifierCase: "lower",
+      quoteIdentifiers: false,
+      autoAliasTables: false,
+    });
+    const userItem = items.find((item) => item.type === "table");
+    assert.equal(userItem?.label, "users", "folding dialects should keep the formatter case setting");
+    assert.equal(userItem?.apply, "users", "folding dialects should emit a safe bare identifier");
+  }
+});
+
+test("schema-qualified table completions follow identifierCase (#11400)", () => {
+  const collidingTables = [
+    { name: "ORDERS", schema: "SCOTT", type: "table" as const },
+    { name: "ORDERS", schema: "STAGING", type: "table" as const },
+  ];
+  const items = buildSqlCompletionItems("select * from o", "select * from o".length, {
+    tables: collidingTables,
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    currentSchema: "OTHER",
+    identifierCase: "lower",
+    autoAliasTables: false,
+  });
+  const scottOrder = items.find((item) => item.apply === "scott.orders");
+  const stagingOrder = items.find((item) => item.apply === "staging.orders");
+  assert.ok(scottOrder, "should qualify scott.orders in lowercase");
+  assert.ok(stagingOrder, "should qualify staging.orders in lowercase");
+});
+
+test("table completions with applyName follow identifierCase (#11400)", () => {
+  const tablesWithApplyName = [{ name: "DEPT_DICT", schema: "COMM", applyName: "COMM.DEPT_DICT", type: "table" as const }];
+  const items = buildSqlCompletionItems("select * from d", "select * from d".length, {
+    tables: tablesWithApplyName,
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    identifierCase: "lower",
+  });
+  const deptItem = items.find((item) => item.label === "dept_dict");
+  assert.ok(deptItem, "should provide lowercase table label");
+  assert.equal(deptItem?.apply, "comm.dept_dict", "should lowercase supplied applyName");
+});
+
+test("CTE table completions follow identifierCase (#11400)", () => {
+  const sql = "with MY_CTE as (select 1 from dual) select * from m";
+  const items = buildSqlCompletionItems(sql, sql.length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "oracle",
+    identifierCase: "lower",
+  });
+  const cteItem = items.find((item) => item.label === "my_cte");
+  assert.ok(cteItem, "should provide lowercase CTE table label");
+  assert.equal(cteItem?.apply, "my_cte", "should apply lowercase CTE name");
+});
+
+test("table and column completions can be searched by comments (#12033)", () => {
+  const tables = [
+    { name: "t_user", type: "table" as const, comment: "用户基础信息表" },
+    { name: "t_order", type: "table" as const, comment: "订单表" },
+    { name: "t_account", type: "table" as const, detail: "→ 账户中心" },
+    { name: "customer_summary", type: "table" as const, comment: "customer billing summary" },
+  ];
+  const columnsByTable = new Map([
+    [
+      "t_user",
+      [
+        { name: "user_id", table: "t_user", comment: "用户主键ID" },
+        { name: "nickname", table: "t_user", comment: "用户昵称" },
+        { name: "created_at", table: "t_user", comment: "创建时间" },
+        { name: "email_address", table: "t_user", comment: "user electronic mail" },
+      ],
+    ],
+  ]);
+
+  // Table matching by Chinese comment substring
+  const hanTableItems = buildSqlCompletionItems("select * from 用", "select * from 用".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(hanTableItems.some((item) => item.label === "t_user"));
+  assert.equal(
+    hanTableItems.some((item) => item.label === "t_order"),
+    false,
+  );
+
+  // Table matching by pinyin initials of comment
+  const pinyinTableItems = buildSqlCompletionItems("select * from ddb", "select * from ddb".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(pinyinTableItems.some((item) => item.label === "t_order"));
+
+  // Table matching from detail
+  const detailTableItems = buildSqlCompletionItems("select * from 账户", "select * from 账户".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(detailTableItems.some((item) => item.label === "t_account"));
+
+  // Table matching by English comment
+  const enCommentTableItems = buildSqlCompletionItems("select * from billing", "select * from billing".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(enCommentTableItems.some((item) => item.label === "customer_summary"));
+
+  // Column matching by Chinese comment
+  const hanColItems = buildSqlCompletionItems("select cj from t_user", "select cj".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(hanColItems.some((item) => item.label === "created_at"));
+
+  const hanColSubstringItems = buildSqlCompletionItems("select 昵称 from t_user", "select 昵称".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(hanColSubstringItems.some((item) => item.label === "nickname"));
+
+  // Column matching by English comment
+  const enColItems = buildSqlCompletionItems("select mail from t_user", "select mail".length, {
+    tables,
+    columnsByTable,
+    databaseType: "mysql",
+  });
+  assert.ok(enColItems.some((item) => item.label === "email_address"));
+
+  // Name match takes priority over comment match when query matches both
+  const nameVsCommentTables = [
+    { name: "user_log", type: "table" as const, comment: "系统操作日志" },
+    { name: "t_history", type: "table" as const, comment: "user login history" },
+  ];
+  const priorityItems = buildSqlCompletionItems("select * from user", "select * from user".length, {
+    tables: nameVsCommentTables,
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  });
+  const userLogIndex = priorityItems.findIndex((item) => item.label === "user_log");
+  const historyIndex = priorityItems.findIndex((item) => item.label === "t_history");
+  assert.ok(userLogIndex >= 0 && historyIndex >= 0);
+  assert.ok(userLogIndex < historyIndex, "Name match should rank ahead of comment match");
+});
+
+test("qualifies multi-table UPDATE columns across MySQL JOIN/comma forms and keeps PostgreSQL SET LHS bare (#16787)", () => {
+  const updateTables = [
+    { name: "orders", type: "table" as const },
+    { name: "users", type: "table" as const },
+  ];
+  const updateColumns = new Map([
+    [
+      "orders",
+      [
+        { name: "id", table: "orders", dataType: "bigint" },
+        { name: "user_id", table: "orders", dataType: "bigint" },
+        { name: "status", table: "orders", dataType: "varchar(32)" },
+        { name: "amount", table: "orders", dataType: "decimal(10,2)" },
+      ],
+    ],
+    [
+      "users",
+      [
+        { name: "id", table: "users", dataType: "bigint" },
+        { name: "status", table: "users", dataType: "varchar(32)" },
+        { name: "email", table: "users", dataType: "varchar(128)" },
+      ],
+    ],
+  ]);
+
+  const commaSetRhs = "UPDATE orders o, users u SET o.status = e";
+  const commaSetRhsItems = buildSqlCompletionItems(commaSetRhs, commaSetRhs.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaSetRhsItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const commaWhere = "UPDATE orders o, users u SET o.status = u.status WHERE e";
+  const commaWhereItems = buildSqlCompletionItems(commaWhere, commaWhere.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaWhereItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const pgSetLhs = "UPDATE orders o SET s FROM users u WHERE o.user_id = u.id";
+  const pgSetLhsItems = buildSqlCompletionItems(pgSetLhs, "UPDATE orders o SET s".length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "postgres",
+    dialect: "postgres",
+  });
+  assert.equal(pgSetLhsItems.find((item) => item.type === "column" && item.label === "status")?.apply, "status");
+  assert.equal(
+    pgSetLhsItems.some((item) => item.type === "column" && item.label.includes(".")),
+    false,
+  );
+
+  const singleUpdate = "UPDATE orders o SET a";
+  const singleUpdateItems = buildSqlCompletionItems(singleUpdate, singleUpdate.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(singleUpdateItems.find((item) => item.type === "column" && item.label === "amount")?.apply, "amount");
+});
+
+test("offers SAP HANA regex templates, MySQL 8 window/JSON functions, and FROM JSON_TABLE (#16951)", () => {
+  const hanaRegex = buildSqlCompletionItems("SELECT SUBSTRING_REG", "SELECT SUBSTRING_REG".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "saphana",
+  }).find((item) => item.type === "function" && item.label === "SUBSTRING_REGEXPR");
+  assert.equal(hanaRegex?.apply, "SUBSTRING_REGEXPR(${pattern} IN ${string})");
+
+  const mysqlCume = buildSqlCompletionItems("SELECT CUME_D", "SELECT CUME_D".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "CUME_DIST");
+  assert.equal(mysqlCume?.apply, "CUME_DIST() OVER (PARTITION BY ${col} ORDER BY ${col})");
+
+  const mysqlJsonOverlaps = buildSqlCompletionItems("SELECT JSON_OVER", "SELECT JSON_OVER".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "JSON_OVERLAPS");
+  assert.ok(mysqlJsonOverlaps);
+
+  for (const databaseType of ["saphana", "mysql"] as const) {
+    const jsonTable = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      tables: [],
+      columnsByTable: new Map(),
+      databaseType,
+    }).find((item) => item.type === "function" && item.label === "JSON_TABLE");
+    assert.equal(jsonTable?.apply, "JSON_TABLE(${expr}, ${path} COLUMNS (${column} ${type} PATH ${column_path}))");
+  }
+});
+
+test("ranks SQL clause keywords above functions after table references in MySQL and SAP HANA (#16951)", () => {
+  const cases: Array<[DatabaseType, string, string]> = [
+    ["mysql", "SELECT * FROM users w", "WHERE"],
+    ["mysql", "SELECT * FROM users ord", "ORDER"],
+    ["mysql", "SELECT * FROM users g", "GROUP"],
+    ["mysql", "SELECT * FROM users left", "LEFT"],
+    ["saphana", "SELECT * FROM users w", "WHERE"],
+    ["saphana", "SELECT * FROM users o", "ORDER"],
+    ["saphana", "SELECT * FROM users g", "GROUP"],
+    ["saphana", "SELECT * FROM users left", "LEFT"],
+  ];
+  for (const [databaseType, sql, expectedKeyword] of cases) {
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables,
+      columnsByTable,
+      databaseType,
+    });
+    const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
+    const firstFunctionIndex = items.findIndex((item) => item.type === "function");
+    assert.ok(keywordIndex >= 0, `expected ${expectedKeyword} for ${databaseType}: ${sql}`);
+    if (firstFunctionIndex >= 0) {
+      assert.ok(keywordIndex < firstFunctionIndex, `${expectedKeyword} should rank ahead of functions for ${databaseType}: ${sql}`);
+    }
+  }
 });

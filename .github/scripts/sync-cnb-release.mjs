@@ -6,8 +6,17 @@ import { pathToFileURL } from "node:url";
 
 const DEFAULT_API_BASE = "https://api.cnb.cool";
 const DEFAULT_REPOSITORY = "dbxio.com/dbx";
-const DEFAULT_CONCURRENCY = 3;
+const DEFAULT_CONCURRENCY = 4;
 const MAX_ATTEMPTS = 4;
+// Cross-border uploads can trickle along a degraded route without ever
+// erroring, stalling the whole sync. Give every upload a hard deadline based
+// on a minimum acceptable transfer rate so a stalled PUT aborts into the
+// retry loop (which re-opens the connection on a possibly better path).
+const MIN_UPLOAD_BYTES_PER_SECOND = 200_000;
+
+function uploadDeadlineMs(size) {
+  return 60_000 + Math.ceil(size / MIN_UPLOAD_BYTES_PER_SECOND) * 1_000;
+}
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -40,9 +49,7 @@ async function main() {
   });
 
   console.log(`Uploading ${assets.length} CNB asset(s) with concurrency ${args.concurrency}.`);
-  await mapWithConcurrency(assets, args.concurrency, (assetPath) =>
-    uploadWithRetry(client, release.id, assetPath, args.overwriteExisting),
-  );
+  await mapWithConcurrency(assets, args.concurrency, (assetPath) => uploadWithRetry(client, release.id, assetPath, args.overwriteExisting));
 }
 
 function parseArgs(argv) {
@@ -70,9 +77,7 @@ function parseArgs(argv) {
   }
   if (!args.token) throw new Error("CNB_TOKEN is required.");
   if (!args.githubReleasePath || (!args.metadataOnly && !args.assetsDir)) {
-    throw new Error(
-      "Usage: sync-cnb-release.mjs --github-release <release.json> (--assets-dir <dir> | --metadata-only) [--prune-assets] [--make-latest]",
-    );
+    throw new Error("Usage: sync-cnb-release.mjs --github-release <release.json> (--assets-dir <dir> | --metadata-only) [--prune-assets] [--make-latest]");
   }
   if (!Number.isInteger(args.concurrency) || args.concurrency < 1) {
     throw new Error("CNB_UPLOAD_CONCURRENCY must be a positive integer.");
@@ -148,6 +153,7 @@ export class CnbClient {
       headers: { "Content-Type": "application/octet-stream", "Content-Length": `${size}` },
       body: createReadStream(filePath),
       duplex: "half",
+      signal: AbortSignal.timeout(uploadDeadlineMs(size)),
     });
     if (!uploadResponse.ok) {
       throw new Error(`CNB object upload failed with ${uploadResponse.status}: ${await uploadResponse.text()}`);
@@ -162,19 +168,13 @@ export class CnbClient {
   }
 
   async deleteAsset(releaseId, assetId) {
-    await this.request(
-      "DELETE",
-      `/${this.repository}/-/releases/${encodeURIComponent(releaseId)}/assets/${encodeURIComponent(assetId)}`,
-    );
+    await this.request("DELETE", `/${this.repository}/-/releases/${encodeURIComponent(releaseId)}/assets/${encodeURIComponent(assetId)}`);
   }
 
   async listReleases(pageSize = 100) {
     const releases = [];
     for (let page = 1; ; page++) {
-      const batch = await this.request(
-        "GET",
-        `/${this.repository}/-/releases?page=${page}&page_size=${pageSize}`,
-      );
+      const batch = await this.request("GET", `/${this.repository}/-/releases?page=${page}&page_size=${pageSize}`);
       if (!Array.isArray(batch)) throw new Error("CNB release list response must be an array.");
       releases.push(...batch);
       if (batch.length < pageSize) return releases;

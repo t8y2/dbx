@@ -20,16 +20,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agent_explain::{explain_database_type, get_agent_explain_info_core};
+use crate::agent_explain::{explain_database_type, get_agent_explain_info_core_with_execution_id};
 use crate::connection::AppState;
 use crate::db::QueryResult;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
+use crate::query_cancel::{RunningQueries, RunningTaskKind, RunningTaskMetadata};
 use crate::query_execution_sql::{
-    build_explain_sql, estimated_plan_format, supports_explain_plan, EstimatedPlanFormat, ExplainFormat,
+    build_explain_sql, build_gaussdb_dws_explain_sql, estimated_plan_strategy, gaussdb_dws_estimated_plan_strategy,
+    is_write_sql_for_database, EstimatedPlanAcquisition, EstimatedPlanFormat, EstimatedPlanStrategy, ExplainFormat,
     ExplainSqlOptions,
 };
 
-use super::{execute_sql_statement_with_options_typed, QueryExecutionMode, QueryExecutionOptions};
+use super::read_only_gate::require_single_read_only_statement;
+use super::{
+    execute_sql_statement_with_options_typed, is_dbx_query_timeout_error, QueryExecutionMode, QueryExecutionOptions,
+};
 
 /// The only plan mode this API serves. Actual plans execute the statement, so an
 /// unknown mode is rejected outright rather than silently downgraded.
@@ -65,6 +70,8 @@ const WARNING_PLAN_ROWS_TRUNCATED: &str = "plan_rows_truncated";
 /// connection rejects the capability probe instead of succeeding and leaving
 /// the plan request to fail later.
 const CONNECTION_NOT_OPEN_ERROR: &str = "Connection is not open";
+const GAUSSDB_DWS_PROFILE_KEY: &str = "gaussdbProductProfile";
+const GAUSSDB_DWS_PROFILE_VALUE: &str = "huawei-dws";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlanPayload {
@@ -98,8 +105,8 @@ pub struct PluginPlanRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PluginPlanCapabilities {
     pub db_type: String,
-    /// Server product version when DBX already learned it for this connection.
-    /// Absent when unknown — the probe is never run on the plugin's behalf.
+    /// Server product version when DBX already learned and stored it for this
+    /// connection. The Host API never probes the server on the plugin's behalf.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_version: Option<String>,
     pub supports: PluginPlanSupports,
@@ -127,18 +134,18 @@ pub struct PluginPlanResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_version: Option<String>,
     pub format: EstimatedPlanFormat,
-    /// The plan itself: a JSON document for `format: "json"`, otherwise the plan
-    /// text (ShowPlanXML stays a string).
+    /// The plan itself: a native JSON document or structured row array for
+    /// `format: "json"`, otherwise the plan text (ShowPlanXML stays a string).
     pub raw_plan: Value,
     /// True when the host cut the plan to respect its own limits.
     pub truncated: bool,
     pub warnings: Vec<String>,
 }
 
-/// Reports what the plugin may expect from this connection without connecting
-/// to it, running any SQL, or reading anything beyond the stored config. The
-/// connection must already be open, so a closed one is refused here rather than
-/// after a plan request has already been prepared.
+/// Reports what the plugin may expect from this connection without opening a
+/// connection or probing the server. DWS support comes from the explicit
+/// connection profile; product version is reported only from metadata DBX
+/// already stored. A closed connection is refused before any capability is reported.
 pub async fn plugin_plan_capabilities(state: &AppState, connection_id: &str) -> Result<PluginPlanCapabilities, String> {
     let connection_id = require_connection_id(connection_id)?;
     let config = connection_config(state, connection_id).await?;
@@ -147,7 +154,9 @@ pub async fn plugin_plan_capabilities(state: &AppState, connection_id: &str) -> 
     Ok(PluginPlanCapabilities {
         db_type: database_type.as_str().to_string(),
         db_version: database_version(&config),
-        supports: PluginPlanSupports { estimated_plan: supports_explain_plan(Some(database_type)) },
+        supports: PluginPlanSupports {
+            estimated_plan: estimated_plan_strategy_for_connection(&config, database_type).is_some(),
+        },
         limits: PluginPlanLimits {
             max_timeout_ms: plugin_plan_timeout_ceiling_ms(&config),
             max_plan_bytes: MAX_PLUGIN_PLAN_BYTES,
@@ -155,48 +164,142 @@ pub async fn plugin_plan_capabilities(state: &AppState, connection_id: &str) -> 
     })
 }
 
-/// Acquires the estimated plan for `request.sql`.
+/// Effective database dialect used when generating or acquiring an estimated
+/// execution plan for `config` (recognizes Doris-on-MySQL and Oracle custom JDBC).
+pub fn explain_database_type_for_connection(config: &ConnectionConfig) -> DatabaseType {
+    explain_database_type(config)
+}
+
+/// Whether DBX can acquire an estimated execution plan for `config`.
+pub fn supports_estimated_plan_for_connection(config: &ConnectionConfig) -> bool {
+    let database_type = explain_database_type(config);
+    estimated_plan_strategy_for_connection(config, database_type).is_some()
+}
+
+/// Host-wide timeout ceiling in seconds for MCP `dbx_explain_query` calls.
+pub const MAX_MCP_EXPLAIN_TIMEOUT_SECS: u64 = MAX_PLUGIN_PLAN_TIMEOUT_MS / 1000;
+
+/// Resolve the bounded timeout (seconds) for an MCP `dbx_explain_query` call.
 ///
+/// Precedence: explicit per-call `requested` > MCP policy `policy_timeout` >
+/// connection `effective_query_timeout_secs()`. An unlimited (`0`) policy or
+/// connection setting falls back to [`MAX_MCP_EXPLAIN_TIMEOUT_SECS`] so plan
+/// acquisition is always bounded.
+pub fn mcp_explain_timeout_secs(requested: Option<u64>, policy_timeout: Option<u64>, config: &ConnectionConfig) -> u64 {
+    let raw = requested.or(policy_timeout).unwrap_or_else(|| config.effective_query_timeout_secs());
+    if raw == 0 {
+        MAX_MCP_EXPLAIN_TIMEOUT_SECS
+    } else {
+        raw.clamp(1, MAX_MCP_EXPLAIN_TIMEOUT_SECS)
+    }
+}
+
+/// Acquires the estimated plan for `request.sql` on behalf of a plugin.
+///
+/// The connection must already be open; a disconnected saved connection is
+/// rejected instead of dialling stored credentials on a plugin's behalf.
 /// The statement is validated by the same read-only gate DBX uses for its own
 /// plan view, the `EXPLAIN` text is generated by the host (never by the
 /// caller), and execution happens on the host's connection with the host's
 /// timeout. Nothing here can execute the caller's statement.
 pub async fn explain_estimated_plan(state: &AppState, request: PluginPlanRequest) -> Result<PluginPlanResult, String> {
+    explain_estimated_plan_inner(state, request, true, false).await
+}
+
+/// Acquires the estimated plan for `request.sql` on behalf of MCP (`dbx_explain_query`).
+///
+/// Reuses the exact same dialect-aware estimated plan pipeline and safety caps
+/// as [`explain_estimated_plan`], with three MCP-specific differences:
+/// 1. Pools may be opened lazily (standalone `dbx-mcp` does not share an open
+///    desktop UI connection registry).
+/// 2. Only strictly read-only single statements are accepted (writes and DML,
+///    including Oracle `EXPLAIN PLAN FOR UPDATE`, are rejected before planning).
+/// 3. An explicit per-call `timeout_ms` is honoured up to
+///    [`MAX_PLUGIN_PLAN_TIMEOUT_MS`] rather than being clamped down to a shorter
+///    connection default.
+pub async fn explain_estimated_plan_for_mcp(
+    state: &AppState,
+    request: PluginPlanRequest,
+) -> Result<PluginPlanResult, String> {
+    explain_estimated_plan_inner(state, request, false, true).await
+}
+
+struct ExplainCancelOnDrop {
+    running_queries: RunningQueries,
+    execution_id: Option<String>,
+}
+
+impl Drop for ExplainCancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(execution_id) = self.execution_id.take() {
+            let _ = self.running_queries.cancel(&execution_id);
+        }
+    }
+}
+
+async fn explain_estimated_plan_inner(
+    state: &AppState,
+    request: PluginPlanRequest,
+    require_open: bool,
+    strict_read_only: bool,
+) -> Result<PluginPlanResult, String> {
     let request = validate_plugin_plan_request(request)?;
     let config = connection_config(state, &request.connection_id).await?;
-    require_open_connection(state, &request.connection_id).await?;
+    if require_open {
+        require_open_connection(state, &request.connection_id).await?;
+    }
     let database_type = explain_database_type(&config);
-    if !supports_explain_plan(Some(database_type)) {
-        return Err(unsupported_dialect_message(database_type));
+    let strategy = estimated_plan_strategy_for_connection(&config, database_type)
+        .ok_or_else(|| unsupported_dialect_message(database_type))?;
+
+    if strict_read_only {
+        require_single_read_only_statement(&request.sql, database_type).map_err(|error| error.to_string())?;
+        if is_write_sql_for_database(&request.sql, database_type) {
+            return Err("The requested statement is not read-only and cannot be explained".to_string());
+        }
     }
 
-    let timeout_secs = plugin_plan_timeout_secs(request.timeout_ms, &config);
-    let (plan_text, rows_truncated) = if uses_driver_native_plan(database_type) {
-        // Dameng and Oracle hand back a native plan listing from their driver;
-        // Oracle's `EXPLAIN PLAN FOR` alone only fills `PLAN_TABLE`. This reuses
-        // the core the AI and command explain paths already use, pinned to
-        // `mode = "explain"` so Dameng autotrace stays unreachable.
-        let text = get_agent_explain_info_core(
-            state,
-            &request.connection_id,
-            request.database.as_deref(),
-            request.schema.as_deref(),
-            &request.sql,
-            Some(AGENT_EXPLAIN_MODE),
-            Some(timeout_secs),
-        )
-        .await?;
-        (text, false)
+    let timeout_secs = if strict_read_only {
+        match request.timeout_ms {
+            Some(timeout_ms) => timeout_ms.clamp(1, MAX_PLUGIN_PLAN_TIMEOUT_MS).div_ceil(1000).max(1),
+            None => mcp_explain_timeout_secs(None, None, &config),
+        }
     } else {
-        native_estimated_plan(state, &request, database_type, timeout_secs).await?
+        plugin_plan_timeout_secs(request.timeout_ms, &config)
+    };
+    let (plan_text, rows_truncated) = match strategy.acquisition() {
+        EstimatedPlanAcquisition::DriverNative => {
+            // Dameng and Oracle hand back a native plan listing from their driver;
+            // Oracle's `EXPLAIN PLAN FOR` alone only fills `PLAN_TABLE`. This reuses
+            // the core the AI and command explain paths already use, pinned to
+            // `mode = "explain"` so Dameng autotrace stays unreachable.
+            let execution_id = format!("explain-plan-{}", uuid::Uuid::new_v4());
+            let mut cancel_guard = ExplainCancelOnDrop {
+                running_queries: state.running_queries.clone(),
+                execution_id: Some(execution_id.clone()),
+            };
+            let text = get_agent_explain_info_core_with_execution_id(
+                state,
+                &request.connection_id,
+                request.database.as_deref(),
+                request.schema.as_deref(),
+                &request.sql,
+                Some(AGENT_EXPLAIN_MODE),
+                Some(timeout_secs),
+                Some(&execution_id),
+            )
+            .await?;
+            cancel_guard.execution_id = None;
+            (text, false)
+        }
+        EstimatedPlanAcquisition::GeneratedSql | EstimatedPlanAcquisition::SqlServerShowPlanSession => {
+            native_estimated_plan(state, &request, database_type, strategy, timeout_secs).await?
+        }
     };
 
     let plan_text = non_empty_plan_text(plan_text)?;
-    let mut payload = finalize_plan_payload(database_type, plan_text)?;
-    if rows_truncated {
-        payload.truncated = true;
-        payload.warnings.push(WARNING_PLAN_ROWS_TRUNCATED.to_string());
-    }
+    let mut payload = finalize_plan_payload(strategy.format(), plan_text)?;
+    mark_plan_rows_truncated(&mut payload, rows_truncated);
 
     Ok(PluginPlanResult {
         db_type: database_type.as_str().to_string(),
@@ -208,26 +311,26 @@ pub async fn explain_estimated_plan(state: &AppState, request: PluginPlanRequest
     })
 }
 
-/// Dialects whose plan comes from the driver/oracle-side native plan listing
-/// instead of a generated `EXPLAIN` statement.
-fn uses_driver_native_plan(database_type: DatabaseType) -> bool {
-    matches!(database_type, DatabaseType::Dameng | DatabaseType::Oracle)
-}
-
 async fn native_estimated_plan(
     state: &AppState,
     request: &PluginPlanRequest,
     database_type: DatabaseType,
+    strategy: EstimatedPlanStrategy,
     timeout_secs: u64,
 ) -> Result<(String, bool), String> {
-    let built = build_explain_sql(ExplainSqlOptions {
+    let explain_options = ExplainSqlOptions {
         database_type: Some(database_type),
         // Estimated only: `analyze` is exactly what turns this into a statement
         // that runs the caller's SQL.
         analyze: None,
         format: Some(ExplainFormat::Json),
         sql: request.sql.clone(),
-    });
+    };
+    let built = if database_type == DatabaseType::Gaussdb {
+        build_gaussdb_dws_explain_sql(explain_options)
+    } else {
+        build_explain_sql(explain_options)
+    };
     if !built.ok {
         return Err(explain_build_error(built.reason.as_deref(), database_type));
     }
@@ -235,28 +338,59 @@ async fn native_estimated_plan(
         return Err("The host did not build an EXPLAIN statement".to_string());
     };
 
-    if database_type == DatabaseType::SqlServer {
-        return sqlserver_estimated_plan(state, request, timeout_secs).await;
+    match strategy.acquisition() {
+        EstimatedPlanAcquisition::GeneratedSql => {}
+        EstimatedPlanAcquisition::SqlServerShowPlanSession => {
+            return sqlserver_estimated_plan(state, request, timeout_secs).await;
+        }
+        EstimatedPlanAcquisition::DriverNative => {
+            return Err("Driver-native plans must use the shared driver explain path".to_string());
+        }
     }
 
     let database = request.database.as_deref().unwrap_or_default();
-    let result = execute_sql_statement_with_options_typed(
+    let execution_id = format!("explain-plan-{}", uuid::Uuid::new_v4());
+    let registered = state.running_queries.register_task(
+        execution_id.clone(),
+        RunningTaskMetadata {
+            kind: RunningTaskKind::Explain,
+            connection_id: Some(request.connection_id.clone()),
+            database: (!database.is_empty()).then(|| database.to_string()),
+            ..Default::default()
+        },
+    );
+    let cancel_token = registered.token();
+    let mut cancel_guard = ExplainCancelOnDrop {
+        running_queries: state.running_queries.clone(),
+        execution_id: Some(execution_id.clone()),
+    };
+    let executed = execute_sql_statement_with_options_typed(
         state,
         &request.connection_id,
         database,
         &explain_sql,
         request.schema.as_deref(),
-        None,
+        Some(cancel_token),
         QueryExecutionOptions {
             max_rows: Some(PLUGIN_PLAN_MAX_ROWS),
             timeout_secs: Some(timeout_secs),
+            execution_id: Some(execution_id.clone()),
             ..Default::default()
         },
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await;
+    if let Err(ref error) = executed {
+        if is_dbx_query_timeout_error(&error.to_string().to_ascii_lowercase()) {
+            let _ = state.running_queries.cancel(&execution_id);
+        }
+    }
+    cancel_guard.execution_id = None;
+    drop(registered);
+    let result = executed.map_err(|error| error.to_string())?;
 
-    Ok((join_result_text(&result), result.truncated))
+    let plan_text =
+        if strategy.returns_structured_rows() { structured_plan_rows(&result)? } else { join_result_text(&result) };
+    Ok((plan_text, result.truncated))
 }
 
 /// `SET SHOWPLAN_XML ON` is session state, so the toggle, the planned statement,
@@ -346,6 +480,44 @@ fn join_result_text(result: &QueryResult) -> String {
     result.rows.iter().flatten().map(cell_text).collect::<Vec<_>>().join("\n")
 }
 
+/// Serializes SQLite EQP's native table result as an array of row objects. The
+/// id/parent relationship and numeric fields remain structured; malformed
+/// driver output fails closed instead of silently flattening away tree edges.
+fn structured_plan_rows(result: &QueryResult) -> Result<String, String> {
+    if result.columns.is_empty() || result.rows.is_empty() {
+        return Err("The database returned an invalid structured estimated plan".to_string());
+    }
+
+    let mut column_names = std::collections::HashSet::with_capacity(result.columns.len());
+    for column in &result.columns {
+        if !column_names.insert(column.to_ascii_lowercase()) {
+            return Err("The database returned duplicate structured estimated plan columns".to_string());
+        }
+    }
+    for required in ["id", "parent", "notused", "detail"] {
+        if !column_names.contains(required) {
+            return Err("The database returned incomplete structured estimated plan columns".to_string());
+        }
+    }
+
+    let rows = result
+        .rows
+        .iter()
+        .map(|row| {
+            if row.len() != result.columns.len() {
+                return Err("The database returned a malformed structured estimated plan row".to_string());
+            }
+            let mut object = serde_json::Map::new();
+            for (column, value) in result.columns.iter().zip(row) {
+                object.insert(column.to_ascii_lowercase(), value.clone());
+            }
+            Ok(Value::Object(object))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
+    serde_json::to_string(&Value::Array(rows)).map_err(|error| error.to_string())
+}
+
 fn cell_text(cell: &Value) -> String {
     match cell {
         Value::Null => String::new(),
@@ -364,8 +536,8 @@ fn non_empty_plan_text(text: String) -> Result<String, String> {
 /// Decodes the acquired text into the shape advertised by `format`, downgrades
 /// an unparseable JSON answer to text instead of lying about it, and enforces
 /// the payload cap.
-fn finalize_plan_payload(database_type: DatabaseType, text: String) -> Result<PlanPayload, String> {
-    let mut format = estimated_plan_format(Some(database_type));
+fn finalize_plan_payload(plan_format: EstimatedPlanFormat, text: String) -> Result<PlanPayload, String> {
+    let mut format = plan_format;
     let mut warnings = Vec::new();
     let mut raw_plan = Value::String(text);
 
@@ -395,6 +567,13 @@ fn finalize_plan_payload(database_type: DatabaseType, text: String) -> Result<Pl
     };
     warnings.push(WARNING_PLAN_TRUNCATED.to_string());
     Ok(PlanPayload { format, raw_plan: Value::String(truncated), truncated: true, warnings })
+}
+
+fn mark_plan_rows_truncated(payload: &mut PlanPayload, rows_truncated: bool) {
+    if rows_truncated {
+        payload.truncated = true;
+        payload.warnings.push(WARNING_PLAN_ROWS_TRUNCATED.to_string());
+    }
 }
 
 fn plan_too_large_message() -> String {
@@ -438,13 +617,81 @@ fn unsupported_dialect_message(database_type: DatabaseType) -> String {
     format!("Estimated execution plans are not available for '{}' connections", database_type.as_str())
 }
 
+/// An explicit profile is required in addition to the generic GaussDB type.
+/// The DWS marker is ignored for M-JDBC and other non-native driver profiles.
+pub fn is_explicit_gaussdb_dws_profile(config: &ConnectionConfig) -> bool {
+    if config.db_type != DatabaseType::Gaussdb
+        || config.driver_profile.as_deref().is_some_and(|profile| !profile.eq_ignore_ascii_case("gaussdb"))
+    {
+        return false;
+    }
+    config
+        .external_config
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|values| values.get(GAUSSDB_DWS_PROFILE_KEY))
+        .and_then(Value::as_str)
+        == Some(GAUSSDB_DWS_PROFILE_VALUE)
+}
+
+fn estimated_plan_strategy_for_connection(
+    config: &ConnectionConfig,
+    database_type: DatabaseType,
+) -> Option<EstimatedPlanStrategy> {
+    if is_explicit_gaussdb_dws_profile(config) {
+        return Some(gaussdb_dws_estimated_plan_strategy());
+    }
+    estimated_plan_strategy(Some(database_type))
+}
+
+/// Discard a cached DWS product version before reconnecting so the plan API
+/// does not report metadata from the previous connection while fresh metadata is
+/// being learned. DWS support itself is selected by the explicit profile, not
+/// the product version. Other metadata and non-DWS configs remain untouched.
+pub fn invalidate_gaussdb_dws_product_version(config: &mut ConnectionConfig) {
+    if !is_explicit_gaussdb_dws_profile(config) {
+        return;
+    }
+    if let Some(database_info) = config.database_info.as_mut() {
+        database_info.product_version = None;
+    }
+}
+
+/// Extract only the product version, discarding PostgreSQL compatibility and
+/// build/commit metadata from `version()` before it is persisted or exposed.
+pub(crate) fn gaussdb_product_version_from_server_version(version: &str) -> Option<String> {
+    let normalized = version.to_ascii_lowercase();
+    let marker = "gaussdb ";
+    let marker_index = normalized.match_indices(marker).find_map(|(index, _)| {
+        let has_product_boundary = index == 0
+            || !normalized[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+        has_product_boundary.then_some(index)
+    })?;
+    let suffix = version.get(marker_index + marker.len()..)?;
+    let version_length = suffix.bytes().take_while(|byte| byte.is_ascii_digit() || *byte == b'.').count();
+    let product_version = &suffix[..version_length];
+    if product_version.is_empty()
+        || !product_version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(product_version.to_string())
+}
+
 fn database_version(config: &ConnectionConfig) -> Option<String> {
-    config.database_info.as_ref().and_then(|info| info.product_version.clone())
+    let version = config.database_info.as_ref()?.product_version.as_deref()?;
+    if is_explicit_gaussdb_dws_profile(config) {
+        return gaussdb_product_version_from_server_version(version)
+            .map(|product_version| format!("GaussDB {product_version}"));
+    }
+    Some(version.to_string())
 }
 
 async fn connection_config(state: &AppState, connection_id: &str) -> Result<ConnectionConfig, String> {
-    let configs = state.configs.read().await;
-    configs.get(connection_id).cloned().ok_or_else(|| "Connection config not found".to_string())
+    state.configs.read().await.get(connection_id).cloned().ok_or_else(|| "Connection config not found".to_string())
 }
 
 /// Enforces the boundary both plan entry points document: a plugin may plan on
@@ -530,7 +777,6 @@ pub fn plugin_plan_timeout_secs(timeout_ms: Option<u64>, config: &ConnectionConf
 mod tests {
     use super::*;
     use crate::connection::PoolKind;
-    use crate::storage::Storage;
 
     fn config(db_type: DatabaseType, query_timeout_secs: u64) -> ConnectionConfig {
         serde_json::from_value(serde_json::json!({
@@ -557,7 +803,8 @@ mod tests {
     /// disconnected" situation the plan boundary has to refuse.
     async fn saved_connection_state(configs: &[ConnectionConfig]) -> (AppState, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.expect("open storage");
+        let storage =
+            crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.expect("open storage");
         let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
         {
             let mut stored = state.configs.write().await;
@@ -657,14 +904,14 @@ mod tests {
     #[test]
     fn parses_json_plans_and_downgrades_other_payloads_to_text() {
         let payload =
-            finalize_plan_payload(DatabaseType::Postgres, r#"[{"Plan": {"Node Type": "Seq Scan"}}]"#.to_string())
+            finalize_plan_payload(EstimatedPlanFormat::Json, r#"[{"Plan": {"Node Type": "Seq Scan"}}]"#.to_string())
                 .unwrap();
         assert_eq!(payload.format, EstimatedPlanFormat::Json);
         assert_eq!(payload.raw_plan[0]["Plan"]["Node Type"], Value::String("Seq Scan".to_string()));
         assert!(!payload.truncated);
         assert!(payload.warnings.is_empty());
 
-        let payload = finalize_plan_payload(DatabaseType::Postgres, "Seq Scan on users".to_string()).unwrap();
+        let payload = finalize_plan_payload(EstimatedPlanFormat::Json, "Seq Scan on users".to_string()).unwrap();
         assert_eq!(payload.format, EstimatedPlanFormat::Text);
         assert_eq!(payload.raw_plan, Value::String("Seq Scan on users".to_string()));
         assert_eq!(payload.warnings, vec![WARNING_PLAN_NOT_JSON.to_string()]);
@@ -672,12 +919,12 @@ mod tests {
 
     #[test]
     fn keeps_text_and_xml_plans_as_strings() {
-        let text = finalize_plan_payload(DatabaseType::Oracle, "1 #NSET2: [0, 1, 0]".to_string()).unwrap();
+        let text = finalize_plan_payload(EstimatedPlanFormat::Text, "1 #NSET2: [0, 1, 0]".to_string()).unwrap();
         assert_eq!(text.format, EstimatedPlanFormat::Text);
         assert_eq!(text.raw_plan, Value::String("1 #NSET2: [0, 1, 0]".to_string()));
 
         let xml =
-            finalize_plan_payload(DatabaseType::SqlServer, "<ShowPlanXML><BatchSequence/></ShowPlanXML>".to_string())
+            finalize_plan_payload(EstimatedPlanFormat::Xml, "<ShowPlanXML><BatchSequence/></ShowPlanXML>".to_string())
                 .unwrap();
         assert_eq!(xml.format, EstimatedPlanFormat::Xml);
         assert_eq!(xml.raw_plan, Value::String("<ShowPlanXML><BatchSequence/></ShowPlanXML>".to_string()));
@@ -685,9 +932,18 @@ mod tests {
     }
 
     #[test]
+    fn reports_driver_row_truncation_without_dropping_the_plan_payload() {
+        let mut payload = finalize_plan_payload(EstimatedPlanFormat::Json, "[{\"id\":1}]".to_string()).unwrap();
+        mark_plan_rows_truncated(&mut payload, true);
+        assert!(payload.truncated);
+        assert_eq!(payload.raw_plan, serde_json::json!([{ "id": 1 }]));
+        assert_eq!(payload.warnings, vec![WARNING_PLAN_ROWS_TRUNCATED.to_string()]);
+    }
+
+    #[test]
     fn truncates_oversized_text_plans_and_rejects_oversized_json_plans() {
         let oversized = "x".repeat(MAX_PLUGIN_PLAN_BYTES + 1_024);
-        let payload = finalize_plan_payload(DatabaseType::Doris, oversized.clone()).unwrap();
+        let payload = finalize_plan_payload(EstimatedPlanFormat::Text, oversized.clone()).unwrap();
         assert!(payload.truncated);
         assert_eq!(payload.warnings, vec![WARNING_PLAN_TRUNCATED.to_string()]);
         let Value::String(text) = &payload.raw_plan else {
@@ -698,7 +954,7 @@ mod tests {
 
         // A JSON document must not be handed over half-parsed.
         let oversized_json = format!(r#"[{{"Plan": "{}"}}]"#, "y".repeat(MAX_PLUGIN_PLAN_BYTES + 1_024));
-        let error = finalize_plan_payload(DatabaseType::Postgres, oversized_json).unwrap_err();
+        let error = finalize_plan_payload(EstimatedPlanFormat::Json, oversized_json).unwrap_err();
         assert!(error.contains("host limit"), "{error}");
     }
 
@@ -720,6 +976,42 @@ mod tests {
         assert!(non_empty_plan_text(String::new()).is_err());
         assert!(non_empty_plan_text("  \n ".to_string()).is_err());
         assert_eq!(non_empty_plan_text("Seq Scan".to_string()).unwrap(), "Seq Scan");
+    }
+
+    #[test]
+    fn serializes_sqlite_eqp_rows_without_losing_parent_relationships() {
+        let result: QueryResult = serde_json::from_value(serde_json::json!({
+            "columns": ["id", "parent", "notused", "detail"],
+            "rows": [[1, 0, 0, "SCAN example"], [4, 1, 0, "SEARCH related USING INDEX related_id (id=?)"]],
+            "affected_rows": 0,
+            "execution_time_ms": 1
+        }))
+        .unwrap();
+
+        let payload = finalize_plan_payload(EstimatedPlanFormat::Json, structured_plan_rows(&result).unwrap()).unwrap();
+        assert_eq!(payload.format, EstimatedPlanFormat::Json);
+        assert_eq!(
+            payload.raw_plan[0],
+            serde_json::json!({
+                "id": 1,
+                "parent": 0,
+                "notused": 0,
+                "detail": "SCAN example"
+            })
+        );
+        assert_eq!(payload.raw_plan[1]["id"], 4);
+        assert_eq!(payload.raw_plan[1]["parent"], 1);
+        assert_eq!(payload.raw_plan[1]["detail"], "SEARCH related USING INDEX related_id (id=?)");
+        assert!(payload.warnings.is_empty());
+
+        let malformed: QueryResult = serde_json::from_value(serde_json::json!({
+            "columns": ["id", "parent", "detail"],
+            "rows": [[1, 0, "SCAN example"]],
+            "affected_rows": 0,
+            "execution_time_ms": 1
+        }))
+        .unwrap();
+        assert!(structured_plan_rows(&malformed).is_err());
     }
 
     #[test]
@@ -758,22 +1050,33 @@ mod tests {
     }
 
     #[test]
-    fn plans_native_dialects_through_the_driver_and_the_rest_through_explain_sql() {
-        assert!(uses_driver_native_plan(DatabaseType::Dameng));
-        assert!(uses_driver_native_plan(DatabaseType::Oracle));
+    fn plugin_acquisition_paths_match_estimated_plan_strategy() {
+        use EstimatedPlanAcquisition::{DriverNative, GeneratedSql, SqlServerShowPlanSession};
 
-        for database_type in
-            [DatabaseType::Postgres, DatabaseType::Mysql, DatabaseType::SqlServer, DatabaseType::OceanbaseOracle]
-        {
-            assert!(!uses_driver_native_plan(database_type));
-            assert!(supports_explain_plan(Some(database_type)));
+        for (database_type, expected_acquisition) in [
+            (DatabaseType::Mysql, GeneratedSql),
+            (DatabaseType::Sqlite, GeneratedSql),
+            (DatabaseType::Doris, GeneratedSql),
+            (DatabaseType::DuckDb, GeneratedSql),
+            (DatabaseType::Postgres, GeneratedSql),
+            (DatabaseType::OpenGauss, GeneratedSql),
+            (DatabaseType::Questdb, GeneratedSql),
+            (DatabaseType::Dameng, DriverNative),
+            (DatabaseType::Oracle, DriverNative),
+            (DatabaseType::Db2, DriverNative),
+            (DatabaseType::OceanbaseOracle, GeneratedSql),
+            (DatabaseType::SqlServer, SqlServerShowPlanSession),
+        ] {
+            let strategy = estimated_plan_strategy(Some(database_type))
+                .unwrap_or_else(|| panic!("{database_type:?} must have an acquisition strategy"));
+            assert_eq!(strategy.acquisition(), expected_acquisition, "{database_type:?}");
         }
     }
 
     #[test]
     fn rejects_unsupported_dialects_and_unsafe_statements() {
         let redis = config(DatabaseType::Redis, 0);
-        assert!(!supports_explain_plan(Some(explain_database_type(&redis))));
+        assert!(estimated_plan_strategy(Some(explain_database_type(&redis))).is_none());
 
         // `build_explain_sql` is the same gate the plugin path relies on.
         for sql in [
@@ -795,6 +1098,66 @@ mod tests {
                 "{sql} must not build an estimated plan statement"
             );
         }
+    }
+
+    #[test]
+    fn gaussdb_dws_requires_an_explicit_native_profile_but_not_a_specific_version() {
+        let mut config = config(DatabaseType::Gaussdb, 30);
+        assert!(!is_explicit_gaussdb_dws_profile(&config));
+        assert!(estimated_plan_strategy_for_connection(&config, DatabaseType::Gaussdb).is_none());
+
+        config.external_config = Some(serde_json::json!({
+            GAUSSDB_DWS_PROFILE_KEY: GAUSSDB_DWS_PROFILE_VALUE
+        }));
+        assert!(is_explicit_gaussdb_dws_profile(&config));
+        assert!(estimated_plan_strategy_for_connection(&config, DatabaseType::Gaussdb).is_some());
+        assert_eq!(database_version(&config), None);
+
+        config.database_info = Some(crate::models::connection::DatabaseConnectionInfo {
+            product_name: Some("GaussDB".to_string()),
+            product_version: Some("PostgreSQL 9.2.4 (GaussDB 9.1.1 (Build metadata))".to_string()),
+            ..Default::default()
+        });
+        let strategy = estimated_plan_strategy_for_connection(&config, DatabaseType::Gaussdb).unwrap();
+        assert_eq!(strategy.format(), EstimatedPlanFormat::Json);
+        assert_eq!(strategy.acquisition(), EstimatedPlanAcquisition::GeneratedSql);
+        assert_eq!(database_version(&config).as_deref(), Some("GaussDB 9.1.1"));
+
+        let mut stale_config = config.clone();
+        invalidate_gaussdb_dws_product_version(&mut stale_config);
+        assert!(estimated_plan_strategy_for_connection(&stale_config, DatabaseType::Gaussdb).is_some());
+        assert_eq!(database_version(&stale_config), None);
+        assert_eq!(stale_config.database_info.as_ref().unwrap().product_name.as_deref(), Some("GaussDB"));
+
+        assert_eq!(
+            gaussdb_product_version_from_server_version("PostgreSQL 9.2.4 (GaussDB 9.1.10)"),
+            Some("9.1.10".to_string())
+        );
+        assert_eq!(
+            gaussdb_product_version_from_server_version("PostgreSQL 9.2.4 (GaussDB 9.1.1.2)"),
+            Some("9.1.1.2".to_string())
+        );
+        for unrecognized in ["PostgreSQL 9.2.4", "OpenGaussDB 9.1.1", "PostgreSQL 9.2.4 (GaussDB x.y)"] {
+            assert_eq!(gaussdb_product_version_from_server_version(unrecognized), None, "{unrecognized}");
+        }
+
+        config.database_info.as_mut().unwrap().product_version = Some("GaussDB 9.2.0".to_string());
+        assert!(estimated_plan_strategy_for_connection(&config, DatabaseType::Gaussdb).is_some());
+        assert_eq!(database_version(&config).as_deref(), Some("GaussDB 9.2.0"));
+        config.driver_profile = Some("gaussdb-m".to_string());
+        assert!(!is_explicit_gaussdb_dws_profile(&config));
+        assert!(estimated_plan_strategy_for_connection(&config, DatabaseType::Gaussdb).is_none());
+
+        let mut postgres = config_for(DatabaseType::Postgres, "pg-conn", 30);
+        postgres.external_config = Some(serde_json::json!({
+            GAUSSDB_DWS_PROFILE_KEY: GAUSSDB_DWS_PROFILE_VALUE
+        }));
+        postgres.database_info = Some(crate::models::connection::DatabaseConnectionInfo {
+            product_version: Some("GaussDB 9.1.1".to_string()),
+            ..Default::default()
+        });
+        assert!(estimated_plan_strategy_for_connection(&postgres, DatabaseType::Postgres).is_some());
+        assert!(!is_explicit_gaussdb_dws_profile(&postgres));
     }
 
     #[test]
@@ -850,5 +1213,338 @@ mod tests {
             explain_estimated_plan(&state, request).await.unwrap_err(),
             unsupported_dialect_message(DatabaseType::Redis)
         );
+    }
+
+    #[cfg(feature = "duckdb-sidecar")]
+    #[tokio::test]
+    #[ignore = "requires DBX_DUCKDB_DRIVER_PATH pointing at an installed DuckDB worker"]
+    async fn duckdb_host_api_returns_live_estimated_plan_text() {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let config = config(DatabaseType::DuckDb, 30);
+        let (state, _dir) = saved_connection_state(std::slice::from_ref(&config)).await;
+        let driver = PathBuf::from(
+            std::env::var_os("DBX_DUCKDB_DRIVER_PATH").expect("set DBX_DUCKDB_DRIVER_PATH to the DBX DuckDB worker"),
+        );
+        let client = Arc::new(
+            crate::db::duckdb_worker_process::DuckDbWorkerClient::open_with_executable(
+                driver,
+                ":memory:".to_string(),
+                Vec::new(),
+                None,
+            )
+            .await
+            .expect("open actual DuckDB worker"),
+        );
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(config.id.clone(), PoolKind::DuckDbWorker(client.clone()));
+            })
+            .await;
+
+        client
+            .execute(
+                None,
+                "CREATE TABLE plan_example (id INTEGER, category_id INTEGER, name VARCHAR)".to_string(),
+                Some(100),
+                None,
+                None,
+            )
+            .await
+            .expect("create example table");
+        client
+            .execute(None, "CREATE TABLE plan_category (id INTEGER, label VARCHAR)".to_string(), Some(100), None, None)
+            .await
+            .expect("create category table");
+        client
+            .execute(
+                None,
+                "INSERT INTO plan_example VALUES (1, 1, 'alpha'), (2, 2, 'beta')".to_string(),
+                Some(100),
+                None,
+                None,
+            )
+            .await
+            .expect("insert example rows");
+        client
+            .execute(None, "INSERT INTO plan_category VALUES (1, 'one'), (2, 'two')".to_string(), Some(100), None, None)
+            .await
+            .expect("insert category rows");
+
+        let capabilities = plugin_plan_capabilities(&state, &config.id).await.expect("DuckDB capabilities");
+        assert_eq!(capabilities.db_type, "duckdb");
+        assert!(capabilities.supports.estimated_plan);
+
+        for (sql, expected_operator) in [
+            ("SELECT * FROM plan_example", "seq_scan"),
+            (
+                "SELECT e.name, c.label FROM plan_example AS e JOIN plan_category AS c ON c.id = e.category_id",
+                "hash_join",
+            ),
+            ("SELECT id FROM plan_example ORDER BY category_id", "order_by"),
+        ] {
+            let plan = explain_estimated_plan(&state, request(PLUGIN_PLAN_MODE_ESTIMATED, sql))
+                .await
+                .unwrap_or_else(|error| panic!("DuckDB plan for {sql} failed: {error}"));
+            assert_eq!(plan.db_type, "duckdb");
+            assert_eq!(plan.format, EstimatedPlanFormat::Text);
+            assert!(!plan.truncated);
+            assert!(plan.warnings.is_empty());
+            let text = plan.raw_plan.as_str().expect("DuckDB EXPLAIN must remain text").to_ascii_lowercase();
+            assert!(text.contains(expected_operator), "expected {expected_operator} in plan: {text}");
+            assert!(text.contains("plan_example"), "plan should identify the source table: {text}");
+        }
+
+        let unsafe_request = request(PLUGIN_PLAN_MODE_ESTIMATED, "DELETE FROM plan_example");
+        assert!(explain_estimated_plan(&state, unsafe_request).await.unwrap_err().contains("not safe to plan"));
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_host_api_returns_structured_eqp_for_common_query_shapes() {
+        let sqlite_config = config(DatabaseType::Sqlite, 30);
+        let (state, _dir) = saved_connection_state(std::slice::from_ref(&sqlite_config)).await;
+        let sqlite = crate::db::sqlite::connect_path(":memory:").await.expect("open in-memory SQLite");
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(sqlite_config.id.clone(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+
+        crate::db::sqlite::execute_query(
+            &sqlite,
+            "CREATE TABLE example (id INTEGER PRIMARY KEY, name TEXT NOT NULL, category_id INTEGER NOT NULL)",
+        )
+        .await
+        .expect("create example table");
+        crate::db::sqlite::execute_query(
+            &sqlite,
+            "CREATE TABLE category (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+        )
+        .await
+        .expect("create category table");
+        crate::db::sqlite::execute_query(&sqlite, "CREATE INDEX idx_example_name ON example(name)")
+            .await
+            .expect("create test index");
+        crate::db::sqlite::execute_query(&sqlite, "INSERT INTO example VALUES (1, 'alpha', 1), (2, 'beta', 2)")
+            .await
+            .expect("insert example rows");
+        crate::db::sqlite::execute_query(&sqlite, "INSERT INTO category VALUES (1, 'one'), (2, 'two')")
+            .await
+            .expect("insert category rows");
+
+        let capabilities = plugin_plan_capabilities(&state, &sqlite_config.id).await.expect("SQLite capabilities");
+        assert_eq!(capabilities.db_type, "sqlite");
+        assert!(capabilities.supports.estimated_plan);
+        assert_eq!(capabilities.limits.max_timeout_ms, 30_000);
+
+        let cases = [
+            ("SELECT * FROM example", "SCAN example"),
+            ("SELECT name FROM example WHERE name = 'alpha'", "idx_example_name"),
+            (
+                "SELECT e.name, c.label FROM example AS e JOIN category AS c ON c.id = e.category_id WHERE e.id = 1",
+                "SEARCH c",
+            ),
+            ("SELECT id FROM example ORDER BY category_id", "USE TEMP B-TREE FOR ORDER BY"),
+            (
+                "WITH selected AS (SELECT id FROM example WHERE name = 'alpha') SELECT e.name FROM example AS e JOIN selected AS s ON s.id = e.id",
+                "example",
+            ),
+        ];
+
+        for (sql, expected_detail) in cases {
+            let plan = explain_estimated_plan(&state, request(PLUGIN_PLAN_MODE_ESTIMATED, sql))
+                .await
+                .unwrap_or_else(|error| panic!("SQLite plan for {sql} failed: {error}"));
+            assert_eq!(plan.db_type, "sqlite");
+            assert_eq!(plan.format, EstimatedPlanFormat::Json);
+            assert!(!plan.truncated);
+            let nodes = plan.raw_plan.as_array().expect("EQP must remain a JSON array of nodes");
+            assert!(!nodes.is_empty(), "{sql} returned no plan nodes");
+            for node in nodes {
+                assert!(node["id"].is_number(), "id must retain its numeric value: {node}");
+                assert!(node["parent"].is_number(), "parent must retain its numeric value: {node}");
+                assert!(node["notused"].is_number(), "notused must retain its numeric value: {node}");
+                assert!(node["detail"].is_string(), "detail must remain text: {node}");
+            }
+            assert!(
+                nodes.iter().any(|node| node["detail"].as_str().unwrap().contains(expected_detail)),
+                "expected {expected_detail:?} in {nodes:?} for {sql}"
+            );
+        }
+
+        let unknown_table =
+            explain_estimated_plan(&state, request(PLUGIN_PLAN_MODE_ESTIMATED, "SELECT * FROM missing_table"))
+                .await
+                .unwrap_err();
+        assert!(!unknown_table.is_empty());
+
+        let unsafe_sql = explain_estimated_plan(&state, request(PLUGIN_PLAN_MODE_ESTIMATED, "DELETE FROM example"))
+            .await
+            .unwrap_err();
+        assert!(unsafe_sql.contains("not safe to plan"), "unsafe SQL must be rejected: {unsafe_sql}");
+    }
+
+    #[tokio::test]
+    async fn gaussdb_capabilities_use_explicit_dws_profile_without_probing() {
+        let native = config_for(DatabaseType::Gaussdb, "gaussdb-native", 30);
+        let mut dws_without_version = config_for(DatabaseType::Gaussdb, "gaussdb-dws", 30);
+        dws_without_version.external_config = Some(serde_json::json!({
+            GAUSSDB_DWS_PROFILE_KEY: GAUSSDB_DWS_PROFILE_VALUE
+        }));
+
+        let mut dws_versioned = config_for(DatabaseType::Gaussdb, "gaussdb-dws-versioned", 30);
+        dws_versioned.external_config = dws_without_version.external_config.clone();
+        dws_versioned.database_info = Some(crate::models::connection::DatabaseConnectionInfo {
+            product_name: Some("GaussDB".to_string()),
+            product_version: Some("PostgreSQL 9.2.4 (GaussDB 9.1.1)".to_string()),
+            ..Default::default()
+        });
+
+        let mut dws_other_version = config_for(DatabaseType::Gaussdb, "gaussdb-dws-other-version", 30);
+        dws_other_version.external_config = dws_without_version.external_config.clone();
+        dws_other_version.database_info = Some(crate::models::connection::DatabaseConnectionInfo {
+            product_name: Some("GaussDB".to_string()),
+            product_version: Some("PostgreSQL 9.2.4 (GaussDB 9.2.0)".to_string()),
+            ..Default::default()
+        });
+
+        let mut m_jdbc = config_for(DatabaseType::Gaussdb, "gaussdb-m-jdbc", 30);
+        m_jdbc.driver_profile = Some("gaussdb-m".to_string());
+        m_jdbc.external_config = dws_without_version.external_config.clone();
+
+        let configs = [native, dws_without_version, dws_versioned, dws_other_version, m_jdbc];
+        let (state, _dir) = saved_connection_state(&configs).await;
+        for config in &configs {
+            open_connection(&state, &config.id).await;
+        }
+
+        // `open_connection` installs a Redis test stub, not a PostgreSQL pool.
+        // Explicitly profiled DWS remains supported without a version probe;
+        // the other product versions are exposed only when already stored.
+        for (config, expected_support) in configs.iter().zip([false, true, true, true, false]) {
+            let capabilities = plugin_plan_capabilities(&state, &config.id).await.unwrap();
+            assert_eq!(capabilities.db_type, "gaussdb");
+            assert_eq!(capabilities.supports.estimated_plan, expected_support, "{}", config.id);
+            match config.id.as_str() {
+                "gaussdb-dws" => assert_eq!(capabilities.db_version, None),
+                "gaussdb-dws-versioned" => assert_eq!(capabilities.db_version.as_deref(), Some("GaussDB 9.1.1")),
+                "gaussdb-dws-other-version" => assert_eq!(capabilities.db_version.as_deref(), Some("GaussDB 9.2.0")),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn capabilities_resolve_mysql_profiles_before_selecting_plan_strategy() {
+        let cases = [
+            ("mysql-doris", Some("doris"), "doris"),
+            ("mysql-selectdb", Some("selectdb"), "doris"),
+            ("mysql-native", None, "mysql"),
+            ("mysql-profile", Some("mysql"), "mysql"),
+            ("mysql-starrocks", Some("starrocks"), "mysql"),
+        ];
+        let configs = cases
+            .iter()
+            .map(|(id, profile, _)| {
+                let mut config = config_for(DatabaseType::Mysql, id, 30);
+                config.driver_profile = profile.map(|profile| profile.to_string());
+                config
+            })
+            .collect::<Vec<_>>();
+        let (state, _dir) = saved_connection_state(&configs).await;
+
+        for ((_, _, expected_db_type), config) in cases.iter().zip(configs.iter()) {
+            open_connection(&state, &config.id).await;
+            let capabilities = plugin_plan_capabilities(&state, &config.id)
+                .await
+                .unwrap_or_else(|error| panic!("capabilities should be available for {}: {error}", config.id));
+            assert_eq!(capabilities.db_type, *expected_db_type, "{}", config.id);
+            assert!(capabilities.supports.estimated_plan, "{}", config.id);
+        }
+    }
+
+    #[test]
+    fn mcp_explain_timeout_respects_precedence_and_bounds() {
+        let conn_10 = config(DatabaseType::Postgres, 10);
+        let conn_unlimited = config(DatabaseType::Postgres, 0);
+        let conn_hour = config(DatabaseType::Postgres, 3600);
+
+        assert_eq!(mcp_explain_timeout_secs(Some(25), Some(15), &conn_10), 25);
+        assert_eq!(mcp_explain_timeout_secs(Some(120), Some(15), &conn_10), MAX_MCP_EXPLAIN_TIMEOUT_SECS);
+        assert_eq!(mcp_explain_timeout_secs(None, Some(15), &conn_10), 15);
+        assert_eq!(mcp_explain_timeout_secs(None, Some(0), &conn_10), MAX_MCP_EXPLAIN_TIMEOUT_SECS);
+        assert_eq!(mcp_explain_timeout_secs(None, Some(300), &conn_10), MAX_MCP_EXPLAIN_TIMEOUT_SECS);
+        assert_eq!(mcp_explain_timeout_secs(None, None, &conn_10), 10);
+        assert_eq!(mcp_explain_timeout_secs(None, None, &conn_unlimited), MAX_MCP_EXPLAIN_TIMEOUT_SECS);
+        assert_eq!(mcp_explain_timeout_secs(None, None, &conn_hour), MAX_MCP_EXPLAIN_TIMEOUT_SECS);
+    }
+
+    #[tokio::test]
+    async fn mcp_estimated_plan_lazily_opens_sqlite_and_enforces_strict_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let sqlite_file = dir.path().join("explain-mcp.sqlite");
+        let conn = rusqlite::Connection::open(&sqlite_file).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, category TEXT); \
+             CREATE INDEX idx_items_category ON items(category);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut sqlite = config_for(DatabaseType::Sqlite, "sqlite-lazy", 30);
+        sqlite.host = sqlite_file.to_string_lossy().to_string();
+        sqlite.port = 0;
+        sqlite.username.clear();
+        sqlite.password.clear();
+        sqlite.database = Some("main".to_string());
+        let oracle = config_for(DatabaseType::Oracle, "oracle-ro", 30);
+        let (state, _state_dir) = saved_connection_state(&[sqlite, oracle]).await;
+
+        // Pool is intentionally not pre-opened: MCP path opens lazily.
+        let plan = explain_estimated_plan_for_mcp(
+            &state,
+            PluginPlanRequest {
+                connection_id: "sqlite-lazy".to_string(),
+                database: Some("main".to_string()),
+                schema: None,
+                sql: "SELECT id FROM items WHERE category = 'books'".to_string(),
+                mode: PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+                timeout_ms: Some(5_000),
+            },
+        )
+        .await
+        .expect("lazy sqlite estimated plan should succeed");
+        assert_eq!(plan.db_type, "sqlite");
+        assert_eq!(plan.format, EstimatedPlanFormat::Json);
+        let rows = plan.raw_plan.as_array().expect("structured sqlite rows");
+        assert!(rows.iter().any(|row| {
+            row.get("detail").and_then(Value::as_str).is_some_and(|detail| detail.contains("idx_items_category"))
+        }));
+
+        // Writes and EXPLAIN ANALYZE must be rejected, even for Oracle where plugin
+        // EXPLAIN PLAN FOR allows DML in non-MCP paths.
+        for (conn_id, sql) in [
+            ("sqlite-lazy", "DELETE FROM items"),
+            ("sqlite-lazy", "EXPLAIN ANALYZE SELECT * FROM items"),
+            ("sqlite-lazy", "SELECT 1; SELECT 2"),
+            ("oracle-ro", "UPDATE items SET category = 'x'"),
+        ] {
+            let error = explain_estimated_plan_for_mcp(
+                &state,
+                PluginPlanRequest {
+                    connection_id: conn_id.to_string(),
+                    database: None,
+                    schema: None,
+                    sql: sql.to_string(),
+                    mode: PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+                    timeout_ms: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(!error.is_empty(), "expected rejection for {conn_id}: {sql}");
+        }
     }
 }

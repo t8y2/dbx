@@ -545,6 +545,7 @@ mod tests {
             pi_agent_cli_env: Default::default(),
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
             cursor_cli_path: None,
             cursor_cli_env: Default::default(),
             grok_cli_path: None,
@@ -568,6 +569,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
         }
     }
 

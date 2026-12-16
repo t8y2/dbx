@@ -27,6 +27,10 @@ pub const MQTT_AUTH_PASSWORD_KEY: &str = "mqtt.auth.password";
 pub const CASSANDRA_TLS_SECRET_PREFIX: &str = "cassandra.tls.";
 pub const CASSANDRA_TRUSTSTORE_PASSWORD_KEY: &str = "cassandra.tls.truststore_password";
 pub const CASSANDRA_KEYSTORE_PASSWORD_KEY: &str = "cassandra.tls.keystore_password";
+pub const SALESFORCE_AUTH_SECRET_PREFIX: &str = "salesforce.auth.";
+pub const SALESFORCE_AUTH_CLIENT_SECRET_KEY: &str = "salesforce.auth.client_secret";
+pub const SALESFORCE_AUTH_REFRESH_TOKEN_KEY: &str = "salesforce.auth.refresh_token";
+pub const SALESFORCE_AUTH_PASSWORD_KEY: &str = "salesforce.auth.password";
 pub const PLUGIN_CONNECTION_SECRET_PREFIX: &str = "plugin_connection.";
 
 /// Storage-level secret key for one plugin connection field: namespaced under
@@ -108,11 +112,64 @@ impl ConnectionSecretStore for FileSecretStore {
     }
 }
 
+/// Match only explicitly identified RocketMQ connections. An explicit system
+/// kind takes precedence over a stale driver profile.
+pub fn is_rocketmq_connection(config: &ConnectionConfig) -> bool {
+    if config.db_type != DatabaseType::MessageQueue {
+        return false;
+    }
+    let kind = config
+        .external_config
+        .as_ref()
+        .and_then(|external| external.get("systemKind"))
+        .and_then(serde_json::Value::as_str);
+    kind.or(config.driver_profile.as_deref()).is_some_and(|kind| kind.eq_ignore_ascii_case("rocketmq"))
+}
+
+/// Move legacy RocketMQ ACL copies into Basic auth only when auth is absent.
+/// Explicit auth (including `none` and empty fields) is authoritative. Returns
+/// whether metadata changed, so loaders can rewrite the sanitized legacy row.
+pub fn normalize_rocketmq_credentials(config: &mut ConnectionConfig) -> bool {
+    if !is_rocketmq_connection(config) {
+        return false;
+    }
+    let Some(external) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) else {
+        return false;
+    };
+    let Some(extra) = external.get_mut("extra").and_then(serde_json::Value::as_object_mut) else {
+        return false;
+    };
+    let access = extra.remove("accessKey");
+    let access_alias = extra.remove("access_key");
+    let secret = extra.remove("secretKey");
+    let secret_alias = extra.remove("secret_key");
+    let changed = access.is_some() || access_alias.is_some() || secret.is_some() || secret_alias.is_some();
+    if changed && !external.contains_key("auth") {
+        let string_value = |primary: Option<serde_json::Value>, alias: Option<serde_json::Value>| {
+            [primary, alias]
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().filter(|value| !value.trim().is_empty()).map(str::to_owned))
+                .next()
+                .unwrap_or_default()
+        };
+        external.insert("auth".into(), serde_json::json!({
+            "kind": "basic", "username": string_value(access, access_alias), "password": string_value(secret, secret_alias)
+        }));
+    }
+    changed
+}
+
 pub fn save_connections_to_file(
     path: &Path,
     configs: &[ConnectionConfig],
     store: &dyn ConnectionSecretStore,
 ) -> Result<(), String> {
+    let mut normalized = configs.to_vec();
+    for config in &mut normalized {
+        normalize_rocketmq_credentials(config);
+    }
+    let configs = normalized.as_slice();
     delete_removed_connection_secrets(path, configs, store)?;
     for config in configs {
         persist_secret(store, &config.id, MAIN_PASSWORD_KEY, &config.password)?;
@@ -127,6 +184,7 @@ pub fn save_connections_to_file(
         persist_mq_token_signing_secret(store, config)?;
         persist_mqtt_auth_secrets(store, config)?;
         persist_cassandra_tls_secrets(store, config)?;
+        persist_salesforce_auth_secrets(store, config)?;
         delete_secret_prefix(store, &config.id, PLUGIN_CONNECTION_SECRET_PREFIX)?;
         for (key, secret) in &config.connection_secrets {
             persist_secret(store, &config.id, &plugin_connection_secret_key(key)?, secret)?;
@@ -154,6 +212,7 @@ pub fn load_connections_from_file(
     let mut configs = read_connections(path)?;
     let mut needs_rewrite = false;
     for config in &mut configs {
+        needs_rewrite |= normalize_rocketmq_credentials(config);
         if config.password.is_empty() {
             if let Some(secret) = store.get_secret(&config.id, MAIN_PASSWORD_KEY)? {
                 config.password = secret;
@@ -201,6 +260,7 @@ pub fn load_connections_from_file(
         hydrate_mq_token_signing_secret(store, config, &mut needs_rewrite)?;
         hydrate_mqtt_auth_secrets(store, config, &mut needs_rewrite)?;
         hydrate_cassandra_tls_secrets(store, config, &mut needs_rewrite)?;
+        hydrate_salesforce_auth_secrets(store, config, &mut needs_rewrite)?;
         let plugin_secret_keys = config.connection_secrets.keys().cloned().collect::<Vec<_>>();
         for key in plugin_secret_keys {
             let storage_key = plugin_connection_secret_key(&key)?;
@@ -394,6 +454,7 @@ fn delete_removed_connection_secrets(
         delete_secret_prefix(store, &config.id, MQ_TOKEN_SIGNING_SECRET_PREFIX)?;
         delete_secret_prefix(store, &config.id, MQTT_AUTH_SECRET_PREFIX)?;
         delete_secret_prefix(store, &config.id, CASSANDRA_TLS_SECRET_PREFIX)?;
+        delete_secret_prefix(store, &config.id, SALESFORCE_AUTH_SECRET_PREFIX)?;
     }
     Ok(())
 }
@@ -432,6 +493,9 @@ fn delete_secret_prefix(
 }
 
 fn persist_mq_auth_secrets(store: &dyn ConnectionSecretStore, config: &ConnectionConfig) -> Result<(), String> {
+    if is_rocketmq_connection(config) && !config.save_password {
+        return delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX);
+    }
     if config.db_type != DatabaseType::MessageQueue {
         delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX)?;
         return Ok(());
@@ -494,6 +558,14 @@ fn hydrate_mq_auth_secrets(
     config: &mut ConnectionConfig,
     needs_rewrite: &mut bool,
 ) -> Result<(), String> {
+    if is_rocketmq_connection(config) && !config.save_password {
+        *needs_rewrite |= mq_auth_object(config.external_config.as_ref())
+            .and_then(|auth| auth.get("password"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|password| !password.is_empty());
+        scrub_mq_auth_secrets(config);
+        return delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX);
+    }
     if config.db_type != DatabaseType::MessageQueue {
         return Ok(());
     }
@@ -653,6 +725,96 @@ fn cassandra_tls_object_mut(
     value?.get_mut("tls")?.as_object_mut()
 }
 
+// ── Salesforce OAuth 密钥持久化 ─────────────────────────────────
+//
+// Persist semantics (mirrors MQ's replace_mq_auth_secret):
+//   1. Incoming empty/missing + secret already stored → preserve existing secret.
+//   2. Incoming non-empty → overwrite.
+//   3. external_config.auth block absent (user switched off OAuth) → delete both secrets.
+// This is required because the frontend edits an existing connection with the
+// sensitive fields blanked out — an empty value must not clobber the stored secret.
+
+fn persist_salesforce_auth_secrets(store: &dyn ConnectionSecretStore, config: &ConnectionConfig) -> Result<(), String> {
+    if config.db_type != DatabaseType::Salesforce {
+        delete_secret_prefix(store, &config.id, SALESFORCE_AUTH_SECRET_PREFIX)?;
+        return Ok(());
+    }
+
+    let Some(auth) = salesforce_auth_object(config.external_config.as_ref()) else {
+        delete_secret_prefix(store, &config.id, SALESFORCE_AUTH_SECRET_PREFIX)?;
+        return Ok(());
+    };
+
+    replace_salesforce_auth_secret(store, &config.id, SALESFORCE_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret")?;
+    replace_salesforce_auth_secret(store, &config.id, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, auth, "refreshToken")?;
+    replace_salesforce_auth_secret(store, &config.id, SALESFORCE_AUTH_PASSWORD_KEY, auth, "password")?;
+
+    Ok(())
+}
+
+fn replace_salesforce_auth_secret(
+    store: &dyn ConnectionSecretStore,
+    connection_id: &str,
+    key: &str,
+    auth: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<(), String> {
+    let current = auth.get(field).and_then(serde_json::Value::as_str).filter(|secret| !secret.is_empty());
+    let existing = if current.is_none() { store.get_secret(connection_id, key)? } else { None };
+    // Per-key delete: we only manage the exact key we own, so two parallel
+    // replace calls don't wipe each other out.
+    store.delete_secret(connection_id, key)?;
+    match current {
+        Some(secret) => store.set_secret(connection_id, key, secret),
+        None => match existing {
+            Some(secret) => store.set_secret(connection_id, key, &secret),
+            None => Ok(()),
+        },
+    }
+}
+
+fn hydrate_salesforce_auth_secrets(
+    store: &dyn ConnectionSecretStore,
+    config: &mut ConnectionConfig,
+    needs_rewrite: &mut bool,
+) -> Result<(), String> {
+    if config.db_type != DatabaseType::Salesforce {
+        return Ok(());
+    }
+
+    let Some(auth) = salesforce_auth_object_mut(config.external_config.as_mut()) else {
+        return Ok(());
+    };
+
+    hydrate_json_secret(store, &config.id, SALESFORCE_AUTH_CLIENT_SECRET_KEY, auth, "clientSecret", needs_rewrite)?;
+    hydrate_json_secret(store, &config.id, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, auth, "refreshToken", needs_rewrite)?;
+    hydrate_json_secret(store, &config.id, SALESFORCE_AUTH_PASSWORD_KEY, auth, "password", needs_rewrite)?;
+
+    Ok(())
+}
+
+fn scrub_salesforce_auth_secrets(config: &mut ConnectionConfig) {
+    if config.db_type != DatabaseType::Salesforce {
+        return;
+    }
+    let Some(auth) = salesforce_auth_object_mut(config.external_config.as_mut()) else {
+        return;
+    };
+    scrub_json_secret(auth, "clientSecret");
+    scrub_json_secret(auth, "refreshToken");
+    scrub_json_secret(auth, "password");
+}
+
+fn salesforce_auth_object(value: Option<&serde_json::Value>) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    value?.get("auth")?.as_object()
+}
+
+fn salesforce_auth_object_mut(
+    value: Option<&mut serde_json::Value>,
+) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    value?.get_mut("auth")?.as_object_mut()
+}
+
 // ── MQTT 密钥持久化 ──────────────────────────────────────────────
 
 fn persist_mqtt_auth_secrets(store: &dyn ConnectionSecretStore, config: &ConnectionConfig) -> Result<(), String> {
@@ -667,7 +829,9 @@ fn persist_mqtt_auth_secrets(store: &dyn ConnectionSecretStore, config: &Connect
     };
 
     match mqtt_auth_kind(auth).as_deref() {
-        Some("password") => replace_mqtt_auth_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password")?,
+        Some("password" | "certificate") => {
+            replace_mqtt_auth_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password")?
+        }
         _ => delete_secret_prefix(store, &config.id, MQTT_AUTH_SECRET_PREFIX)?,
     }
 
@@ -687,7 +851,7 @@ fn hydrate_mqtt_auth_secrets(
         return Ok(());
     };
 
-    if let Some("password") = mqtt_auth_kind(auth).as_deref() {
+    if let Some("password" | "certificate") = mqtt_auth_kind(auth).as_deref() {
         hydrate_json_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password", needs_rewrite)?
     }
 
@@ -698,7 +862,7 @@ fn scrub_mqtt_auth_secrets(config: &mut ConnectionConfig) {
     let Some(auth) = mqtt_auth_object_mut(config.external_config.as_mut()) else {
         return;
     };
-    if let Some("password") = mqtt_auth_kind(auth).as_deref() {
+    if let Some("password" | "certificate") = mqtt_auth_kind(auth).as_deref() {
         scrub_json_secret(auth, "password")
     }
 }
@@ -823,6 +987,7 @@ fn sanitize_connections(configs: &[ConnectionConfig]) -> Vec<ConnectionConfig> {
         .iter()
         .cloned()
         .map(|mut config| {
+            normalize_rocketmq_credentials(&mut config);
             config.password.clear();
             for layer in &mut config.transport_layers {
                 match layer {
@@ -845,6 +1010,7 @@ fn sanitize_connections(configs: &[ConnectionConfig]) -> Vec<ConnectionConfig> {
             scrub_mq_token_signing_secret(&mut config);
             scrub_mqtt_auth_secrets(&mut config);
             scrub_cassandra_tls_secrets(&mut config);
+            scrub_salesforce_auth_secrets(&mut config);
             scrub_plugin_connection_secrets(&mut config);
             config
         })
@@ -932,6 +1098,8 @@ mod tests {
 
     fn connection(id: &str, password: &str, _ssh_password: &str) -> ConnectionConfig {
         ConnectionConfig {
+            oracle_oci_nls_lang: None,
+            oracle_oci_tns_admin: None,
             docs_notes_path: None,
             id: id.to_string(),
             name: format!("{id} connection"),
@@ -951,13 +1119,20 @@ mod tests {
             visible_database_patterns: None,
             visible_schemas: None,
             show_system_schemas: false,
+            sidebar_auto_load_all_tables: false,
+            show_database_links: None,
+            show_native_jobs: None,
+            show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
             color: None,
             transport_layers: Vec::new(),
             connect_timeout_secs: crate::models::connection::default_connect_timeout_secs(),
             query_timeout_secs: crate::models::connection::default_query_timeout_secs(),
+            write_timeout_secs: 0,
             idle_timeout_secs: crate::models::connection::default_idle_timeout_secs(),
+            manual_transaction_timeout_secs: crate::models::connection::default_manual_transaction_timeout_secs(),
+            idle_disconnect_secs: crate::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
             ca_cert_path: String::new(),
@@ -977,6 +1152,7 @@ mod tests {
             redis_scan_page_size: None,
             redis_database_aliases: Default::default(),
             redis_key_templates: Vec::new(),
+            redis_key_filter: None,
             redis_key_grouping: None,
             etcd_endpoints: String::new(),
             gbase_server: String::new(),
@@ -993,6 +1169,8 @@ mod tests {
             read_only: false,
             is_production: false,
             production_databases: vec![],
+            production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -1011,10 +1189,13 @@ mod tests {
             key_passphrase: passphrase.to_string(),
             connect_timeout_secs: 5,
             expose_lan: false,
+            local_port: None,
             use_ssh_agent: false,
             ssh_agent_sock_path: String::new(),
+            ssh_agent_key_fingerprint: String::new(),
             auth_method: "key".to_string(),
             allow_exec_channel_proxy: false,
+            proxy_command: String::new(),
         }
     }
 
@@ -1026,6 +1207,7 @@ mod tests {
             enabled: true,
             url: "https://dbx.example.com/dbx_tunnel.php".to_string(),
             token: token.to_string(),
+            protocol: crate::models::connection::HttpTunnelProtocol::DbxTcp,
             connect_timeout_secs: 10,
         })
     }
@@ -1033,6 +1215,93 @@ mod tests {
     fn read_configs(path: &Path) -> Vec<ConnectionConfig> {
         let json = std::fs::read_to_string(path).unwrap();
         serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn rocketmq_legacy_credentials_migrate_on_file_load_and_save() {
+        for (access, secret) in [("accessKey", "secretKey"), ("access_key", "secret_key")] {
+            let path = temp_connections_file(access);
+            let store = MemorySecretStore::default();
+            let mut config = connection("rocket", "", "");
+            config.db_type = DatabaseType::MessageQueue;
+            config.external_config = Some(serde_json::json!({
+                "systemKind": "rocketmq", "extra": {(access): "legacy-ak", (secret): "legacy-sk", "namesrvAddr": "localhost:9876"}
+            }));
+            std::fs::write(&path, serde_json::to_string(&vec![config]).unwrap()).unwrap();
+            let loaded = load_connections_from_file(&path, &store).unwrap();
+            let external = loaded[0].external_config.as_ref().unwrap();
+            assert_eq!(
+                external["auth"],
+                serde_json::json!({"kind":"basic", "username":"legacy-ak", "password":"legacy-sk"})
+            );
+            assert_eq!(external["extra"], serde_json::json!({"namesrvAddr":"localhost:9876"}));
+            assert_eq!(store.get_existing("rocket", MQ_AUTH_PASSWORD_KEY).as_deref(), Some("legacy-sk"));
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("legacy-sk"));
+            save_connections_to_file(&path, &loaded, &store).unwrap();
+            assert_eq!(load_connections_from_file(&path, &store).unwrap(), loaded);
+        }
+    }
+
+    #[test]
+    fn rocketmq_legacy_blank_primary_keys_fall_back_to_nonblank_aliases() {
+        let mut config = connection("rocket-aliases", "", "");
+        config.db_type = DatabaseType::MessageQueue;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rocketmq",
+            "extra": {"accessKey": "", "access_key": " ak ", "secretKey": " \t", "secret_key": " sk "}
+        }));
+        assert!(super::normalize_rocketmq_credentials(&mut config));
+        let external = config.external_config.as_ref().unwrap();
+        assert_eq!(external["auth"], serde_json::json!({"kind":"basic", "username":" ak ", "password":" sk "}));
+        assert_eq!(external["extra"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn rocketmq_normalization_respects_explicit_auth_and_other_systems() {
+        for auth in [
+            serde_json::json!({"kind":"none"}),
+            serde_json::json!({"kind":"basic", "username":"explicit", "password":""}),
+        ] {
+            let mut config = connection("rocket", "", "");
+            config.db_type = DatabaseType::MessageQueue;
+            config.driver_profile = Some("rocketmq".into());
+            config.external_config = Some(
+                serde_json::json!({"auth":auth, "extra":{"accessKey":"old", "secretKey":"old", "access_key":"old", "secret_key":"old"}}),
+            );
+            assert!(super::normalize_rocketmq_credentials(&mut config));
+            assert_eq!(config.external_config.as_ref().unwrap()["auth"], auth);
+            assert_eq!(config.external_config.as_ref().unwrap()["extra"], serde_json::json!({}));
+            assert!(!super::normalize_rocketmq_credentials(&mut config));
+        }
+        for kind in ["pulsar", "kafka", "rabbitmq"] {
+            let mut config = connection("other", "", "");
+            config.db_type = DatabaseType::MessageQueue;
+            config.external_config = Some(serde_json::json!({"systemKind":kind, "extra":{"secretKey":"keep"}}));
+            config.driver_profile = Some("rocketmq".into());
+            let original = config.clone();
+            assert!(!super::normalize_rocketmq_credentials(&mut config));
+            assert_eq!(config, original);
+        }
+        let mut config = connection("database", "", "");
+        config.external_config = Some(serde_json::json!({"systemKind":"rocketmq", "extra":{"secretKey":"keep"}}));
+        assert!(!super::normalize_rocketmq_credentials(&mut config));
+    }
+
+    #[test]
+    fn rocketmq_file_save_without_password_drops_existing_secret() {
+        let path = temp_connections_file("rocket-no-save");
+        let store = MemorySecretStore::default();
+        store.set_existing("rocket", MQ_AUTH_PASSWORD_KEY, "old");
+        let mut config = connection("rocket", "", "");
+        config.db_type = DatabaseType::MessageQueue;
+        config.save_password = false;
+        config.external_config =
+            Some(serde_json::json!({"systemKind":"rocketmq", "extra":{"accessKey":"ak", "secretKey":"temporary"}}));
+        save_connections_to_file(&path, &[config], &store).unwrap();
+        assert_eq!(store.get_existing("rocket", MQ_AUTH_PASSWORD_KEY), None);
+        let loaded = load_connections_from_file(&path, &store).unwrap();
+        assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"]["password"], "");
+        assert!(!std::fs::read_to_string(path).unwrap().contains("temporary"));
     }
 
     #[test]
@@ -1415,6 +1684,30 @@ mod tests {
         assert_eq!(store.get_existing("mqtt-broker", MQTT_AUTH_PASSWORD_KEY).as_deref(), Some("mqtt-secret"));
         let persisted_json = std::fs::read_to_string(&path).unwrap();
         assert!(!persisted_json.contains("mqtt-secret"));
+    }
+
+    #[test]
+    fn certificate_mqtt_credentials_round_trip_through_secret_store() {
+        let path = temp_connections_file("mqtt-certificate-auth");
+        let store = MemorySecretStore::default();
+        let mut config = connection("mqtt-certificate", "", "");
+        config.db_type = DatabaseType::Mqtt;
+        config.external_config = Some(serde_json::json!({
+            "tls": true,
+            "auth": {
+                "kind": "certificate", "username": "device", "password": "mqtt-secret",
+                "clientCertPath": "/client.crt", "clientKeyPath": "/client.key"
+            }
+        }));
+        save_connections_to_file(&path, &[config], &store).unwrap();
+        assert_eq!(store.get_existing("mqtt-certificate", MQTT_AUTH_PASSWORD_KEY).as_deref(), Some("mqtt-secret"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mqtt-secret"));
+        let loaded = load_connections_from_file(&path, &store).unwrap();
+        let auth = &loaded[0].external_config.as_ref().unwrap()["auth"];
+        assert_eq!(auth["username"], "device");
+        assert_eq!(auth["password"], "mqtt-secret");
+        assert_eq!(auth["clientCertPath"], "/client.crt");
+        assert_eq!(auth["clientKeyPath"], "/client.key");
     }
 
     #[test]

@@ -49,6 +49,31 @@ export function shouldFetchSchemaDiffDdl(isView: boolean, options: Pick<SchemaDi
   return isView ? options.views : options.tables;
 }
 
+export function schemaDiffDefersTableDdl(dbType: string | null | undefined): boolean {
+  return (dbType || "").toLowerCase() === "sqlserver";
+}
+
+/**
+ * Tables whose DDL a SQL Server compare can leave out of the eager load.
+ *
+ * Building one table's DDL on SQL Server re-reads its columns, indexes and
+ * foreign keys and adds the comment: four more serial round trips on top of the
+ * four the compare already spent on that table. A base table present on both
+ * sides is compared from that structured metadata alone, so its DDL only feeds
+ * the preview panel, and SchemaDiffDialog loads it there on selection.
+ *
+ * Added and removed tables still need DDL to generate deploy SQL, and views are
+ * compared by their DDL text. Explicit mappings can pair a table with a
+ * differently named one, leaving a same-named table unmatched, so they disable
+ * the deferral.
+ */
+export function schemaDiffDeferredDdlTables(dbType: string | null | undefined, sourceTables: readonly TableInfo[], targetTables: readonly TableInfo[], tableMappings?: readonly unknown[]): ReadonlySet<string> {
+  if (!schemaDiffDefersTableDdl(dbType) || tableMappings?.length) return new Set();
+  const baseTableNames = (tables: readonly TableInfo[]) => tables.filter((table) => !isSchemaDiffView(table)).map((table) => table.name);
+  const targetNames = new Set(baseTableNames(targetTables));
+  return new Set(baseTableNames(sourceTables).filter((name) => targetNames.has(name)));
+}
+
 export interface SchemaDiffMetadataLoadPlan {
   columns: boolean;
   indexes: boolean;
@@ -229,6 +254,9 @@ export interface SchemaDetailLoadContext {
   schema: string;
   dbType: string;
   options: SchemaDiffCompareOptions;
+  /** Tables to load without DDL; see `schemaDiffDeferredDdlTables`. */
+  deferredDdlTables?: ReadonlySet<string>;
+  signal?: AbortSignal;
   onProgress?: (progress: SchemaDiffMetadataProgress) => void;
 }
 
@@ -244,24 +272,36 @@ function isViewOrMaterializedView(tableType: string): ObjectSourceKind | undefin
 }
 
 export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDetailLoadContext, api: SchemaDiffMetadataApi): Promise<TableSchemaDetail[]> {
+  context.signal?.throwIfAborted();
   const concurrency = schemaDiffMetadataConcurrency(context.dbType, tables.length);
   // Hold the lane from before the first await so a compare starting while this
   // one is between tables shares this lane instead of building a second one.
   const lane = acquireSchemaDiffMetadataLane(context.connectionId, context.database, concurrency);
+  const pending = new Set<Promise<unknown>>();
   const runMetadataQuery = <T>(task: () => Promise<T>): Promise<T> => {
     lane.requests += 1;
-    return lane.run(task).finally(() => {
-      lane.requests -= 1;
-      evictSchemaDiffMetadataLaneIfUnused(lane);
-    });
+    const request = lane
+      .run(() => {
+        // A queued request must recheck after acquiring the shared lane.
+        context.signal?.throwIfAborted();
+        return task();
+      })
+      .finally(() => {
+        lane.requests -= 1;
+        pending.delete(request);
+        evictSchemaDiffMetadataLaneIfUnused(lane);
+      });
+    pending.add(request);
+    return request;
   };
   let completed = 0;
 
   try {
     return await mapWithConcurrency(tables, concurrency, async (table) => {
+      context.signal?.throwIfAborted();
       const objectType = isViewOrMaterializedView(table.table_type);
       const loadPlan = schemaDiffMetadataLoadPlan(isSchemaDiffView(table), context.options);
-      const ddlPromise = loadPlan.ddl ? runMetadataQuery(() => api.getTableDdl(context.connectionId, context.database, context.schema, table.name, objectType)) : Promise.resolve("");
+      const ddlPromise = loadPlan.ddl && !context.deferredDdlTables?.has(table.name) ? runMetadataQuery(() => api.getTableDdl(context.connectionId, context.database, context.schema, table.name, objectType)) : Promise.resolve("");
       const [columns, indexes, foreignKeys, triggers, ddl] = await Promise.all([
         loadPlan.columns ? runMetadataQuery(() => api.getColumns(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
         loadPlan.indexes ? runMetadataQuery(() => api.listIndexes(context.connectionId, context.database, context.schema, table.name)) : Promise.resolve([]),
@@ -271,10 +311,13 @@ export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDeta
       ]);
 
       const detail = { name: table.name, columns, indexes, foreignKeys, triggers, ddl };
+      context.signal?.throwIfAborted();
       context.onProgress?.({ current: ++completed, total: tables.length, objectName: table.name });
       return detail;
     });
   } finally {
+    // Cancellable compares must drain siblings before disconnect can close pools.
+    if (context.signal) await Promise.allSettled(pending);
     releaseSchemaDiffMetadataLane(lane);
   }
 }

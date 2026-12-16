@@ -4,7 +4,6 @@ use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::execute_sql_statement;
 use dbx_core::sql::SqlFileRequest;
 use dbx_core::sql_file_import::execute_sql_file_path;
-use dbx_core::storage::Storage;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -51,7 +50,7 @@ async fn live_mysql_selected_table_restore_preserves_unselected_tables() {
     let database = format!("dbx_restore_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-selected-restore-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = AppState::new(storage);
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
     execute_sql_statement(&state, &connection_id, "", &format!("CREATE DATABASE `{database}`"), None, None)
@@ -75,10 +74,14 @@ async fn live_mysql_selected_table_restore_preserves_unselected_tables() {
             assert_eq!(tables.len(), 2);
             let request = SqlFileRequest {
                 txn_session_id: None,
-                execution_id: format!("restore-{suffix}-{compressed}"), connection_id: connection_id.clone(), database: database.clone(), file_path: path.display().to_string(), continue_on_error: false,
+                execution_id: format!("restore-{suffix}-{compressed}"), connection_id: connection_id.clone(), database: database.clone(), schema: None, file_path: path.display().to_string(), continue_on_error: false,
                 selected_tables: Some(vec![SqlFileTable { database: Some(database.clone()), name: "chosen".into() }]),
                 part_cooldown_ms: 0,
                 skip_relational_constraints: false,
+                failure_log_enabled: true,
+                resolve_includes: false,
+                mysql_disable_autocommit: false,
+                encoding: Default::default(),
             };
             execute_sql_file_path(&state, &request, &path, CancellationToken::new(), std::time::Instant::now(), |_| {}).await?;
             let rows = execute_sql_statement(&state, &connection_id, &database, "SELECT id, LENGTH(body) FROM chosen", None, None).await?;
@@ -92,10 +95,14 @@ async fn live_mysql_selected_table_restore_preserves_unselected_tables() {
         std::fs::write(&path, "DROP TABLE chosen; INSERT INTO chosen VALUES (1, 'bad'); CALL unexpected();").map_err(|e| e.to_string())?;
         let request = SqlFileRequest {
             txn_session_id: None,
-            execution_id: format!("invalid-{suffix}"), connection_id: connection_id.clone(), database: database.clone(), file_path: path.display().to_string(), continue_on_error: true,
+            execution_id: format!("invalid-{suffix}"), connection_id: connection_id.clone(), database: database.clone(), schema: None, file_path: path.display().to_string(), continue_on_error: true,
             selected_tables: Some(vec![SqlFileTable { database: None, name: "chosen".into() }]),
             part_cooldown_ms: 0,
             skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
         };
         let mut events = Vec::new();
         assert!(execute_sql_file_path(&state, &request, &path, CancellationToken::new(), std::time::Instant::now(), |event| events.push(event)).await.is_err());
@@ -121,7 +128,7 @@ async fn live_mysql_database_export_restores_dependent_views() {
     let database = format!("dbx_export_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
 
@@ -144,6 +151,7 @@ async fn live_mysql_database_export_restores_dependent_views() {
         schema: database.clone(),
         file_path: file_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
+        selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
         include_data: true,
@@ -151,12 +159,19 @@ async fn live_mysql_database_export_restores_dependent_views() {
         include_create_database: true,
         drop_table_if_exists: true,
         omit_auto_increment: false,
+        omit_database_qualifier: false,
+        preserve_original_language: false,
         fail_on_error: true,
         prevent_overwrite: false,
         output_compression: Default::default(),
+        insert_dialect: Default::default(),
+        insert_mode: Default::default(),
         snapshot_session_id: None,
         batch_size: 1000,
         split_max_mb: None,
+        row_limit_per_table: None,
+        row_limit_sort_column: None,
+        row_limit_sort_descending: false,
     };
     let test_result = async {
         export_database_sql_core(&state, &export_request, |_| {}).await?;
@@ -175,11 +190,16 @@ async fn live_mysql_database_export_restores_dependent_views() {
             execution_id: format!("live-mysql-import-{suffix}"),
             connection_id: connection_id.clone(),
             database: String::new(),
+            schema: None,
             file_path: file_path.to_string_lossy().to_string(),
             continue_on_error: false,
             selected_tables: None,
             part_cooldown_ms: 0,
             skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
         };
         execute_sql_file_path(
             &state,
@@ -248,7 +268,7 @@ async fn run_live_mysql_database_export_handles_many_tables_including_empty_tabl
     let database = format!("dbx_export_many_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-many-tables-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
 
@@ -284,6 +304,7 @@ async fn run_live_mysql_database_export_handles_many_tables_including_empty_tabl
                 schema: database.clone(),
                 file_path: file_path.to_string_lossy().to_string(),
                 selected_tables: Vec::new(),
+                selected_objects: None,
                 excluded_tables: Vec::new(),
                 include_structure: true,
                 include_data: true,
@@ -291,12 +312,19 @@ async fn run_live_mysql_database_export_handles_many_tables_including_empty_tabl
                 include_create_database: false,
                 drop_table_if_exists: false,
                 omit_auto_increment: false,
+                omit_database_qualifier: false,
+                preserve_original_language: false,
                 fail_on_error: false,
                 prevent_overwrite: false,
                 output_compression: Default::default(),
+                insert_dialect: Default::default(),
+                insert_mode: Default::default(),
                 snapshot_session_id: None,
                 batch_size: 1000,
                 split_max_mb: None,
+                row_limit_per_table: None,
+                row_limit_sort_column: None,
+                row_limit_sort_descending: false,
             };
 
             export_database_sql_core(&state, &request, |_| {}).await?;
@@ -354,7 +382,7 @@ async fn live_mysql_database_export_creates_missing_destination_directory() {
     let database = format!("dbx_export_missing_dir_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-missing-dir-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
 
@@ -379,6 +407,7 @@ async fn live_mysql_database_export_creates_missing_destination_directory() {
         schema: database.clone(),
         file_path: file_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
+        selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
         include_data: true,
@@ -386,12 +415,19 @@ async fn live_mysql_database_export_creates_missing_destination_directory() {
         include_create_database: true,
         drop_table_if_exists: true,
         omit_auto_increment: false,
+        omit_database_qualifier: false,
+        preserve_original_language: false,
         fail_on_error: true,
         prevent_overwrite: false,
         output_compression: Default::default(),
+        insert_dialect: Default::default(),
+        insert_mode: Default::default(),
         snapshot_session_id: None,
         batch_size: 1000,
         split_max_mb: None,
+        row_limit_per_table: None,
+        row_limit_sort_column: None,
+        row_limit_sort_descending: false,
     };
 
     let result = export_database_sql_core(&state, &export_request, |_| {}).await;
@@ -404,6 +440,16 @@ async fn live_mysql_database_export_creates_missing_destination_directory() {
     assert!(missing_destination_dir.exists(), "destination directory should have been auto-created");
     let exported = std::fs::read_to_string(&file_path).unwrap();
     assert!(exported.contains("'alpha'"), "exported SQL should contain the seeded row");
+
+    // #10242: the script must declare its own encoding before the first statement that can
+    // carry non-ASCII text, otherwise an importing client whose default charset is not
+    // utf8mb4 (a `latin1` mysql CLI in a docker entrypoint, for example) re-encodes every
+    // non-ASCII value the exporter wrote as UTF-8 into mojibake.
+    let charset = exported.find("SET NAMES utf8mb4;").expect("MySQL exports must declare their encoding");
+    let create_database = exported.find("CREATE DATABASE").expect("the CREATE DATABASE preamble should be exported");
+    let create_table = exported.find("CREATE TABLE").expect("the table DDL should be exported");
+    assert!(charset < create_database, "SET NAMES must precede the CREATE DATABASE preamble");
+    assert!(charset < create_table, "SET NAMES must precede the table DDL");
 
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -422,7 +468,7 @@ async fn live_mysql_database_export_refuses_to_recreate_a_destination_that_disap
     let database = format!("dbx_export_vanished_dir_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-vanished-dir-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
 
@@ -446,6 +492,7 @@ async fn live_mysql_database_export_refuses_to_recreate_a_destination_that_disap
         schema: database.clone(),
         file_path: file_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
+        selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
         include_data: true,
@@ -453,12 +500,19 @@ async fn live_mysql_database_export_refuses_to_recreate_a_destination_that_disap
         include_create_database: true,
         drop_table_if_exists: true,
         omit_auto_increment: false,
+        omit_database_qualifier: false,
+        preserve_original_language: false,
         fail_on_error: true,
         prevent_overwrite: false,
         output_compression: Default::default(),
+        insert_dialect: Default::default(),
+        insert_mode: Default::default(),
         snapshot_session_id: None,
         batch_size: 1000,
         split_max_mb: None,
+        row_limit_per_table: None,
+        row_limit_sort_column: None,
+        row_limit_sort_descending: false,
     };
 
     export_database_sql_core(&state, &export_request, |_| {}).await.expect("first export should succeed");
@@ -504,7 +558,7 @@ async fn live_mysql_database_export_refuses_a_destination_that_vanished_before_i
     let database = format!("dbx_export_precfg_vanished_{suffix}");
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-export-preconfigured-vanished-dir-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), live_mysql_config(&connection_id));
 
@@ -534,6 +588,7 @@ async fn live_mysql_database_export_refuses_a_destination_that_vanished_before_i
         schema: database.clone(),
         file_path: file_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
+        selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
         include_data: true,
@@ -541,12 +596,19 @@ async fn live_mysql_database_export_refuses_a_destination_that_vanished_before_i
         include_create_database: true,
         drop_table_if_exists: true,
         omit_auto_increment: false,
+        omit_database_qualifier: false,
+        preserve_original_language: false,
         fail_on_error: true,
         prevent_overwrite: false,
         output_compression: Default::default(),
+        insert_dialect: Default::default(),
+        insert_mode: Default::default(),
         snapshot_session_id: None,
         batch_size: 1000,
         split_max_mb: None,
+        row_limit_per_table: None,
+        row_limit_sort_column: None,
+        row_limit_sort_descending: false,
     };
 
     // The mount disappears before the scheduler ever runs this schedule for

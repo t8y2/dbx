@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createConcurrencyLimiter,
   loadSchemaDetails,
   mapWithConcurrency,
+  schemaDiffDeferredDdlTables,
   schemaDiffMetadataConcurrency,
   schemaDiffMetadataLaneCountForTests,
   schemaDiffMetadataLoadPlan,
@@ -14,11 +15,103 @@ import { getSchemaDiffNextProgressStep, shouldLoadSchemaDiffExtraObjectPhase, sh
 import { DEFAULT_MYSQL_OPTIONS, DEFAULT_POSTGRES_OPTIONS } from "../../../types/schemaDiff";
 import type { TableInfo } from "../../../types/database";
 
+const tableInfo = (name: string, table_type = "BASE TABLE") => ({ name, table_type }) as TableInfo;
+
+describe("deferred SQL Server table DDL", () => {
+  it("defers only base tables present on both sides", () => {
+    const source = [tableInfo("shared"), tableInfo("added"), tableInfo("v_shared", "VIEW"), tableInfo("was_table")];
+    const target = [tableInfo("shared"), tableInfo("removed"), tableInfo("v_shared", "VIEW"), tableInfo("was_table", "VIEW")];
+    expect([...schemaDiffDeferredDdlTables("sqlserver", source, target)]).toEqual(["shared"]);
+  });
+
+  it("keeps eager DDL for other engines and for explicit mappings", () => {
+    const tables = [tableInfo("shared")];
+    expect(schemaDiffDeferredDdlTables("postgres", tables, tables).size).toBe(0);
+    expect(schemaDiffDeferredDdlTables("sqlserver", tables, tables, [{ sourceTable: "shared", targetTable: "other" }]).size).toBe(0);
+  });
+
+  it("skips the DDL request but still reads the structured metadata", async () => {
+    const getTableDdl = vi.fn(async (..._args: unknown[]) => "CREATE TABLE added");
+    const getColumns = vi.fn(async () => []);
+    const api: SchemaDiffMetadataApi = { getTableDdl, getColumns, listIndexes: vi.fn(async () => []), listForeignKeys: vi.fn(async () => []), listTriggers: vi.fn(async () => []) };
+    const details = await loadSchemaDetails([tableInfo("shared"), tableInfo("added")], { connectionId: "c", database: "d", schema: "dbo", dbType: "sqlserver", options: DEFAULT_MYSQL_OPTIONS, deferredDdlTables: new Set(["shared"]) }, api);
+    expect(getTableDdl.mock.calls.map((call) => call[3])).toEqual(["added"]);
+    expect(getColumns).toHaveBeenCalledTimes(2);
+    expect(details.map((detail) => detail.ddl)).toEqual(["", "CREATE TABLE added"]);
+  });
+});
+
 function wait(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
+it("stops queued metadata after cancellation and waits for every issued request", async () => {
+  const controller = new AbortController();
+  const finish: Array<() => void> = [];
+  const request = vi.fn(() => new Promise<never[]>((resolve) => finish.push(() => resolve([]))));
+  const api: SchemaDiffMetadataApi = {
+    getTableDdl: async () => {
+      await request();
+      return "";
+    },
+    getColumns: request,
+    listIndexes: request,
+    listForeignKeys: request,
+    listTriggers: request,
+  };
+  const loading = loadSchemaDetails(
+    Array.from({ length: 40 }, (_, i) => ({ name: `t${i}`, table_type: "BASE TABLE" }) as TableInfo),
+    { connectionId: "cancelled", database: "app", schema: "", dbType: "mysql", options: DEFAULT_MYSQL_OPTIONS, signal: controller.signal },
+    api,
+  );
+  const rejection = expect(loading).rejects.toThrow("disconnected");
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  let settled = false;
+  void loading.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  controller.abort(new Error("disconnected"));
+  finish[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(settled).toBe(false);
+  finish[1]();
+  await rejection;
+  expect(schemaDiffMetadataLaneCountForTests()).toBe(0);
+});
+
 const METADATA_POOL_BUSY = "DBX metadata pool is busy; please retry";
+
+it("retains complete Oracle trigger definitions and firing state in each comparison snapshot", async () => {
+  const source = { name: "TR", event: "INSERT", timing: "BEFORE EACH ROW", statement: "CREATE TRIGGER APP.TR BEFORE INSERT ON APP.T FOR EACH ROW BEGIN NULL; END;", enabled: false };
+  const api: SchemaDiffMetadataApi = {
+    getTableDdl: async () => "CREATE TABLE APP.T(ID NUMBER);",
+    getColumns: async () => [],
+    listIndexes: async () => [],
+    listForeignKeys: async () => [],
+    listTriggers: async () => [source],
+  };
+  const details = await loadSchemaDetails([{ name: "T", table_type: "TABLE" } as TableInfo], { connectionId: "complete-trigger", database: "app", schema: "APP", dbType: "oracle", options: DEFAULT_POSTGRES_OPTIONS }, api);
+  expect(details[0].triggers).toEqual([source]);
+});
+
+it("rejects a comparison detail when trigger metadata reports a known contradiction", async () => {
+  const api: SchemaDiffMetadataApi = {
+    getTableDdl: async () => "CREATE TABLE APP.T(ID NUMBER);",
+    getColumns: async () => [],
+    listIndexes: async () => [],
+    listForeignKeys: async () => [],
+    listTriggers: async () => {
+      throw new Error("APP.TR: trigger firing state changed; compare again");
+    },
+  };
+  await expect(loadSchemaDetails([{ name: "T", table_type: "TABLE" } as TableInfo], { connectionId: "conflicting-trigger", database: "app", schema: "APP", dbType: "oracle", options: DEFAULT_POSTGRES_OPTIONS }, api)).rejects.toThrow("trigger firing state changed");
+});
 
 /**
  * Mirrors the backend metadata gate (`crates/dbx-core/src/connection/mod.rs`):

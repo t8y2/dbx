@@ -1,5 +1,6 @@
 import en from "@/i18n/locales/docs/en";
 import es from "@/i18n/locales/docs/es";
+import fr from "@/i18n/locales/docs/fr";
 import it from "@/i18n/locales/docs/it";
 import ja from "@/i18n/locales/docs/ja";
 import ko from "@/i18n/locales/docs/ko";
@@ -8,7 +9,7 @@ import zhCN from "@/i18n/locales/docs/zh-CN";
 import zhTW from "@/i18n/locales/docs/zh-TW";
 import type { Translate } from "@/docs/docsWarnings";
 
-export const EXPORT_LOCALES = { en, es, it, ja, ko, "pt-BR": ptBR, "zh-CN": zhCN, "zh-TW": zhTW } as const;
+export const EXPORT_LOCALES = { en, es, fr, it, ja, ko, "pt-BR": ptBR, "zh-CN": zhCN, "zh-TW": zhTW } as const;
 
 export type ExportLocale = keyof typeof EXPORT_LOCALES;
 

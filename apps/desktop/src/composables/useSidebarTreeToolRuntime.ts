@@ -5,6 +5,11 @@ import type { useSettingsStore } from "@/stores/settingsStore";
 import type { TreeNode } from "@/types/database";
 import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarSameSchemaStructureTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { schemaDiffRoutineKey } from "@/lib/schema/schemaDiffRoutine";
+import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/schemaIndexNavigation";
+import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 
 interface SidebarTreeToolRuntimeOptions {
   activeNode: ShallowRef<TreeNode>;
@@ -62,6 +67,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     connectionStore.sqlFileSource = {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database ?? "",
+      ...(activeNode.value.schema ? { schema: activeNode.value.schema } : {}),
     };
   }
 
@@ -77,6 +83,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     connectionStore.diagramSource = {
       connectionId: node.connectionId,
       database: node.database,
+      catalog: node.catalog,
       schema: node.schema,
       tableName: tableNames?.length ? tableNames[0] : node.type === "table" ? node.label : undefined,
       tableNames,
@@ -95,14 +102,32 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     };
   }
 
+  function openDataDictionary() {
+    const node = activeNode.value;
+    if (!node.connectionId || !node.database) return;
+    if (node.type === "table" || node.type === "view" || node.type === "materialized_view") {
+      const targets = selectedSameSchemaStructureTargets().filter((target) => target.type === "table" || target.type === "view" || target.type === "materialized_view");
+      const tableNames = targets.length > 1 ? targets.map((target) => target.label) : [node.label];
+      connectionStore.dataDictionarySource = {
+        connectionId: node.connectionId,
+        database: node.database,
+        schema: node.schema,
+        tableNames,
+      };
+      return;
+    }
+    connectionStore.dataDictionarySource = {
+      connectionId: node.connectionId,
+      database: node.database,
+      // A database node has no schema, so the collector documents every schema.
+      schema: node.type === "schema" ? node.schema : undefined,
+    };
+  }
+
   function openDatabaseSearch() {
     const node = activeNode.value;
     if (!node.connectionId || !node.database) return;
-    connectionStore.databaseSearchSource = {
-      connectionId: node.connectionId,
-      database: node.database,
-      schema: node.type === "schema" ? node.schema : undefined,
-    };
+    queryStore.openDatabaseSearch(node.connectionId, node.database, node.type === "schema" ? node.schema : undefined);
   }
 
   function openDatabaseExport() {
@@ -155,9 +180,38 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     connectionStore.mongoDatabaseDumpSource = { connectionId: node.connectionId, database: node.database, mode };
   }
 
+  function openDamengDump(mode: "export" | "import") {
+    const node = activeNode.value;
+    if ((node.type !== "database" && node.type !== "schema") || !node.connectionId || !node.database) return;
+    // For Dameng (single-database, schema-aware) the schema node's database
+    // field carries the schema name; plain database nodes use it directly.
+    const schema = node.type === "schema" && node.schema ? node.schema : node.database;
+    connectionStore.damengDumpSource = { connectionId: node.connectionId, database: schema, mode };
+  }
+
+  function openOracleDatapump(mode: "export" | "import") {
+    const node = activeNode.value;
+    if ((node.type !== "database" && node.type !== "schema") || !node.connectionId || !node.database) return;
+    // Oracle：选中的 schema（库节点则是当前连接用户）作为数据泵
+    // 对话框里导出 schema 的默认值。
+    const schema = node.type === "schema" && node.schema ? node.schema : node.database;
+    connectionStore.oracleDatapumpSource = { connectionId: node.connectionId, database: schema, mode };
+  }
+
   function openStructureEditor() {
     const node = activeNode.value;
-    if (!node.connectionId || !node.database) return;
+    if (!node.connectionId || !hasTableStructureDatabaseContext(connectionStore.getConfig(node.connectionId)?.db_type, node.database, node.schema)) return;
+    if (node.type === "index" && node.objectScope === "schema") {
+      const target = schemaIndexNodeIdentity(node);
+      const config = connectionStore.getConfig(node.connectionId);
+      if (!target || !config || !supportsSchemaIndexManagement(effectiveDatabaseTypeForConnection(config))) return;
+      if (schemaIndexIsSameOwner(target) && !connectionIsEffectivelyReadOnly(config)) {
+        queryStore.openTableStructure(node.connectionId, node.database, target.parentSchema, target.parentName, "indexes", { kind: "index", name: target.name, owner: target.schema }, node.catalog, "table", true);
+      } else {
+        queryStore.openObjectBrowser(node.connectionId, node.database, target.schema, node.catalog, undefined, false, "indexes", undefined, { view: target });
+      }
+      return;
+    }
     if (node.type === "table") {
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.label, undefined, undefined, node.catalog);
       return;
@@ -181,6 +235,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     if (node.type !== "column" || !node.connectionId || !node.database || !node.tableName || !column) return;
     connectionStore.fieldLineageSource = {
       connectionId: node.connectionId,
+      databaseType: connectionStore.getConfig(node.connectionId)?.db_type,
       database: node.database,
       schema: node.schema,
       tableName: node.tableName,
@@ -190,9 +245,12 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
 
   return {
     openAllDatabasesExport,
+    openDamengDump,
+    openOracleDatapump,
     openDataCompare,
     openDatabaseExport,
     openDatabaseSearch,
+    openDataDictionary,
     openDiagram,
     openDocs,
     openFieldLineage,

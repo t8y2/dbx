@@ -170,6 +170,9 @@ pub struct NacosOpenApiAdmin {
     token: Mutex<Option<AccessToken>>,
     rnacos_console_session: RNacosConsoleSessionHandle,
     detected_rnacos: AtomicBool,
+    /// Set once a connection with an implied `/nacos` context is found to be
+    /// served at the server root; later requests then skip the context.
+    root_context_detected: AtomicBool,
     detected_major_version: AtomicU8,
     managed_namespace_fallback_used: AtomicBool,
     global_admin: AtomicU8,
@@ -185,8 +188,9 @@ impl NacosOpenApiAdmin {
         cfg: NacosAdminConfig,
         rnacos_console_session: RNacosConsoleSessionHandle,
     ) -> Result<Self, String> {
+        // DBX resolves explicitly configured transport layers to an endpoint before building this client.
         let mut builder =
-            reqwest::Client::builder().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS)).cookie_store(true);
+            reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS)).cookie_store(true);
         if cfg.tls_skip_verify {
             builder = builder.danger_accept_invalid_certs(true);
         }
@@ -205,11 +209,22 @@ impl NacosOpenApiAdmin {
             token: Mutex::new(None),
             rnacos_console_session,
             detected_rnacos,
+            root_context_detected: AtomicBool::new(false),
             detected_major_version,
             managed_namespace_fallback_used: AtomicBool::new(false),
             global_admin: AtomicU8::new(0),
             access_control_capabilities: StdRwLock::new(None),
         })
+    }
+
+    /// The context path requests use: the configured one, or the server root
+    /// once an implied default context turned out to be wrong (#14527).
+    fn effective_context_path(&self) -> &str {
+        if self.root_context_detected.load(Ordering::Relaxed) {
+            ""
+        } else {
+            &self.cfg.context_path
+        }
     }
 
     fn endpoint_with_context(&self, path: &str, context_path: &str) -> Result<String, String> {
@@ -244,7 +259,8 @@ impl NacosOpenApiAdmin {
         body: Option<&Value>,
         auth_token: Option<&str>,
     ) -> Result<reqwest::Response, String> {
-        let resp = self.send_once(method.clone(), path, &self.cfg.context_path, query, form, body, auth_token).await?;
+        let context_path = self.effective_context_path();
+        let resp = self.send_once(method.clone(), path, context_path, query, form, body, auth_token).await?;
         if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
             return Ok(resp);
         }
@@ -254,10 +270,19 @@ impl NacosOpenApiAdmin {
 
         let status = resp.status();
         let detail = resp.text().await.unwrap_or_default();
-        if self.cfg.context_path.trim().is_empty() || !looks_like_wrong_context_path(&detail, &self.cfg.context_path) {
+        // An implied default context may simply be wrong for a deployment served
+        // at the root, whose 404 page carries no recognizable context hint.
+        let implied_context_not_found = self.cfg.context_path_implied && status == reqwest::StatusCode::NOT_FOUND;
+        if context_path.trim().is_empty()
+            || !(implied_context_not_found || looks_like_wrong_context_path(&detail, context_path))
+        {
             return Err(format!("Nacos admin {path} returned {status}: {}", detail.trim()));
         }
-        self.send_once(method, path, "", query, form, body, auth_token).await
+        let resp = self.send_once(method, path, "", query, form, body, auth_token).await?;
+        if implied_context_not_found && resp.status().is_success() {
+            self.root_context_detected.store(true, Ordering::Relaxed);
+        }
+        Ok(resp)
     }
 
     async fn send_once(
@@ -285,7 +310,7 @@ impl NacosOpenApiAdmin {
     }
 
     fn should_retry_without_context(&self, status: reqwest::StatusCode) -> bool {
-        !self.cfg.context_path.trim().is_empty()
+        !self.effective_context_path().trim().is_empty()
             && (status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -301,6 +326,37 @@ impl NacosOpenApiAdmin {
             // either Nacos or r-nacos, so retain the existing automatic probes.
             None => COMPATIBLE_PATHS,
         }
+    }
+
+    /// Tries each login path under `context_path`. Returns the first usable
+    /// response, and whether every attempt was answered with 404 Not Found.
+    async fn try_login_paths(
+        &self,
+        form: &[(String, String)],
+        context_path: &str,
+        errors: &mut Vec<String>,
+    ) -> (Option<reqwest::Response>, bool) {
+        let mut all_not_found = true;
+        for &path in self.auth_login_paths() {
+            if !self.api_path_allowed(path) {
+                continue;
+            }
+            match self.send_once(reqwest::Method::POST, path, context_path, &[], Some(form), None, None).await {
+                Ok(value) if value.status().is_success() => return (Some(value), false),
+                Ok(value) => {
+                    all_not_found &= value.status() == reqwest::StatusCode::NOT_FOUND;
+                    match error_for_status(value, path).await {
+                        Ok(value) => return (Some(value), false),
+                        Err(err) => errors.push(err),
+                    }
+                }
+                Err(err) => {
+                    all_not_found = false;
+                    errors.push(err);
+                }
+            }
+        }
+        (None, all_not_found)
     }
 
     async fn access_token(&self) -> Result<Option<String>, String> {
@@ -321,24 +377,16 @@ impl NacosOpenApiAdmin {
 
         let form = vec![("username".to_string(), username.to_string()), ("password".to_string(), password.to_string())];
         let mut errors = Vec::new();
-        let mut resp = None;
-        for &path in self.auth_login_paths() {
-            if !self.api_path_allowed(path) {
-                continue;
-            }
-            match self.send_with_context_fallback(reqwest::Method::POST, path, &[], Some(&form), None, None).await {
-                Ok(value) if value.status().is_success() => {
-                    resp = Some(value);
-                    break;
-                }
-                Ok(value) => match error_for_status(value, path).await {
-                    Ok(value) => {
-                        resp = Some(value);
-                        break;
-                    }
-                    Err(err) => errors.push(err),
-                },
-                Err(err) => errors.push(err),
+        let context_path = self.effective_context_path();
+        let (mut resp, all_not_found) = self.try_login_paths(&form, context_path, &mut errors).await;
+        // Login is a POST, so it never takes the GET-only retry without the
+        // context path. A profile-less connection to a deployment served at
+        // the server root answers every probe under the implied `/nacos`
+        // context with 404; retry the probes at the root (#14527).
+        if resp.is_none() && all_not_found && self.cfg.context_path_implied && !context_path.trim().is_empty() {
+            resp = self.try_login_paths(&form, "", &mut errors).await.0;
+            if resp.is_some() {
+                self.root_context_detected.store(true, Ordering::Relaxed);
             }
         }
         let resp = resp.ok_or_else(|| {
@@ -356,8 +404,9 @@ impl NacosOpenApiAdmin {
             .or_else(|| token_source.get("access_token"))
             .or_else(|| token_source.get("token"))
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("Nacos auth response did not include an access token: {value}"))?
-            .to_string();
+            .map(str::to_string)
+            .or_else(|| Self::string_wrapped_bearer_token(&value))
+            .ok_or_else(|| format!("Nacos auth response did not include an access token: {value}"))?;
         let ttl = token_source
             .get("tokenTtl")
             .or_else(|| token_source.get("expiresIn"))
@@ -376,14 +425,39 @@ impl NacosOpenApiAdmin {
         Ok(Some(token))
     }
 
+    /// Some gateways terminate the login call behind a uniform response
+    /// envelope whose `data` field carries the token as a plain string, e.g.
+    /// `{"code":200,"message":null,"data":"Bearer <jwt>"}` (custom Nacos auth
+    /// plugins deployed in front of the server). Accept that shape too: use
+    /// the string as the token, dropping a leading `Bearer ` scheme prefix.
+    fn string_wrapped_bearer_token(value: &Value) -> Option<String> {
+        let raw = value.get("data")?.as_str()?.trim();
+        let token = match raw.get(..7) {
+            Some(prefix) if prefix.eq_ignore_ascii_case("bearer ") => raw.get(7..).unwrap_or("").trim(),
+            _ => raw,
+        };
+        (!token.is_empty()).then(|| token.to_string())
+    }
+
     async fn request(
         &self,
         method: reqwest::Method,
         path: &str,
         mut query: Vec<(String, String)>,
-        form: Option<Vec<(String, String)>>,
+        mut form: Option<Vec<(String, String)>>,
         body: Option<Value>,
     ) -> Result<reqwest::Response, String> {
+        // Nacos 2 configuration APIs store the default namespace as an empty
+        // tenant. Keep the explicit `public` scope in DBX (ordinary users may
+        // not be able to list namespaces), and translate only at the HTTP
+        // boundary. Naming APIs, Nacos 3 and r-nacos retain their own IDs.
+        if !self.is_rnacos_compatible() && (path.starts_with("/v1/cs/") || path.starts_with("/v2/cs/")) {
+            for (key, value) in query.iter_mut().chain(form.iter_mut().flatten()) {
+                if key == "tenant" && value == "public" {
+                    value.clear();
+                }
+            }
+        }
         let token = self.access_token().await?;
         // Token transport follows the endpoint generation, not only the
         // detected server version: Nacos 3 can deliberately fall back to a
@@ -2622,6 +2696,11 @@ impl NacosAdmin for NacosOpenApiAdmin {
                             resp.text().await.map_err(|e| format!("Failed to read Nacos config response: {e}"))?;
                         // show=all → detail JSON; default GET → opaque content text.
                         if show_all {
+                            if text.is_empty() {
+                                // An empty detail response is not a config value;
+                                // the plain GET can still return valid empty content.
+                                continue;
+                            }
                             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                                 return Ok(parse_config_detail(value, key.data_id, key.group, namespace));
                             }
@@ -2653,6 +2732,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
 
     async fn publish_config(&self, req: NacosConfigUpsert) -> Result<(), String> {
         let namespace = self.namespace(req.namespace.as_deref());
+        let uses_cas = req.cas_md5.is_some();
         let (v3_form, v1_form) = build_publish_forms(req, namespace);
 
         let mut errors = Vec::new();
@@ -2661,8 +2741,8 @@ impl NacosAdmin for NacosOpenApiAdmin {
                 continue;
             }
             match self.request(reqwest::Method::POST, path, Vec::new(), Some(form), None).await {
-                Ok(resp) => match error_for_status(resp, path).await {
-                    Ok(_) => return Ok(()),
+                Ok(resp) => match publish_response(resp, path, uses_cas).await {
+                    Ok(()) => return Ok(()),
                     Err(err) => errors.push(err),
                 },
                 Err(err) => errors.push(err),
@@ -2672,8 +2752,8 @@ impl NacosAdmin for NacosOpenApiAdmin {
             return Err(format!("Failed to publish Nacos config: {}", errors.join("; ")));
         }
         match self.request(reqwest::Method::POST, "/v1/cs/configs", Vec::new(), Some(v1_form), None).await {
-            Ok(resp) => match error_for_status(resp, "/v1/cs/configs").await {
-                Ok(_) => Ok(()),
+            Ok(resp) => match publish_response(resp, "/v1/cs/configs", uses_cas).await {
+                Ok(()) => Ok(()),
                 Err(err) => {
                     errors.push(err);
                     Err(format!("Failed to publish Nacos config: {}", errors.join("; ")))
@@ -2888,6 +2968,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
             app_name: history.app_name,
             desc: history.desc,
             tags: history.tags,
+            cas_md5: None,
         })
         .await
         .map_err(|publish_err| {
@@ -3212,9 +3293,9 @@ impl NacosAdmin for NacosOpenApiAdmin {
         ];
         push_optional(&mut params, "groupName", req.group_name);
         push_optional(&mut params, "clusterName", req.cluster_name);
-        if let Some(ephemeral) = req.ephemeral {
-            params.push(("ephemeral".to_string(), ephemeral.to_string()));
-        }
+        // Manual registrations are persistent; omission must address the
+        // same instance type. Callers can explicitly target ephemeral ones.
+        params.push(("ephemeral".to_string(), req.ephemeral.unwrap_or(false).to_string()));
         self.submit_service_query_candidates(
             "deregister Nacos instance",
             reqwest::Method::DELETE,
@@ -3789,6 +3870,7 @@ fn build_publish_forms(req: NacosConfigUpsert, namespace: String) -> (NacosForm,
     push_optional(&mut v3_form, "desc", req.desc.clone());
     push_optional(&mut v3_form, "configTags", req.tags.clone());
     push_optional(&mut v3_form, "config_tags", req.tags.clone());
+    push_optional(&mut v3_form, "casMd5", req.cas_md5.clone());
 
     let mut v1_form = vec![
         ("dataId".to_string(), req.data_id),
@@ -3800,6 +3882,7 @@ fn build_publish_forms(req: NacosConfigUpsert, namespace: String) -> (NacosForm,
     push_optional(&mut v1_form, "appName", req.app_name);
     push_optional(&mut v1_form, "desc", req.desc);
     push_optional(&mut v1_form, "config_tags", req.tags);
+    push_optional(&mut v1_form, "casMd5", req.cas_md5);
 
     (v3_form, v1_form)
 }
@@ -3837,6 +3920,19 @@ async fn error_for_status(resp: reqwest::Response, path: &str) -> Result<reqwest
         format!("Nacos admin {path} returned {status}: {detail}")
     };
     Err(classified_error(classify_nacos_error(&message), &message))
+}
+
+async fn publish_response(resp: reqwest::Response, path: &str, uses_cas: bool) -> Result<(), String> {
+    let response = error_for_status(resp, path).await?;
+    let body = response.text().await.map_err(|error| format!("Failed to read Nacos publish response: {error}"))?;
+    if body.trim().eq_ignore_ascii_case("false") {
+        return Err(if uses_cas {
+            format!("Nacos publish rejected by CAS validation at {path}")
+        } else {
+            format!("Nacos publish rejected at {path}")
+        });
+    }
+    Ok(())
 }
 
 fn compact_response_detail(detail: &str) -> String {
@@ -4033,6 +4129,9 @@ fn parse_config_history_item(
         app_name: optional_string_field(&item, &["appName", "app_name"]),
         operation: optional_string_field(&item, &["opType", "operation", "operateType", "type"]),
         operator: optional_string_field(&item, &["operator", "opUser", "srcUser", "createUser", "modifyUser", "user"]),
+        src_ip: optional_string_field(&item, &["srcIp"]),
+        src_user: optional_string_field(&item, &["srcUser"]),
+        op_type: optional_string_field(&item, &["opType"]),
         last_modified_time: optional_string_field(
             &item,
             &[
@@ -4647,6 +4746,7 @@ mod tests {
             display_server_addr: server_addr,
             namespace: String::new(),
             context_path: String::new(),
+            context_path_implied: false,
             managed_namespaces: Vec::new(),
             rnacos_console_addr: String::new(),
             rnacos_history_enabled: None,
@@ -4658,6 +4758,94 @@ mod tests {
             page_size: 100,
             connect_override: None,
         }
+    }
+
+    #[tokio::test]
+    async fn public_config_requests_use_empty_v1_tenant_and_empty_detail_falls_back() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for (step, body) in ["", "", "ok", "ok", "ok"].into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let target = request.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                let params = url.query_pairs().collect::<HashMap<_, _>>();
+                if step < 2 {
+                    assert_eq!(params.get("tenant").map(|v| v.as_ref()), Some(""));
+                    assert_eq!(params.contains_key("show"), step == 0);
+                } else if step == 2 {
+                    assert_eq!(request_form_value(&request, "tenant"), Some(""));
+                } else {
+                    assert_eq!(
+                        params.get("tenant").map(|v| v.as_ref()),
+                        Some(if step == 3 { "team" } else { "public" })
+                    );
+                }
+                write_text_response(&mut socket, body).await;
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.version_mode = Some(NacosVersionMode::V2);
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        let item = admin
+            .get_config(NacosConfigKey { namespace: Some("public".into()), data_id: "a".into(), group: "g".into() })
+            .await
+            .unwrap();
+        assert_eq!(item.content.as_deref(), Some(""));
+        admin
+            .request(
+                reqwest::Method::POST,
+                "/v1/cs/configs",
+                vec![],
+                Some(vec![("tenant".into(), "public".into())]),
+                None,
+            )
+            .await
+            .unwrap();
+        admin
+            .request(reqwest::Method::GET, "/v1/cs/configs", vec![("tenant".into(), "team".into())], None, None)
+            .await
+            .unwrap();
+        admin
+            .request(reqwest::Method::GET, "/v3/admin/cs/config", vec![("tenant".into(), "public".into())], None, None)
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn deregister_defaults_to_persistent_and_preserves_explicit_instance_type() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for expected in ["false", "true", "false"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let target = read_request_target(&mut socket).await;
+                let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                assert_eq!(url.path(), "/v1/ns/instance");
+                assert_eq!(url.query_pairs().find(|(k, _)| k == "ephemeral").unwrap().1, expected);
+                write_text_response(&mut socket, "ok").await;
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.version_mode = Some(NacosVersionMode::V2);
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        for ephemeral in [None, Some(true), Some(false)] {
+            admin
+                .deregister_instance(NacosInstanceRef {
+                    namespace: None,
+                    service_name: "api".into(),
+                    ip: "127.0.0.1".into(),
+                    port: 8080,
+                    group_name: None,
+                    cluster_name: None,
+                    ephemeral,
+                })
+                .await
+                .unwrap();
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -4715,6 +4903,48 @@ mod tests {
             let target = request.split_whitespace().nth(1).unwrap();
             assert!(target.starts_with("/nacos/v1/console/namespaces?"));
             assert!(target.contains("accessToken=ordinary-token"));
+            assert!(!request.to_ascii_lowercase().contains("\r\naccesstoken:"));
+            write_json_response(&mut socket, r#"{"code":403,"message":"authorization failed","data":"access denied"}"#)
+                .await;
+        });
+
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.context_path = "/nacos".to_string();
+        config.auth =
+            NacosAuthConfig::UsernamePassword { username: "ordinary".to_string(), password: "secret".to_string() };
+        let error = NacosOpenApiAdmin::new(config).unwrap().list_namespaces().await.unwrap_err();
+
+        assert!(error.contains("NACOS_ERROR[managedNamespacesRequired]"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn v3_login_accepts_string_wrapped_bearer_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/nacos/v3/auth/user/login");
+            write_json_response(&mut socket, r#"{"code":200,"message":null,"data":"Bearer wrapped-token"}"#).await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert_eq!(request.split_whitespace().nth(1).unwrap(), "/nacos/v3/admin/core/namespace/list");
+            assert!(
+                request.to_ascii_lowercase().contains("accesstoken: wrapped-token"),
+                "string-wrapped token must be used as the V3 accessToken header: {request}"
+            );
+            write_json_response(
+                &mut socket,
+                r#"{"code":10001,"message":"access denied","data":"Code: 403, Message: authorization failed!."}"#,
+            )
+            .await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            let target = request.split_whitespace().nth(1).unwrap();
+            assert!(target.starts_with("/nacos/v1/console/namespaces?"));
+            assert!(target.contains("accessToken=wrapped-token"));
             assert!(!request.to_ascii_lowercase().contains("\r\naccesstoken:"));
             write_json_response(&mut socket, r#"{"code":403,"message":"authorization failed","data":"access denied"}"#)
                 .await;
@@ -4815,6 +5045,19 @@ mod tests {
             assert!(target.contains("accessToken=ordinary-token"));
             write_json_response(&mut socket, r#"{"code":403,"message":"authorization failed","data":"access denied"}"#)
                 .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let target = read_request_target(&mut socket).await;
+            let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+            assert_eq!(url.path(), "/nacos/v1/cs/configs");
+            let params = url.query_pairs().collect::<HashMap<_, _>>();
+            assert_eq!(params.get("tenant").map(|value| value.as_ref()), Some(""));
+            assert_eq!(params.get("accessToken").map(|value| value.as_ref()), Some("ordinary-token"));
+            write_json_response(
+                &mut socket,
+                r#"{"totalCount":118,"pageItems":[{"dataId":"app.yaml","group":"DEFAULT_GROUP","tenant":""}]}"#,
+            )
+            .await;
         });
 
         let mut config = test_admin_config(format!("http://{address}"));
@@ -4825,12 +5068,84 @@ mod tests {
             NacosAuthConfig::UsernamePassword { username: "ordinary".to_string(), password: "secret".to_string() };
         config.managed_namespaces = vec!["team-a".to_string(), "public".to_string()];
 
-        let namespaces = NacosOpenApiAdmin::new(config).unwrap().list_namespaces().await.unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        let namespaces = admin.list_namespaces().await.unwrap();
         assert_eq!(
             namespaces.into_iter().map(|namespace| namespace.namespace).collect::<Vec<_>>(),
             vec!["team-a".to_string(), "public".to_string()]
         );
+        let configs = admin
+            .list_configs(NacosConfigQuery {
+                namespace: Some("public".to_string()),
+                group: None,
+                group_contains: false,
+                data_id: None,
+                app_name: None,
+                search: None,
+                page_no: Some(1),
+                page_size: Some(20),
+            })
+            .await
+            .unwrap();
+        assert_eq!(configs.total_count, 118);
+        assert_eq!(configs.items.len(), 1);
+        assert_eq!(configs.items[0].namespace, "public");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn config_requests_translate_only_official_v2_public_tenants() {
+        for (implementation, version, path, tenant, expected) in [
+            (NacosImplementation::Nacos, NacosVersionMode::V2, "/v1/cs/configs", "public", ""),
+            (NacosImplementation::Nacos, NacosVersionMode::V2, "/v2/cs/history", "public", ""),
+            (NacosImplementation::Nacos, NacosVersionMode::V2, "/v1/cs/configs", "team-a", "team-a"),
+            (NacosImplementation::Nacos, NacosVersionMode::V2, "/v1/cs/configs", "", ""),
+            (NacosImplementation::Nacos, NacosVersionMode::V3, "/v3/admin/cs/config", "public", "public"),
+            (NacosImplementation::Nacos, NacosVersionMode::V2, "/v1/ns/instance", "public", "public"),
+            (NacosImplementation::RNacos, NacosVersionMode::V2, "/v1/cs/configs", "public", "public"),
+        ] {
+            for method in [reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::DELETE] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = tokio::spawn(async move {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_http_request(&mut socket).await;
+                    let target = request.split_whitespace().nth(1).unwrap();
+                    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                    let params = url.query_pairs().collect::<HashMap<_, _>>();
+                    assert_eq!(url.path(), format!("/nacos{path}"));
+                    assert_eq!(params.get("tenant").map(|value| value.as_ref()), Some(expected));
+                    assert_eq!(params.get("namespaceId").map(|value| value.as_ref()), Some(tenant));
+                    if request.starts_with("POST ") {
+                        assert_eq!(request_form_value(&request, "tenant"), Some(expected));
+                        assert_eq!(request_form_value(&request, "dataId"), Some("app.yaml"));
+                    }
+                    write_json_response(&mut socket, "{}").await;
+                });
+                let mut config = test_admin_config(format!("http://{address}"));
+                config.context_path = "/nacos".to_string();
+                config.implementation = Some(implementation.clone());
+                config.version_mode = Some(version.clone());
+                let form = (method == reqwest::Method::POST).then(|| {
+                    vec![("tenant".to_string(), tenant.to_string()), ("dataId".to_string(), "app.yaml".to_string())]
+                });
+                NacosOpenApiAdmin::new(config)
+                    .unwrap()
+                    .request(
+                        method,
+                        path,
+                        vec![
+                            ("tenant".to_string(), tenant.to_string()),
+                            ("namespaceId".to_string(), tenant.to_string()),
+                        ],
+                        form,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                server.await.unwrap();
+            }
+        }
     }
 
     #[test]
@@ -7695,6 +8010,7 @@ mod tests {
                 app_name: Some("portal".to_string()),
                 desc: Some("main config".to_string()),
                 tags: Some("prod,gray".to_string()),
+                cas_md5: Some("before-md5".to_string()),
             },
             "ops".to_string(),
         );
@@ -7706,8 +8022,10 @@ mod tests {
         assert!(v3_form.contains(&("type".to_string(), "yaml".to_string())));
         assert!(v3_form.contains(&("configTags".to_string(), "prod,gray".to_string())));
         assert!(v3_form.contains(&("config_tags".to_string(), "prod,gray".to_string())));
+        assert!(v3_form.contains(&("casMd5".to_string(), "before-md5".to_string())));
         assert!(v1_form.contains(&("group".to_string(), "DEFAULT_GROUP".to_string())));
         assert!(v1_form.contains(&("tenant".to_string(), "ops".to_string())));
+        assert!(v1_form.contains(&("casMd5".to_string(), "before-md5".to_string())));
     }
 
     #[test]

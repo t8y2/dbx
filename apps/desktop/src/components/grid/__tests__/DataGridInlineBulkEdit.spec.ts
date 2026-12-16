@@ -1,14 +1,19 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { dataGridInlineBulkEditValue } from "@/lib/dataGrid/dataGridInlineBulkEdit";
+import { bulkEditInputToSqlValue, dataGridDirectCellEditValue, dataGridInlineBulkEditValue } from "@/lib/dataGrid/dataGridInlineBulkEdit";
 
-const dataGridSource = readFileSync(new URL("../DataGrid.vue", import.meta.url), "utf8");
+describe("DataGrid direct cell editing", () => {
+  it.each(["1", "删", "🙂", " "])("starts from the printable %j key", (key) => {
+    expect(dataGridDirectCellEditValue({ key })).toBe(key);
+  });
 
-function functionBody(name: string, nextName: string): string {
-  const start = dataGridSource.indexOf(`function ${name}`);
-  const end = dataGridSource.indexOf(`function ${nextName}`, start + 1);
-  return start >= 0 && end > start ? dataGridSource.slice(start, end) : "";
-}
+  it.each(["1", "2", "A", " "])("accepts printable ASCII key %j with macOS keyCode 229 outside composition", (key) => {
+    expect(dataGridDirectCellEditValue({ key, keyCode: 229, isComposing: false })).toBe(key);
+  });
+
+  it.each([{ key: "v", ctrlKey: true }, { key: "1", altKey: true }, { key: "删", isComposing: true }, { key: "删", keyCode: 229 }, { key: "Process" }, { key: "Enter" }, { key: "F2" }])("ignores shortcut, composition, and control keys: %j", (event) => {
+    expect(dataGridDirectCellEditValue(event)).toBeUndefined();
+  });
+});
 
 describe("DataGrid inline bulk editing", () => {
   it.each([
@@ -27,16 +32,14 @@ describe("DataGrid inline bulk editing", () => {
   it.each([{ key: "v", ctrlKey: true }, { key: "1", altKey: true }, { key: "删", isComposing: true }, { key: "删", keyCode: 229 }, { key: "Process" }])("ignores shortcut, composition, and control keys: %j", (event) => {
     expect(dataGridInlineBulkEditValue(event, 2)).toBeUndefined();
   });
+});
 
-  it("starts a cell editor instead of opening the bulk edit dialog", () => {
-    const keydown = functionBody("onGridKeydown", "copyDetailValue");
-    expect(keydown).toContain("beginInlineBulkEdit(inlineBulkEditValue)");
-    expect(keydown).not.toContain("openBulkEditDialog");
+describe("bulkEditInputToSqlValue", () => {
+  it.each(["NULL", "null", "Null", "nUlL", " NULL "])("maps the NULL sentinel %j to SQL NULL", (input) => {
+    expect(bulkEditInputToSqlValue(input)).toBeNull();
   });
 
-  it("commits the inline value to the full selection", () => {
-    const commit = functionBody("commitInlineBulkEdit", "commitBooleanGridEdit");
-    expect(commit).toContain("fillSelectionWithValue(nextValue, { emptyStringAsNull: true })");
-    expect(commit).toContain("cancelEdit()");
+  it.each(["", "   ", "0", "false", "NULLL", "NULLX", "'NULL'", "nulls", "NUL", " 1 "])("keeps non-sentinel input %j as typed", (input) => {
+    expect(bulkEditInputToSqlValue(input)).toBe(input);
   });
 });

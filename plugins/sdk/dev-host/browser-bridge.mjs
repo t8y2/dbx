@@ -1,11 +1,12 @@
 // This function is serialized into the sandbox. It must not capture module state.
 function installBridge(channel) {
   let sequence = 0,
+    contributionId,
     context = {},
     locale = "zh-CN",
     theme;
   const pending = new Map(),
-    listeners = { context: new Set(), init: new Set(), event: new Set(), binary: new Set() };
+    listeners = { context: new Set(), init: new Set(), event: new Set(), binary: new Set(), hostevent: new Set(), hosteventgap: new Set() };
   let resolveReady;
   const ready = new Promise((resolve) => {
     resolveReady = resolve;
@@ -102,6 +103,9 @@ function installBridge(channel) {
   }
   window.dbxPlugin = Object.freeze({
     ready,
+    get contributionId() {
+      return contributionId;
+    },
     get context() {
       return context;
     },
@@ -114,6 +118,11 @@ function installBridge(channel) {
     request,
     invoke: (method, params, options = {}) => request("backend.invoke", { method, params, timeoutMs: options.timeoutMs }),
     stream,
+    ai: Object.freeze({
+      openConversation: (options) => request("host.ai.openConversation", options),
+      setRecommendations: (update) => request("host.ai.setRecommendations", update),
+      clearRecommendations: () => request("host.ai.clearRecommendations"),
+    }),
     notify: (method, params) => request("backend.notify", { method, params }),
     sendBinary: (channel, data) => request("backend.sendBinary", { channel, dataBase64: typeof data === "string" ? data : encode(data) }),
     readAsset: (path) => request("ui.readAsset", { path }),
@@ -122,9 +131,27 @@ function installBridge(channel) {
       return URL.createObjectURL(new Blob([decode(asset.dataBase64)], { type: asset.contentType }));
     },
     openWorkbench: (contributionId, context, options) => request("host.openWorkbench", { contributionId, context, forceNew: !!(options && options.forceNew) }),
+    setTitle: (title) => request("host.setTitle", { title }),
+    getTitle: () => request("host.getTitle"),
+    workbench: Object.freeze({
+      setTitle: (title) => request("host.setTitle", { title }),
+      getTitle: () => request("host.getTitle"),
+    }),
     openFilesystem: (providerId, context) => request("host.openFilesystem", { providerId, context }),
     reopenConnection: (connectionId) => request("host.reopenConnection", { connectionId }),
+    getConnections: () => request("host.getConnections", {}),
+    listConnections: (options) => request("host.listConnections", options || {}),
+    connections: Object.freeze({
+      list: (options) => request("host.listConnections", options || {}),
+      getAll: () => request("host.getConnections", {}),
+    }),
     copy: (text) => request("host.copy", { text }),
+    copyImage: (options = {}, data) => {
+      if (data === undefined) return request("host.copyImage", options);
+      if (typeof data === "string") return request("host.copyImage", { ...options, dataBase64: data });
+      return request("host.copyImage", { ...options, dataBase64: encode(data) });
+    },
+    openUrl: (url) => request("host.openUrl", { url }),
     storage: {
       get: (key) => request("host.storageGet", { key }),
       set: (key, value) => request("host.storageSet", { key, value: value === undefined ? null : value }),
@@ -133,6 +160,13 @@ function installBridge(channel) {
     onContext: (fn) => listen("context", fn),
     onEvent: (fn) => listen("event", fn),
     onBinary: (fn) => listen("binary", fn),
+    // Host observation stream (host.observe:* permissions). The dev host has
+    // no real DBX activity, so events are simulated through
+    // POST /api/observations/publish.
+    onHostEvent: (fn) => listen("hostevent", fn),
+    // Explicit drop notices from the host observation bus. The dev host never
+    // drops events itself, so this is API parity with the desktop bridge.
+    onHostGap: (fn) => listen("hosteventgap", fn),
     onInit: (fn) => {
       const off = listen("init", fn);
       if (initialized) fn(context);
@@ -141,10 +175,23 @@ function installBridge(channel) {
     encodeBase64: encode,
     decodeBase64: decode,
   });
+  // DBX loads plugin UIs in a sandboxed iframe without allow-modals, so the
+  // native dialogs are silent no-ops there (alert → undefined, confirm →
+  // false, prompt → null). This sandbox behaves the same way; reporting every
+  // call turns a button that silently does nothing into a visible diagnostic.
+  for (const name of ["alert", "confirm", "prompt"]) {
+    const native = window[name];
+    window[name] = function (...args) {
+      const result = native.apply(this, args);
+      request("dev.blockedModal", { name, message: typeof args[0] === "string" ? args[0].slice(0, 200) : "" }).catch(() => undefined);
+      return result;
+    };
+  }
   addEventListener("message", (event) => {
     const m = event.data;
     if (event.source !== parent || m?.source !== "dbx-host" || m.channel !== channel || m.version !== 1) return;
     if (m.type === "init") {
+      contributionId = m.contributionId;
       initialized = true;
       clearInterval(readyTimer);
       context = m.context || {};
@@ -169,6 +216,14 @@ function installBridge(channel) {
       for (const fn of listeners.event) fn(m);
       dispatchEvent(new CustomEvent("dbx-plugin-event", { detail: m }));
     }
+    if (m.type === "hostevent") {
+      for (const fn of listeners.hostevent) fn(m);
+      dispatchEvent(new CustomEvent("dbx-plugin-host-event", { detail: m }));
+    }
+    if (m.type === "hosteventgap") {
+      for (const fn of listeners.hosteventgap) fn({ skipped: typeof m.skipped === "number" ? m.skipped : 0 });
+      dispatchEvent(new CustomEvent("dbx-plugin-host-gap", { detail: { skipped: m.skipped } }));
+    }
     if (m.type === "binary") {
       const payload = { channel: m.binaryChannel, data: decode(m.dataBase64) };
       for (const fn of listeners.binary) fn(payload);
@@ -186,7 +241,10 @@ function installBridge(channel) {
 }
 
 export function sandboxDocument(html, channel, assets = new Map()) {
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none';">`;
+  // `allow-forms` on the host frame restores `submit` dispatch, so the document
+  // has to bound where a submission may go: the development runtime declares no
+  // network origins, which makes every submission target off-limits.
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none';">`;
   const bootstrap = `<script>(${installBridge.toString()})(${JSON.stringify(channel)});</script>`;
   const inlineAsset = (url) => {
     const asset = assets.get(url);

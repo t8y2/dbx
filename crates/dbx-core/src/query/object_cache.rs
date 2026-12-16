@@ -64,6 +64,17 @@ pub(crate) fn sql_may_change_object_metadata(sql: &str, db_type: Option<Database
     })
 }
 
+pub(super) async fn invalidate_for_statements(
+    storage: &Storage,
+    connection_id: &str,
+    statements: &[String],
+    db_type: Option<DatabaseType>,
+) {
+    if statements.iter().any(|sql| sql_may_change_object_metadata(sql, db_type)) {
+        invalidate_connection_object_cache(storage, connection_id).await;
+    }
+}
+
 /// Connection scope also covers qualified cross-database DDL and session USE.
 /// Await before returning the SQL result; cache failures must not turn an
 /// already committed database operation into an apparent execution failure.
@@ -114,7 +125,7 @@ mod tests {
     #[tokio::test]
     async fn ddl_schema_cache_encoding_and_connection_isolation() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let id = "conn:% 中文";
         assert_eq!(metadata_cache_segment(id), "conn%3A%25%20%E4%B8%AD%E6%96%87");
         let prefix = object_metadata_cache_prefix(id, "db% name");

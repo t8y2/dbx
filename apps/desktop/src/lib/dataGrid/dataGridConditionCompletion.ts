@@ -20,7 +20,15 @@ export interface DataGridFilterColumnsOptions {
 }
 
 export function dataGridFilterColumns(options: DataGridFilterColumnsOptions): DataGridFilterColumn[] {
-  const physicalColumns = options.tableColumns.map((columnInfo) => ({ name: columnInfo.name, columnInfo }));
+  const physicalColumns = options.tableColumns.map((columnInfo) => {
+    if (columnInfo.data_type.trim()) return { name: columnInfo.name, columnInfo };
+    const resultIndex = options.resultColumns.indexOf(columnInfo.name);
+    const resultType = resultIndex >= 0 ? options.resultColumnTypes?.[resultIndex]?.trim() : undefined;
+    return {
+      name: columnInfo.name,
+      columnInfo: resultType ? { ...columnInfo, data_type: resultType } : columnInfo,
+    };
+  });
   if (!usesImplicitIoTDBTreeTime(options)) return physicalColumns;
   return [{ name: "Time" }, ...physicalColumns];
 }
@@ -52,12 +60,16 @@ export function dataGridConditionColumnOptions(columns: readonly DataGridConditi
   // Oracle-family identifier quoting needs the completion apply dialect; the
   // CodeMirror syntax dialect has no Oracle entry and falls back to MySQL,
   // which never quotes, so case-sensitive columns would insert unresolvable.
-  const dialect = databaseType !== undefined && ORACLE_COMPAT_IDENTIFIER_DATABASES.has(databaseType) ? "oracle" : codeMirrorSqlDialect(databaseType);
+  // ClickHouse needs its own quoting dialect for the same reason: the
+  // CodeMirror fallback is MySQL, whose bare pattern permits non-ASCII
+  // characters that ClickHouse rejects (#13687).
+  const dialect = databaseType !== undefined && ORACLE_COMPAT_IDENTIFIER_DATABASES.has(databaseType) ? "oracle" : databaseType === "clickhouse" ? "clickhouse" : codeMirrorSqlDialect(databaseType);
   return columns.map((column) => {
     const name = typeof column === "string" ? column : column.name;
     const insertText = quoteSqlIdentifier(name, dialect);
     const comment = typeof column === "string" ? undefined : column.comment;
-    return { name, insertText, ...(comment !== undefined ? { comment } : {}) };
+    const dataType = typeof column === "string" ? undefined : column.dataType;
+    return { name, insertText, ...(comment !== undefined ? { comment } : {}), ...(dataType ? { dataType } : {}) };
   });
 }
 

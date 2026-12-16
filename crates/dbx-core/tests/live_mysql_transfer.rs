@@ -1,10 +1,10 @@
 use dbx_core::connection::AppState;
 use dbx_core::db::mysql;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
-use dbx_core::storage::Storage;
 use dbx_core::transfer::{
     drop_backup_tables, execute_on_pool, rename_tables_to_backup, sort_tables_by_fk_dependency_with_foreign_keys,
-    transfer_table, TransferContent, TransferMode, TransferOwnershipPolicy, TransferRequest, TransferTableNameCase,
+    transfer_table, TransferColumnNameCase, TransferContent, TransferMode, TransferOwnershipPolicy, TransferRequest,
+    TransferTableNameCase,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -75,6 +75,7 @@ fn transfer_request(
     mode: TransferMode,
 ) -> TransferRequest {
     TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id,
         source_connection_id: connection_id.to_string(),
         source_database: source_database.to_string(),
@@ -88,11 +89,16 @@ fn transfer_request(
         create_table: false,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 2,
     }
@@ -174,13 +180,14 @@ async fn run_live_mysql_cross_version_transfer_completes_on_small_stack() {
     );
     let dir = task_tmp.join(format!("small-stack-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(source_connection_id.clone(), source_config);
     state.configs.write().await.insert(target_connection_id.clone(), target_config);
     let source_pool_key = state.get_or_create_pool(&source_connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&target_connection_id, Some(&target_database)).await.unwrap();
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("small-stack-transfer-{suffix}"),
         source_connection_id,
         source_database: source_database.clone(),
@@ -194,11 +201,16 @@ async fn run_live_mysql_cross_version_transfer_completes_on_small_stack() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -329,13 +341,14 @@ async fn live_mysql_transfer_keeps_columns_whose_comment_mentions_foreign_key() 
     );
     let dir = task_tmp.join(format!("live-mysql-fk-comment-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(source_connection_id.clone(), source_config);
     state.configs.write().await.insert(target_connection_id.clone(), target_config);
     let source_pool_key = state.get_or_create_pool(&source_connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&target_connection_id, Some(&target_database)).await.unwrap();
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-fk-comment-transfer-{suffix}"),
         source_connection_id,
         source_database: source_database.clone(),
@@ -349,11 +362,16 @@ async fn live_mysql_transfer_keeps_columns_whose_comment_mentions_foreign_key() 
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -486,7 +504,7 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
     );
     let dir = task_tmp.join(format!("live-mysql-collation-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(source_connection_id.clone(), source_config);
     state.configs.write().await.insert(target_connection_id.clone(), target_config);
@@ -495,6 +513,7 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
     let modern_target_pool_key =
         state.get_or_create_pool(&source_connection_id, Some(&modern_target_database)).await.unwrap();
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-collation-transfer-{suffix}"),
         source_connection_id,
         source_database: source_database.clone(),
@@ -508,11 +527,16 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -559,6 +583,7 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
         );
 
         let modern_request = TransferRequest {
+            table_filters: std::collections::HashMap::new(),
             transfer_id: format!("live-mysql-modern-collation-transfer-{suffix}"),
             source_connection_id: request.source_connection_id.clone(),
             source_database: source_database.clone(),
@@ -572,11 +597,16 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
             create_table: true,
             drop_target_before_create: false,
             drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
             content: TransferContent::default(),
-            objects: Vec::new(),
+            objects: Some(Vec::new()),
             mode: TransferMode::Append,
             target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -673,7 +703,7 @@ async fn live_mysql_transfer_preserves_spatial_values_and_modes() {
 
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
@@ -856,7 +886,7 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
 
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-struct-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
@@ -866,6 +896,7 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
     // and the reporter picked overwrite mode. The target table already exists
     // with a column that's missing from the source ("orders" lacks extra_col).
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-transfer-struct-overwrite-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -879,11 +910,16 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Overwrite,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -922,6 +958,7 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
         );
 
         let required_request = TransferRequest {
+            table_filters: std::collections::HashMap::new(),
             transfer_id: format!("live-mysql-transfer-required-target-overwrite-{suffix}"),
             source_connection_id: connection_id.clone(),
             source_database: source_database.clone(),
@@ -935,11 +972,16 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
             create_table: true,
             drop_target_before_create: false,
             drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
             content: TransferContent::default(),
-            objects: Vec::new(),
+            objects: Some(Vec::new()),
             mode: TransferMode::Overwrite,
             target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -1012,13 +1054,14 @@ async fn live_mysql_transfer_structure_only_rejects_incompatible_target_columns(
 
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-structonly-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-transfer-structonly-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -1032,11 +1075,16 @@ async fn live_mysql_transfer_structure_only_rejects_incompatible_target_columns(
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::StructureOnly,
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1111,13 +1159,14 @@ async fn live_mysql_transfer_drop_target_parent_child_foreign_key() {
     mysql::execute_query(&setup_pool, &setup, true).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-parent-child-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-parent-child-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -1131,11 +1180,16 @@ async fn live_mysql_transfer_drop_target_parent_child_foreign_key() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1304,13 +1358,14 @@ async fn live_mysql_transfer_drop_target_rebuilds_incompatible_structure() {
 
     let dir = std::env::temp_dir().join(format!("dbx-mysql-drop-rebuild-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("drop-rebuild-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -1324,11 +1379,16 @@ async fn live_mysql_transfer_drop_target_rebuilds_incompatible_structure() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1493,12 +1553,13 @@ async fn live_mysql_transfer_drop_target_rejects_external_incoming_fk() {
 
     let dir = std::env::temp_dir().join(format!("dbx-mysql-ext-fk-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let pool_key = state.get_or_create_pool(&connection_id, Some(&database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("ext-fk-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: database.clone(),
@@ -1512,11 +1573,16 @@ async fn live_mysql_transfer_drop_target_rejects_external_incoming_fk() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1583,13 +1649,14 @@ async fn live_mysql_transfer_drop_target_circular_foreign_keys() {
 
     let dir = std::env::temp_dir().join(format!("dbx-mysql-circular-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("circular-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -1603,11 +1670,16 @@ async fn live_mysql_transfer_drop_target_circular_foreign_keys() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1812,13 +1884,14 @@ async fn live_mysql_transfer_drop_target_retains_backup_on_failure() {
 
     let dir = std::env::temp_dir().join(format!("dbx-mysql-retain-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(connection_id.clone(), config);
     let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
     let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("retain-{suffix}"),
         source_connection_id: connection_id.clone(),
         source_database: source_database.clone(),
@@ -1832,11 +1905,16 @@ async fn live_mysql_transfer_drop_target_retains_backup_on_failure() {
         create_table: true,
         drop_target_before_create: true,
         drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1989,7 +2067,7 @@ async fn live_mysql_keyset_pagination_copies_every_row() {
     );
     let dir = task_tmp.join(format!("live-mysql-keyset-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     state.configs.write().await.insert(source_connection_id.clone(), source_config);
     state.configs.write().await.insert(target_connection_id.clone(), target_config);
@@ -1997,6 +2075,7 @@ async fn live_mysql_keyset_pagination_copies_every_row() {
     let target_pool_key = state.get_or_create_pool(&target_connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-keyset-{suffix}"),
         source_connection_id,
         source_database: source_database.clone(),
@@ -2010,11 +2089,16 @@ async fn live_mysql_keyset_pagination_copies_every_row() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -2109,7 +2193,7 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
     );
     let dir = task_tmp.join(format!("live-mysql-progress-transfer-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = Arc::new(AppState::new(storage));
     // The read runs under the source's query timeout; keep it at 1s so the test only
     // passes when the transfer treats it as an inactivity budget, not a wall clock.
@@ -2121,6 +2205,7 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
     let target_pool_key = state.get_or_create_pool(&target_connection_id, Some(&target_database)).await.unwrap();
 
     let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
         transfer_id: format!("live-mysql-progress-{suffix}"),
         source_connection_id,
         source_database: source_database.clone(),
@@ -2134,11 +2219,16 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
+        oracle_packages: None,
         content: TransferContent::default(),
-        objects: Vec::new(),
+        objects: Some(Vec::new()),
         mode: TransferMode::Append,
         target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -2178,4 +2268,495 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
     let _ = std::fs::remove_dir_all(dir);
     source_cleanup.unwrap();
     target_cleanup.unwrap();
+}
+
+/// MySQL 5.7 has no `information_schema.VIEW_TABLE_USAGE` (the table arrived with 8.0), and
+/// the rebuild pre-pass used to abort the whole transfer on that lookup — even when the
+/// target held no views at all (#10027). On such a server the check has to fall back to
+/// inspecting the stored `information_schema.VIEWS.VIEW_DEFINITION` text, which must keep
+/// refusing to break a dependent view.
+#[tokio::test]
+#[ignore = "requires a MySQL 5.7 target via DBX_LIVE_MYSQL_TRANSFER_LEGACY_* variables"]
+async fn live_mysql_transfer_drop_target_inspects_dependent_views_without_the_usage_catalog() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("mysql-legacy-dependency-{suffix}");
+    let source_database = format!("dbx_legacy_src_{}", &suffix[..12]);
+    let target_database = format!("dbx_legacy_tgt_{}", &suffix[..12]);
+    let config = live_cross_version_mysql_config(&connection_id, "LEGACY");
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+
+    let setup = format!(
+        "CREATE DATABASE `{source_database}`;\
+         CREATE TABLE `{source_database}`.`orders` (id INT PRIMARY KEY, total INT);\
+         INSERT INTO `{source_database}`.`orders` VALUES (1, 10);\
+         CREATE DATABASE `{target_database}`;\
+         CREATE TABLE `{target_database}`.`orders` (id INT PRIMARY KEY, total INT);\
+         INSERT INTO `{target_database}`.`orders` VALUES (99, 99);\
+         CREATE VIEW `{target_database}`.`order_totals` AS \
+             SELECT `{target_database}`.`orders`.`id` AS `id` FROM `{target_database}`.`orders`"
+    );
+    mysql::execute_query(&setup_pool, &setup, true).await.unwrap();
+    assert!(
+        mysql::execute_query(&setup_pool, "SELECT TABLE_NAME FROM information_schema.VIEW_TABLE_USAGE LIMIT 0", false)
+            .await
+            .is_err(),
+        "this test only exercises the fallback on a server without the 8.0-only view usage catalog"
+    );
+
+    let dir = std::env::temp_dir().join(format!("dbx-mysql-legacy-dependency-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), config);
+    let pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
+
+    let request = TransferRequest {
+        table_filters: std::collections::HashMap::new(),
+        transfer_id: format!("legacy-dependency-{suffix}"),
+        source_connection_id: connection_id.clone(),
+        source_database: source_database.clone(),
+        source_schema: source_database.clone(),
+        source_catalog: None,
+        target_connection_id: connection_id.clone(),
+        target_database: target_database.clone(),
+        target_schema: target_database.clone(),
+        target_catalog: None,
+        tables: vec!["orders".to_string()],
+        create_table: true,
+        drop_target_before_create: true,
+        drop_target_confirmed: true,
+        target_table_names: Default::default(),
+        oracle_packages: None,
+        content: TransferContent::default(),
+        objects: Some(Vec::new()),
+        mode: TransferMode::Append,
+        target_table_name_case: TransferTableNameCase::Preserve,
+        target_column_name_case: TransferColumnNameCase::Preserve,
+        quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
+        ownership_policy: TransferOwnershipPolicy::Preserve,
+        batch_size: 10,
+    };
+
+    let blocked = rename_tables_to_backup(&state, &request, &request.tables, DatabaseType::Mysql, &pool_key, |_| {})
+        .await
+        .expect_err("a dependent view must block the rebuild on MySQL 5.7 as well");
+    assert!(
+        blocked.contains("TRANSFER_DROP_TARGET_EXTERNAL_DEPENDENCIES")
+            && blocked.contains(&format!("view {target_database}.order_totals -> {target_database}.orders")),
+        "the check must name the dependent view instead of failing on the missing catalog: {blocked}"
+    );
+    assert_eq!(
+        query_text(&setup_pool, &format!("SELECT CAST(COUNT(*) AS CHAR) FROM `{target_database}`.`orders`")).await,
+        "1",
+        "the blocked rebuild must leave the target table untouched"
+    );
+
+    // Without the dependent view the same rebuild has to go through: MySQL 5.7 used to fail
+    // here regardless of the target's views, which is the reported bug.
+    mysql::execute_query(&setup_pool, &format!("DROP VIEW `{target_database}`.`order_totals`"), true).await.unwrap();
+    let renamed = rename_tables_to_backup(&state, &request, &request.tables, DatabaseType::Mysql, &pool_key, |_| {})
+        .await
+        .expect("a MySQL 5.7 target without dependent views must be rebuildable");
+    assert_eq!(renamed.len(), 1);
+
+    let cleanup = mysql::execute_query(
+        &setup_pool,
+        &format!("DROP DATABASE `{source_database}`; DROP DATABASE `{target_database}`"),
+        true,
+    )
+    .await;
+    setup_pool.disconnect().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    cleanup.unwrap();
+}
+
+/// A single timed-out statement must not take the rest of the transfer down with it.
+///
+/// `execute_on_pool_once` drops the pool of a timed-out driver so a late server response
+/// cannot be reused; because a bulk transfer shares one pool key across every table, the
+/// pool has to be replaced before the next statement runs. Without that replacement the
+/// next table reported the misleading `Connection not found` instead of executing.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL 5.7+ endpoint via DBX_LIVE_MYSQL_TRANSFER_* variables"]
+async fn live_mysql_transfer_recovers_the_pool_after_a_query_timeout() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-transfer-timeout-{suffix}");
+    let database = format!("dbx_transfer_timeout_{}", &suffix[..12]);
+    let mut config = live_mysql_config(&connection_id);
+    // A one-second budget lets `SELECT SLEEP(3)` time out while leaving normal
+    // statements (and the replacement pool) usable.
+    config.query_timeout_secs = 1;
+
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    mysql::execute_query(&setup_pool, &format!("CREATE DATABASE `{database}`"), true).await.unwrap();
+
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-timeout-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), config);
+    let pool_key = state.get_or_create_pool(&connection_id, Some(&database)).await.unwrap();
+
+    let timed_out = execute_on_pool(&state, &pool_key, "SELECT SLEEP(3)")
+        .await
+        .expect_err("the statement must hit the configured one-second budget");
+    assert!(timed_out.to_lowercase().contains("timed out"), "expected a timeout error, got: {timed_out}");
+
+    let follow_up = execute_on_pool(&state, &pool_key, "SELECT 1").await;
+    assert!(
+        follow_up.is_ok(),
+        "a later transfer statement must run on a replacement pool, not report a missing connection: {:?}",
+        follow_up.err()
+    );
+
+    let cleanup = mysql::execute_query(&setup_pool, &format!("DROP DATABASE `{database}`"), true).await;
+    setup_pool.disconnect().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    cleanup.unwrap();
+}
+
+/// A pool removed while it is idle between two statements must be rebuilt instead of
+/// failing the rest of the transfer with `Connection not found`.
+///
+/// The connection keepalive tears a pool down whenever its ping fails or times out, and a
+/// bulk transfer shares one pool key across every table. The next statement therefore has
+/// to reconnect on its own rather than report a missing pool -- the statement has not run
+/// yet, so nothing is replayed.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL 5.7+ endpoint via DBX_LIVE_MYSQL_TRANSFER_* variables"]
+async fn live_mysql_transfer_recreates_a_pool_removed_between_statements() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-transfer-removed-pool-{suffix}");
+    let database = format!("dbx_transfer_recreate_{}", &suffix[..12]);
+    let config = live_mysql_config(&connection_id);
+
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    mysql::execute_query(&setup_pool, &format!("CREATE DATABASE `{database}`"), true).await.unwrap();
+
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-recreate-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), config);
+    let pool_key = state.get_or_create_pool(&connection_id, Some(&database)).await.unwrap();
+    execute_on_pool(&state, &pool_key, "SELECT 1").await.unwrap();
+
+    // Same effect as a keepalive invalidation (or any other path that drops a transfer
+    // pool) while the transfer waits between two tables.
+    assert!(state.remove_pool_by_key(&pool_key).await, "the pool under test must exist first");
+
+    let follow_up = execute_on_pool(&state, &pool_key, "SELECT 1").await;
+    assert!(
+        follow_up.is_ok(),
+        "a statement after the pool disappeared must reconnect, not report a missing connection: {:?}",
+        follow_up.err()
+    );
+
+    let cleanup = mysql::execute_query(&setup_pool, &format!("DROP DATABASE `{database}`"), true).await;
+    setup_pool.disconnect().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    cleanup.unwrap();
+}
+
+/// Source rows that hold MySQL zero dates (`'0000-00-00'`, `'0000-00-00 00:00:00'`) must
+/// reach a target whose server runs with the MySQL 5.7+ default `sql_mode`, whose
+/// `NO_ZERO_DATE` / `NO_ZERO_IN_DATE` with strict mode reject the literals the transfer writes.
+#[tokio::test]
+#[ignore = "requires a disposable MySQL 5.7+ endpoint via DBX_LIVE_MYSQL_TRANSFER_* variables"]
+async fn live_mysql_transfer_copies_zero_dates_under_strict_target_sql_mode() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let connection_id = format!("live-mysql-transfer-zero-date-{suffix}");
+    let source_database = format!("dbx_eval_zd_src_{}", &suffix[..12]);
+    let target_database = format!("dbx_eval_zd_dst_{}", &suffix[..12]);
+    let config = live_mysql_config(&connection_id);
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+
+    let global_sql_mode = query_text(&setup_pool, "SELECT @@GLOBAL.sql_mode").await;
+    assert!(
+        global_sql_mode.contains("NO_ZERO_DATE") && global_sql_mode.contains("STRICT_TRANS_TABLES"),
+        "the endpoint must run with the strict default sql_mode, got: {global_sql_mode}"
+    );
+
+    // Legacy data is written with a relaxed session `sql_mode`, the way such rows usually
+    // got into the source in the first place.
+    let setup = format!(
+        "SET SESSION sql_mode = '';\
+         CREATE DATABASE `{source_database}`;\
+         CREATE DATABASE `{target_database}`;\
+         CREATE TABLE `{source_database}`.`zero_dates` (\
+             id INT PRIMARY KEY, d DATE NULL, dt DATETIME NULL, ts TIMESTAMP NULL DEFAULT NULL, partial_d DATE NULL\
+         );\
+         CREATE TABLE `{target_database}`.`zero_dates` LIKE `{source_database}`.`zero_dates`;\
+         INSERT INTO `{source_database}`.`zero_dates` VALUES \
+             (1, '2026-11-10', '2026-11-10 12:34:56', '2026-11-10 12:34:56', '2026-11-10'),\
+             (2, '0000-00-00', '0000-00-00 00:00:00', '0000-00-00 00:00:00', '2026-00-00'),\
+             (3, NULL, NULL, NULL, NULL);\
+         SET SESSION sql_mode = DEFAULT"
+    );
+    mysql::execute_query(&setup_pool, &setup, true).await.unwrap();
+
+    let dir = std::env::temp_dir().join(format!("dbx-live-mysql-transfer-zero-date-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.clone(), config);
+    let source_pool_key = state.get_or_create_pool(&connection_id, Some(&source_database)).await.unwrap();
+    let target_pool_key = state.get_or_create_pool(&connection_id, Some(&target_database)).await.unwrap();
+
+    let test_result: Result<(), String> = async {
+        let mut request = transfer_request(
+            format!("live-mysql-transfer-zero-date-{suffix}"),
+            &connection_id,
+            &source_database,
+            &target_database,
+            TransferMode::Append,
+        );
+        request.tables = vec!["zero_dates".to_string()];
+        let copied = transfer_table(
+            &state,
+            &request,
+            "zero_dates",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &source_pool_key,
+            &target_pool_key,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await?;
+        assert_eq!(copied, 3);
+        let copied_values = query_text(
+            &setup_pool,
+            &format!(
+                "SELECT CAST(GROUP_CONCAT(CONCAT_WS('|', id, IFNULL(CAST(d AS CHAR), 'null'), \
+                 IFNULL(CAST(dt AS CHAR), 'null'), IFNULL(CAST(ts AS CHAR), 'null'), \
+                 IFNULL(CAST(partial_d AS CHAR), 'null')) ORDER BY id SEPARATOR ';') AS CHAR) \
+                 FROM `{target_database}`.`zero_dates`"
+            ),
+        )
+        .await;
+        assert_eq!(
+            copied_values,
+            "1|2026-11-10|2026-11-10 12:34:56|2026-11-10 12:34:56|2026-11-10;\
+             2|0000-00-00|0000-00-00 00:00:00|0000-00-00 00:00:00|2026-00-00;\
+             3|null|null|null|null"
+        );
+        // The relaxed mode must not leak into later statements on the target pool.
+        let target_session_mode = execute_on_pool(&state, &target_pool_key, "SELECT @@SESSION.sql_mode").await?;
+        assert_eq!(target_session_mode.rows[0][0].as_str(), Some(global_sql_mode.as_str()));
+
+        // Appending the same rows again fails on the primary key inside the relaxed batch,
+        // so the restoring statement never runs; the pooled connection must still come back
+        // with the original mode.
+        let duplicate = transfer_table(
+            &state,
+            &request,
+            "zero_dates",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &source_pool_key,
+            &target_pool_key,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await
+        .expect_err("re-appending existing primary keys must fail");
+        assert!(duplicate.contains("Duplicate entry"), "unexpected error: {duplicate}");
+        for _ in 0..3 {
+            let mode = execute_on_pool(&state, &target_pool_key, "SELECT @@SESSION.sql_mode").await?;
+            assert_eq!(mode.rows[0][0].as_str(), Some(global_sql_mode.as_str()));
+        }
+        Ok(())
+    }
+    .await;
+
+    let cleanup = mysql::execute_query(
+        &setup_pool,
+        &format!("DROP DATABASE `{source_database}`; DROP DATABASE `{target_database}`"),
+        true,
+    )
+    .await;
+    setup_pool.disconnect().await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    test_result.unwrap();
+    cleanup.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires writable MySQL via DBX_LIVE_MYSQL_TRANSFER_* and row-based binlogging (or binlogging off)"]
+async fn live_mysql_transfer_same_connection_copies_native_values() {
+    use mysql_async::prelude::Queryable;
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("dbx_copy_src_{}", &suffix[..12]);
+    let target = format!("dbx_copy_dst_{}", &suffix[..12]);
+    let connection_id = "native-copy";
+    let config = live_mysql_config(connection_id);
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let mut setup = setup_pool.get_conn().await.unwrap();
+    setup.query_drop(format!("CREATE DATABASE `{source}`; CREATE DATABASE `{target}`")).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.into(), config);
+    let outcome: Result<(), String> = async {
+        let setup_sql = format!(
+            "CREATE TABLE `{source}`.`sample` (id INT PRIMARY KEY, payload VARBINARY(20), d DATE, \
+             doubled INT GENERATED ALWAYS AS (id * 2) STORED, KEY key_date (d)) ENGINE=InnoDB; \
+             INSERT INTO `{source}`.`sample` (id,payload,d) VALUES (1, X'00FFAB', '2026-01-01'), \
+             (2, NULL, NULL), (3, X'C3A9', '2026-02-01')"
+        );
+        setup.query_drop(setup_sql).await.map_err(|error| error.to_string())?;
+        let src = state.get_or_create_pool(connection_id, Some(&source)).await?;
+        let dst = state.get_or_create_pool(connection_id, Some(&target)).await?;
+        async fn copy_count(setup: &mut mysql_async::Conn) -> u64 {
+            let (_, count): (String, String) =
+                setup.query_first("SHOW GLOBAL STATUS LIKE 'Com_insert_select'").await.unwrap().unwrap();
+            count.parse().unwrap()
+        }
+        let before = copy_count(&mut setup).await;
+        let mut request =
+            transfer_request(format!("native-copy-{suffix}"), connection_id, &source, &target, TransferMode::Append);
+        request.create_table = true;
+        request.tables = vec!["sample".into()];
+        let copied = transfer_table(
+            &state,
+            &request,
+            "sample",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &src,
+            &dst,
+            &Default::default(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await?;
+        assert_eq!(copied, 3);
+        assert_eq!(
+            copy_count(&mut setup).await,
+            before + 1,
+            "must exercise INSERT … SELECT; run on an idle fixture server"
+        );
+        let rows: Vec<(i32, Option<String>, Option<String>, i32)> = setup
+            .query(format!("SELECT id, HEX(payload), CAST(d AS CHAR), doubled FROM `{target}`.`sample` ORDER BY id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1, Some("00FFAB".into()), Some("2026-01-01".into()), 2),
+                (2, None, None, 4),
+                (3, Some("C3A9".into()), Some("2026-02-01".into()), 6)
+            ]
+        );
+
+        request.target_table_names.insert("sample".into(), "filtered".into());
+        request.table_filters.insert("sample".into(), "id > 1".into());
+        let filtered = transfer_table(
+            &state,
+            &request,
+            "sample",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &src,
+            &dst,
+            &Default::default(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await?;
+        assert_eq!(filtered, 2);
+        assert_eq!(copy_count(&mut setup).await, before + 1);
+        Ok(())
+    }
+    .await;
+    let cleanup = setup.query_drop(format!("DROP DATABASE `{source}`; DROP DATABASE `{target}`")).await;
+    outcome.unwrap();
+    cleanup.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires disposable MySQL 8 via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_table_transaction() {
+    use dbx_core::transfer::{clear_cancelled, set_cancelled};
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let src = format!("dbx_tx_src_{id}");
+    let dst = format!("dbx_tx_dst_{id}");
+    let config = live_mysql_config(&id);
+    let pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let dir = std::env::temp_dir().join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(id.clone(), config);
+    for db in [&src, &dst] {
+        mysql::execute_query(&pool, &format!("CREATE DATABASE `{db}`"), false).await.unwrap();
+    }
+    let source = state.get_or_create_pool(&id, Some(&src)).await.unwrap();
+    let target = state.get_or_create_pool(&id, Some(&dst)).await.unwrap();
+    let mut req = transfer_request(id.clone(), &id, &src, &dst, TransferMode::Append);
+    req.transaction_per_table = true;
+    req.content = TransferContent::DataOnly;
+    req.tables = ["good", "conflict", "cancelled", "unsupported"].map(String::from).to_vec();
+    let mut results = Vec::new();
+    for (index, table) in req.tables.iter().enumerate() {
+        let engine = if table == "unsupported" { "MyISAM" } else { "InnoDB" };
+        let seed = if table == "conflict" { 4 } else { 99 };
+        let ddl = format!(
+            "CREATE TABLE {src}.{table} (id INT PRIMARY KEY) ENGINE=InnoDB;
+            INSERT INTO {src}.{table} VALUES (1),(2),(3),(4),(5);
+            CREATE TABLE {dst}.{table} (id INT PRIMARY KEY) ENGINE={engine};
+            INSERT INTO {dst}.{table} VALUES ({seed})"
+        );
+        mysql::execute_query(&pool, &ddl, false).await.unwrap();
+        let mut saw_batch = false;
+        let result = transfer_table(
+            &state,
+            &req,
+            table,
+            index,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &source,
+            &target,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |p| {
+                if p.rows_transferred > 0 {
+                    saw_batch = true;
+                    if table == "cancelled" {
+                        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set_cancelled(&id)));
+                    }
+                }
+            },
+        )
+        .await;
+        clear_cancelled(&id).await;
+        results.push((result, saw_batch));
+    }
+    let mut rows = Vec::new();
+    for table in &req.tables {
+        rows.push(query_text(&pool, &format!("SELECT GROUP_CONCAT(id ORDER BY id) FROM {dst}.{table}")).await);
+    }
+    mysql::execute_query(&pool, &format!("DROP DATABASE {src}; DROP DATABASE {dst}"), false).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(rows, ["1,2,3,4,5,99", "4", "99", "99"], "{results:?}");
+    assert_eq!(results[0].0, Ok(5));
+    assert!(results[1].1 && results[1].0.as_ref().unwrap_err().contains("Duplicate"));
+    assert!(results[2].1 && results[2].0.as_ref().unwrap_err().contains("Cancelled"));
+    assert!(results[3].0.as_ref().unwrap_err().contains("InnoDB"));
 }

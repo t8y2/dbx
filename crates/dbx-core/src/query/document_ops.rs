@@ -1,7 +1,9 @@
 use crate::connection::{AppState, PoolKind};
 use crate::db::agent_driver::mongo_document_id_params;
 use crate::db::document_result::DocumentQueryResult;
-use crate::db::{dynamodb_driver, easysearch_driver, elasticsearch_driver, mongo_driver, vector_driver};
+use crate::db::{
+    couchdb_driver, dynamodb_driver, easysearch_driver, elasticsearch_driver, mongo_driver, solr_driver, vector_driver,
+};
 
 pub use crate::db::vector_driver::CollectionInfo;
 
@@ -61,6 +63,8 @@ pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Resul
         PoolKind::DynamoDb(client) => Ok(vec![client.region.clone()]),
         PoolKind::Elasticsearch(_) => Ok(vec!["default".to_string()]),
         PoolKind::Easysearch(_) => Ok(vec!["default".to_string()]),
+        PoolKind::Solr(_) => Ok(vec!["default".to_string()]),
+        PoolKind::CouchDb(_) => Ok(vec!["default".to_string()]),
         PoolKind::Meilisearch(_) => Ok(vec!["default".to_string()]),
         PoolKind::VectorDb(client) => vector_driver::list_databases(client).await,
         PoolKind::Agent(client) => {
@@ -106,7 +110,7 @@ fn sort_mongo_collection_specs(
 
 /// Decode both generations of the Legacy Agent response. Existing installed
 /// Agents return names, while current Agents opt into `name` + `kind` specs.
-fn mongo_collection_specs_from_agent_response(
+pub(crate) fn mongo_collection_specs_from_agent_response(
     value: serde_json::Value,
 ) -> Result<Vec<mongo_driver::MongoCollectionSpec>, String> {
     let values =
@@ -270,6 +274,30 @@ pub async fn list_collections_core(
         PoolKind::Easysearch(client) => {
             Ok(elasticsearch_collection_infos(easysearch_driver::list_indices_with_aliases(client).await?))
         }
+        PoolKind::Solr(client) => {
+            let names = sort_names(solr_driver::list_cores(client).await?);
+            Ok(names
+                .into_iter()
+                .map(|n| CollectionInfo {
+                    name: n.clone(),
+                    id: n,
+                    kind: Some("core".to_string()),
+                    ..Default::default()
+                })
+                .collect())
+        }
+        PoolKind::CouchDb(client) => {
+            let names = sort_names(couchdb_driver::list_databases(client).await?);
+            Ok(names
+                .into_iter()
+                .map(|n| CollectionInfo {
+                    name: n.clone(),
+                    id: n,
+                    kind: Some("database".to_string()),
+                    ..Default::default()
+                })
+                .collect())
+        }
         PoolKind::Meilisearch(client) => {
             let names = sort_names(crate::db::meilisearch_driver::list_indexes(client).await?);
             Ok(names.into_iter().map(|n| CollectionInfo { name: n.clone(), id: n, ..Default::default() }).collect())
@@ -427,16 +455,59 @@ pub async fn find_documents_core(
     cursor: Option<&str>,
     cursor_pagination: bool,
 ) -> Result<DocumentQueryResult, String> {
+    find_documents_core_with_total(
+        state,
+        connection_id,
+        database,
+        collection,
+        skip,
+        limit,
+        filter,
+        projection,
+        sort,
+        collation,
+        cursor,
+        cursor_pagination,
+        true,
+    )
+    .await
+}
+
+/// `include_total: false` lets MongoDB callers skip the total-count query when they can derive
+/// the total from the returned page. Other document stores ignore it.
+#[allow(clippy::too_many_arguments)]
+pub async fn find_documents_core_with_total(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    collection: &str,
+    skip: u64,
+    limit: i64,
+    filter: Option<&str>,
+    projection: Option<&str>,
+    sort: Option<&str>,
+    collation: Option<&str>,
+    cursor: Option<&str>,
+    cursor_pagination: bool,
+    include_total: bool,
+) -> Result<DocumentQueryResult, String> {
     ensure_document_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     match &pool {
         PoolKind::MongoDb(client) => {
             // Document browser responses must retain BSON type metadata so nested filters
             // can round-trip ObjectId, Date, and int64 values through Extended JSON.
-            mongo_driver::find_documents_extended_json(
-                client, database, collection, skip, limit, filter, projection, sort, collation,
-            )
-            .await
+            if include_total {
+                mongo_driver::find_documents_extended_json(
+                    client, database, collection, skip, limit, filter, projection, sort, collation,
+                )
+                .await
+            } else {
+                mongo_driver::find_documents_extended_json_without_total(
+                    client, database, collection, skip, limit, filter, projection, sort, collation,
+                )
+                .await
+            }
         }
         PoolKind::DynamoDb(client) => {
             let client = client.clone();
@@ -457,6 +528,24 @@ pub async fn find_documents_core(
                 easysearch_driver::find_documents_with_cursor(&client, collection, limit, filter, sort, cursor).await
             } else {
                 easysearch_driver::find_documents(&client, collection, skip, limit, filter, sort).await
+            }
+        }
+        PoolKind::Solr(client) => {
+            let client = client.clone();
+            let _ = projection;
+            if cursor_pagination {
+                solr_driver::find_documents_with_cursor(&client, collection, limit, filter, sort, cursor).await
+            } else {
+                solr_driver::find_documents(&client, collection, skip, limit, filter, sort).await
+            }
+        }
+        PoolKind::CouchDb(client) => {
+            let client = client.clone();
+            let _ = projection;
+            if cursor_pagination {
+                couchdb_driver::find_documents_with_cursor(&client, collection, limit, filter, sort, cursor).await
+            } else {
+                couchdb_driver::find_documents(&client, collection, skip, limit, filter, sort).await
             }
         }
         PoolKind::Meilisearch(client) => {
@@ -516,6 +605,14 @@ pub async fn count_document_store_documents_core(
         PoolKind::Easysearch(client) => {
             let client = client.clone();
             easysearch_driver::count_documents(&client, collection, filter).await
+        }
+        PoolKind::Solr(client) => {
+            let client = client.clone();
+            solr_driver::count_documents(&client, collection, filter).await
+        }
+        PoolKind::CouchDb(client) => {
+            let client = client.clone();
+            couchdb_driver::count_documents(&client, collection, filter).await
         }
         _ => Err("Document count is not supported for this connection".to_string()),
     }
@@ -643,6 +740,16 @@ pub async fn insert_document_core(
             let client = client.clone();
             easysearch_driver::insert_document(&client, collection, doc_json, routing).await
         }
+        PoolKind::Solr(client) => {
+            let client = client.clone();
+            let _ = routing;
+            solr_driver::insert_document(&client, collection, doc_json).await
+        }
+        PoolKind::CouchDb(client) => {
+            let client = client.clone();
+            let _ = routing;
+            couchdb_driver::insert_document(&client, collection, doc_json).await
+        }
         PoolKind::Meilisearch(client) => {
             let client = client.clone();
             crate::db::meilisearch_driver::insert_document(&client, collection, doc_json).await
@@ -707,6 +814,16 @@ pub async fn update_document_core(
             let client = client.clone();
             easysearch_driver::update_document(&client, collection, id, doc_json, routing).await
         }
+        PoolKind::Solr(client) => {
+            let client = client.clone();
+            let _ = routing;
+            solr_driver::update_document(&client, collection, id, doc_json).await
+        }
+        PoolKind::CouchDb(client) => {
+            let client = client.clone();
+            let _ = routing;
+            couchdb_driver::update_document(&client, collection, id, doc_json).await
+        }
         PoolKind::Meilisearch(client) => {
             let client = client.clone();
             crate::db::meilisearch_driver::update_document(&client, collection, id, doc_json).await
@@ -727,6 +844,16 @@ pub async fn update_document_core(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DocumentDeleteId {
+    Text(String),
+    MongoDocument {
+        #[serde(rename = "bsonDocument")]
+        bson_document: serde_json::Map<String, serde_json::Value>,
+    },
+}
+
 pub async fn delete_document_core(
     state: &AppState,
     connection_id: &str,
@@ -735,7 +862,16 @@ pub async fn delete_document_core(
     id: &str,
     routing: Option<&str>,
 ) -> Result<u64, String> {
-    delete_document_core_with_type(state, connection_id, database, collection, id, routing, None).await
+    delete_document_core_with_type(
+        state,
+        connection_id,
+        database,
+        collection,
+        DocumentDeleteId::Text(id.to_owned()),
+        routing,
+        None,
+    )
+    .await
 }
 
 pub async fn delete_document_core_with_type(
@@ -743,12 +879,38 @@ pub async fn delete_document_core_with_type(
     connection_id: &str,
     database: &str,
     collection: &str,
-    id: &str,
+    id: DocumentDeleteId,
     routing: Option<&str>,
     document_type: Option<&str>,
 ) -> Result<u64, String> {
     ensure_document_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    let id = match id {
+        DocumentDeleteId::Text(ref text) => text.as_str(),
+        DocumentDeleteId::MongoDocument { bson_document } => {
+            if bson_document.keys().any(|key| key.starts_with('$')) {
+                return Err("Expected a BSON document ID, not an Extended JSON scalar or an operator".into());
+            }
+            let id = serde_json::Value::Object(bson_document);
+            return match &pool {
+                PoolKind::MongoDb(client) => {
+                    mongo_driver::delete_document_by_bson_id(client, database, collection, &id).await
+                }
+                PoolKind::Agent(client) => {
+                    let mut client = client.lock().await;
+                    let result: serde_json::Value = client
+                        .mongo_delete_document(serde_json::json!({
+                            "database": database,
+                            "collection": collection,
+                            "id": { "bsonDocument": id },
+                        }))
+                        .await?;
+                    Ok(result.get("deleted_count").and_then(|v| v.as_u64()).unwrap_or(0))
+                }
+                _ => Err("BSON document IDs are only supported for MongoDB".into()),
+            };
+        }
+    };
     match &pool {
         PoolKind::MongoDb(client) => mongo_driver::delete_document(client, database, collection, id).await,
         PoolKind::DynamoDb(client) => {
@@ -764,6 +926,16 @@ pub async fn delete_document_core_with_type(
         PoolKind::Easysearch(client) => {
             let client = client.clone();
             easysearch_driver::delete_document(&client, collection, id, document_type, routing).await
+        }
+        PoolKind::Solr(client) => {
+            let client = client.clone();
+            let _ = (document_type, routing);
+            solr_driver::delete_document(&client, collection, id).await
+        }
+        PoolKind::CouchDb(client) => {
+            let client = client.clone();
+            let _ = (document_type, routing);
+            couchdb_driver::delete_document(&client, collection, id).await
         }
         PoolKind::Meilisearch(client) => {
             let client = client.clone();

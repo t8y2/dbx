@@ -423,6 +423,7 @@ mod tests {
             pi_agent_cli_env: Default::default(),
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
             cursor_cli_path: None,
             cursor_cli_env: Default::default(),
             grok_cli_path: None,
@@ -527,6 +528,7 @@ mod tests {
                 program: "node".to_string(),
                 args: vec!["server.js".to_string()],
             }),
+            plugin_enabled_tools: Vec::new(),
         };
         let runtime = CursorIsolatedRuntime::create(Some(&options)).unwrap();
         let mcp: Value =
@@ -579,6 +581,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: Some(CursorCommandSpec { program: mcp_command, args: Vec::new() }),
+            plugin_enabled_tools: Vec::new(),
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&events);

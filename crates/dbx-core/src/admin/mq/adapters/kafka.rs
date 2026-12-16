@@ -10,20 +10,27 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 
-use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec};
+use crate::db::agent_driver::{AgentCallError, AgentDriverClient, AgentLaunchSpec};
 use crate::mq::auth::MqAuth;
-use crate::mq::config::MqAdminConfig;
+use crate::mq::config::{MqAdminConfig, MqConnectOverride};
 use crate::mq::port::MessageQueueAdmin;
 use crate::mq::types::*;
 
 /// Kafka capabilities - no tenants/namespaces, supports topics, consumer groups,
 /// ACLs, retention, and message production.
 const KAFKA_CAPABILITIES: MqCapabilities = MqCapabilities {
+    supports_list_topics: true,
+    supports_create_topic: true,
+    supports_delete_topic: true,
+    supports_topic_stats: true,
+    supports_broker_admin: true,
+    supports_producer_listing: true,
     supports_tenants: false,
     supports_namespaces: false,
     supports_partitioned_topics: true,
@@ -53,27 +60,45 @@ const KAFKA_CAPABILITIES: MqCapabilities = MqCapabilities {
 };
 
 pub struct KafkaAdmin {
-    client: Arc<Mutex<AgentDriverClient>>,
+    client: Arc<Mutex<Option<AgentDriverClient>>>,
+    message_count_client: Mutex<Option<AgentDriverClient>>,
     config: MqAdminConfig,
+    launch: AgentLaunchSpec,
 }
 
 impl KafkaAdmin {
     /// Spawn the Kafka Java agent, perform handshake, and connect.
     pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
-        let mut client = AgentDriverClient::spawn(launch).await?;
-
-        // Handshake
-        let _: serde_json::Value =
-            client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
-
-        // Build the connection params from MqAdminConfig
-        let conn_params = build_connection_params(&cfg);
-        let connect_params = serde_json::json!({ "connection": conn_params });
-        let _: serde_json::Value = client.call_with_timeout("connect", connect_params, cfg.rpc_timeout()).await?;
-
+        let client = Self::spawn_connected_client(&cfg, launch.clone()).await?;
         log::info!("Kafka admin connected via agent (bootstrap servers: {})", bootstrap_servers(&cfg));
+        Ok(Self {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config: cfg,
+            launch,
+        })
+    }
 
-        Ok(Self { client: Arc::new(Mutex::new(client)), config: cfg })
+    async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
+        if explicit_use_bootstrap_for_brokers(cfg) && configured_bootstrap_entry_count(cfg) > 1 {
+            return Err(
+                "Using the bootstrap address for broker connections requires exactly one bootstrap server".into()
+            );
+        }
+        let mut client = AgentDriverClient::spawn(launch).await?;
+        let handshake: serde_json::Value =
+            client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
+        if use_bootstrap_for_brokers(cfg)
+            && !handshake.get("capabilities").and_then(serde_json::Value::as_array).is_some_and(|capabilities| {
+                capabilities.iter().any(|capability| capability.as_str() == Some("kafka_bootstrap_broker_routing"))
+            })
+        {
+            return Err("Update the Apache Kafka driver to use the bootstrap address for broker connections".into());
+        }
+        let connect_params = serde_json::json!({ "connection": build_connection_params(cfg) });
+        let _: serde_json::Value =
+            client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
+        Ok(client)
     }
 
     /// Send a JSON-RPC call to the Kafka agent and deserialize the result.
@@ -82,19 +107,52 @@ impl KafkaAdmin {
         method: &str,
         params: serde_json::Value,
     ) -> Result<T, String> {
-        let mut client = self.client.lock().await;
-        client.call_with_timeout(method, params, self.config.rpc_timeout()).await
+        self.call_with_rpc_timeout(method, params, self.config.rpc_timeout()).await
     }
 
-    /// The Kafka agent bounds these operations with its configured request timeout.
-    /// Do not preempt that with the driver's generic RPC timeout.
-    async fn call_with_agent_timeout<T: DeserializeOwned + Send + 'static>(
+    /// Consumer-group RPCs share one agent deadline. Allow time to serialize
+    /// partial results, while still bounding an unresponsive agent process.
+    async fn call_with_consumer_group_timeout<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: &str,
+        mut params: serde_json::Value,
+    ) -> Result<T, String> {
+        let request_timeout_ms = self.config.request_timeout_ms();
+        params["timeout_ms"] = serde_json::json!(request_timeout_ms);
+        let timeout = Duration::from_millis(request_timeout_ms).saturating_add(Duration::from_secs(5));
+        self.call_with_rpc_timeout(method, params, Some(timeout)).await
+    }
+
+    async fn call_with_rpc_timeout<T: DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
         params: serde_json::Value,
+        timeout: Option<Duration>,
     ) -> Result<T, String> {
-        let mut client = self.client.lock().await;
-        client.call_with_timeout(method, params, None).await
+        self.call_on_client(&self.client, method, params, timeout).await
+    }
+
+    async fn call_on_client<T: DeserializeOwned + Send + 'static>(
+        &self,
+        client: &Mutex<Option<AgentDriverClient>>,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<T, String> {
+        let mut client = client.lock().await;
+        if client.is_none() {
+            *client = Some(Self::spawn_connected_client(&self.config, self.launch.clone()).await?);
+        }
+        let result = client.as_mut().unwrap().call_typed_with_timeout(method, params, timeout).await;
+        if matches!(
+            &result,
+            Err(AgentCallError::Transport { .. } | AgentCallError::Timeout { .. } | AgentCallError::Canceled { .. })
+        ) {
+            // Reconnect before the next operation. Never replay a request whose
+            // outcome is unknown, especially topic/offset mutations or sends.
+            client.take();
+        }
+        result.map_err(AgentCallError::into_legacy_string)
     }
 
     /// Send a JSON-RPC call that returns `{ok: true}` on success.
@@ -186,7 +244,8 @@ impl MessageQueueAdmin for KafkaAdmin {
     // ---- Topics ----
 
     async fn list_topics(&self, _ns: &NamespaceRef, _opts: ListTopicsOpts) -> Result<Vec<TopicInfo>, String> {
-        let result: serde_json::Value = self.call_with_agent_timeout("mq_list_topics", serde_json::json!({})).await?;
+        let result: serde_json::Value =
+            self.call_with_rpc_timeout("mq_list_topics", serde_json::json!({}), None).await?;
         let topics = result.get("topics").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
         Ok(topics
@@ -239,6 +298,18 @@ impl MessageQueueAdmin for KafkaAdmin {
         .await
     }
 
+    async fn get_topic_message_counts(&self, topic_names: &[String]) -> Result<HashMap<String, u64>, String> {
+        // The agent handles requests serially. Counts must not delay basic topic operations.
+        let timeout_ms = self.config.request_timeout_ms().min(2_000);
+        self.call_on_client(
+            &self.message_count_client,
+            "mq_get_topic_message_counts",
+            serde_json::json!({ "topicNames": topic_names, "timeout_ms": timeout_ms }),
+            Some(Duration::from_millis(timeout_ms) + Duration::from_secs(1)),
+        )
+        .await
+    }
+
     async fn get_topic_stats(&self, topic: &TopicRef) -> Result<TopicStats, String> {
         let result: serde_json::Value =
             self.call("mq_get_topic_stats", serde_json::json!({ "name": topic.topic })).await?;
@@ -274,8 +345,12 @@ impl MessageQueueAdmin for KafkaAdmin {
         // handful of Kafka Admin calls. Subscriptions are filtered in memory below.
         // (The previous 1 + 2N serial RPC pattern — describe + lag per group — took
         // tens of seconds on remote clusters with many groups, see #7163.)
-        let result: serde_json::Value =
-            self.call("mq_list_consumer_groups", serde_json::json!({ "topic": topic.topic })).await?;
+        let result: serde_json::Value = self
+            .call_with_consumer_group_timeout(
+                "mq_list_consumer_groups",
+                serde_json::json!({ "topic": topic.topic, "timeout_ms": self.config.request_timeout_ms() }),
+            )
+            .await?;
         let groups = result.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
         // For each group, check both active assignments and committed offsets.
@@ -290,7 +365,11 @@ impl MessageQueueAdmin for KafkaAdmin {
     }
 
     async fn get_kafka_consumer_group_snapshot(&self) -> Result<KafkaConsumerGroupSnapshot, String> {
-        self.call("mq_get_consumer_group_snapshot", consumer_group_snapshot_params(&self.config)).await
+        self.call_with_consumer_group_timeout(
+            "mq_get_consumer_group_snapshot",
+            consumer_group_snapshot_params(&self.config),
+        )
+        .await
     }
 
     async fn create_subscription(&self, _topic: &TopicRef, _sub: &str, _pos: ResetPosition) -> Result<(), String> {
@@ -331,9 +410,10 @@ impl MessageQueueAdmin for KafkaAdmin {
         options: PeekMessagesOptions,
     ) -> Result<PeekMessagesResult, String> {
         let params = peek_messages_params(&self.config, topic, count, options);
-        let result: serde_json::Value = self.call_with_agent_timeout("mq_peek_messages", params).await?;
+        let keyword_requested = params.get("keyword").is_some();
+        let result: serde_json::Value = self.call_with_rpc_timeout("mq_peek_messages", params, None).await?;
 
-        Ok(peek_messages_result_from_agent(&result))
+        peek_messages_result_from_agent(&result, keyword_requested)
     }
 
     async fn expire_messages(&self, _topic: &TopicRef, _sub: &str, _expire_seconds: i64) -> Result<(), String> {
@@ -402,16 +482,30 @@ impl MessageQueueAdmin for KafkaAdmin {
             PolicyScope::Namespace { .. } => return Err("Kafka retention can only be set on topics".to_string()),
         };
 
-        let retention_ms = if retention.retention_time_in_minutes < 0 {
-            "-1".to_string()
-        } else {
-            (retention.retention_time_in_minutes as i64 * 60 * 1000).to_string()
-        };
-
-        let mut configs = vec![serde_json::json!({ "key": "retention.ms", "value": retention_ms })];
-        if retention.retention_size_in_mb >= 0 {
-            let retention_bytes = (retention.retention_size_in_mb as i64 * 1024 * 1024).to_string();
+        let mut configs = Vec::new();
+        // 只下发用户实际改过的字段；未修改字段保持 broker 原值，避免未回显时被 -1 覆盖。
+        if retention.write_retention_time {
+            let retention_ms = if retention.retention_time_in_minutes < 0 {
+                "-1".to_string()
+            } else {
+                (retention.retention_time_in_minutes as i64 * 60 * 1000).to_string()
+            };
+            configs.push(serde_json::json!({ "key": "retention.ms", "value": retention_ms }));
+        }
+        if retention.write_retention_size {
+            if retention.retention_size_in_mb < -1 {
+                return Err("retention size must be >= -1 MB".to_string());
+            }
+            // 表单 MB 按二进制口径换算；-1 表示不限，需显式下发以覆盖 topic 原有配置。
+            let retention_bytes = if retention.retention_size_in_mb < 0 {
+                "-1".to_string()
+            } else {
+                (retention.retention_size_in_mb as i64 * 1024 * 1024).to_string()
+            };
             configs.push(serde_json::json!({ "key": "retention.bytes", "value": retention_bytes }));
+        }
+        if configs.is_empty() {
+            return Ok(());
         }
 
         self.call_ok(
@@ -532,6 +626,10 @@ impl MessageQueueAdmin for KafkaAdmin {
         Ok(backlog_stats_from_consumer_lag(&result))
     }
 
+    async fn get_broker_config(&self, broker_id: i32) -> Result<serde_json::Value, String> {
+        self.call("mq_get_broker_config", serde_json::json!({ "brokerId": broker_id })).await
+    }
+
     async fn get_cluster_info(&self) -> Result<ClusterInfo, String> {
         let result: serde_json::Value = self.call("mq_describe_cluster", serde_json::json!({})).await?;
 
@@ -586,7 +684,7 @@ impl MessageQueueAdmin for KafkaAdmin {
 
         Ok(SendMessageResponse {
             topic: result.get("topic").and_then(|v| v.as_str()).unwrap_or(&req.topic).to_string(),
-            partition: result.get("partition").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            partition: Some(result.get("partition").and_then(|v| v.as_i64()).unwrap_or(0) as i32),
             offset: result.get("offset").and_then(|v| v.as_i64()).unwrap_or(0),
             timestamp: result.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
         })
@@ -597,9 +695,128 @@ impl MessageQueueAdmin for KafkaAdmin {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Extract Kafka bootstrap servers from MqAdminConfig.extra.
+pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
+    let addresses = bootstrap_servers(cfg);
+    if !addresses.trim().is_empty() {
+        return format!("Kafka bootstrap servers: {addresses}");
+    }
+    if let Some(addresses) = configured_zookeeper_servers(cfg) {
+        return format!("Kafka ZooKeeper servers: {addresses}");
+    }
+    "Kafka driver startup".into()
+}
+
+pub(crate) fn primary_endpoint(cfg: &MqAdminConfig) -> Option<(String, u16)> {
+    if let Some(addresses) = configured_bootstrap_servers(cfg) {
+        return split_endpoint_entries(addresses).next().and_then(parse_host_port);
+    }
+    let zookeeper = configured_zookeeper_servers(cfg)?;
+    let ensemble = zookeeper.split_once('/').map_or(zookeeper, |(hosts, _)| hosts);
+    split_endpoint_entries(ensemble).next().and_then(parse_host_port)
+}
+
+fn active_connect_override(cfg: &MqAdminConfig) -> Option<&MqConnectOverride> {
+    cfg.connect_override.as_ref().filter(|endpoint| !endpoint.host.trim().is_empty() && endpoint.port > 0)
+}
+
+fn explicit_use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+fn has_bootstrap_controllers_property(extra: &serde_json::Value) -> bool {
+    extra
+        .get("properties")
+        .and_then(|properties| properties.get("bootstrap.controllers"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn configured_bootstrap_entry_count(cfg: &MqAdminConfig) -> usize {
+    configured_bootstrap_servers(cfg).map_or(0, |raw| split_endpoint_entries(raw).count())
+}
+
+fn override_retargets_single_bootstrap_endpoint(configured: &str, connect_override: &MqConnectOverride) -> bool {
+    let mut entries = split_endpoint_entries(configured);
+    let Some(first) = entries.next() else {
+        return false;
+    };
+    if entries.next().is_some() {
+        return false;
+    }
+    let Some((orig_host, orig_port)) = parse_host_port(first) else {
+        return false;
+    };
+    let override_host = unbracket_host(connect_override.host.trim());
+    !(orig_host.eq_ignore_ascii_case(override_host) && orig_port == connect_override.port)
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    let host = unbracket_host(host.trim());
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    let Some(configured) = configured_bootstrap_servers(cfg) else {
+        return false;
+    };
+    if explicit_use_bootstrap_for_brokers(cfg) {
+        return true;
+    }
+    if has_bootstrap_controllers_property(&cfg.extra) {
+        return false;
+    }
+    active_connect_override(cfg)
+        .is_some_and(|connect_override| override_retargets_single_bootstrap_endpoint(configured, connect_override))
+}
+
+/// Resolve Kafka bootstrap servers, applying any runtime tunnel connect override.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
-    cfg.extra.get("bootstrapServers").and_then(|v| v.as_str()).unwrap_or("").to_string()
+    let Some(configured) = configured_bootstrap_servers(cfg) else {
+        return String::new();
+    };
+    if let Some(connect_override) = active_connect_override(cfg) {
+        return format_host_port(&connect_override.host, connect_override.port);
+    }
+    configured.to_string()
+}
+
+fn configured_bootstrap_servers(cfg: &MqAdminConfig) -> Option<&str> {
+    extra_str(&cfg.extra, "bootstrapServers").or_else(|| extra_str(&cfg.extra, "bootstrap_servers"))
+}
+
+fn configured_zookeeper_servers(cfg: &MqAdminConfig) -> Option<&str> {
+    extra_str(&cfg.extra, "zookeeperServers").or_else(|| extra_str(&cfg.extra, "zookeeper_servers"))
+}
+
+fn split_endpoint_entries(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '，' | '；')).filter(|entry| !entry.is_empty())
+}
+
+fn unbracket_host(host: &str) -> &str {
+    host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host)
+}
+
+fn parse_host_port(entry: &str) -> Option<(String, u16)> {
+    let address = entry.rsplit_once("://").map_or(entry, |(_, address)| address);
+    let url = reqwest::Url::parse(&format!("kafka://{address}")).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return None;
+    }
+    let host = unbracket_host(url.host_str()?.trim());
+    if host.is_empty() {
+        return None;
+    }
+    let port = url.port().filter(|port| *port > 0)?;
+    Some((host.to_string(), port))
 }
 
 fn extra_str<'a>(extra: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -629,9 +846,30 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
     } else {
         "PLAINTEXT"
     });
-    let zookeeper_connect_string = extra_str(extra, "zookeeperServers").unwrap_or("");
-    let properties =
+    let zookeeper_connect_string = configured_zookeeper_servers(cfg).unwrap_or("");
+    let mut properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
+    if configured_bootstrap_servers(cfg).is_some() && active_connect_override(cfg).is_some() {
+        if let Some(map) = properties.as_object_mut() {
+            // Keep the tunneled bootstrap address authoritative; KafkaAgent lets
+            // properties["bootstrap.servers"] override the top-level field.
+            map.remove("bootstrap.servers");
+        }
+    }
+    // 仅透传非空路径，空字段保持缺省，避免旧 agent（无 PEM 能力）收到无意义键。
+    let mut tls = serde_json::json!({ "skip_verify": cfg.tls_skip_verify });
+    if let Some(kafka_tls) = &cfg.tls {
+        let paths = [
+            ("ca_cert_path", kafka_tls.ca_cert_path.trim()),
+            ("client_cert_path", kafka_tls.client_cert_path.trim()),
+            ("client_key_path", kafka_tls.client_key_path.trim()),
+        ];
+        for (key, value) in paths {
+            if !value.is_empty() {
+                tls[key] = serde_json::Value::String(value.to_string());
+            }
+        }
+    }
 
     serde_json::json!({
         "bootstrap_servers": bootstrap_servers(cfg),
@@ -641,11 +879,11 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
         "sasl_username": sasl_username,
         "sasl_password": sasl_password,
         "tls_skip_verify": cfg.tls_skip_verify,
-        "tls": {
-            "skip_verify": cfg.tls_skip_verify,
-        },
+        "tls": tls,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
+        "connect_timeout_ms": cfg.connect_timeout_ms(),
+        "use_bootstrap_for_brokers": use_bootstrap_for_brokers(cfg),
     })
 }
 
@@ -677,18 +915,41 @@ fn peek_messages_params(
     if let Some(offset) = options.offset {
         params["offset"] = serde_json::json!(offset);
     }
+    if let Some(timestamp) = options.timestamp {
+        params["timestamp"] = serde_json::json!(timestamp);
+    }
+    if let Some(end_timestamp) = options.end_timestamp {
+        params["endTimestamp"] = serde_json::json!(end_timestamp);
+    }
+    if let Some(sort_order) = options.sort_order.as_deref() {
+        params["sortOrder"] = serde_json::json!(sort_order);
+    }
+    if let Some(keyword) = options.keyword.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        params["keyword"] = serde_json::json!(keyword);
+    }
     params
 }
 
-fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesResult {
-    let (messages, incomplete) = if let Some(messages) = result.as_array() {
-        (messages.clone(), false)
+fn peek_messages_result_from_agent(
+    result: &serde_json::Value,
+    keyword_requested: bool,
+) -> Result<PeekMessagesResult, String> {
+    let (messages, incomplete, scanned_count) = if let Some(messages) = result.as_array() {
+        (messages.clone(), false, None)
     } else {
         (
             result.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
             result.get("incomplete").and_then(|v| v.as_bool()).unwrap_or(false),
+            result.get("scannedCount").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()),
         )
     };
+    // Older agents accept the request but silently ignore the unknown keyword.
+    if keyword_requested && scanned_count.is_none() {
+        return Err(
+            "The Kafka driver does not support server-side keyword filtering. Update the Kafka driver and try again."
+                .into(),
+        );
+    }
     let messages = messages
         .into_iter()
         .enumerate()
@@ -703,6 +964,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
                 key: m.get("key").and_then(|v| v.as_str()).map(String::from),
                 publish_time: m.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
                 event_time: None,
+                exchange: None,
+                redelivered: None,
                 properties,
                 headers: m
                     .get("headers")
@@ -716,7 +979,7 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
             }
         })
         .collect();
-    PeekMessagesResult { messages, incomplete }
+    Ok(PeekMessagesResult { messages, incomplete, scanned_count })
 }
 
 fn reset_cursor_params(topic: &TopicRef, sub: &str, pos: ResetPosition) -> Result<serde_json::Value, String> {
@@ -800,10 +1063,8 @@ fn kafka_subscription_from_group_row(group_id: &str, topic: &str, row: &serde_js
         })
         .unwrap_or_default();
 
-    // Sum lag over the topic's committed partitions. A partition without a
-    // resolved end offset contributes nothing (matches the agent's lag probe:
-    // unknown end offsets are not reported as zero lag).
-    let msg_backlog = committed
+    // Keep the known lag, but do not present an incomplete probe as healthy zero.
+    let partition_lags = committed
         .iter()
         .filter_map(|partition| {
             let partition_id = partition.get("partition").and_then(|v| v.as_i64())?;
@@ -811,12 +1072,17 @@ fn kafka_subscription_from_group_row(group_id: &str, topic: &str, row: &serde_js
             let end_offset = end_offsets.get(&partition_id).copied()?;
             Some((end_offset - committed_offset).max(0))
         })
-        .sum();
+        .collect::<Vec<_>>();
+    let backlog_unavailable = committed.is_empty() || partition_lags.len() != committed.len();
+    let online_members =
+        (row.get("membersAvailable").and_then(|v| v.as_bool()) != Some(false)).then_some(consumers.len() as u32);
 
     Some(SubscriptionInfo {
         name: group_id.to_string(),
         sub_type: "consumer-group".to_string(),
-        msg_backlog,
+        msg_backlog: partition_lags.iter().sum(),
+        backlog_unavailable: Some(backlog_unavailable),
+        online_members,
         msg_rate_out: 0.0,
         msg_throughput_out: 0.0,
         consumers,
@@ -855,6 +1121,7 @@ mod tests {
             admin_url: String::new(),
             auth,
             tls_skip_verify,
+            tls: None,
             pinned_version: None,
             token_signing: None,
             connect_override: None,
@@ -879,6 +1146,36 @@ mod tests {
     }
 
     #[test]
+    fn connection_params_propagate_kafka_pem_tls_paths() {
+        let mut cfg = kafka_config(
+            serde_json::json!({ "bootstrapServers": "broker:9092", "securityProtocol": "SASL_SSL" }),
+            MqAuth::None,
+            false,
+        );
+        cfg.tls = Some(crate::mq::config::MqKafkaTlsConfig {
+            ca_cert_path: "/certs/ca-chain.pem".into(),
+            client_cert_path: "/certs/client.crt".into(),
+            client_key_path: "/certs/client.key".into(),
+        });
+        let tls = build_connection_params(&cfg).get("tls").cloned().expect("tls object");
+        assert_eq!(tls["ca_cert_path"], "/certs/ca-chain.pem");
+        assert_eq!(tls["client_cert_path"], "/certs/client.crt");
+        assert_eq!(tls["client_key_path"], "/certs/client.key");
+        assert_eq!(tls["skip_verify"], false);
+    }
+
+    #[test]
+    fn connection_params_keep_tls_paths_absent_when_unset() {
+        let mut cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        cfg.tls = Some(crate::mq::config::MqKafkaTlsConfig::default());
+        let tls = build_connection_params(&cfg).get("tls").cloned().expect("tls object");
+        assert!(tls.get("ca_cert_path").is_none());
+        assert!(tls.get("client_cert_path").is_none());
+        assert!(tls.get("client_key_path").is_none());
+        assert_eq!(tls["skip_verify"], false);
+    }
+
+    #[test]
     fn peek_message_params_forward_explicit_start_position_and_offset_filters() {
         let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         let params = peek_messages_params(
@@ -889,6 +1186,10 @@ mod tests {
                 start_position: Some(PeekStartPosition::Offset),
                 partition: Some(2),
                 offset: Some(17),
+                timestamp: None,
+                end_timestamp: None,
+                sort_order: None,
+                keyword: None,
             },
         );
 
@@ -897,6 +1198,60 @@ mod tests {
         assert_eq!(params.get("startPosition").and_then(|value| value.as_str()), Some("offset"));
         assert_eq!(params.get("partition").and_then(|value| value.as_i64()), Some(2));
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+        assert!(params.get("sortOrder").is_none());
+        assert!(params.get("keyword").is_none());
+    }
+
+    #[test]
+    fn peek_message_params_forward_the_timestamp_window() {
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let params = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Timestamp),
+                partition: None,
+                offset: None,
+                timestamp: Some(1_700_000_000_000),
+                end_timestamp: Some(1_700_000_060_000),
+                sort_order: Some("newest".to_string()),
+                keyword: None,
+            },
+        );
+
+        assert_eq!(params.get("startPosition").and_then(|value| value.as_str()), Some("timestamp"));
+        assert_eq!(params.get("timestamp").and_then(|value| value.as_i64()), Some(1_700_000_000_000));
+        assert_eq!(params.get("endTimestamp").and_then(|value| value.as_i64()), Some(1_700_000_060_000));
+        assert_eq!(params.get("sortOrder").and_then(|value| value.as_str()), Some("newest"));
+    }
+
+    #[test]
+    fn peek_message_params_forward_trimmed_keyword_and_omit_blank() {
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let with_keyword = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Latest),
+                keyword: Some("  order-9527  ".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(with_keyword.get("keyword").and_then(|value| value.as_str()), Some("order-9527"));
+
+        let blank_keyword = peek_messages_params(
+            &cfg,
+            &topic_ref(),
+            20,
+            PeekMessagesOptions {
+                start_position: Some(PeekStartPosition::Latest),
+                keyword: Some("   ".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(blank_keyword.get("keyword").is_none());
     }
 
     #[test]
@@ -933,16 +1288,22 @@ mod tests {
 
     #[test]
     fn peek_result_preserves_the_agent_incomplete_status() {
-        let result = peek_messages_result_from_agent(&serde_json::json!({
-            "messages": [{
-                "partition": 2,
-                "offset": 17,
-                "payloadBase64": "aGVsbG8=",
-            }],
-            "incomplete": true,
-        }));
+        let result = peek_messages_result_from_agent(
+            &serde_json::json!({
+                "messages": [{
+                    "partition": 2,
+                    "offset": 17,
+                    "payloadBase64": "aGVsbG8=",
+                }],
+                "incomplete": true,
+                "scannedCount": 342,
+            }),
+            true,
+        )
+        .unwrap();
 
         assert!(result.incomplete);
+        assert_eq!(result.scanned_count, Some(342));
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].properties.get("partition").map(String::as_str), Some("2"));
         assert_eq!(result.messages[0].message_id.as_deref(), Some("17"));
@@ -950,17 +1311,31 @@ mod tests {
 
     #[test]
     fn peek_result_accepts_legacy_agent_array_responses() {
-        let result = peek_messages_result_from_agent(&serde_json::json!([{
-            "partition": 1,
-            "offset": 9,
-            "payloadBase64": "bGVnYWN5",
-        }]));
+        let result = peek_messages_result_from_agent(
+            &serde_json::json!([{
+                "partition": 1,
+                "offset": 9,
+                "payloadBase64": "bGVnYWN5",
+            }]),
+            false,
+        )
+        .unwrap();
 
         assert!(!result.incomplete);
+        assert_eq!(result.scanned_count, None);
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].properties.get("partition").map(String::as_str), Some("1"));
         assert_eq!(result.messages[0].message_id.as_deref(), Some("9"));
         assert_eq!(result.messages[0].payload_base64, "bGVnYWN5");
+    }
+
+    #[test]
+    fn keyword_peek_requires_confirmation_from_the_agent() {
+        let legacy = serde_json::json!({ "messages": [{ "offset": 9 }], "incomplete": false });
+        assert!(peek_messages_result_from_agent(&legacy, true).unwrap_err().contains("Update the Kafka driver"));
+        assert_eq!(peek_messages_result_from_agent(&legacy, false).unwrap().messages.len(), 1);
+        let empty = serde_json::json!({ "messages": [], "incomplete": false, "scannedCount": 0 });
+        assert!(peek_messages_result_from_agent(&empty, true).unwrap().messages.is_empty());
     }
 
     #[test]
@@ -970,11 +1345,33 @@ mod tests {
             &cfg,
             &topic_ref(),
             20,
-            PeekMessagesOptions { start_position: None, partition: None, offset: Some(17) },
+            PeekMessagesOptions {
+                start_position: None,
+                partition: None,
+                offset: Some(17),
+                timestamp: None,
+                end_timestamp: None,
+                sort_order: None,
+                keyword: None,
+            },
         );
 
         assert!(params.get("startPosition").is_none());
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+    }
+
+    #[test]
+    fn connection_params_enable_bootstrap_broker_routing_only_for_bootstrap_connections() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "mapped:19092" }), false),
+            (serde_json::json!({ "bootstrapServers": "mapped:19092", "useBootstrapForBrokers": true }), true),
+            (serde_json::json!({ "zookeeperServers": "zk:2181", "useBootstrapForBrokers": true }), false),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(expected));
+            assert_eq!(params["connect_timeout_ms"].as_u64(), Some(cfg.connect_timeout_ms()));
+        }
     }
 
     #[test]
@@ -1210,6 +1607,8 @@ mod tests {
         assert_eq!(sub.name, "orders-service");
         assert_eq!(sub.sub_type, "consumer-group");
         assert_eq!(sub.msg_backlog, 11); // (10-3) + (12-8)
+        assert_eq!(sub.backlog_unavailable, Some(false));
+        assert_eq!(sub.online_members, Some(0));
         assert!(sub.consumers.is_empty());
     }
 
@@ -1245,6 +1644,8 @@ mod tests {
         assert_eq!(sub.name, "live-service");
         assert_eq!(sub.msg_backlog, 0);
         assert_eq!(sub.consumers.len(), 1);
+        assert_eq!(sub.online_members, Some(1));
+        assert_eq!(sub.backlog_unavailable, Some(true));
         assert_eq!(sub.consumers[0].consumer_name, "consumer-events");
         assert_eq!(sub.consumers[0].address, "/10.0.0.10");
     }
@@ -1292,6 +1693,23 @@ mod tests {
             .expect("the group still has visible committed offsets");
 
         assert_eq!(sub.msg_backlog, 7); // only partition 0 contributes
+        assert_eq!(sub.backlog_unavailable, Some(true));
+    }
+
+    #[test]
+    fn kafka_subscription_from_group_row_preserves_unknown_members_and_backlog() {
+        let row = serde_json::json!({
+            "groupId": "orders-service",
+            "membersAvailable": false,
+            "members": [],
+            "committedOffsets": [{ "topic": "orders", "partition": 0, "offset": 3 }],
+            "endOffsets": []
+        });
+
+        let sub = kafka_subscription_from_group_row("orders-service", "orders", &row).unwrap();
+
+        assert_eq!(sub.online_members, None);
+        assert_eq!(sub.backlog_unavailable, Some(true));
     }
 
     #[test]
@@ -1335,6 +1753,208 @@ mod tests {
         assert!(!partitions.map(|p| p > 0).unwrap_or(false));
     }
 
+    async fn recoverable_test_admin() -> (KafkaAdmin, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("create fake Kafka agent directory");
+        let script = directory.path().join("agent.py");
+        let calls = directory.path().join("calls.txt");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+import time
+
+with open(sys.argv[1], "a") as calls:
+    calls.write("spawn\n")
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as calls:
+        calls.write(method + "\n")
+    if method in ("mq_create_topic", "mq_get_consumer_group_snapshot"):
+        time.sleep(60)
+    if method == "mq_delete_topic":
+        sys.exit(1)
+    if method == "mq_get_topic_config":
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                          "error": {"code": -1, "message": "Topic authorization failed"}}), flush=True)
+        continue
+    result = {"topics": [{"name": "orders", "internal": False}]} if method == "mq_list_topics" else {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake Kafka agent");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+        let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        config.query_timeout_secs = 1;
+        (KafkaAdmin::new(config, launch).await.expect("connect fake Kafka agent"), directory)
+    }
+
+    async fn assert_recovered_topics(admin: &KafkaAdmin) {
+        let topics = admin
+            .list_topics(
+                &NamespaceRef { tenant: "_kafka".to_string(), namespace: "_kafka".to_string() },
+                ListTopicsOpts::default(),
+            )
+            .await
+            .expect("the next request reconnects the Kafka agent");
+        assert_eq!(topics[0].name, "orders");
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_recovers_after_timeout_without_replaying_mutation() {
+        let (admin, directory) = recoverable_test_admin().await;
+        let error = admin.create_topic(&topic_ref(), Some(1)).await.unwrap_err();
+        assert!(error.contains("timed out"), "unexpected error: {error}");
+        assert_recovered_topics(&admin).await;
+
+        let calls = std::fs::read_to_string(directory.path().join("calls.txt")).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "spawn").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "connect").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "mq_create_topic").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_recovers_after_exit_without_replaying_mutation() {
+        let (admin, directory) = recoverable_test_admin().await;
+        admin.delete_topic(&topic_ref(), false).await.expect_err("the agent exited before replying");
+        assert_recovered_topics(&admin).await;
+
+        let calls = std::fs::read_to_string(directory.path().join("calls.txt")).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "spawn").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "connect").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "mq_delete_topic").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_hanging_snapshot_is_bounded_and_recovers() {
+        let (admin, directory) = recoverable_test_admin().await;
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(8), admin.get_kafka_consumer_group_snapshot()).await;
+        if result.is_err() {
+            // Dropping the old adapter also releases its blocked stdout worker.
+            drop(admin);
+            panic!("a stalled Kafka snapshot must have a finite outer RPC deadline");
+        }
+        let error = result.unwrap().unwrap_err();
+        assert!(error.contains("timed out"), "unexpected error: {error}");
+        assert_recovered_topics(&admin).await;
+
+        let calls = std::fs::read_to_string(directory.path().join("calls.txt")).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "spawn").count(), 2);
+        assert_eq!(calls.lines().filter(|line| *line == "connect").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_rpc_error_keeps_the_existing_process() {
+        let (admin, directory) = recoverable_test_admin().await;
+        let error = admin.get_topic_internal_stats(&topic_ref()).await.unwrap_err();
+        assert!(error.contains("Topic authorization failed"), "unexpected error: {error}");
+        assert_recovered_topics(&admin).await;
+
+        let calls = std::fs::read_to_string(directory.path().join("calls.txt")).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "spawn").count(), 1);
+        assert_eq!(calls.lines().filter(|line| *line == "connect").count(), 1);
+    }
+
+    async fn delayed_consumer_group_admin() -> (KafkaAdmin, tempfile::TempPath) {
+        let script_path = tempfile::NamedTempFile::new().expect("create test agent script").into_temp_path();
+        std::fs::write(
+            &script_path,
+            r#"import json
+import sys
+import time
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method in ("mq_get_consumer_group_snapshot", "mq_list_consumer_groups"):
+        assert request["params"]["timeout_ms"] == 1000, "forward the configured agent deadline"
+        time.sleep(1.2)
+    if method == "mq_list_consumer_groups" and request["params"].get("topic") == "denied":
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                          "error": {"code": -1, "message": "Group authorization failed"}}), flush=True)
+        continue
+    if method == "mq_get_consumer_group_snapshot":
+        result = {"groups": [
+            {"groupId": "orders-service", "state": "EMPTY", "topics": ["orders"],
+             "totalLag": 2, "lagAvailable": True},
+            {"groupId": "unreachable", "state": "UNKNOWN", "lagAvailable": False,
+             "error": "Consumer group details unavailable: timed out"},
+        ]}
+    elif method == "mq_list_consumer_groups":
+        result = {"groups": [
+            {"groupId": "orders-service", "members": [],
+             "committedOffsets": [{"topic": "orders", "partition": 0, "offset": 3}],
+             "endOffsets": [{"topic": "orders", "partition": 0, "offset": 5}]},
+            {"groupId": "unreachable", "members": [], "committedOffsets": []},
+        ]}
+    elif method == "mq_list_topics":
+        result = {"topics": [{"name": "orders", "internal": False}]}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                          "error": {"code": -1, "message": "Group authorization failed"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write test agent script");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python).with_args([script_path.to_string_lossy().to_string()]);
+        let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
+        let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        config.query_timeout_secs = 1;
+        (
+            KafkaAdmin {
+                client: Arc::new(Mutex::new(Some(client))),
+                message_count_client: Mutex::new(None),
+                config,
+                launch,
+            },
+            script_path,
+        )
+    }
+
+    #[tokio::test]
+    async fn consumer_group_snapshot_does_not_preempt_agent_partial_results() {
+        let (admin, _script) = delayed_consumer_group_admin().await;
+        let snapshot =
+            admin.get_kafka_consumer_group_snapshot().await.expect("receive the bounded agent's partial results");
+        assert_eq!(snapshot.groups.len(), 2);
+        assert_eq!(snapshot.groups[0].group_id, "orders-service");
+        assert_eq!(snapshot.groups[0].total_lag, Some(2));
+        assert!(!snapshot.groups[1].lag_available);
+        assert_eq!(snapshot.groups[1].error.as_deref(), Some("Consumer group details unavailable: timed out"));
+
+        // The deadline must not kill the shared agent and break the next tab's request.
+        let topics = admin
+            .list_topics(
+                &NamespaceRef { tenant: "_kafka".to_string(), namespace: "_kafka".to_string() },
+                ListTopicsOpts::default(),
+            )
+            .await
+            .expect("agent remains usable after a partial snapshot");
+        assert_eq!(topics[0].name, "orders");
+    }
+
+    #[tokio::test]
+    async fn topic_subscriptions_do_not_preempt_agent_partial_results() {
+        let (admin, _script) = delayed_consumer_group_admin().await;
+        let subscriptions = admin
+            .list_subscriptions(&TopicRef { topic: "orders".to_string(), ..topic_ref() })
+            .await
+            .expect("receive topic subscriptions");
+        assert_eq!(subscriptions.len(), 1);
+        assert_eq!(subscriptions[0].name, "orders-service");
+        assert_eq!(subscriptions[0].msg_backlog, 2);
+        let error =
+            admin.list_subscriptions(&TopicRef { topic: "denied".to_string(), ..topic_ref() }).await.unwrap_err();
+        assert!(error.contains("Group authorization failed"), "agent errors must remain visible: {error}");
+    }
+
     #[tokio::test]
     async fn topic_listing_does_not_preempt_agent_timeout_fallback() {
         let script_path = std::env::temp_dir().join(format!("dbx-kafka-topic-timeout-{}.py", uuid::Uuid::new_v4()));
@@ -1359,15 +1979,17 @@ for line in sys.stdin:
         .expect("write test agent script");
 
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let client = AgentDriverClient::spawn(
-            AgentLaunchSpec::new(python).with_args([script_path.to_string_lossy().to_string()]),
-        )
-        .await
-        .expect("spawn test agent");
+        let launch = AgentLaunchSpec::new(python).with_args([script_path.to_string_lossy().to_string()]);
+        let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
         // The delayed response models the Kafka agent returning its fallback after metadata timeout.
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
-        let admin = KafkaAdmin { client: Arc::new(Mutex::new(client)), config };
+        let admin = KafkaAdmin {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config,
+            launch,
+        };
 
         let result = admin
             .list_topics(
@@ -1381,5 +2003,320 @@ for line in sys.stdin:
         let topics = result.expect("topic listing should wait for the agent response");
         assert_eq!(topics.len(), 1);
         assert_eq!(topics[0].name, "delayed");
+    }
+
+    #[test]
+    fn primary_endpoint_parses_bootstrap_schemes_ipv6_and_zookeeper() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "10.0.1.5:9092" }), Some(("10.0.1.5".to_string(), 9092))),
+            (
+                serde_json::json!({ "bootstrapServers": "PLAINTEXT://10.0.1.5:9092" }),
+                Some(("10.0.1.5".to_string(), 9092)),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "SASL_SSL://kafka_broker:9093,broker2:9093" }),
+                Some(("kafka_broker".to_string(), 9093)),
+            ),
+            (
+                serde_json::json!({ "bootstrapServers": "[2001:db8::1]:19092" }),
+                Some(("2001:db8::1".to_string(), 19092)),
+            ),
+            (serde_json::json!({ "bootstrap_servers": "SSL://[::1]:9093" }), Some(("::1".to_string(), 9093))),
+            (serde_json::json!({ "bootstrapServers": "broker:0" }), None),
+            (serde_json::json!({ "bootstrapServers": "broker" }), None),
+            (
+                serde_json::json!({ "connectionSource": "zookeeper", "zookeeperServers": "zk-1:2181,zk-2:2181/kafka" }),
+                Some(("zk-1".to_string(), 2181)),
+            ),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            assert_eq!(primary_endpoint(&cfg), expected);
+        }
+    }
+
+    #[test]
+    fn connection_params_apply_connect_override_and_auto_route_single_bootstrap() {
+        for (bootstrap, override_host, override_port, expected_bootstrap) in [
+            ("10.0.1.5:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("broker.internal:9092", "127.0.0.1", 54321, "127.0.0.1:54321"),
+            ("PLAINTEXT://10.0.1.5:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("SASL_SSL://broker.internal:9093", "127.0.0.1", 19093, "127.0.0.1:19093"),
+            ("[2001:db8::1]:9092", "127.0.0.1", 19092, "127.0.0.1:19092"),
+            ("10.0.1.5:9092", "::1", 19092, "[::1]:19092"),
+            ("127.0.0.1:9093", "127.0.0.1", 54321, "127.0.0.1:54321"),
+        ] {
+            let cfg = kafka_config(serde_json::json!({ "bootstrapServers": bootstrap }), MqAuth::None, false)
+                .with_connect_override(override_host, override_port);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["bootstrap_servers"].as_str(), Some(expected_bootstrap), "{bootstrap}");
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(true), "{bootstrap}");
+            assert_eq!(
+                configured_discovery_target(&cfg),
+                format!("Kafka bootstrap servers: {expected_bootstrap}"),
+                "{bootstrap}"
+            );
+
+            let peek = peek_messages_params(&cfg, &topic_ref(), 10, PeekMessagesOptions::default());
+            assert_eq!(
+                peek.pointer("/connection/bootstrap_servers").and_then(|v| v.as_str()),
+                Some(expected_bootstrap)
+            );
+            assert_eq!(peek.pointer("/connection/use_bootstrap_for_brokers").and_then(|v| v.as_bool()), Some(true));
+        }
+    }
+
+    #[test]
+    fn connection_params_preserve_loopback_multi_bootstrap_zookeeper_and_controller_rules_under_override() {
+        // Same-endpoint loopback SSH tunnel keeps broker routing off unless explicitly toggled.
+        let same_loopback =
+            kafka_config(serde_json::json!({ "bootstrapServers": "127.0.0.1:9093" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 9093);
+        let params = build_connection_params(&same_loopback);
+        assert_eq!(params["bootstrap_servers"].as_str(), Some("127.0.0.1:9093"));
+        assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        let explicit_loopback = kafka_config(
+            serde_json::json!({ "bootstrapServers": "127.0.0.1:9093", "useBootstrapForBrokers": true }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 9093);
+        assert_eq!(build_connection_params(&explicit_loopback)["use_bootstrap_for_brokers"].as_bool(), Some(true));
+
+        // Multi-bootstrap rewrites bootstrap to the tunnel without auto-enabling single-broker routing.
+        let multi =
+            kafka_config(serde_json::json!({ "bootstrapServers": "10.0.1.5:9092,10.0.1.6:9092" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 19092);
+        let multi_params = build_connection_params(&multi);
+        assert_eq!(multi_params["bootstrap_servers"].as_str(), Some("127.0.0.1:19092"));
+        assert_eq!(multi_params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        // ZooKeeper discovery must not fabricate bootstrap_servers from connect_override.
+        let zk = kafka_config(
+            serde_json::json!({
+                "connectionSource": "zookeeper",
+                "zookeeperServers": "zk-1:2181/kafka",
+                "useBootstrapForBrokers": true
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 12181);
+        let zk_params = build_connection_params(&zk);
+        assert_eq!(zk_params["bootstrap_servers"].as_str(), Some(""));
+        assert_eq!(zk_params["zookeeper_connect_string"].as_str(), Some("zk-1:2181/kafka"));
+        assert_eq!(zk_params["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        // Stale properties["bootstrap.servers"] cannot bypass an active connect_override.
+        let with_props = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "properties": {
+                    "bootstrap.servers": "10.0.1.5:9092",
+                    "client.id": "dbx"
+                }
+            }),
+            MqAuth::None,
+            false,
+        );
+        assert_eq!(
+            build_connection_params(&with_props).pointer("/properties/bootstrap.servers").and_then(|v| v.as_str()),
+            Some("10.0.1.5:9092")
+        );
+        let tunneled_props = build_connection_params(&with_props.with_connect_override("127.0.0.1", 19092));
+        assert!(tunneled_props.pointer("/properties/bootstrap.servers").is_none());
+        assert_eq!(tunneled_props.pointer("/properties/client.id").and_then(|v| v.as_str()), Some("dbx"));
+
+        // bootstrap.controllers is incompatible with single-broker routing, so do not auto-enable it.
+        let controllers = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "properties": { "bootstrap.controllers": "10.0.1.5:9093" }
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        assert_eq!(build_connection_params(&controllers)["use_bootstrap_for_brokers"].as_bool(), Some(false));
+
+        let explicit_controllers = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.0.1.5:9092",
+                "useBootstrapForBrokers": true,
+                "properties": { "bootstrap.controllers": "10.0.1.5:9093" }
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        assert_eq!(build_connection_params(&explicit_controllers)["use_bootstrap_for_brokers"].as_bool(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_connect_and_test_connection_both_use_tunneled_endpoint() {
+        let directory = tempfile::tempdir().expect("create fake Kafka agent directory");
+        let script = directory.path().join("agent.py");
+        let recorded = directory.path().join("requests.jsonl");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as out:
+        out.write(json.dumps({"method": method, "params": request.get("params", {})}) + "\n")
+    if method == "handshake":
+        result = {"capabilities": ["mq_connect", "mq_test_connection", "kafka_bootstrap_broker_routing"]}
+    elif method == "test_connection":
+        result = {"ok": True, "clusterId": "tunnel-cluster", "brokers": [{"id": 1, "host": "10.20.30.40", "port": 9092}], "aclEnabled": True}
+    else:
+        result = {"ok": True}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write fake Kafka agent");
+
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), recorded.to_string_lossy().to_string()]);
+        let cfg = kafka_config(serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), MqAuth::None, false)
+            .with_connect_override("127.0.0.1", 19092);
+
+        let admin = KafkaAdmin::new(cfg, launch).await.expect("connect via tunneled endpoint");
+        let info = admin.test_connection().await.expect("test_connection via tunneled endpoint");
+        assert_eq!(info.extra.get("clusterId").and_then(|v| v.as_str()), Some("tunnel-cluster"));
+        drop(admin);
+
+        let lines = std::fs::read_to_string(&recorded).expect("read recorded requests");
+        let requests: Vec<serde_json::Value> =
+            lines.lines().map(|line| serde_json::from_str(line).expect("parse request")).collect();
+        for expected_method in ["connect", "test_connection"] {
+            let req = requests
+                .iter()
+                .find(|entry| entry["method"] == expected_method)
+                .unwrap_or_else(|| panic!("missing {expected_method} RPC"));
+            assert_eq!(
+                req.pointer("/params/connection/bootstrap_servers").and_then(|v| v.as_str()),
+                Some("127.0.0.1:19092"),
+                "{expected_method}"
+            );
+            assert_eq!(
+                req.pointer("/params/connection/use_bootstrap_for_brokers").and_then(|v| v.as_bool()),
+                Some(true),
+                "{expected_method}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn kafka_agent_rejects_tunneled_broker_routing_without_capability_and_multi_bootstrap_override() {
+        let directory = tempfile::tempdir().expect("create fake Kafka agent directory");
+        let script = directory.path().join("legacy_agent.py");
+        let calls = directory.path().join("calls.txt");
+        std::fs::write(
+            &script,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    with open(sys.argv[1], "a") as out:
+        out.write(request["method"] + "\n")
+    result = {"capabilities": ["mq_connect"]} if request["method"] == "handshake" else {"ok": True}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write legacy fake agent");
+
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python)
+            .with_args([script.to_string_lossy().to_string(), calls.to_string_lossy().to_string()]);
+
+        let multi_cfg = kafka_config(
+            serde_json::json!({
+                "bootstrapServers": "10.20.30.40:9092,10.20.30.41:9092",
+                "useBootstrapForBrokers": true
+            }),
+            MqAuth::None,
+            false,
+        )
+        .with_connect_override("127.0.0.1", 19092);
+        let multi_err = KafkaAdmin::new(multi_cfg, launch.clone())
+            .await
+            .err()
+            .expect("explicit bootstrap broker routing must reject multiple bootstrap servers");
+        assert_eq!(
+            multi_err,
+            "Using the bootstrap address for broker connections requires exactly one bootstrap server"
+        );
+        assert!(!calls.exists(), "multi-bootstrap validation should fail before spawning agent");
+
+        let tunneled_cfg =
+            kafka_config(serde_json::json!({ "bootstrapServers": "10.20.30.40:9092" }), MqAuth::None, false)
+                .with_connect_override("127.0.0.1", 19092);
+        let cap_err = KafkaAdmin::new(tunneled_cfg, launch)
+            .await
+            .err()
+            .expect("legacy agent without broker routing capability should fail");
+        assert!(cap_err.contains("Update the Apache Kafka driver"), "{cap_err}");
+        let recorded_calls = std::fs::read_to_string(&calls).expect("read legacy agent calls");
+        assert_eq!(recorded_calls.lines().collect::<Vec<_>>(), vec!["handshake"]);
+    }
+
+    #[tokio::test]
+    async fn consumer_group_snapshot_propagates_consumer_host_and_tolerates_legacy_rows() {
+        let script_path = tempfile::NamedTempFile::new().expect("create test agent script").into_temp_path();
+        std::fs::write(
+            &script_path,
+            r#"import json
+import sys
+
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "mq_get_consumer_group_snapshot":
+        result = {"groups": [{
+            "groupId": "orders-service",
+            "state": "STABLE",
+            "simpleGroup": False,
+            "memberCount": 1,
+            "topics": ["orders"],
+            "totalLag": 7,
+            "lagAvailable": True,
+            "partitions": [
+                {"topic": "orders", "partition": 0, "leaderHost": "192.0.2.10", "consumerHost": "/10.0.0.5", "currentOffset": 5, "endOffset": 10, "lag": 5},
+                {"topic": "orders", "partition": 1, "leaderHost": "192.0.2.11", "currentOffset": 8, "endOffset": 10, "lag": 2},
+                {"topic": "orders", "partition": 2, "leaderHost": "192.0.2.12", "consumerHost": None, "currentOffset": 10, "endOffset": 10, "lag": 0}
+            ]
+        }]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+        )
+        .expect("write test agent script");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let launch = AgentLaunchSpec::new(python).with_args([script_path.to_string_lossy().to_string()]);
+        let client = AgentDriverClient::spawn(launch.clone()).await.expect("spawn test agent");
+        let config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
+        let admin = KafkaAdmin {
+            client: Arc::new(Mutex::new(Some(client))),
+            message_count_client: Mutex::new(None),
+            config,
+            launch,
+        };
+
+        let snapshot = admin.get_kafka_consumer_group_snapshot().await.expect("decode consumer group snapshot");
+        let partitions = &snapshot.groups[0].partitions;
+        assert_eq!(partitions[0].leader_host.as_deref(), Some("192.0.2.10"));
+        assert_eq!(partitions[0].consumer_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(partitions[1].leader_host.as_deref(), Some("192.0.2.11"));
+        assert_eq!(partitions[1].consumer_host, None);
+        // The agent serializes nulls on the wire, so an unassigned partition arrives as
+        // an explicit null rather than a missing key.
+        assert_eq!(partitions[2].leader_host.as_deref(), Some("192.0.2.12"));
+        assert_eq!(partitions[2].consumer_host, None);
     }
 }

@@ -1,21 +1,25 @@
 import { foldService, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
-import type { DatabaseType } from "@/types/database";
+import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
+import { supportsSqlRegionFolding } from "./sqlRegionDialectPolicy";
 
 // `@lezer/common` is only a transitive dependency here (see sqlSyntaxTreeWindow.ts's comment on
 // the same pattern), so derive the node types structurally instead of importing them.
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolve"]>;
 type Tree = ReturnType<typeof syntaxTree>;
 
-interface FoldRange {
+export interface FoldRange {
   from: number;
   to: number;
 }
 
 // `@codemirror/lang-sql`'s grammar is deliberately shallow (see its `foldNodeProp`, which only
 // covers the flat `Statement` and `BlockComment` nodes). This service adds structure-aware folds
-// for procedural blocks and query expressions without replacing CodeMirror's native folds.
+// for procedural blocks and parenthesized query expressions without replacing CodeMirror's native
+// folds.
 //
 // Scoped to `BEGIN...END` and `CASE...END` (issue #6574) -- `BEGIN TRY`/`END TRY` and
 // `BEGIN CATCH`/`END CATCH` fall out of this for free, since `BEGIN` is matched regardless of a
@@ -37,10 +41,90 @@ const TRACKED_END_CONTINUATIONS = new Set(["CASE", "TRY", "CATCH"]);
 // the stack; nothing on it belongs to them.
 const UNTRACKED_END_CONTINUATIONS = new Set(["IF", "WHILE", "LOOP"]);
 
-// A comment is legal SQL wherever whitespace is, so "END /* note */ CASE" must still read as a
-// continuation; this matches a run of pure whitespace and/or `--`/`/* */` comments so real code
-// between the two words (e.g. a `;` starting an unrelated statement) still fails the check.
-const GAP_IS_WHITESPACE_OR_COMMENT = /^(?:\s|--[^\n]*|\/\*[\s\S]*?\*\/)*$/;
+// Comments are legal wherever whitespace is, so "END /* note */ CASE" is still a
+// continuation. Scan once: a repeated regex can split a long `-----` comment in
+// exponentially many ways when a label or other code follows it.
+function gapIsWhitespaceOrComment(gap: string): boolean {
+  let index = 0;
+  while (index < gap.length) {
+    if (/\s/.test(gap[index])) {
+      index++;
+    } else if (gap.startsWith("--", index)) {
+      const newline = gap.indexOf("\n", index + 2);
+      if (newline < 0) return true;
+      index = newline + 1;
+    } else if (gap.startsWith("/*", index)) {
+      let depth = 1;
+      index += 2;
+      while (depth > 0 && index < gap.length) {
+        if (gap.startsWith("/*", index)) {
+          depth++;
+          index += 2;
+        } else if (gap.startsWith("*/", index)) {
+          depth--;
+          index += 2;
+        } else {
+          index++;
+        }
+      }
+      if (depth > 0) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A continuation word must also sit on the `END`'s own line: `END IF`/`END WHILE`/`END LOOP`/
+// `END CASE`/`END TRY`/`END CATCH` are single-line closers, while T-SQL routinely writes the next
+// statement's `IF` on the line right after a block's bare `END`. The whitespace-only gap check
+// cannot tell the two apart -- a line break is whitespace -- so "END\n\nIF @b = 2" used to read as
+// MySQL's `END IF`: that `END` never popped, the enclosing `BEGIN` stayed on the stack, and both
+// its fold marker and its BEGIN/END match highlight disappeared as soon as a second
+// `IF ... BEGIN ... END` followed the first (dbx#15561).
+function isEndContinuation(state: EditorState, end: SyntaxNode, next: SyntaxNode | undefined): next is SyntaxNode {
+  if (!next) return false;
+  if (state.doc.lineAt(end.to).number !== state.doc.lineAt(next.from).number) return false;
+  return gapIsWhitespaceOrComment(state.sliceDoc(end.to, next.from));
+}
+
+// `END IF` / `END WHILE` / `END LOOP` are statements in their own right, so MySQL and PL/SQL always
+// terminate them with `;`. A one-line T-SQL script can instead put the *next* statement's opener in
+// that same slot (`... END IF @b = 2 BEGIN ...`), which the same-line check alone still reads as a
+// continuation of a construct this service never pushed. Treat end-of-document as a terminator so
+// an unfinished `END IF` keeps the previous, harmless behaviour while the user is still typing.
+// MySQL's `END WHILE lbl;` and Oracle's `END LOOP label;` carry one trailing label identifier
+// (the `LEAVE lbl` idiom) before the terminator, so a single optional identifier is tolerated too.
+function endsStatement(state: EditorState, node: SyntaxNode): boolean {
+  const doc = state.doc;
+  let pos = node.to;
+  let labelAllowed = true;
+  while (pos < doc.length) {
+    const char = state.sliceDoc(pos, pos + 1);
+    if (/\s/.test(char)) {
+      pos++;
+      continue;
+    }
+    if (char === "-" && state.sliceDoc(pos, pos + 2) === "--") {
+      pos = doc.lineAt(pos).to + 1;
+      continue;
+    }
+    if (char === "/" && state.sliceDoc(pos, pos + 2) === "/*") {
+      const commentEnd = state.sliceDoc(pos, Math.min(doc.length, pos + 4096)).indexOf("*/");
+      if (commentEnd < 0) return true;
+      pos += commentEnd + 2;
+      continue;
+    }
+    if (labelAllowed && /[A-Za-z_$]/.test(char)) {
+      labelAllowed = false;
+      pos++;
+      while (pos < doc.length && /[A-Za-z0-9_$]/.test(state.sliceDoc(pos, pos + 1))) pos++;
+      continue;
+    }
+    return char === ";";
+  }
+  return true;
+}
 
 // T-SQL transaction openers do not have a matching `END`, so they must not consume the closer
 // of an enclosing procedural `BEGIN...END` block. Match complete keyword tokens only: `TRAN` is
@@ -49,14 +133,14 @@ const SQLSERVER_TRANSACTION_BEGIN_WORDS = new Set(["TRAN", "TRANSACTION"]);
 
 function isSqlServerTransactionBegin(state: EditorState, tokens: SyntaxNode[], index: number): boolean {
   const next = tokens[index + 1];
-  if (!next || !GAP_IS_WHITESPACE_OR_COMMENT.test(state.sliceDoc(tokens[index].to, next.from))) return false;
+  if (!next || !gapIsWhitespaceOrComment(state.sliceDoc(tokens[index].to, next.from))) return false;
 
   const nextText = state.sliceDoc(next.from, next.to).toUpperCase();
   if (SQLSERVER_TRANSACTION_BEGIN_WORDS.has(nextText)) return true;
   if (nextText !== "DISTRIBUTED") return false;
 
   const transaction = tokens[index + 2];
-  return Boolean(transaction && GAP_IS_WHITESPACE_OR_COMMENT.test(state.sliceDoc(next.to, transaction.from)) && state.sliceDoc(transaction.from, transaction.to).toUpperCase() === "TRANSACTION");
+  return Boolean(transaction && gapIsWhitespaceOrComment(state.sliceDoc(next.to, transaction.from)) && state.sliceDoc(transaction.from, transaction.to).toUpperCase() === "TRANSACTION");
 }
 
 // Keyed by the `Tree` instance (not `Text`): the syntax tree is also invalidated when the SQL
@@ -65,6 +149,7 @@ function isSqlServerTransactionBegin(state: EditorState, tokens: SyntaxNode[], i
 // background -- both produce a new `Tree` without a new `Text`, so keying on `Text` alone would
 // keep serving ranges computed from a stale or partial parse.
 const rangeCache = new WeakMap<Tree, Map<string, Map<number, FoldRange>>>();
+const blockPairsCache = new WeakMap<Tree, Array<{ opener: SyntaxNode; closer: SyntaxNode }>>();
 
 function addMultilineFoldRange(state: EditorState, ranges: Map<number, FoldRange>, openerPosition: number, endPosition: number, overwrite = false) {
   const openerLine = state.doc.lineAt(openerPosition);
@@ -94,19 +179,13 @@ function queryScopeEnd(state: EditorState, scope: SyntaxNode): number {
   return end;
 }
 
-function isQueryParens(state: EditorState, node: SyntaxNode): boolean {
-  for (let child = node.firstChild; child; child = child.nextSibling) {
-    if (child.name === "(" || child.name === "LineComment" || child.name === "BlockComment") continue;
-    if (child.name !== "Keyword") return false;
-    const keyword = state.sliceDoc(child.from, child.to).toUpperCase();
-    return keyword === "SELECT" || keyword === "WITH";
-  }
-  return false;
-}
+type QueryKeyword = "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UNION";
+
+const QUERY_START_KEYWORDS = new Set<QueryKeyword>(["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"]);
 
 interface QueryScopeTokens {
   scope: SyntaxNode;
-  tokens: Array<{ from: number; keyword: "SELECT" | "UNION" }>;
+  tokens: Array<{ from: number; keyword: QueryKeyword }>;
   hasUnion: boolean;
 }
 
@@ -131,12 +210,15 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
   const scopes = new Map<string, QueryScopeTokens>();
   tree.iterate({
     enter(node) {
-      if (node.name === "Parens" && isQueryParens(state, node.node)) {
+      // Fold any multiline parenthesized expression, including large `IN (...)`
+      // value lists. The opening line remains visible so the surrounding SQL
+      // structure is still readable while the contents can be collapsed.
+      if (node.name === "Parens") {
         addMultilineFoldRange(state, ranges, node.from, queryScopeEnd(state, node.node));
       }
       if (node.name !== "Keyword") return;
-      const keyword = state.sliceDoc(node.from, node.to).toUpperCase();
-      if (keyword !== "SELECT" && keyword !== "UNION") return;
+      const keyword = state.sliceDoc(node.from, node.to).toUpperCase() as QueryKeyword;
+      if (!QUERY_START_KEYWORDS.has(keyword) && keyword !== "UNION") return;
       const scope = queryParent(node.node);
       if (!scope) return;
       const key = queryScopeKey(scope);
@@ -148,15 +230,30 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
   });
 
   for (const { scope, tokens, hasUnion } of scopes.values()) {
-    if (!hasUnion) continue;
-    const branchRanges = collectUnionBranchFoldRanges(tokens, queryScopeEnd(state, scope));
-    for (const range of branchRanges) {
-      addMultilineFoldRange(state, ranges, range.from, range.to);
+    const scopeEnd = queryScopeEnd(state, scope);
+    if (hasUnion) {
+      const branchTokens = tokens.filter((token): token is { from: number; keyword: "SELECT" | "UNION" } => token.keyword === "SELECT" || token.keyword === "UNION");
+      const branchRanges = collectUnionBranchFoldRanges(branchTokens, scopeEnd);
+      for (const range of branchRanges) {
+        addMultilineFoldRange(state, ranges, range.from, range.to);
+      }
+      continue;
+    }
+
+    // A top-level query statement is a foldable region in DataGrip-style editors.
+    // Nested queries already belong to a parenthesized scope, whose surrounding
+    // parentheses provide the fold marker. Use the first query keyword in a
+    // statement so INSERT ... SELECT and MERGE-like clauses do not create
+    // duplicate ranges for their inner query keywords.
+    if (scope.name === "Statement") {
+      const queryStart = tokens.find((token) => QUERY_START_KEYWORDS.has(token.keyword));
+      if (queryStart) addMultilineFoldRange(state, ranges, queryStart.from, scopeEnd);
     }
   }
 }
 
 function addRestRequestFoldRanges(state: EditorState, ranges: Map<number, FoldRange>, databaseType?: DatabaseType): boolean {
+  if (databaseType && !isElasticsearchCompatibleDatabaseType(databaseType) && !isMeilisearchDatabaseType(databaseType) && !isSolrDatabaseType(databaseType)) return false;
   const requests = elasticsearchRestRequestRanges(state.doc.toString(), databaseType ?? "elasticsearch");
   if (requests.length === 0) return false;
 
@@ -166,22 +263,9 @@ function addRestRequestFoldRanges(state: EditorState, ranges: Map<number, FoldRa
   return true;
 }
 
-function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType): Map<number, FoldRange> {
-  const tree = syntaxTree(state);
-  const cacheByDatabaseType = rangeCache.get(tree);
-  const cacheKey = databaseType ?? "auto-detect";
-  const cached = cacheByDatabaseType?.get(cacheKey);
+function sqlBlockPairs(state: EditorState, tree: Tree) {
+  const cached = blockPairsCache.get(tree);
   if (cached) return cached;
-
-  const byOpenerLine = new Map<number, FoldRange>();
-  const isRestDocument = addRestRequestFoldRanges(state, byOpenerLine, databaseType);
-  if (isRestDocument) {
-    const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
-    nextCacheByDatabaseType.set(cacheKey, byOpenerLine);
-    rangeCache.set(tree, nextCacheByDatabaseType);
-    return byOpenerLine;
-  }
-
   const tokens: SyntaxNode[] = [];
   tree.iterate({
     enter(node) {
@@ -189,46 +273,92 @@ function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType)
     },
   });
 
+  const pairs: Array<{ opener: SyntaxNode; closer: SyntaxNode }> = [];
   const stack: SyntaxNode[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     const text = state.sliceDoc(token.from, token.to).toUpperCase();
     if (text === "END") {
       const next = tokens[i + 1];
-      const continuation = next && GAP_IS_WHITESPACE_OR_COMMENT.test(state.sliceDoc(token.to, next.from)) ? state.sliceDoc(next.from, next.to).toUpperCase() : null;
+      const continuation = isEndContinuation(state, token, next) ? state.sliceDoc(next.from, next.to).toUpperCase() : null;
       if (continuation && UNTRACKED_END_CONTINUATIONS.has(continuation)) {
-        i++; // "END IF"/"END WHILE"/... -- closes something we don't track; skip past it untouched
-        continue;
-      }
-      if (continuation && TRACKED_END_CONTINUATIONS.has(continuation)) i++; // "END CASE" -- consume the word, not a new opener
-      const opener = stack.pop();
-      if (opener) {
-        const openerLine = state.doc.lineAt(opener.to);
-        const endLine = state.doc.lineAt(token.from);
-        // Same source line as its opener (e.g. "BEGIN END"): nothing to collapse, and the
-        // from/to formula below would otherwise invert (from > to) since `from` is the end of
-        // that shared line while `to` is a position earlier on it.
-        if (openerLine.number !== endLine.number) {
-          addMultilineFoldRange(state, byOpenerLine, opener.from, token.from, true);
+        if (endsStatement(state, next!)) {
+          i++; // "END IF"/"END WHILE"/... -- closes something we don't track; skip past it untouched
+          continue;
         }
+      } else if (continuation && TRACKED_END_CONTINUATIONS.has(continuation)) {
+        i++; // "END CASE" -- consume the word, not a new opener
       }
+      const opener = stack.pop();
+      if (opener) pairs.push({ opener, closer: token });
     } else if (BLOCK_OPENERS.has(text) && (text !== "BEGIN" || !isSqlServerTransactionBegin(state, tokens, i))) {
       stack.push(token);
     }
   }
+  blockPairsCache.set(tree, pairs);
+  return pairs;
+}
 
-  addQueryStructureFoldRanges(state, tree, byOpenerLine);
+export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state)): Map<number, FoldRange> {
+  const cacheByDatabaseType = rangeCache.get(tree);
+  const cacheKey = databaseType ?? "auto-detect";
+  const cached = cacheByDatabaseType?.get(cacheKey);
+  if (cached) return cached;
 
+  const byOpenerLine = new Map<number, FoldRange>();
+  if (!addRestRequestFoldRanges(state, byOpenerLine, databaseType)) {
+    for (const { opener, closer } of sqlBlockPairs(state, tree)) {
+      addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
+    }
+    addQueryStructureFoldRanges(state, tree, byOpenerLine);
+    if (supportsSqlRegionFolding(databaseType)) {
+      for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);
+    }
+  }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
   nextCacheByDatabaseType.set(cacheKey, byOpenerLine);
   rangeCache.set(tree, nextCacheByDatabaseType);
   return byOpenerLine;
 }
 
-/** Creates folding for REST requests, procedural blocks, query parentheses, and UNION branches. */
-export function createSqlBlockFoldService(databaseType?: DatabaseType) {
+const matchingBlockKeyword = Decoration.mark({ class: "cm-matchingBracket" });
+
+function beginEndDecorations(state: EditorState): DecorationSet {
+  const selection = state.selection.main;
+  if (!selection.empty) return Decoration.none;
+  const tree = syntaxTree(state);
+  for (const side of [-1, 1] as const) {
+    const token = tree.resolveInner(selection.head, side);
+    if (token.name !== "Keyword" || !/^(BEGIN|END)$/i.test(state.sliceDoc(token.from, token.to))) continue;
+    const pair = sqlBlockPairs(state, tree).find(({ opener, closer }) => (opener.from === token.from || closer.from === token.from) && state.sliceDoc(opener.from, opener.to).toUpperCase() === "BEGIN");
+    if (pair) return Decoration.set([matchingBlockKeyword.range(pair.opener.from, pair.opener.to), matchingBlockKeyword.range(pair.closer.from, pair.closer.to)]);
+  }
+  return Decoration.none;
+}
+
+export const sqlBeginEndMatching = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+
+    constructor(view: EditorView) {
+      this.decorations = beginEndDecorations(view.state);
+    }
+
+    update(update: ViewUpdate) {
+      if (update.selectionSet || update.docChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+        this.decorations = beginEndDecorations(update.state);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+/** Creates folding for REST requests, SQL regions, procedural blocks, query regions, parentheses, and UNION branches. */
+export function createSqlBlockFoldService(databaseType?: DatabaseType | (() => DatabaseType | undefined), cachedRange?: (state: EditorState, lineStart: number) => FoldRange | null | undefined) {
   return foldService.of((state, lineStart) => {
-    const range = computeBlockFoldRanges(state, databaseType).get(state.doc.lineAt(lineStart).number);
+    const cached = cachedRange?.(state, lineStart);
+    if (cached !== undefined) return cached;
+    const range = computeBlockFoldRanges(state, typeof databaseType === "function" ? databaseType() : databaseType).get(state.doc.lineAt(lineStart).number);
     return range ?? null;
   });
 }

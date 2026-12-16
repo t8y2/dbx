@@ -79,7 +79,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
     /**
      * Wrap {@link AbstractJdbcAgent#resultValue} so PostGIS-style {@code geometry}
      * and {@code geography} columns are decoded into WKT (matching the native
-     * tokio_postgres path in {@code crates/dbx-drivers/src/db/postgres.rs}).
+     * tokio_postgres path in {@code crates/dbx-driver-postgres/src/postgres.rs}).
      */
     private JdbcExecutor.ColumnAwareResultValueReader geometryAwareResolver() {
         return (rs, index, sqlType, columnTypeName) -> {
@@ -280,12 +280,13 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             // Table comment is optional; DDL generation should still succeed without it.
         }
 
+        List<ColumnInfo> columns = attributeCache == null
+            ? getColumns(schema, table)
+            : getColumns(schema, table, attributeCache);
         return DdlBuilder.buildTableDdl(
             schema,
             table,
-            attributeCache == null
-                ? getColumns(schema, table)
-                : getColumns(schema, table, attributeCache),
+            postgresDdlColumns(columns),
             indexes,
             foreignKeys,
             checkConstraints,
@@ -405,11 +406,21 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         return unchecked(() -> {
             Set<String> primaryKeys = primaryKeys(schema, table, attributeCache);
             List<ColumnInfo> result = new ArrayList<>();
+            // Legacy serial columns own their sequence with an AUTO ('a') dependency;
+            // identity columns use an INTERNAL ('i') dependency and stay unmarked.
             String sql = "SELECT a.attname AS column_name, " +
                 profile.catalogBuiltinFunction("format_type") + "(a.atttypid, a.atttypmod) AS data_type, " +
                 "NOT a.attnotnull AS is_nullable, " +
                 profile.catalogPrefixedFunction("get_expr") + "(ad.adbin, ad.adrelid) AS column_default, " +
                 profile.catalogBuiltinFunction("col_description") + "(a.attrelid, a.attnum) AS column_comment, " +
+                "CASE WHEN a.atttypid IN (20, 21, 23) AND serial_seq.oid IS NOT NULL " +
+                "AND " + profile.catalogPrefixedFunction("get_expr") + "(ad.adbin, ad.adrelid) = " +
+                "format('nextval(%L::regclass)', serial_seq.oid::regclass::text) " +
+                "THEN CASE a.atttypid " +
+                "WHEN 21 THEN 'smallserial' " +
+                "WHEN 23 THEN 'serial' " +
+                "WHEN 20 THEN 'bigserial' " +
+                "END ELSE NULL END AS column_extra, " +
                 "CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 " +
                 "THEN ((a.atttypmod - 4) >> 16) & 65535 ELSE NULL END AS numeric_precision, " +
                 "CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 " +
@@ -421,6 +432,24 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                 "JOIN " + profile.catalogRelation("class") + " c ON c.oid = a.attrelid " +
                 "JOIN " + profile.catalogRelation("namespace") + " n ON n.oid = c.relnamespace " +
                 "LEFT JOIN " + profile.catalogRelation("attrdef") + " ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum " +
+                "LEFT JOIN " + profile.catalogRelation("class") + " serial_seq ON serial_seq.oid = (" +
+                "SELECT sequence_dep.objid " +
+                "FROM " + profile.catalogRelation("depend") + " sequence_dep " +
+                "JOIN " + profile.catalogRelation("class") + " sequence_class " +
+                "ON sequence_class.oid = sequence_dep.objid AND sequence_class.relkind = 'S' " +
+                "WHERE sequence_dep.classid = " + catalogRegclass("class") + " " +
+                "AND sequence_dep.objsubid = 0 " +
+                "AND sequence_dep.refclassid = " + catalogRegclass("class") + " " +
+                "AND sequence_dep.refobjid = a.attrelid AND sequence_dep.refobjsubid = a.attnum " +
+                "AND sequence_dep.deptype = 'a' AND EXISTS (" +
+                "SELECT 1 FROM " + profile.catalogRelation("depend") + " serial_default_dep " +
+                "WHERE serial_default_dep.classid = " + catalogRegclass("attrdef") + " " +
+                "AND serial_default_dep.objid = ad.oid AND serial_default_dep.objsubid = 0 " +
+                "AND serial_default_dep.refclassid = " + catalogRegclass("class") + " " +
+                "AND serial_default_dep.refobjid = sequence_dep.objid " +
+                "AND serial_default_dep.refobjsubid = 0 AND serial_default_dep.deptype = 'n'" +
+                ") ORDER BY sequence_dep.objid LIMIT 1) " +
+                "AND serial_seq.relkind = 'S' " +
                 "WHERE n.nspname = ? AND c.relname = ? " +
                 "AND a.attnum > 0 AND NOT a.attisdropped " +
                 "ORDER BY a.attnum";
@@ -436,7 +465,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                             rs.getBoolean("is_nullable"),
                             rs.getString("column_default"),
                             primaryKeys.contains(colName),
-                            null,
+                            rs.getString("column_extra"),
                             rs.getString("column_comment"),
                             intObject(rs, "numeric_precision"),
                             intObject(rs, "numeric_scale"),
@@ -542,10 +571,14 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             // dropped; their text comes from pg_get_indexdef instead of a.attname, and
             // is_expression records which case applied so Rust never has to guess from
             // characters in the text (#6312 review).
+            // `a.attname::text` keeps the cast: a bare COALESCE(name, text) resolves to
+            // `name`, which truncates an expression key part to 63 bytes (NAMEDATALEN - 1)
+            // and makes the rebuilt CREATE INDEX invalid (#9988).
             Map<String, IndexBuilder> byName = new LinkedHashMap<>();
             String sql = "SELECT i.relname AS index_name, am.amname AS index_type, " +
                 "(ix.indisunique AND ix.indisvalid) AS is_unique, ix.indisprimary AS is_primary, " +
-                "COALESCE(a.attname, " + profile.catalogPrefixedFunction("get_indexdef") + "(ix.indexrelid, k.n, true)) AS column_text, " +
+                profile.catalogPrefixedFunction("get_expr") + "(ix.indpred, ix.indrelid) AS filter_expr, " +
+                "COALESCE(a.attname::text, " + profile.catalogPrefixedFunction("get_indexdef") + "(ix.indexrelid, k.n, true)) AS column_text, " +
                 "(a.attname IS NULL) AS is_expression, " +
                 "array_length(ix.indoption, 1) AS nkeyatts, k.n AS key_position, " +
                 "ix.indoption[(k.n - 1)::int] AS key_option " +
@@ -567,9 +600,10 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                         String indexType = rs.getString("index_type");
                         boolean isUnique = rs.getBoolean("is_unique");
                         boolean isPrimary = rs.getBoolean("is_primary");
+                        String filter = normalizeNullableText(rs.getString("filter_expr"));
                         IndexBuilder builder = byName.computeIfAbsent(
                             indexName,
-                            name -> new IndexBuilder(name, indexType, isUnique, isPrimary)
+                            name -> new IndexBuilder(name, indexType, isUnique, isPrimary, filter)
                         );
                         String columnText = rs.getString("column_text");
                         if (rs.getObject("nkeyatts") != null && rs.getObject("key_position") != null
@@ -593,7 +627,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                     builder.columns,
                     builder.isUnique,
                     builder.isPrimary,
-                    null,
+                    builder.filter,
                     builder.indexType,
                     builder.includedColumns.isEmpty() ? null : builder.includedColumns,
                     null,
@@ -611,15 +645,17 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         private final String indexType;
         private final boolean isUnique;
         private final boolean isPrimary;
+        private final String filter;
         private final List<String> columns = new ArrayList<>();
         private final List<String> includedColumns = new ArrayList<>();
         private final List<Boolean> keyIsExpression = new ArrayList<>();
         private final List<Integer> keyOptions = new ArrayList<>();
-        private IndexBuilder(String name, String indexType, boolean isUnique, boolean isPrimary) {
+        private IndexBuilder(String name, String indexType, boolean isUnique, boolean isPrimary, String filter) {
             this.name = name;
             this.indexType = indexType;
             this.isUnique = isUnique;
             this.isPrimary = isPrimary;
+            this.filter = filter;
         }
     }
 
@@ -638,6 +674,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             List<CatalogIndex> catalogIndexes = new ArrayList<>();
             String sql = "SELECT i.relname AS index_name, am.amname AS index_type, " +
                 "(ix.indisunique AND ix.indisvalid) AS is_unique, ix.indisprimary AS is_primary, " +
+                profile.catalogPrefixedFunction("get_expr") + "(ix.indpred, ix.indrelid) AS filter_expr, " +
                 "ix.indkey AS column_numbers " +
                 "FROM " + profile.catalogRelation("index") + " ix " +
                 "JOIN " + profile.catalogRelation("class") + " t ON t.oid = ix.indrelid " +
@@ -656,6 +693,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                             rs.getString("index_type"),
                             rs.getBoolean("is_unique"),
                             rs.getBoolean("is_primary"),
+                            normalizeNullableText(rs.getString("filter_expr")),
                             readAttributeNumbers(rs, "column_numbers")
                         ));
                     }
@@ -677,7 +715,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
                     columns,
                     index.unique,
                     index.primary,
-                    null,
+                    index.filter,
                     index.type,
                     null,
                     null
@@ -1003,6 +1041,7 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         private final String type;
         private final boolean unique;
         private final boolean primary;
+        private final String filter;
         private final List<Integer> attributeNumbers;
 
         private CatalogIndex(
@@ -1010,12 +1049,14 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
             String type,
             boolean unique,
             boolean primary,
+            String filter,
             List<Integer> attributeNumbers
         ) {
             this.name = name;
             this.type = type;
             this.unique = unique;
             this.primary = primary;
+            this.filter = filter;
             this.attributeNumbers = attributeNumbers;
         }
     }
@@ -1100,8 +1141,62 @@ public abstract class PostgresLikeAgent extends AbstractJdbcAgent {
         return value == null ? "" : value;
     }
 
+    private static String normalizeNullableText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     private String quoteQualifiedIdentifier(String schema, String name) {
         return quoteIdentifier(schema) + "." + quoteIdentifier(name);
+    }
+
+    private String catalogRegclass(String relation) {
+        return "'" + profile.catalogRelation(relation) + "'::regclass";
+    }
+
+    /**
+     * PostgreSQL reports legacy serial columns as their integer type plus a
+     * sequence default. Convert only the positively identified markers for
+     * table DDL, keeping the generic DDL builder unchanged for other agents.
+     */
+    private static List<ColumnInfo> postgresDdlColumns(List<ColumnInfo> columns) {
+        List<ColumnInfo> result = new ArrayList<>(columns.size());
+        for (ColumnInfo column : columns) {
+            String serialType = serialType(column.getExtra());
+            if (serialType == null) {
+                result.add(column);
+                continue;
+            }
+            result.add(new ColumnInfo(
+                column.getName(),
+                serialType,
+                column.getIs_nullable(),
+                null,
+                column.getIs_primary_key(),
+                null,
+                column.getComment(),
+                column.getNumeric_precision(),
+                column.getNumeric_scale(),
+                column.getCharacter_maximum_length(),
+                column.getCharacter_set(),
+                column.getCollation()
+            ));
+        }
+        return result;
+    }
+
+    private static String serialType(String extra) {
+        if (extra == null) {
+            return null;
+        }
+        String normalized = extra.trim().toLowerCase(Locale.ROOT);
+        if ("smallserial".equals(normalized) || "serial".equals(normalized) || "bigserial".equals(normalized)) {
+            return normalized;
+        }
+        return null;
     }
 
     private static Integer intObject(ResultSet rs, String column) throws Exception {

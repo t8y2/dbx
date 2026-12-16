@@ -1,38 +1,28 @@
 <script setup lang="ts">
-import { reactive, ref, computed, onMounted, watch, type ComponentPublicInstance } from "vue";
+import { reactive, ref, computed, watch, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
-import type { ColumnGenerateConfig, GenerateResult, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
-import {
-  createTableGenerateState,
-  defaultGeneratorParams,
-  displayGeneratedValue,
-  findGeneratorKey,
-  formatGeneratedRowValues,
-  formatGeneratedValue,
-  generateInsertBatches,
-  generateTableData,
-  generateTableRowsChunk,
-  splitValueRowsByByteBudget,
-  supportsGeneratedMultiRowValues,
-  UniqueValueGenerationError,
-} from "@/lib/dataGrid/dataGenerate";
-import { errorMessage, isQueryCanceledError, summarizeBatchResults } from "@/lib/dataGrid/generateInsertAccounting";
+import { BackendErrorException } from "@/lib/backend/errorUtils";
+import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
+import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
+import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
+import { uniqueConstraintColumns } from "@/lib/table/uniqueConstraintColumns";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { truncateTableStatement } from "@/lib/database/dbAdminSql";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import GeneratorParamsPanel from "./params/GeneratorParamsPanel.vue";
-import type { ColumnInfo, QueryResult, TableInfo } from "@/types/database";
+import type { ColumnInfo, TableInfo } from "@/types/database";
+import { cancelDataGenerateSession, getDataGenerateSession, startDataGenerateSession, type DataGenerateTarget } from "@/composables/useDataGenerateSession";
 
 import { Dialog, DialogHeader, DialogTitle, DialogScrollContent, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Database, Table, Columns, Loader2, Save, Upload, Settings, ChevronRight, X, AlertCircle, ArrowUp, ArrowDown } from "@lucide/vue";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { uuid } from "@/lib/common/utils";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Database, Table, Columns, Loader2, Save, Upload, Settings, ChevronRight, X, AlertCircle, ArrowUp, ArrowDown, Minimize2 } from "@lucide/vue";
 
 const { t } = useI18n();
 const store = useConnectionStore();
@@ -44,6 +34,7 @@ const props = defineProps<{
   prefillDatabase?: string;
   prefillSchema?: string;
   prefillTable?: string;
+  sessionId?: string | null;
 }>();
 
 // Left tree state
@@ -64,22 +55,13 @@ const configs = reactive<Record<string, TableGenerateConfig>>({});
 const checkedTables = reactive<Record<string, boolean>>({});
 const checkedColumns = reactive<Record<string, boolean>>({});
 
-// Right panel state — explicitly set by activation functions
+// Selecting a column replaces the table list with its generator settings.
 const panelTableKey = ref<string | null>(null);
-const panelMode = ref<"table" | "column" | null>(null);
 const panelColumnName = ref<string | null>(null);
 
 // Step state: config -> preview
 const currentStep = ref<"config" | "preview" | "result">("config");
-interface GeneratedTableResult extends GenerateResult {
-  tableName: string;
-  schema: string;
-  /** Rows that will actually be inserted. `rows` only holds a preview sample. */
-  targetRowCount: number;
-  isSample: boolean;
-  /** Column config after auto-increment start values have been resolved. */
-  resolvedColumns: ColumnGenerateConfig[];
-}
+type GeneratedTableResult = DataGenerateTarget;
 const generatedResults = ref<GeneratedTableResult[]>([]);
 const generationError = ref("");
 
@@ -91,12 +73,6 @@ const generationError = ref("");
 const PREVIEW_SAMPLE_ROWS = 50;
 const MAX_ROW_COUNT = 100_000_000;
 const DEFAULT_BATCH_ROWS = 1000;
-/**
- * Conservative per-statement budget. The backend clamps MySQL batches at 4MB
- * and derives a `max_allowed_packet` margin, so staying near 1MB keeps the
- * common 4MB / 16MB / 64MB server settings safe without extra round trips.
- */
-const MAX_BATCH_BYTES = 1024 * 1024;
 const LARGE_ROW_COUNT_HINT = 100_000;
 
 function normalizeRowCount(value: number): number {
@@ -122,13 +98,9 @@ function isTdengineTagColumn(column: ColumnInfo): boolean {
 }
 
 // Derived state for template
-const activeCfg = computed(() => {
-  const k = panelTableKey.value;
-  return k ? (configs[k] ?? null) : null;
-});
 const activeCol = computed(() => {
-  if (panelMode.value !== "column" || !panelColumnName.value || !activeCfg.value) return null;
-  return activeCfg.value.columns.find((c) => c.columnName === panelColumnName.value) ?? null;
+  if (!panelTableKey.value || !panelColumnName.value) return null;
+  return configs[panelTableKey.value]?.columns.find((c) => c.columnName === panelColumnName.value) ?? null;
 });
 
 async function loadSchemas() {
@@ -159,49 +131,8 @@ async function loadSchemas() {
         try {
           const tables = await api.listTables(cid, db, targetSchema);
           schemaTables[targetSchema] = tables;
-          const prefillTableInfo = tables.find((table) => table.name === props.prefillTable);
-          if (prefillTableInfo) {
-            const cols = await api.getColumns(cid, db, targetSchema, props.prefillTable);
-            const key = tableKey(targetSchema, props.prefillTable);
-            configs[key] = {
-              tableName: props.prefillTable,
-              tableType: prefillTableInfo.table_type,
-              schema: targetSchema,
-              database: db,
-              rowCount: 1000,
-              columns: cols.map((c: ColumnInfo) => {
-                const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
-                const gKey = findGeneratorKey(c.name, c.data_type, isAI);
-                return {
-                  columnName: c.name,
-                  dataType: c.data_type,
-                  rowCount: 1000,
-                  generatorKey: gKey,
-                  generatorParams: defaultGeneratorParams(
-                    c.name,
-                    {
-                      dataType: c.data_type,
-                      isAutoIncrement: isAI,
-                      columnDefault: c.column_default,
-                      numericPrecision: c.numeric_precision,
-                      numericScale: c.numeric_scale,
-                      characterMaximumLength: c.character_maximum_length,
-                    },
-                    gKey,
-                  ),
-                  isAutoIncrement: isAI,
-                  isTag: isTdengineTagColumn(c),
-                  columnDefault: c.column_default,
-                };
-              }),
-            };
-            checkedTables[key] = true;
-            for (const c of cols) {
-              checkedColumns[colKey(targetSchema, props.prefillTable, c.name)] = true;
-            }
-            panelTableKey.value = key;
-            panelMode.value = "table";
-            panelColumnName.value = null;
+          if (tables.some((table) => table.name === props.prefillTable)) {
+            await updateTableSelection(targetSchema, props.prefillTable, true);
             break;
           }
         } catch {
@@ -213,6 +144,21 @@ async function loadSchemas() {
     // silently fail
   } finally {
     loading.value = false;
+  }
+}
+
+/**
+ * Columns covered by a single-column unique constraint (PRIMARY KEY or UNIQUE
+ * index). The generator switches per-column uniqueness on for them so an
+ * INSERT batch never repeats a value the server will reject (#5958).
+ */
+async function singleColumnUniqueConstraints(cid: string, db: string, schema: string, table: string): Promise<Set<string>> {
+  try {
+    return uniqueConstraintColumns(await api.listIndexes(cid, db, schema, table));
+  } catch {
+    // Index metadata is a best-effort hint: without it the generator keeps the
+    // previous behaviour instead of failing to open the dialog.
+    return new Set<string>();
   }
 }
 
@@ -260,7 +206,9 @@ async function loadColumns(schema: string, table: string) {
   const key = tableKey(schema, table);
   if (configs[key]) return configs[key];
   if (!props.prefillConnectionId || !props.prefillDatabase) return null;
-  const cols = await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table);
+  const cols = tableColumnsExt[key] ?? (await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table));
+  const uniqueColumns = await singleColumnUniqueConstraints(props.prefillConnectionId, props.prefillDatabase, schema, table);
+  tableColumnsExt[key] = cols;
   const cfg: TableGenerateConfig = {
     tableName: table,
     tableType: tableInfo(schema, table)?.table_type,
@@ -270,87 +218,77 @@ async function loadColumns(schema: string, table: string) {
     columns: cols.map((c: ColumnInfo) => {
       const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
       const gKey = findGeneratorKey(c.name, c.data_type, isAI);
-      return {
-        columnName: c.name,
+      const attrs = {
         dataType: c.data_type,
+        isAutoIncrement: isAI,
+        columnDefault: c.column_default,
+        numericPrecision: c.numeric_precision,
+        numericScale: c.numeric_scale,
+        characterMaximumLength: c.character_maximum_length,
+      };
+      return {
+        ...attrs,
+        columnName: c.name,
         rowCount: 1000,
         generatorKey: gKey,
-        generatorParams: defaultGeneratorParams(
-          c.name,
-          {
-            dataType: c.data_type,
-            isAutoIncrement: isAI,
-            columnDefault: c.column_default,
-            numericPrecision: c.numeric_precision,
-            numericScale: c.numeric_scale,
-            characterMaximumLength: c.character_maximum_length,
-          },
-          gKey,
-        ),
-        isAutoIncrement: isAI,
+        generatorParams: defaultGeneratorParams(c.name, { ...attrs, isPrimaryKey: c.is_primary_key, uniqueConstraint: uniqueColumns.has(c.name) }, gKey, dbType.value),
         isTag: isTdengineTagColumn(c),
-        columnDefault: c.column_default,
       };
     }),
   };
   configs[key] = cfg;
   for (const c of cols) {
     const ck = colKey(schema, table, c.name);
-    if (checkedColumns[ck] === undefined) checkedColumns[ck] = true;
+    if (checkedColumns[ck] === undefined) checkedColumns[ck] = false;
   }
   return cfg;
 }
 
-async function selectTable(schema: string, table: string, checked: boolean) {
+async function updateTableSelection(schema: string, table: string, checked: boolean) {
   const key = tableKey(schema, table);
+  panelColumnName.value = null;
   if (checked) {
+    panelTableKey.value = key;
     checkedTables[key] = true;
-    if (!configs[key]) {
+    try {
       await loadColumns(schema, table);
+    } catch (error) {
+      delete checkedTables[key];
+      generationError.value = generationErrorMessage(error);
+      return;
     }
-    const cols = tableColumnsExt[key] ?? configs[key]?.columns;
-    if (cols) {
-      for (const c of cols) {
-        checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)] = true;
-      }
-    }
+    if (!checkedTables[key]) return;
   } else {
     delete checkedTables[key];
-    const cols = tableColumnsExt[key] ?? configs[key]?.columns;
-    if (cols) {
-      for (const c of cols) {
-        checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)] = false;
-      }
-    }
+    if (panelTableKey.value === key) panelTableKey.value = null;
+  }
+  for (const col of configs[key]?.columns ?? []) {
+    checkedColumns[colKey(schema, table, col.columnName)] = checked;
   }
 }
 
 async function activateTable(schema: string, table: string) {
   const key = tableKey(schema, table);
-  if (!checkedTables[key]) {
-    await selectTable(schema, table, true);
-  }
-  await showTable(schema, table);
+  if (!checkedTables[key]) return updateTableSelection(schema, table, true);
+  panelTableKey.value = key;
+  panelColumnName.value = null;
 }
 
-async function updateTableSelection(schema: string, table: string, checked: boolean) {
-  const key = tableKey(schema, table);
-  await selectTable(schema, table, checked);
-  if (checked) {
-    await showTable(schema, table);
-  } else if (panelTableKey.value === key) {
-    panelTableKey.value = null;
-    panelMode.value = null;
-    panelColumnName.value = null;
-  }
-}
-
-function toggleColumn(schema: string, table: string, column: string) {
+async function toggleColumn(schema: string, table: string, column: string) {
   const ck = colKey(schema, table, column);
   const key = tableKey(schema, table);
   checkedColumns[ck] = !checkedColumns[ck];
   if (checkedColumns[ck]) {
     checkedTables[key] = true;
+    if (!configs[key]) {
+      try {
+        await loadColumns(schema, table);
+      } catch (error) {
+        delete checkedTables[key];
+        checkedColumns[ck] = false;
+        generationError.value = generationErrorMessage(error);
+      }
+    }
   } else {
     const cols = tableColumnsExt[key] ?? configs[key]?.columns;
     if (cols) {
@@ -370,22 +308,7 @@ async function showColumn(schema: string, table: string, column: string) {
     }
   }
   panelTableKey.value = key;
-  panelMode.value = "column";
   panelColumnName.value = column;
-}
-
-async function showTable(schema: string, table: string) {
-  const key = tableKey(schema, table);
-  if (!configs[key]) {
-    try {
-      await loadColumns(schema, table);
-    } catch {
-      return;
-    }
-  }
-  panelTableKey.value = key;
-  panelMode.value = "table";
-  panelColumnName.value = null;
 }
 
 const previewTableIndex = ref(0);
@@ -412,6 +335,7 @@ const currentPreview = computed<GeneratedTableResult>(
     generatedResults.value[previewTableIndex.value] ?? {
       tableName: "",
       schema: "",
+      database: "",
       columns: [],
       rows: [],
       sql: "",
@@ -426,8 +350,8 @@ function displayPreviewCell(cell: unknown): string {
   return displayGeneratedValue(cell);
 }
 
-async function fetchMaxValues(cfg: TableGenerateConfig): Promise<Record<string, number>> {
-  const starts: Record<string, number> = {};
+async function fetchMaxValues(cfg: TableGenerateConfig): Promise<Record<string, number | string>> {
+  const starts: Record<string, number | string> = {};
   const aiCols = cfg.columns.filter((c) => {
     const ck = colKey(cfg.schema, cfg.tableName, c.columnName);
     return c.isAutoIncrement && checkedColumns[ck] !== false;
@@ -440,13 +364,23 @@ async function fetchMaxValues(cfg: TableGenerateConfig): Promise<Record<string, 
       const schemaPart = cfg.schema ? `${quoteTableIdentifier(dbType.value, cfg.schema)}.` : "";
       const sql = `SELECT COALESCE(MAX(${quoteTableIdentifier(dbType.value, col.columnName)}), 0) FROM ${schemaPart}${quoteTableIdentifier(dbType.value, cfg.tableName)}`;
       const result = await api.executeQuery(cid, db, sql, cfg.schema, undefined, { maxRows: 1 });
-      const val = result.rows.length > 0 ? Number(result.rows[0][0]) : 0;
-      starts[col.columnName] = (Number.isNaN(val) ? 0 : val) + 1;
+      starts[col.columnName] = result.rows.length > 0 ? nextIntegerSequenceStart(result.rows[0][0]) : 1;
     } catch {
       starts[col.columnName] = 1;
     }
   }
   return starts;
+}
+
+async function constrainPartitionColumns(cfg: TableGenerateConfig, columns: ColumnGenerateConfig[]): Promise<ColumnGenerateConfig[]> {
+  if (dbType.value !== "mysql") return columns;
+  // Native MySQL listPartitions currently returns no metadata. Use the catalog
+  // directly, and propagate read failures rather than inserting unconstrained rows.
+  const result = await api.executeQuery(props.prefillConnectionId!, props.prefillDatabase!, mysqlGeneratePartitionQuery(cfg.schema || cfg.database, cfg.tableName), cfg.schema, undefined, { maxRows: 8192 });
+  if (result.execution_error || result.error) throw new BackendErrorException(result.error || "Partition metadata query failed.");
+  if (result.truncated || result.has_more) throw new MysqlGeneratePartitionError(cfg.tableName, "incomplete partition metadata");
+  const partitions: MysqlGeneratePartition[] = result.rows.map((row) => ({ method: String(row[0] ?? ""), expression: String(row[1] ?? ""), description: String(row[2] ?? "") }));
+  return constrainMysqlGenerateColumns({ ...cfg, columns, rowCount: normalizeRowCount(cfg.rowCount) }, partitions);
 }
 
 function buildSampleResult(cfg: TableGenerateConfig, columns: ColumnGenerateConfig[], targetRowCount: number): GeneratedTableResult {
@@ -455,6 +389,8 @@ function buildSampleResult(cfg: TableGenerateConfig, columns: ColumnGenerateConf
   return {
     tableName: cfg.tableName,
     schema: cfg.schema,
+    database: cfg.database,
+    tableType: cfg.tableType,
     targetRowCount,
     isSample: targetRowCount > sampleCount,
     resolvedColumns: columns,
@@ -463,14 +399,11 @@ function buildSampleResult(cfg: TableGenerateConfig, columns: ColumnGenerateConf
 }
 
 async function doGenerate() {
-  if (!Object.values(checkedTables).some(Boolean)) return;
+  if (!hasSelectedTables.value) return;
   generationError.value = "";
   const results: GeneratedTableResult[] = [];
   try {
-    const order = tableOrder.value.length > 0 ? tableOrder.value : Object.keys(configs);
-    for (const key of order) {
-      if (!checkedTables[key]) continue;
-      const cfg = configs[key];
+    for (const cfg of selectedTables.value) {
       let columns = cfg.columns.filter((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false);
       if (columns.length === 0) continue;
       const aiStarts = await fetchMaxValues(cfg);
@@ -483,6 +416,7 @@ async function doGenerate() {
           return col;
         });
       }
+      columns = await constrainPartitionColumns(cfg, columns);
       results.push(buildSampleResult(cfg, columns, normalizeRowCount(cfg.rowCount)));
     }
   } catch (error) {
@@ -513,6 +447,7 @@ async function regenerate() {
   }
   generationError.value = "";
   try {
+    columns = await constrainPartitionColumns(cfg, columns);
     generatedResults.value[previewTableIndex.value] = buildSampleResult(cfg, columns, normalizeRowCount(cfg.rowCount));
   } catch (error) {
     generationError.value = generationErrorMessage(error);
@@ -520,6 +455,9 @@ async function regenerate() {
 }
 
 function generationErrorMessage(error: unknown): string {
+  if (error instanceof MysqlGeneratePartitionError) {
+    return t("dataGenerate.partitionValuesUnsupported", { table: error.table, expression: error.expression });
+  }
   if (error instanceof UniqueValueGenerationError) {
     return t("dataGenerate.uniqueExhausted", { table: error.tableName, column: error.columnName, attempts: error.attempts });
   }
@@ -537,17 +475,10 @@ function copySampleSql() {
   void navigator.clipboard.writeText(allSql);
 }
 
-const executing = ref(false);
-
-interface TableResult {
-  table: string;
-  total: number;
-  ok: number;
-  err: number;
-  error?: string;
-  cancelled?: boolean;
-}
-const executeResults = ref<TableResult[]>([]);
+const activeSessionId = ref<string | null>(props.sessionId ?? null);
+const activeSession = computed(() => getDataGenerateSession(activeSessionId.value));
+const executing = computed(() => activeSession.value?.status === "running" || activeSession.value?.status === "cancelling");
+const executeResults = computed(() => activeSession.value?.results ?? []);
 
 const generateOptions = reactive({
   continueOnError: false,
@@ -569,17 +500,7 @@ watch(
 
 const optionsDialogOpen = ref(false);
 
-interface InsertProgress {
-  tableName: string;
-  tableIndex: number;
-  tableCount: number;
-  insertedRows: number;
-  totalRows: number;
-  elapsedMs: number;
-}
-const insertProgress = ref<InsertProgress | null>(null);
-const insertCancelled = ref(false);
-let activeExecutionId: string | null = null;
+const insertProgress = computed(() => activeSession.value?.progress ?? null);
 
 const insertPercent = computed(() => {
   const p = insertProgress.value;
@@ -588,9 +509,8 @@ const insertPercent = computed(() => {
 });
 
 function cancelInsert() {
-  if (!executing.value) return;
-  insertCancelled.value = true;
-  if (activeExecutionId) void api.cancelQuery(activeExecutionId);
+  if (!executing.value || !activeSessionId.value) return;
+  void cancelDataGenerateSession(activeSessionId.value);
 }
 
 function normalizeTimeoutSecs(value: number): number {
@@ -602,7 +522,7 @@ function sqlStatementsForTable(r: GeneratedTableResult): string[] {
   const stmts: string[] = [];
   const targetTable = qualifiedTableName({ databaseType: dbType.value, schema: r.schema, tableName: r.tableName, database: props.prefillDatabase });
   if (generateOptions.truncate) {
-    stmts.push(`TRUNCATE TABLE ${targetTable};`);
+    stmts.push(truncateTableStatement(dbType.value, targetTable));
   }
   if (generateOptions.extendedInsert || !supportsGeneratedMultiRowValues(dbType.value)) {
     stmts.push(...r.statements);
@@ -623,119 +543,6 @@ function allSqlStatements(): string[] {
   return generatedResults.value.flatMap((r) => sqlStatementsForTable(r));
 }
 
-/**
- * Streams one table: generate a chunk, insert it, drop the references, repeat.
- *
- * Peak memory stays proportional to `batchRows` instead of the requested row
- * count, and each awaited round trip gives the main thread a chance to paint
- * the progress bar.
- */
-async function streamInsertTable(cid: string, db: string, r: GeneratedTableResult, executionId: string, onRows: (insertedRows: number) => void): Promise<{ ok: number; attempted: number; error: string; cancelled: boolean }> {
-  const cfg = configs[tableKey(r.schema, r.tableName)];
-  const genCfg: TableGenerateConfig = {
-    tableName: r.tableName,
-    schema: r.schema,
-    database: props.prefillDatabase ?? cfg?.database ?? "",
-    tableType: cfg?.tableType,
-    rowCount: r.targetRowCount,
-    columns: r.resolvedColumns,
-  };
-  const state = createTableGenerateState(genCfg, dbType.value);
-  const schema = r.schema || props.prefillSchema;
-  const forceSingleRow = !generateOptions.extendedInsert;
-  const timeoutSecs = normalizeTimeoutSecs(generateOptions.timeoutSecs);
-  const batchRows = Math.max(1, Math.floor(generateOptions.batchRows) || DEFAULT_BATCH_ROWS);
-  let ok = 0;
-  let attempted = 0;
-  let lastError = "";
-  let cancelled = false;
-
-  const run = (sql: string): Promise<QueryResult[]> =>
-    api.executeMultiWithProgress(cid, db, sql, () => {}, schema, {
-      timeoutSecs,
-      useTransaction: generateOptions.useTransaction,
-      continueOnError: generateOptions.continueOnError,
-      executionId,
-    });
-
-  /**
-   * Executes one statement batch and folds the outcome into the running totals.
-   * Returns false when the caller has to stop the table.
-   *
-   * The returned per-statement results are inspected instead of trusting the
-   * `await`: several backend paths report a failed statement inside the result
-   * array while still resolving, so counting rows on the await alone would
-   * report failed batches as inserted.
-   */
-  const executeBatch = async (statements: string[], rowsPerStatement: number[]): Promise<boolean> => {
-    const expectedRows = rowsPerStatement.reduce((sum, rows) => sum + rows, 0);
-    attempted += expectedRows;
-    try {
-      const results = await run(statements.join("\n"));
-      // A row-carrying batch that comes back without per-statement results is
-      // unconfirmed; counting it would over-report inserts.
-      if (expectedRows > 0 && (!results || results.length === 0)) {
-        if (!lastError) lastError = "Backend returned no result for the batch";
-        return generateOptions.continueOnError;
-      }
-      const outcome = summarizeBatchResults(results, rowsPerStatement);
-      ok += outcome.insertedRows;
-      if (!outcome.failed) return true;
-      if (!lastError) lastError = outcome.error ?? "Statement failed";
-      console.error("[startInsert] SQL error:", lastError);
-      return generateOptions.continueOnError;
-    } catch (e: unknown) {
-      // Cancelling a transaction or a single-statement round trip surfaces as
-      // an error, so it has to be told apart from a real failure.
-      if (insertCancelled.value || isQueryCanceledError(e)) {
-        cancelled = true;
-        return false;
-      }
-      const msg = errorMessage(e);
-      console.error("[startInsert] SQL error:", msg);
-      if (!lastError) lastError = msg;
-      return generateOptions.continueOnError;
-    }
-  };
-
-  const finish = () => ({ ok, attempted, error: cancelled ? "" : lastError, cancelled });
-
-  if (generateOptions.truncate) {
-    const targetTable = qualifiedTableName({ databaseType: dbType.value, schema: r.schema, tableName: r.tableName, database: props.prefillDatabase });
-    // TRUNCATE carries no generated rows, so it only gates the rest of the run.
-    const truncateOk = await executeBatch([`TRUNCATE TABLE ${targetTable};`], [0]);
-    if (!truncateOk) return finish();
-  }
-
-  while (state.nextIndex < r.targetRowCount && !insertCancelled.value) {
-    let valueRows: string[];
-    try {
-      const chunkRows = generateTableRowsChunk(genCfg, state, batchRows);
-      if (chunkRows.length === 0) break;
-      valueRows = chunkRows.map((row) => formatGeneratedRowValues(genCfg, dbType.value, state, row));
-    } catch (e: unknown) {
-      // Generation failures (unique space exhausted at row 500k, say) must not
-      // discard the rows that earlier chunks already inserted.
-      if (!lastError) lastError = generationErrorMessage(e);
-      return finish();
-    }
-
-    for (const group of splitValueRowsByByteBudget(state, valueRows, MAX_BATCH_BYTES)) {
-      const { statements, rowsPerStatement } = generateInsertBatches(dbType.value, state, group, forceSingleRow);
-      if (statements.length === 0) continue;
-      const keepGoing = await executeBatch(statements, rowsPerStatement);
-      onRows(ok);
-      if (!keepGoing) return finish();
-    }
-    onRows(ok);
-    // Yield so the progress bar repaints between chunks.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-
-  if (insertCancelled.value) cancelled = true;
-  return finish();
-}
-
 async function startInsert() {
   if (executing.value || generationError.value) return;
   const cid = props.prefillConnectionId;
@@ -751,77 +558,56 @@ async function startInsert() {
       sql: guardSql,
       source: t("production.sourceDataGenerate"),
       execute: async () => {
-        executing.value = true;
-        insertCancelled.value = false;
-        const executionId = uuid();
-        activeExecutionId = executionId;
-        const startedAt = performance.now();
-        const perTable: TableResult[] = [];
-        let stopAll = false;
-        try {
-          for (let ti = 0; ti < targets.length && !stopAll; ti++) {
-            const r = targets[ti];
-            insertProgress.value = {
-              tableName: r.tableName,
-              tableIndex: ti + 1,
-              tableCount: targets.length,
-              insertedRows: 0,
-              totalRows: r.targetRowCount,
-              elapsedMs: 0,
-            };
-            let outcome: { ok: number; attempted: number; error: string; cancelled: boolean };
-            let insertedSoFar = 0;
-            try {
-              outcome = await streamInsertTable(cid, db, r, executionId, (insertedRows) => {
-                insertedSoFar = insertedRows;
-                if (insertProgress.value) {
-                  insertProgress.value = { ...insertProgress.value, insertedRows, elapsedMs: Math.round(performance.now() - startedAt) };
-                }
-              });
-            } catch (e: unknown) {
-              // Safety net: even an unexpected throw must not hide the rows that
-              // earlier batches already inserted.
-              const wasCancelled = insertCancelled.value || isQueryCanceledError(e);
-              outcome = { ok: insertedSoFar, attempted: insertedSoFar, error: wasCancelled ? "" : errorMessage(e), cancelled: wasCancelled };
-            }
-            const failedRows = Math.max(0, Math.max(outcome.attempted, outcome.ok) - outcome.ok);
-            perTable.push({
-              table: r.tableName,
-              total: r.targetRowCount,
-              ok: outcome.ok,
-              err: failedRows,
-              error: outcome.error || undefined,
-              cancelled: outcome.cancelled || undefined,
-            });
-            if (outcome.ok > 0) {
-              store.invalidateMetadataCache(cid, db, r.schema || props.prefillSchema || undefined, r.tableName);
-            }
-            if ((outcome.error && !generateOptions.continueOnError) || outcome.cancelled) stopAll = true;
-          }
-        } finally {
-          activeExecutionId = null;
-        }
-        executeResults.value = perTable;
-        currentStep.value = "result";
+        const session = startDataGenerateSession(
+          {
+            connectionId: cid,
+            database: db,
+            prefillSchema: props.prefillSchema,
+            databaseType: dbType.value,
+            label: targets.length === 1 ? `${db}.${targets[0].tableName}` : `${db} (${targets.length})`,
+            targets,
+            options: {
+              continueOnError: generateOptions.continueOnError,
+              truncate: generateOptions.truncate,
+              useTransaction: generateOptions.useTransaction,
+              extendedInsert: generateOptions.extendedInsert,
+              timeoutSecs: normalizeTimeoutSecs(generateOptions.timeoutSecs),
+              batchRows: Math.max(1, Math.floor(generateOptions.batchRows) || DEFAULT_BATCH_ROWS),
+            },
+          },
+          {
+            invalidateMetadataCache: (connectionId, database, schema, table) => store.invalidateMetadataCache(connectionId, database, schema, table),
+            formatGenerationError: generationErrorMessage,
+          },
+        );
+        activeSessionId.value = session.id;
+        applyDataGenerateSession(session);
         return true;
       },
     });
-  } finally {
-    executing.value = false;
-    insertProgress.value = null;
+  } catch (error) {
+    generationError.value = generationErrorMessage(error);
   }
+}
+
+function applyDataGenerateSession(session = activeSession.value) {
+  if (!session) return;
+  generatedResults.value = session.config.targets;
+  generationError.value = session.error ?? "";
+  previewTableIndex.value = Math.min(previewTableIndex.value, Math.max(0, generatedResults.value.length - 1));
+  currentStep.value = session.status === "running" || session.status === "cancelling" ? "preview" : "result";
 }
 
 const orderDialogOpen = ref(false);
 const tableOrder = ref<string[]>([]);
 
-const orderableTables = computed(() => {
-  return Object.keys(checkedTables).filter((k) => checkedTables[k]);
-});
-const hasSelectedTables = computed(() => orderableTables.value.length > 0);
+// Preserve the configured order, then append tables checked after the order dialog was closed.
+const selectedKeys = computed(() => [...new Set([...tableOrder.value, ...Object.keys(checkedTables)])].filter((key) => checkedTables[key]));
+const selectedTables = computed(() => selectedKeys.value.map((key) => configs[key]).filter(Boolean));
+const hasSelectedTables = computed(() => selectedTables.value.length > 0 && selectedTables.value.length === selectedKeys.value.length);
 
 function openOrderDialog() {
-  tableOrder.value = [...orderableTables.value];
+  tableOrder.value = [...selectedKeys.value];
   orderDialogOpen.value = true;
 }
 
@@ -872,15 +658,29 @@ watch(
   { deep: true, flush: "post" },
 );
 
-onMounted(() => {
-  void loadSchemas();
-});
-
-watch(open, (val) => {
-  if (val) {
+watch(
+  [() => open.value, () => props.sessionId],
+  ([isOpen, sessionId]) => {
+    if (!isOpen) return;
+    const session = getDataGenerateSession(sessionId);
+    if (session) {
+      activeSessionId.value = session.id;
+      applyDataGenerateSession(session);
+      return;
+    }
+    activeSessionId.value = null;
     void loadSchemas();
-  }
-});
+  },
+  { immediate: true },
+);
+
+watch(
+  () => {
+    const session = getDataGenerateSession(activeSessionId.value);
+    return session ? `${session.id}:${session.version}` : "";
+  },
+  () => applyDataGenerateSession(),
+);
 
 interface GenerateProfileJson {
   version: 1;
@@ -992,6 +792,8 @@ function applyProfileData(data: Partial<GenerateProfileJson> & { configs?: Recor
   if (Array.isArray(data.tableOrder)) {
     tableOrder.value = [...data.tableOrder];
   }
+  panelColumnName.value = null;
+  panelTableKey.value = null;
 }
 
 async function triggerLoadProfile() {
@@ -1033,7 +835,7 @@ async function onFileSelected(event: Event) {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogScrollContent class="max-w-[1100px] pt-12">
+    <DialogScrollContent class="flex min-h-0 min-w-0 max-w-[1100px] flex-col overflow-hidden pt-12">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2 text-base">
           <Database class="h-4 w-4" />
@@ -1046,16 +848,16 @@ async function onFileSelected(event: Event) {
         <span class="ml-1 font-medium">{{ connectionName || props.prefillDatabase }}</span>
       </div>
 
-      <div v-if="generationError" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{{ generationError }}</div>
+      <div v-if="generationError" class="max-h-24 overflow-y-auto rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{{ generationError }}</div>
 
       <template v-if="currentStep === 'config'">
-        <div class="flex gap-4 min-h-[400px]">
+        <div class="flex min-h-0 flex-col gap-4 md:flex-row">
           <!-- left: schema tree -->
-          <div class="w-64 shrink-0 rounded-md border">
+          <div class="flex min-h-0 flex-col rounded-md border md:w-64 md:shrink-0">
             <div class="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
               {{ t("dataGenerate.databaseObjects") }}
             </div>
-            <ScrollArea class="h-[380px] p-1">
+            <div class="h-44 overflow-y-auto overscroll-none p-1 md:h-[380px]">
               <div v-if="loading" class="flex items-center justify-center py-8">
                 <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
               </div>
@@ -1107,17 +909,13 @@ async function onFileSelected(event: Event) {
                   {{ schemaError[sc] }}
                 </div>
               </div>
-            </ScrollArea>
+            </div>
           </div>
 
-          <!-- right: active table config -->
-          <div class="flex-1 rounded-md border">
-            <div class="h-[380px] p-1 pt-10 overflow-y-auto">
-              <div v-if="!activeCfg" class="flex h-full items-center justify-center text-xs text-muted-foreground">
-                {{ t("dataGenerate.selectTable") }}
-              </div>
-
-              <template v-else-if="activeCol">
+          <!-- right: column editor or selected tables in generation order -->
+          <div class="flex min-h-0 min-w-0 flex-col rounded-md border md:flex-1">
+            <div class="h-44 overflow-y-auto overscroll-none p-1 md:h-[380px]">
+              <template v-if="activeCol">
                 <div class="p-3 space-y-3">
                   <div class="flex items-center gap-2 text-sm font-medium">
                     <Columns class="h-4 w-4 text-muted-foreground" />
@@ -1131,21 +929,24 @@ async function onFileSelected(event: Event) {
                   </div>
                 </div>
               </template>
-              <template v-else-if="activeCfg">
-                <div class="p-3 space-y-3">
-                  <div class="flex items-center gap-2 text-sm font-medium">
-                    <Table class="h-4 w-4 text-green-500" />
-                    <span>{{ activeCfg.tableName }}</span>
-                  </div>
-                  <div class="flex items-center gap-3 rounded-md bg-muted/20 px-3 py-2">
-                    <Label class="text-xs shrink-0">{{ t("dataGenerate.rowCount") }}:</Label>
-                    <Input v-model.number="activeCfg.rowCount" type="number" min="0" :max="MAX_ROW_COUNT" class="h-7 w-28 text-xs" @blur="activeCfg.rowCount = normalizeRowCount(activeCfg.rowCount)" />
-                  </div>
-                  <p v-if="activeCfg.rowCount > LARGE_ROW_COUNT_HINT" class="px-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {{ t("dataGenerate.largeRowCountHint", { count: activeCfg.rowCount.toLocaleString() }) }}
+              <template v-else-if="selectedTables.length">
+                <div v-for="cfg in selectedTables" :key="tableKey(cfg.schema, cfg.tableName)" class="border-b px-3 py-2 last:border-0">
+                  <label class="flex items-center gap-2">
+                    <Table class="h-4 w-4 shrink-0 text-green-500" />
+                    <span class="min-w-0 flex-1 truncate text-sm font-medium" :title="tableKey(cfg.schema, cfg.tableName)">
+                      <span v-if="cfg.schema" class="text-muted-foreground">{{ cfg.schema }}.</span>{{ cfg.tableName }}
+                    </span>
+                    <span class="shrink-0 text-xs text-muted-foreground max-sm:sr-only">{{ t("dataGenerate.rowCount") }}</span>
+                    <Input v-model.number="cfg.rowCount" type="number" min="0" :max="MAX_ROW_COUNT" class="h-7 w-20 shrink-0 text-xs sm:w-28" @blur="cfg.rowCount = normalizeRowCount(cfg.rowCount)" />
+                  </label>
+                  <p v-if="cfg.rowCount > LARGE_ROW_COUNT_HINT" class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                    {{ t("dataGenerate.largeRowCountHint", { count: cfg.rowCount.toLocaleString() }) }}
                   </p>
                 </div>
               </template>
+              <div v-else class="flex h-full items-center justify-center text-xs text-muted-foreground">
+                {{ t("dataGenerate.selectTable") }}
+              </div>
             </div>
           </div>
         </div>
@@ -1158,21 +959,24 @@ async function onFileSelected(event: Event) {
             <Database class="h-3.5 w-3.5" />
             <span class="font-medium text-foreground">{{ connectionName || props.prefillDatabase }}</span>
             <span class="text-muted-foreground">/</span>
-            <span>{{ Object.keys(checkedTables).length > 0 ? Object.keys(checkedTables)[0].split(".")[0] : props.prefillSchema || "main" }}</span>
+            <span>{{ currentPreview.schema || props.prefillSchema || "main" }}</span>
           </div>
           <span class="text-sm font-medium absolute left-1/2 -translate-x-1/2">{{ t("dataGenerate.title") }}</span>
           <div />
         </div>
 
-        <div class="rounded-md border w-full overflow-hidden">
+        <div class="flex min-h-0 w-full flex-col overflow-hidden rounded-md border">
           <div v-if="generatedResults.length === 0" class="flex h-[420px] items-center justify-center text-xs text-muted-foreground">{{ t("dataGenerate.noData") }}</div>
           <template v-else>
             <div class="flex items-center justify-between px-3 py-2 border-b bg-muted/10">
               <div class="flex items-center gap-2">
                 <span class="text-xs text-muted-foreground">{{ t("dataGenerate.target") }}:</span>
-                <select v-if="generatedResults.length > 1" v-model="previewTableIndex" class="h-7 rounded border bg-background px-2 text-xs">
-                  <option v-for="(r, i) in generatedResults" :key="i" :value="i">{{ r.tableName }}</option>
-                </select>
+                <Select v-if="generatedResults.length > 1" v-model="previewTableIndex">
+                  <SelectTrigger size="sm" class="text-xs" :aria-label="t('dataGenerate.target')"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="(r, i) in generatedResults" :key="i" :value="i">{{ r.tableName }}</SelectItem>
+                  </SelectContent>
+                </Select>
                 <span v-else class="text-sm font-medium">{{ generatedResults[0].tableName }}</span>
                 <span class="text-xs text-muted-foreground">{{ t("dataGenerate.previewRowCount", { count: currentPreview.targetRowCount }) }}</span>
               </div>
@@ -1193,7 +997,7 @@ async function onFileSelected(event: Event) {
                 <span>{{ t("dataGenerate.elapsed", { seconds: Math.round(insertProgress.elapsedMs / 1000) }) }}</span>
               </div>
             </div>
-            <div class="flex flex-col h-[380px]">
+            <div class="flex h-[380px] min-h-0 flex-col">
               <div class="flex-1 overflow-auto overscroll-none bg-background">
                 <table class="w-full text-xs border-collapse" style="table-layout: auto">
                   <thead>
@@ -1230,7 +1034,7 @@ async function onFileSelected(event: Event) {
       </template>
 
       <template v-else-if="currentStep === 'result'">
-        <div class="rounded-md border">
+        <div class="flex min-h-0 flex-col rounded-md border">
           <div class="border-b bg-muted/10 px-4 py-2 text-sm font-medium">{{ t("dataGenerate.resultTitle") }}</div>
           <div class="divide-y max-h-[400px] overflow-y-auto">
             <div v-for="r in executeResults" :key="r.table" class="px-4 py-3 text-xs">
@@ -1250,8 +1054,8 @@ async function onFileSelected(event: Event) {
         </div>
       </template>
 
-      <DialogFooter class="flex items-center justify-between border-t pt-3 sm:justify-between">
-        <div class="flex items-center gap-2">
+      <DialogFooter class="flex shrink-0 items-center justify-between border-t pt-3 sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2">
           <template v-if="currentStep === 'config'">
             <Button variant="outline" size="sm" class="h-7 text-xs" @click="saveProfile">
               <Save class="mr-1 h-3 w-3" />
@@ -1274,10 +1078,11 @@ async function onFileSelected(event: Event) {
             <Button variant="outline" size="sm" class="h-7 text-xs" @click="copySampleSql">{{ t("dataGenerate.copySampleSql") }}</Button>
           </template>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" class="h-7 text-xs" @click="open = false">
-            <X class="mr-1 h-3 w-3" />
-            {{ t("dangerDialog.cancel") }}
+            <Minimize2 v-if="executing" class="mr-1 h-3 w-3" />
+            <X v-else class="mr-1 h-3 w-3" />
+            {{ executing ? t("exportProgress.minimize") : t("dangerDialog.cancel") }}
           </Button>
           <template v-if="currentStep === 'config'">
             <Button variant="default" size="sm" class="h-7 text-xs" :disabled="!hasSelectedTables" @click="doGenerate">

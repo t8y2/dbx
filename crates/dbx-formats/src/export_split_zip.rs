@@ -43,7 +43,8 @@ struct SplitExportManifest<'a> {
     format: &'static str,
     generated_at: String,
     source_file_name: &'a str,
-    part_max_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part_max_bytes: Option<u64>,
     total_parts: u32,
     parts: &'a [String],
 }
@@ -55,12 +56,13 @@ struct SplitExportManifest<'a> {
 pub struct SplitZipExportWriter {
     zip: ZipWriter<std::fs::File>,
     options: SimpleFileOptions,
-    part_max_bytes: u64,
+    part_max_bytes: Option<u64>,
     current_part_bytes: u64,
     part_index: u32,
     part_stem: String,
     part_extension: String,
     part_names: Vec<String>,
+    pending_named_part: Option<String>,
 }
 
 impl SplitZipExportWriter {
@@ -82,6 +84,25 @@ impl SplitZipExportWriter {
         part_extension: &str,
         prevent_overwrite: bool,
     ) -> Result<Self, String> {
+        let mut writer =
+            Self::open(zip_path, Some(split_part_max_bytes(max_mb)), part_stem, part_extension, prevent_overwrite)?;
+        writer.start_next_part()?;
+        Ok(writer)
+    }
+
+    pub fn create_by_table(zip_path: &std::path::Path, prevent_overwrite: bool) -> Result<Self, String> {
+        let mut writer = Self::open(zip_path, None, "", "sql", prevent_overwrite)?;
+        writer.begin_named_sql_part("setup");
+        Ok(writer)
+    }
+
+    fn open(
+        zip_path: &std::path::Path,
+        part_max_bytes: Option<u64>,
+        part_stem: &str,
+        part_extension: &str,
+        prevent_overwrite: bool,
+    ) -> Result<Self, String> {
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -96,29 +117,65 @@ impl SplitZipExportWriter {
                 }
             })?;
         let zip = ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        let mut writer = Self {
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .large_file(part_max_bytes.is_none());
+        Ok(Self {
             zip,
             options,
-            part_max_bytes: split_part_max_bytes(max_mb),
+            part_max_bytes,
             current_part_bytes: 0,
             part_index: 0,
             part_stem: sanitize_zip_entry_component(part_stem),
             part_extension: sanitize_zip_entry_component(part_extension),
             part_names: Vec::new(),
-        };
-        writer.start_next_part()?;
-        Ok(writer)
+            pending_named_part: None,
+        })
+    }
+
+    /// In table mode, the next nonempty write starts the named section.
+    pub fn begin_named_sql_part(&mut self, title: &str) {
+        if self.part_max_bytes.is_some() {
+            return;
+        }
+        let short_title: String = title.chars().take(48).collect();
+        let stem = sanitize_zip_component(&short_title, char::is_alphanumeric);
+        self.pending_named_part = Some(format!("{:06}-{stem}.sql", self.part_index + 1));
     }
 
     fn start_next_part(&mut self) -> Result<(), String> {
-        self.part_index += 1;
-        let name = format!("{}-part-{}.{}", self.part_stem, self.part_index, self.part_extension);
+        self.start_part(format!("{}-part-{}.{}", self.part_stem, self.part_index + 1, self.part_extension))
+    }
+
+    fn start_part(&mut self, name: String) -> Result<(), String> {
         self.zip
             .start_file(&name, self.options)
             .map_err(|error| format!("Failed to start zip entry {name}: {error}"))?;
+        self.part_index += 1;
         self.part_names.push(name);
         self.current_part_bytes = 0;
+        Ok(())
+    }
+
+    /// Writes one complete SQL export unit into a single part. A unit may be
+    /// a DDL statement, routine body, INSERT, comment, or client-side batch
+    /// delimiter such as SQL Server `GO`; it must never be assembled from
+    /// multiple calls. A unit that fits starts a new part before it would
+    /// exceed the configured size; an oversized individual unit remains whole
+    /// as the only unavoidable exception.
+    pub fn write_sql_unit(&mut self, unit: &[u8]) -> std::io::Result<()> {
+        if unit.is_empty() {
+            return Ok(());
+        }
+        if let Some(name) = self.pending_named_part.take() {
+            self.start_part(name).map_err(std::io::Error::other)?;
+        } else if self.current_part_bytes > 0
+            && self.part_max_bytes.is_some_and(|limit| self.current_part_bytes + unit.len() as u64 > limit)
+        {
+            self.start_next_part().map_err(std::io::Error::other)?;
+        }
+        self.zip.write_all(unit)?;
+        self.current_part_bytes += unit.len() as u64;
         Ok(())
     }
 
@@ -148,12 +205,14 @@ impl SplitZipExportWriter {
 
 impl Write for SplitZipExportWriter {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        if self.current_part_bytes >= self.part_max_bytes {
-            self.start_next_part().map_err(std::io::Error::other)?;
-        }
-        let written = self.zip.write(buffer)?;
-        self.current_part_bytes += written as u64;
-        Ok(written)
+        self.write_sql_unit(buffer)?;
+        Ok(buffer.len())
+    }
+
+    fn write_fmt(&mut self, fmt: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        let mut unit = String::new();
+        std::fmt::write(&mut unit, fmt).map_err(|_| std::io::Error::other("Failed to format SQL export unit"))?;
+        self.write_sql_unit(unit.as_bytes())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -165,10 +224,12 @@ impl Write for SplitZipExportWriter {
 /// could be misread as a directory traversal; export file stems come from
 /// user-controlled database/table names, so sanitize defensively.
 fn sanitize_zip_entry_component(value: &str) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
-        .collect();
+    sanitize_zip_component(value, |character| character.is_ascii_alphanumeric())
+}
+
+fn sanitize_zip_component(value: &str, is_alphanumeric: impl Fn(char) -> bool) -> String {
+    let sanitized: String =
+        value.chars().map(|c| if is_alphanumeric(c) || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
     let trimmed = sanitized.trim_matches('_').to_string();
     if trimmed.is_empty() {
         "export".to_string()
@@ -240,13 +301,9 @@ mod tests {
 
         {
             let mut writer = SplitZipExportWriter::create(&zip_path, MIN_SPLIT_PART_MAX_MB, "mydb", "sql").unwrap();
-            // Each write() call is one full statement; the threshold check
-            // happens before the call, so a small per-write payload combined
-            // with a below-1MB threshold still needs enough total bytes to
-            // exceed 1MB and trigger a second part. Use the internal minimum
-            // by writing repeatedly.
             for index in 0..6000 {
-                writeln!(writer, "{long_statement} -- row {index}").unwrap();
+                let line = format!("{long_statement} -- row {index}\n");
+                writer.write_all(line.as_bytes()).unwrap();
             }
             writer.finish("mydb.sql").unwrap();
         }
@@ -268,6 +325,109 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_slice(&manifest_entry.1).unwrap();
         assert_eq!(manifest["totalParts"].as_u64().unwrap() as usize, sql_entries.len());
         assert_eq!(manifest["parts"].as_array().unwrap().len(), sql_entries.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotates_before_a_complete_statement_that_would_exceed_the_part_limit() {
+        let dir = std::env::temp_dir().join(format!("dbx-split-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("export.zip");
+        let statement = format!("INSERT INTO t VALUES ('{}');", "x".repeat(700 * 1024));
+
+        {
+            let mut writer = SplitZipExportWriter::create(&zip_path, MIN_SPLIT_PART_MAX_MB, "mydb", "sql").unwrap();
+            writer.write_all(statement.as_bytes()).unwrap();
+            writer.write_all(b"\n").unwrap();
+            writer.write_all(statement.as_bytes()).unwrap();
+            writer.finish("mydb.sql").unwrap();
+        }
+
+        let entries = read_zip_entries(&zip_path);
+        let sql_entries: Vec<_> = entries.iter().filter(|(name, _)| name.ends_with(".sql")).collect();
+        assert_eq!(sql_entries.len(), 2);
+        assert!(sql_entries.iter().all(|(_, contents)| contents.len() <= 1024 * 1024));
+        assert_eq!(String::from_utf8(sql_entries[0].1.clone()).unwrap(), format!("{statement}\n"));
+        assert_eq!(String::from_utf8(sql_entries[1].1.clone()).unwrap(), statement);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writeln_with_multiple_format_arguments_stays_one_sql_unit() {
+        // std::fmt's default Write::write_fmt dispatches one write() call per
+        // format-string fragment, which would let a rotation slip in between
+        // "CREATE TABLE " and the column list even though the whole macro
+        // invocation is meant to emit a single DDL unit. Every real export
+        // call site formats a whole statement/DDL/routine body with `writeln!`
+        // (e.g. `writeln!(file, "{source}\n")`, `writeln!(file, "-- Date:
+        // {timestamp}")`), so the writer overrides `write_fmt` to buffer the
+        // formatted text and hand it to `write_sql_unit` in one call.
+        let dir = std::env::temp_dir().join(format!("dbx-split-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("export.zip");
+        let table_name = "orders";
+        let insert = "INSERT INTO orders VALUES (1);";
+        // part_max_bytes for MIN_SPLIT_PART_MAX_MB is 1 MiB. Size the column
+        // list so the CREATE TABLE unit alone fits (leaving less headroom
+        // than the INSERT needs), forcing the rotation to land *between* the
+        // two units instead of never triggering or landing mid-DDL.
+        let overhead = "CREATE TABLE ".len() + table_name.len() + " (".len() + ");".len() + "\n".len();
+        let columns = "x".repeat(1024 * 1024 - overhead - 10);
+        let create_table = format!("CREATE TABLE {table_name} ({columns});");
+
+        {
+            let mut writer = SplitZipExportWriter::create(&zip_path, MIN_SPLIT_PART_MAX_MB, "mydb", "sql").unwrap();
+            writeln!(writer, "CREATE TABLE {table_name} ({columns});").unwrap();
+            writeln!(writer, "{insert}").unwrap();
+            writer.finish("mydb.sql").unwrap();
+        }
+
+        let entries = read_zip_entries(&zip_path);
+        let mut sql_entries: Vec<_> = entries.iter().filter(|(name, _)| name.ends_with(".sql")).collect();
+        sql_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        assert_eq!(sql_entries.len(), 2, "the oversized CREATE TABLE must rotate before the INSERT, not mid-DDL");
+        let first = String::from_utf8(sql_entries[0].1.clone()).unwrap();
+        let second = String::from_utf8(sql_entries[1].1.clone()).unwrap();
+        assert_eq!(first, format!("{create_table}\n"), "the whole CREATE TABLE must land in one part intact");
+        assert_eq!(second, format!("{insert}\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_an_oversized_individual_statement_whole_as_the_only_limit_exception() {
+        let dir = std::env::temp_dir().join(format!("dbx-split-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("export.zip");
+
+        let mut seed = 0x1234_5678_u32;
+        let huge_payload = (0..3 * 1024 * 1024)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from(b'a' + (seed >> 24) as u8 % 26)
+            })
+            .collect::<String>();
+        let statement = format!("INSERT INTO t VALUES ('{huge_payload}');\n");
+
+        {
+            let mut writer = SplitZipExportWriter::create(&zip_path, MIN_SPLIT_PART_MAX_MB, "mydb", "sql").unwrap();
+            writer.write_all(statement.as_bytes()).unwrap();
+            writer.finish("mydb.sql").unwrap();
+        }
+
+        let entries = read_zip_entries(&zip_path);
+        let mut sql_entries: Vec<_> = entries.iter().filter(|(name, _)| name.ends_with(".sql")).collect();
+        sql_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        assert_eq!(sql_entries.len(), 1, "a single write must stay in one SQL part");
+        assert_eq!(String::from_utf8(sql_entries[0].1.clone()).unwrap(), statement);
+
+        let manifest_entry = entries.iter().find(|(name, _)| name == "manifest.json").unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_entry.1).unwrap();
+        assert_eq!(manifest["totalParts"].as_u64().unwrap() as usize, sql_entries.len());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

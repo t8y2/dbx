@@ -192,6 +192,21 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   // hasCellSelection 跟随计数语义：仅选中草稿行/草稿单元格时视为无选区
   const hasCellSelection = computed(() => selectedCellCount.value > 0);
 
+  function firstSelectedCellPosition(): CellPosition | null {
+    if (selectedCellKeys.value.size === 0) {
+      const range = selectedRange.value;
+      return range ? { rowIndex: range.startRow, colIndex: range.startCol } : null;
+    }
+
+    let first: CellPosition | null = null;
+    for (const key of selectedCellKeys.value) {
+      const cell = parseCellKey(key);
+      if (!cell || cell.rowIndex >= displayItems.value.length || cell.colIndex >= columns.value.length || displayItems.value[cell.rowIndex]?.isDraft) continue;
+      if (!first || cell.rowIndex < first.rowIndex || (cell.rowIndex === first.rowIndex && cell.colIndex < first.colIndex)) first = cell;
+    }
+    return first;
+  }
+
   function clearCellSelection() {
     selectionAnchor.value = null;
     selectionFocus.value = null;
@@ -318,6 +333,14 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     const range = selectedRange.value;
     if (!range) return [];
     return Array.from({ length: range.endCol - range.startCol + 1 }, (_, index) => range.startCol + index);
+  }
+
+  function singleSelectedColumnIndex(): number | undefined {
+    if (hasRowSelection.value) return;
+    if (hasColumnSelection.value) return selectedColumnIndexes.value.size === 1 ? selectedColumnIndexes.value.values().next().value : undefined;
+    if (!hasCellSelection.value) return;
+    const indexes = cellSelectionColumnIndexes();
+    return indexes.length === 1 ? indexes[0] : undefined;
   }
 
   function selectAllCells() {
@@ -528,12 +551,14 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     attachSelectionInterruptionListeners();
   }
 
-  function finishCellSelection() {
+  function finishCellSelection(event?: MouseEvent) {
+    const restoreGridFocus = isSelectingCells.value && event?.type === "mouseup";
     isSelectingCells.value = false;
     document.removeEventListener("mouseup", finishCellSelection);
     document.removeEventListener("mousemove", handleSelectionPointerMove);
     stopSelectionAutoScroll();
     detachSelectionInterruptionListenersIfIdle();
+    if (restoreGridFocus && !editingCell.value) focusGridWithoutScrolling();
   }
 
   function restoreCellSelectionState(state: RestoredCellSelectionState) {
@@ -691,6 +716,8 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
 
   function columnIsSelected(colIndex: number): boolean {
     if (hasColumnSelection.value) return selectedColumnIndexes.value.has(colIndex);
+    // Ctrl/Cmd+A 是"选中数据区"：复制只包含单元格，不含表头与行号，所以表头不跟着高亮。
+    if (isSelectingAll.value) return false;
     const range = selectedRange.value;
     if (!range) return false;
     return range.startCol <= colIndex && range.endCol >= colIndex && range.startRow === 0 && range.endRow >= displayItems.value.length - 1;
@@ -723,6 +750,8 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     selectedCells,
     selectedCellMatrix,
     selectedCellCount,
+    firstSelectedCellPosition,
+    singleSelectedColumnIndex,
     hasCellSelection,
     isSelectingAll,
     selectedCellKeys,

@@ -1,0 +1,52 @@
+PL/SQL debugging contributions
+
+The PL/SQL debugger incorporates work by Ziyu Yang (yangziyu1230) from:
+https://github.com/yangziyu1230/dbx
+Oracle: 2b4b67eb668f685c9e1972b190abccd063191060 (upstream PR #12067)
+OceanBase Oracle: 1f0aed7f502997ac171e9f70f90619347ddc2767
+
+The DBMS_DEBUG call sequences were adapted by that contribution from OceanBase
+Developer Center (ODC V3.3.2.1), https://github.com/oceanbase/odc, Apache-2.0.
+DBX's integration replaces the persistent helper package with anonymous system
+package calls and adds shared desktop/Web session ownership and lifecycle handling.
+
+These contributions are distributed under the Apache License, Version 2.0.
+See LICENSE.
+
+Vendored Valkey artwork
+
+The Valkey logomark SVGs under apps/desktop/public/icons/database/valkey.svg,
+apps/desktop/public/icons/database/sidebar/valkey.svg and
+docs/public/icons/database/valkey.svg are adapted from the official valkey.io
+website artwork, https://github.com/valkey-io/valkey-io.github.io
+(static/img/Valkey-logo.svg). Each vendored file retains the complete upstream
+notice, reproduced verbatim here. Condition 3 names Django exactly as the
+upstream notice does. The artwork is distributed under the BSD 3-Clause
+License:
+
+Copyright 2024 Linux Foundation or its affiliates. All Rights Reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    3. Neither the name of Django nor the names of its contributors may be used
+       to endorse or promote products derived from this software without
+       specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

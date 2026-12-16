@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 import { databaseObjectTreeNodeSchema } from "@/lib/database/databaseFeatureSupport";
 import {
+  GAUSSDB_DWS_PRODUCT_PROFILE,
+  GAUSSDB_DWS_PRODUCT_PROFILE_KEY,
   GAUSSDB_M_JDBC_DRIVER_CLASS,
   connectionDatabaseMetadataSchema,
   connectionObjectTreeNodeSchema,
@@ -27,13 +29,78 @@ import {
   setGaussdbCountQueryDop,
   setGaussdbIdentifierQuoteStyle,
   setGaussdbTargetServerType,
+  sqlServerQualifiesSqlWithTabSchema,
   supportsGaussdbIdentifierQuoteStyle,
   transferDatabaseTypeForConnection,
+  codeMirrorSqlDialectForConnection,
+  sqlSnippetDatabaseTypeForConnection,
+  kingbaseSqlDatabaseType,
 } from "@/lib/database/jdbcDialect";
 import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
+import { sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
+
+describe("Kingbase compatibility mode routing", () => {
+  it("does not infer a mode from a version, URL, or unknown mode (%s)", () => {
+    for (const mode of [undefined, "", "future_mode"]) {
+      const config = { db_type: "kingbase" as const, connection_string: "jdbc:kingbase8://example.test/demo", database_info: { compatibilityMode: mode, productVersion: "KingbaseES V009R001" } };
+      expect(kingbaseSqlDatabaseType(config)).toBeUndefined();
+      expect(codeMirrorSqlDialectForConnection(config)).toBe("postgres");
+      expect(effectiveDatabaseTypeForConnection(config)).toBe("kingbase");
+    }
+  });
+
+  it("ignores Kingbase mode metadata on a %s connection", () => {
+    for (const db_type of ["postgres", "mysql", "oracle", "sqlserver", "jdbc"] as const) {
+      expect(kingbaseSqlDatabaseType({ db_type, database_info: { compatibilityMode: "oracle" } })).toBeUndefined();
+    }
+  });
+
+  it("keeps the %s editor profile separate from the physical database", () => {
+    for (const [mode, type, syntax] of [
+      ["pg", "postgres", "postgres"],
+      ["postgresql", "postgres", "postgres"],
+      ["oracle", "oracle", "oracle"],
+      ["mysql", "mysql", "mysql"],
+      ["sqlserver", "sqlserver", "sqlserver"],
+    ] as const) {
+      const connection = { db_type: "kingbase" as const, database_info: { compatibilityMode: mode } };
+      expect(sqlSnippetDatabaseTypeForConnection(connection)).toBe(type);
+      expect(codeMirrorSqlDialectForConnection(connection)).toBe(syntax);
+      expect(effectiveDatabaseTypeForConnection(connection)).toBe("kingbase");
+    }
+  });
+});
 
 describe("jdbc dialect inference", () => {
+  it("uses the explicit OceanBase Oracle URL before MySQL driver metadata", () => {
+    const connection = {
+      db_type: "jdbc" as const,
+      connection_string: "jdbc:oceanbase:oracle://example.test:2881/APP",
+      driver_label: "OceanBase MySQL",
+      jdbc_driver_class: "com.oceanbase.jdbc.Driver",
+    };
+    expect(inferJdbcDialect(connection)).toBe("oceanbase-oracle");
+    expect(effectiveDatabaseTypeForConnection(connection)).toBe("oceanbase-oracle");
+    expect(connectionUsesConnectionRootSchemaMode(connection)).toBe(true);
+  });
+
+  it("does not infer Oracle mode for an ordinary OceanBase JDBC URL", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "jdbc:oceanbase://example.test:2881/APP", driver_label: "OceanBase MySQL" };
+    expect(inferJdbcDialect(connection)).toBe("mysql");
+    expect(connectionUsesConnectionRootSchemaMode(connection)).toBe(false);
+  });
+
+  it("uses an approved dialect hint only for protected saved JDBC URLs", () => {
+    const protectedConnection = { db_type: "jdbc" as const, connection_string: "__DBX_SAVED_CREDENTIAL__:opaque", jdbc_dialect: "oceanbase-oracle" as const };
+    expect(effectiveDatabaseTypeForConnection(protectedConnection)).toBe("oceanbase-oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, connection_string: "jdbc:mysql://host/db" })).toBe("mysql");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, connection_string: "" })).toBe("jdbc");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, db_type: "oracle" })).toBe("oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, jdbc_dialect: "oracle" })).toBe("oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, jdbc_dialect: "unsupported" as never })).toBe("jdbc");
+  });
+
   it("detects InterSystems IRIS and Caché JDBC connections", () => {
     expect(
       inferJdbcDialect({
@@ -85,6 +152,27 @@ describe("jdbc dialect inference", () => {
     ).toBe("iris");
   });
 
+  it("detects Firebird JDBC connections", () => {
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        connection_string: "jdbc:firebirdsql://localhost:3050/data/test.fdb",
+      }),
+    ).toBe("firebird");
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        jdbc_driver_class: "org.firebirdsql.jdbc.FBDriver",
+      }),
+    ).toBe("firebird");
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        driver_profile: "firebird",
+      }),
+    ).toBe("firebird");
+  });
+
   it("uses JDBC driver profiles when inferring dialect", () => {
     expect(
       inferJdbcDialect({
@@ -92,6 +180,37 @@ describe("jdbc dialect inference", () => {
         driver_profile: "sqlserver",
       }),
     ).toBe("sqlserver");
+  });
+
+  it("infers ClickHouse for wrapper and driver-class JDBC identities", () => {
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        connection_string: "jdbc:clickhouse://localhost:8123/default",
+        jdbc_driver_class: "com.example.WrappedDriver",
+      }),
+    ).toBe("clickhouse");
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        connection_string: "jdbc:vendor://localhost:8123/default",
+        jdbc_driver_class: "com.clickhouse.jdbc.ClickHouseDriver",
+      }),
+    ).toBe("clickhouse");
+    expect(
+      inferJdbcDialect({
+        db_type: "jdbc",
+        connection_string: "jdbc:clickhouse://localhost:8123/default",
+        driver_label: "MySQL-compatible JDBC wrapper",
+      }),
+    ).toBe("clickhouse");
+    expect(
+      codeMirrorSqlDialectForConnection({
+        db_type: "jdbc",
+        connection_string: "jdbc:vendor://localhost:8123/default",
+        driver_label: "ClickHouse JDBC",
+      }),
+    ).toBe("clickhouse");
   });
 
   it("detects TDengine JDBC connections and keeps the selected database in the object tree", () => {
@@ -118,20 +237,74 @@ describe("jdbc dialect inference", () => {
     expect(connectionShouldLoadIdentifierQuote(connection)).toBe(true);
   });
 
-  it.each([
-    ["jdbc:oracle:thin:@//localhost:1521/XE", "oracle"],
-    ["jdbc:dm://localhost:5236/DAMENG", "dameng"],
-  ] as const)("uses connection-root schemas for %s", (connectionString, dialect) => {
+  it("uses connection-root schemas for %s", () => {
+    for (const [connectionString, dialect] of [
+      ["jdbc:oracle:thin:@//localhost:1521/XE", "oracle"],
+      ["jdbc:dm://localhost:5236/DAMENG", "dameng"],
+      ["jdbc:oceanbase:oracle://localhost:2881/APP", "oceanbase-oracle"],
+    ] as const) {
+      const connection = {
+        db_type: "jdbc" as const,
+        connection_string: connectionString,
+      };
+
+      expect(inferJdbcDialect(connection)).toBe(dialect);
+      expect(connectionUsesConnectionRootSchemaMode(connection)).toBe(true);
+      expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(false);
+      expect(connectionObjectTreeQuerySchema(connection, "DBX_TEST", "DBX_TEST")).toBe("DBX_TEST");
+      expect(connectionObjectTreeNodeSchema(connection, "DBX_TEST", "DBX_TEST")).toBe("DBX_TEST");
+    }
+  });
+
+  it("prioritizes explicit OceanBase Oracle mode over conflicting JDBC labels", () => {
     const connection = {
       db_type: "jdbc" as const,
-      connection_string: connectionString,
+      connection_string: " JDBC:OceanBase:Oracle://localhost:2881/APP ",
+      driver_label: "OceanBase MySQL JDBC",
+      jdbc_driver_class: "com.oceanbase.jdbc.Driver",
     };
-
-    expect(inferJdbcDialect(connection)).toBe(dialect);
+    expect(inferJdbcDialect(connection)).toBe("oceanbase-oracle");
+    expect(effectiveDatabaseTypeForConnection(connection)).toBe("oceanbase-oracle");
     expect(connectionUsesConnectionRootSchemaMode(connection)).toBe(true);
-    expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(false);
-    expect(connectionObjectTreeQuerySchema(connection, "DBX_TEST", "DBX_TEST")).toBe("DBX_TEST");
-    expect(connectionObjectTreeNodeSchema(connection, "DBX_TEST", "DBX_TEST")).toBe("DBX_TEST");
+  });
+
+  it("keeps a protected JDBC URL unclassified when the safe connection DTO has no dialect identity", () => {
+    const safeConnection = {
+      db_type: "jdbc" as const,
+      driver_profile: "jdbc",
+      driver_label: "jdbc",
+      connection_string: "<protected>",
+      jdbc_driver_class: "custom.Driver",
+      jdbc_driver_paths: ["/drivers/custom.jar"],
+    };
+    const effectiveType = effectiveDatabaseTypeForConnection(safeConnection);
+
+    expect(inferJdbcDialect(safeConnection)).toBeUndefined();
+    expect(effectiveType).toBe("jdbc");
+    expect(connectionUsesConnectionRootSchemaMode(safeConnection)).toBe(false);
+    expect(sidebarObjectKindsForDatabase(effectiveType)).not.toContain("TYPE");
+    expect(sidebarObjectKindsForDatabase(effectiveType)).not.toContain("TYPE_BODY");
+  });
+
+  it("uses an approved dialect hint only for protected saved JDBC URLs", () => {
+    const protectedConnection = {
+      db_type: "jdbc" as const,
+      connection_string: "__DBX_SAVED_CREDENTIAL__:opaque",
+      jdbc_dialect: "oceanbase-oracle" as const,
+    };
+    expect(effectiveDatabaseTypeForConnection(protectedConnection)).toBe("oceanbase-oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, connection_string: "jdbc:mysql://host/db" })).toBe("mysql");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, connection_string: "" })).toBe("jdbc");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, db_type: "oracle" })).toBe("oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, jdbc_dialect: "oracle" })).toBe("oracle");
+    expect(effectiveDatabaseTypeForConnection({ ...protectedConnection, jdbc_dialect: "unsupported" as never })).toBe("jdbc");
+  });
+
+  it("does not guess Oracle mode from an ordinary OceanBase URL or change MySQL connections", () => {
+    expect(inferJdbcDialect({ db_type: "jdbc", connection_string: "jdbc:oceanbase://localhost:2881/APP", jdbc_driver_class: "com.oceanbase.jdbc.Driver" })).toBeUndefined();
+    expect(effectiveDatabaseTypeForConnection({ db_type: "jdbc", connection_string: "jdbc:mysql://localhost:2881/APP", driver_label: "OceanBase" })).toBe("mysql");
+    expect(effectiveDatabaseTypeForConnection({ db_type: "mysql", driver_profile: "oceanbase" })).toBe("mysql");
+    expect(effectiveDatabaseTypeForConnection({ db_type: "oceanbase-oracle" })).toBe("oceanbase-oracle");
   });
 
   it("detects GaussDB-compatible JDBC connections as schema-aware", () => {
@@ -157,8 +330,12 @@ describe("jdbc dialect inference", () => {
     expect(connectionShouldLoadIdentifierQuote({ db_type: "jdbc", jdbc_driver_class: "org.opengauss.Driver" })).toBe(true);
     expect(connectionShouldLoadIdentifierQuote({ db_type: "jdbc", jdbc_driver_class: "org.postgresql.Driver" })).toBe(true);
     expect(connectionShouldLoadIdentifierQuote({ db_type: "kingbase" })).toBe(true);
+    expect(connectionShouldLoadIdentifierQuote({ db_type: "kyuubi" })).toBe(true);
     expect(connectionShouldLoadIdentifierQuote({ db_type: "gaussdb" })).toBe(true);
-    expect(connectionShouldLoadIdentifierQuote({ db_type: "gbase", driver_profile: "gbase8s" })).toBe(true);
+    // openGauss databases switch between backticks (B/MySQL mode) and double
+    // quotes (A/PG modes), so the quote has to come from the backend probe.
+    expect(connectionShouldLoadIdentifierQuote({ db_type: "opengauss" })).toBe(true);
+    expect(connectionShouldLoadIdentifierQuote({ db_type: "gbase8s", driver_profile: "gbase8s" })).toBe(true);
     expect(connectionShouldLoadIdentifierQuote({ db_type: "gbase", driver_profile: "gbase8a" })).toBe(false);
     // Cloud Spanner reports a backtick for GoogleSQL and a double quote for the
     // PostgreSQL dialect; both are only known from the connection.
@@ -174,12 +351,14 @@ describe("jdbc dialect inference", () => {
   });
 
   it("falls back to a flat table tree when GBase 8s reports no schemas", () => {
-    expect(connectionShouldDiscoverJdbcSchemas({ db_type: "gbase", driver_profile: "gbase8s" })).toBe(true);
+    expect(connectionShouldDiscoverJdbcSchemas({ db_type: "gbase8s", driver_profile: "gbase8s" })).toBe(true);
     expect(connectionShouldDiscoverJdbcSchemas({ db_type: "gbase", driver_profile: "gbase8a" })).toBe(false);
   });
 
   it("omits the metadata owner from GBase 8s table SQL", () => {
-    expect(connectionTableSqlSchema({ db_type: "gbase", driver_profile: "gbase8s" }, "gbasedbt")).toBeUndefined();
+    expect(connectionTableSqlSchema({ db_type: "gbase8s", driver_profile: "gbase8s" }, "gbasedbt")).toBeUndefined();
+    expect(connectionTableSqlSchema({ db_type: "gbase8s" }, "gbasedbt")).toBeUndefined();
+    expect(connectionTableSqlSchema({ db_type: "informix", driver_profile: "gbase8s" }, "gbasedbt")).toBeUndefined();
     expect(connectionTableSqlSchema({ db_type: "gbase", driver_profile: "gbase8a" }, "analytics")).toBe("analytics");
     expect(connectionTableSqlSchema({ db_type: "informix", driver_profile: "informix" }, "informix")).toBe("informix");
   });
@@ -284,7 +463,7 @@ describe("jdbc dialect inference", () => {
     expect(transferDatabaseTypeForConnection(undefined)).toBeUndefined();
     expect(transferDatabaseTypeForConnection({ db_type: "mysql" })).toBe("mysql");
     expect(transferDatabaseTypeForConnection({ db_type: "postgres" })).toBe("postgres");
-    expect(transferDatabaseTypeForConnection({ db_type: "gbase" })).toBe("mysql");
+    expect(transferDatabaseTypeForConnection({ db_type: "gbase" })).toBeUndefined();
     expect(transferDatabaseTypeForConnection({ db_type: "jdbc", connection_string: "jdbc:gbase://localhost:5258/dbx_test" })).toBe("gbase");
     // A generic-JDBC Doris URL keeps its raw db_type (never admitted), matching
     // the pre-effective-type behavior for unknown jdbc connections.
@@ -305,15 +484,17 @@ describe("jdbc dialect inference", () => {
     expect(connectionQueryExecutionSchema(connection, "CS", undefined, false)).toBe("CS");
   });
 
-  it.each([
-    { driver_profile: "inceptor" },
-    { driver_label: "Inceptor JDBC 8.37.3" },
-    { jdbc_driver_class: "io.transwarp.inceptor.jdbc.InceptorDriver" },
-    { jdbc_driver_paths: ["C:\\drivers\\InceptorJDBC.jar"] },
-    { database_info: { driverName: "Inceptor JDBC 8.37.3" } },
-    { database_info: { serverComment: "Transwarp Inceptor Server" } },
-  ])("detects Inceptor from explicit JDBC identity %#", (identity) => {
-    expect(inferJdbcDialect({ db_type: "jdbc", ...identity })).toBe("hive");
+  it("detects Inceptor from explicit JDBC identity %#", () => {
+    for (const identity of [
+      { driver_profile: "inceptor" },
+      { driver_label: "Inceptor JDBC 8.37.3" },
+      { jdbc_driver_class: "io.transwarp.inceptor.jdbc.InceptorDriver" },
+      { jdbc_driver_paths: ["C:\\drivers\\InceptorJDBC.jar"] },
+      { database_info: { driverName: "Inceptor JDBC 8.37.3" } },
+      { database_info: { serverComment: "Transwarp Inceptor Server" } },
+    ]) {
+      expect(inferJdbcDialect({ db_type: "jdbc", ...identity })).toBe("hive");
+    }
   });
 
   it("recognizes Apache Hive metadata without changing generic hive2 or MySQL inference", () => {
@@ -367,6 +548,25 @@ describe("GaussDB connection mode", () => {
     expect(connection.jdbc_driver_class).toBeUndefined();
   });
 
+  it("marks DWS explicitly while retaining the native GaussDB driver profile", () => {
+    const connection = { db_type: "gaussdb", driver_profile: "gaussdb", external_config: { retained: true } } as ConnectionConfig;
+
+    setGaussdbConnectionMode(connection, "dws");
+    expect(gaussdbConnectionMode(connection)).toBe("dws");
+    expect(connection.driver_profile).toBe("gaussdb");
+    expect(connection.jdbc_driver_class).toBeUndefined();
+    expect(connection.external_config).toEqual({ retained: true, [GAUSSDB_DWS_PRODUCT_PROFILE_KEY]: GAUSSDB_DWS_PRODUCT_PROFILE });
+    expect(effectiveDatabaseTypeForConnection(connection)).toBe("gaussdb");
+
+    setGaussdbConnectionMode(connection, "m-jdbc");
+    expect(gaussdbConnectionMode(connection)).toBe("m-jdbc");
+    expect(connection.external_config).toEqual({ retained: true });
+
+    setGaussdbConnectionMode(connection, "native");
+    expect(gaussdbConnectionMode(connection)).toBe("native");
+    expect(connection.external_config).toEqual({ retained: true });
+  });
+
   it("uses the driver default and preserves targetServerType from legacy URL fields", () => {
     const connection = { db_type: "gaussdb", driver_profile: "gaussdb-m" } as ConnectionConfig;
 
@@ -404,12 +604,16 @@ describe("GaussDB connection mode", () => {
 });
 
 describe("query execution schema", () => {
-  it.each(["spark", "hive"] as const)("uses the selected database as the %s execution schema", (dbType) => {
-    expect(connectionQueryExecutionSchema({ db_type: dbType }, "ai_test", undefined, false)).toBe("ai_test");
+  it("uses the selected database as the %s execution schema", () => {
+    for (const dbType of ["spark", "hive"] as const) {
+      expect(connectionQueryExecutionSchema({ db_type: dbType }, "ai_test", undefined, false)).toBe("ai_test");
+    }
   });
 
-  it.each(["postgres", "gaussdb", "opengauss"] as const)("prefers an explicit schema for %s", (dbType) => {
-    expect(connectionQueryExecutionSchema({ db_type: dbType }, "app", "reporting", false)).toBe("reporting");
+  it("prefers an explicit schema for %s", () => {
+    for (const dbType of ["postgres", "gaussdb", "opengauss"] as const) {
+      expect(connectionQueryExecutionSchema({ db_type: dbType }, "app", "reporting", false)).toBe("reporting");
+    }
   });
 
   it("prefers an explicit schema for Kingbase query execution", () => {
@@ -430,6 +634,51 @@ describe("query execution schema", () => {
 });
 
 describe("object tree node schema", () => {
+  it("preserves discovered unknown JDBC schema %s without changing SQL dialect or execution context", () => {
+    for (const schema of ["APP", "OTHER", "app", "A_B", "AXB", "_SYS_EPM", "A%B"]) {
+      const connection = {
+        db_type: "jdbc" as const,
+        connection_string: "jdbc:sap://localhost:443/?currentschema=APP",
+        jdbc_driver_class: "com.sap.db.jdbc.Driver",
+      };
+      expect(inferJdbcDialect(connection)).toBeUndefined();
+      expect(effectiveDatabaseTypeForConnection(connection)).toBe("jdbc");
+      expect(connectionShouldDiscoverJdbcSchemas(connection)).toBe(true);
+      expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(true);
+      expect(connectionObjectTreeQuerySchema(connection, "catalog", schema)).toBe(schema);
+      expect(connectionObjectTreeNodeSchema(connection, "catalog", schema)).toBe(schema);
+      expect(connectionQueryExecutionSchema(connection, "catalog", schema, false)).toBeUndefined();
+    }
+  });
+
+  it("keeps unknown JDBC catalog fallback when schema is %s", () => {
+    for (const schema of [undefined, ""]) {
+      const connection = { db_type: "jdbc" as const, connection_string: "jdbc:example://localhost/catalog" };
+      expect(connectionObjectTreeQuerySchema(connection, "catalog", schema)).toBe("");
+      expect(connectionObjectTreeNodeSchema(connection, "catalog", schema)).toBeUndefined();
+    }
+  });
+
+  it("keeps $db_type/$driver_profile schema rules", () => {
+    for (const { db_type, query, node, fallbackQuery, fallbackNode, ...identity } of [
+      { db_type: "saphana", query: "APP", node: "APP", fallbackQuery: "", fallbackNode: undefined },
+      { db_type: "mysql", query: "APP", node: undefined, fallbackQuery: "catalog", fallbackNode: undefined },
+      { db_type: "oracle", query: "APP", node: "APP", fallbackQuery: "catalog", fallbackNode: "catalog" },
+      { db_type: "jdbc", driver_profile: "mysql", query: "", node: undefined, fallbackQuery: "", fallbackNode: undefined },
+      { db_type: "jdbc", driver_profile: "oracle", query: "APP", node: "APP", fallbackQuery: "catalog", fallbackNode: "catalog" },
+      { db_type: "jdbc", driver_profile: "databend", connection_string: "jdbc:databend://localhost:8000/catalog", query: "APP", node: "APP", fallbackQuery: "catalog", fallbackNode: "catalog" },
+      { db_type: "jdbc", driver_profile: "postgres", query: "APP", node: "APP", fallbackQuery: "", fallbackNode: undefined },
+      { db_type: "jdbc", driver_profile: "phoenix", query: "APP", node: "APP", fallbackQuery: "", fallbackNode: undefined },
+    ] as const) {
+      const connection = { db_type, ...identity };
+      expect(connectionShouldDiscoverJdbcSchemas(connection)).toBe(false);
+      expect(connectionObjectTreeQuerySchema(connection, "catalog", "APP")).toBe(query);
+      expect(connectionObjectTreeNodeSchema(connection, "catalog", "APP")).toBe(node);
+      expect(connectionObjectTreeQuerySchema(connection, "catalog")).toBe(fallbackQuery);
+      expect(connectionObjectTreeNodeSchema(connection, "catalog")).toBe(fallbackNode);
+    }
+  });
+
   it("ignores database-shaped schema metadata for MySQL tables", () => {
     expect(connectionObjectTreeNodeSchema({ db_type: "mysql" }, "app", "app")).toBeUndefined();
   });
@@ -443,12 +692,14 @@ describe("object tree node schema", () => {
     expect(connectionObjectTreeNodeSchema({ db_type: "informix" }, "prulife")).toBeUndefined();
   });
 
-  it.each([
-    { db_type: "jdbc" as const, connection_string: "jdbc:informix-sqli://localhost:9088/prulife" },
-    { db_type: "gbase" as const, driver_profile: "gbase8s" },
-  ])("keeps compatible Informix metadata on the login owner", (connection) => {
-    expect(connectionObjectTreeQuerySchema(connection, "prulife")).toBe("");
-    expect(connectionObjectTreeNodeSchema(connection, "prulife")).toBeUndefined();
+  it("keeps compatible Informix metadata on the login owner", () => {
+    for (const connection of [
+      { db_type: "jdbc" as const, connection_string: "jdbc:informix-sqli://localhost:9088/prulife" },
+      { db_type: "gbase8s" as const, driver_profile: "gbase8s" },
+    ]) {
+      expect(connectionObjectTreeQuerySchema(connection, "prulife")).toBe("");
+      expect(connectionObjectTreeNodeSchema(connection, "prulife")).toBeUndefined();
+    }
   });
 
   it("preserves explicit Informix owners", () => {
@@ -510,6 +761,22 @@ describe("object tree node schema", () => {
     expect(metadataSchemaForConnection({ db_type: "sqlserver" }, "dbx_test")).toBe("dbo");
   });
 
+  it("keeps the SunDB catalog name out of the metadata schema", () => {
+    // SUNDB's database (the JDBC URL path segment) is a catalog, and the driver
+    // matches getTables' schemaPattern with a literal `TABLE_SCHEMA LIKE '<name>'`.
+    // Sending the catalog name as the schema matched no objects, so the sidebar
+    // showed an empty "表 0" node (issue #11360). The schema tree now resolves the
+    // real schema first; before one is picked the blank schema lets the backend
+    // use the session default.
+    const connection = { db_type: "sundb" as const };
+    expect(connectionObjectTreeQuerySchema(connection, "vpnccw")).toBe("");
+    expect(connectionObjectTreeNodeSchema(connection, "vpnccw")).toBeUndefined();
+    expect(metadataSchemaForConnection(connection, "vpnccw")).toBe("");
+    // A real schema still passes through unchanged.
+    expect(connectionObjectTreeQuerySchema(connection, "vpnccw", "APP")).toBe("APP");
+    expect(connectionObjectTreeNodeSchema(connection, "vpnccw", "APP")).toBe("APP");
+  });
+
   it("keeps the database-as-schema fallback for engines whose database is the schema", () => {
     // Oracle, Dameng and the Hive family address objects as schema.table with no
     // separate schema level in the tree, so the database name is the schema there
@@ -555,7 +822,20 @@ describe("object list schema", () => {
     expect(objectListSchemaForConnection({ db_type: "dameng", username: "   " })).toBe("");
   });
 
-  it.each(["oracle", "oceanbase-oracle", "postgres", "mysql"] as const)("does not fall back to the username for %s", (dbType) => {
-    expect(objectListSchemaForConnection({ db_type: dbType, username: "app_user" })).toBe("");
+  it("does not fall back to the username for %s", () => {
+    for (const dbType of ["oracle", "oceanbase-oracle", "postgres", "mysql"] as const) {
+      expect(objectListSchemaForConnection({ db_type: dbType, username: "app_user" })).toBe("");
+    }
+  });
+});
+
+describe("schema qualification scope", () => {
+  it("only scopes the SQL rewrite for SQL Server", () => {
+    expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "sqlserver" })).toBe(true);
+    expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "sqlserver", driver_profile: "sqlserver-legacy" })).toBe(true);
+    expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "postgres" })).toBe(false);
+    expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "iris" })).toBe(false);
+    expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "kingbase" })).toBe(false);
+    expect(sqlServerQualifiesSqlWithTabSchema(undefined)).toBe(false);
   });
 });

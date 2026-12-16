@@ -20,6 +20,14 @@ describe("WebDAV sync HTTP API", () => {
     return { url, body: JSON.parse(String(init.body)) as Record<string, unknown> };
   }
 
+  it("rejects credential reset in web mode without issuing HTTP requests", async () => {
+    const fetchMock = stubFetch();
+    const { migrationPrepareCredentialReset, migrationResetCredentials } = await import("@/lib/backend/http");
+    await expect(migrationPrepareCredentialReset()).rejects.toThrow("Windows desktop");
+    await expect(migrationResetCredentials("token", true)).rejects.toThrow("Windows desktop");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   const config = {
     endpoint: "https://dav.example.com/remote.php/dav/files/alice/",
     username: "alice",
@@ -61,17 +69,80 @@ describe("WebDAV sync HTTP API", () => {
     expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/webdav/forget-sync-secrets-passphrase", body: {} });
 
     const editorSettings = { theme: "dark" };
-    await webdavSyncUpload(config, editorSettings, "sync-passphrase");
+    await webdavSyncUpload(config, editorSettings, "sync-passphrase", true);
     expect(lastCall(fetchMock)).toEqual({
       url: "/api/cloud-sync/webdav/upload",
-      body: { config, editorSettings, secretsPassphrase: "sync-passphrase" },
+      body: { config, editorSettings, secretsPassphrase: "sync-passphrase", includeSecrets: true },
     });
 
-    await webdavSyncDownload(config, "sync-passphrase");
+    await webdavSyncDownload(config, "sync-passphrase", true);
     expect(lastCall(fetchMock)).toEqual({
       url: "/api/cloud-sync/webdav/download",
-      body: { config, secretsPassphrase: "sync-passphrase" },
+      body: { config, secretsPassphrase: "sync-passphrase", restoreSecrets: true },
     });
+  });
+
+  it("requests a selectable catalog and sends the selected snapshot items", async () => {
+    const fetchMock = stubFetch({ connections: [{ id: "db-1", label: "Production" }] });
+    const { cloudSyncLocalCatalog, webdavSyncInspect, webdavSyncUpload, webdavSyncDownload } = await import("@/lib/backend/http");
+    const editorSettings = { theme: "dark" };
+    const catalog = await cloudSyncLocalCatalog(editorSettings);
+    expect(catalog.connections).toEqual([{ id: "db-1", label: "Production" }]);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/catalog/local", body: { editorSettings } });
+
+    await webdavSyncInspect(config, "sync-password");
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/cloud-sync/webdav/inspect",
+      body: { config, secretsPassphrase: "sync-password" },
+    });
+
+    const selection = {
+      connections: ["db-1"],
+      connectionSecrets: ["db-1"],
+      tunnelProfiles: [],
+      tunnelSecrets: [],
+      savedSqlFolders: [],
+      savedSqlFiles: [],
+      desktopSettings: ["iconTheme"],
+      editorSettings: ["theme"],
+      aiConfigs: [],
+      pluginUiStorage: [],
+      sidebarLayout: false,
+      pinnedTreeNodeIds: false,
+      includeSecrets: true,
+      syncCredentials: false,
+    };
+    await webdavSyncUpload(config, editorSettings, "sync-password", true, selection);
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/cloud-sync/webdav/upload",
+      body: { config, editorSettings, secretsPassphrase: "sync-password", includeSecrets: true, selection },
+    });
+
+    await webdavSyncDownload(config, "sync-password", true, selection);
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/cloud-sync/webdav/download",
+      body: { config, secretsPassphrase: "sync-password", restoreSecrets: true, selection },
+    });
+  });
+
+  it("accepts the migration cleanup endpoint's empty 204 response", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { migrationCleanupBackups } = await import("@/lib/backend/http");
+
+    await expect(migrationCleanupBackups()).resolves.toBeUndefined();
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/migration/cleanup-backups", body: {} });
+  });
+
+  it("forwards explicit migration status retries to the Web backend", async () => {
+    const fetchMock = stubFetch({});
+    const { migrationStatus } = await import("@/lib/backend/http");
+
+    await migrationStatus();
+    await migrationStatus(true);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/migration/status");
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/migration/status?retry=true");
   });
 });
 
@@ -96,5 +167,68 @@ describe("GitLab snippet sync HTTP API", () => {
     expect(url).toBe("/api/cloud-sync/snippet/test");
     expect(JSON.parse(String(init.body))).toEqual({ config: { provider: "gitlab", instanceUrl, token: "test-token" } });
     vi.unstubAllGlobals();
+  });
+});
+
+describe("S3 sync HTTP API", () => {
+  const config = {
+    endpoint: "http://127.0.0.1:9000",
+    region: "us-east-1",
+    bucket: "dbx-backup",
+    accessKeyId: "AKID",
+    secretAccessKey: "secret",
+    objectKey: "DBX/sync/snapshot.zip",
+    forcePathStyle: true,
+  };
+
+  function stubFetch(response: unknown = undefined) {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue(response) });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function lastCall(fetchMock: ReturnType<typeof stubFetch>): { url: string; body: Record<string, unknown> } {
+    const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+    return { url, body: JSON.parse(String(init.body)) as Record<string, unknown> };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("routes S3 connectivity and saved-secret operations through the Web backend", async () => {
+    const fetchMock = stubFetch({ hasSavedSecret: true });
+    const { forgetS3SavedSecret, s3SecretStatus, s3SyncTest, saveS3SavedSecret } = await import("@/lib/backend/http");
+
+    await s3SyncTest(config);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/test", body: { config } });
+
+    await expect(s3SecretStatus(config)).resolves.toEqual({ hasSavedSecret: true });
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/secret-status", body: { config } });
+
+    await saveS3SavedSecret(config, "saved-secret");
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/save-secret", body: { config, secretAccessKey: "saved-secret" } });
+
+    await forgetS3SavedSecret(config);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/forget-secret", body: { config } });
+  });
+
+  it("routes S3 snapshot transfers through the Web backend", async () => {
+    const fetchMock = stubFetch({ bytes: 42, bucket: config.bucket, objectKey: config.objectKey });
+    const { s3SyncDownload, s3SyncInspect, s3SyncUpload } = await import("@/lib/backend/http");
+    const editorSettings = { theme: "dark" };
+
+    await s3SyncUpload(config, editorSettings, "sync-passphrase", true);
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/cloud-sync/s3/upload",
+      body: { config, editorSettings, secretsPassphrase: "sync-passphrase", includeSecrets: true },
+    });
+
+    await s3SyncInspect(config, "sync-passphrase");
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/inspect", body: { config, secretsPassphrase: "sync-passphrase" } });
+
+    await s3SyncDownload(config, "sync-passphrase", false);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/download", body: { config, secretsPassphrase: "sync-passphrase", restoreSecrets: false } });
   });
 });

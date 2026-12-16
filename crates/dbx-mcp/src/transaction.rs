@@ -60,7 +60,12 @@ pub struct TransactionIoSuccess {
 
 #[derive(Debug)]
 pub enum TransactionIoError {
-    Server { code: u16, message: String },
+    /// Rejected locally before sending SQL; the physical session is unchanged.
+    Policy(String),
+    Server {
+        code: u16,
+        message: String,
+    },
     Transport(String),
 }
 
@@ -80,6 +85,7 @@ pub struct MysqlTransactionIo {
     connection_id: String,
     database: String,
     client_session_id: String,
+    data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
 }
 
 impl MysqlTransactionIo {
@@ -89,8 +95,9 @@ impl MysqlTransactionIo {
         connection_id: String,
         database: String,
         client_session_id: String,
+        data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
     ) -> Self {
-        Self { conn: Some(conn), state, connection_id, database, client_session_id }
+        Self { conn: Some(conn), state, connection_id, database, client_session_id, data_charset }
     }
 
     fn conn(&mut self) -> Result<&mut mysql_async::Conn, TransactionIoError> {
@@ -105,9 +112,17 @@ impl TransactionIo for MysqlTransactionIo {
         sql: &str,
         max_rows: Option<usize>,
     ) -> Result<TransactionIoSuccess, TransactionIoError> {
-        let execution = dbx_core::db::mysql::execute_transaction_statement_on_conn(self.conn()?, sql, max_rows)
-            .await
-            .map_err(map_mysql_transaction_error)?;
+        check_mysql_data_charset_transaction_sql(self.data_charset, sql, &self.connection_id)
+            .map_err(TransactionIoError::Policy)?;
+        let data_charset = self.data_charset;
+        let execution = dbx_core::db::mysql::execute_transaction_statement_on_conn_with_data_charset(
+            self.conn()?,
+            sql,
+            max_rows,
+            data_charset,
+        )
+        .await
+        .map_err(map_mysql_transaction_error)?;
         Ok(TransactionIoSuccess { result: execution.result, in_transaction: execution.in_transaction })
     }
 
@@ -124,6 +139,20 @@ impl TransactionIo for MysqlTransactionIo {
             .close_client_session_pool(&self.connection_id, Some(&self.database), &self.client_session_id)
             .await;
     }
+}
+
+fn check_mysql_data_charset_transaction_sql(
+    data_charset: Option<dbx_core::db::mysql::MySqlDataCharset>,
+    sql: &str,
+    connection_id: &str,
+) -> Result<(), String> {
+    // These exact statements are emitted by the owner lifecycle. User queries
+    // are separately prohibited from issuing transaction control by the server.
+    // Do not admit arbitrary START/COMMIT/ROLLBACK prefixes or session changes.
+    if data_charset.is_some() && !matches!(sql, "START TRANSACTION" | "COMMIT" | "ROLLBACK") {
+        dbx_core::query::mysql_data_charset_policy::check_sql(sql, connection_id)?;
+    }
+    Ok(())
 }
 
 fn map_mysql_transaction_error(error: dbx_core::db::mysql::MySqlTransactionError) -> TransactionIoError {
@@ -188,10 +217,16 @@ pub struct TransactionOwnerConfig {
 impl Default for TransactionOwnerConfig {
     fn default() -> Self {
         Self {
-            idle_ttl: Duration::from_secs(30 * 60),
+            idle_ttl: crate::session::SESSION_IDLE_TTL,
             operation_timeout: Duration::from_secs(300),
             cleanup_timeout: Duration::from_secs(5),
         }
+    }
+}
+
+impl TransactionOwnerConfig {
+    pub(crate) fn from_env() -> Self {
+        Self { idle_ttl: crate::session::session_idle_ttl_from_env(), ..Self::default() }
     }
 }
 
@@ -225,7 +260,7 @@ impl Default for TransactionStatus {
 
 enum Operation {
     Begin,
-    Query { sql: String, max_rows: Option<usize> },
+    Query { sql: String, max_rows: Option<usize>, timeout: Option<Duration> },
     Commit,
     Rollback,
 }
@@ -387,7 +422,16 @@ impl TransactionLease {
         sql: impl Into<String>,
         max_rows: Option<usize>,
     ) -> Result<TransactionResult, TransactionFailure> {
-        self.run(Operation::Query { sql: sql.into(), max_rows }).await
+        self.query_with_timeout(sql, max_rows, None).await
+    }
+
+    pub async fn query_with_timeout(
+        self,
+        sql: impl Into<String>,
+        max_rows: Option<usize>,
+        timeout: Option<Duration>,
+    ) -> Result<TransactionResult, TransactionFailure> {
+        self.run(Operation::Query { sql: sql.into(), max_rows, timeout }).await
     }
 
     pub async fn commit(self) -> Result<TransactionResult, TransactionFailure> {
@@ -399,14 +443,24 @@ impl TransactionLease {
     }
 
     pub async fn batch(
-        mut self,
+        self,
         statements: Vec<String>,
         max_rows: Option<usize>,
         continue_on_error: bool,
     ) -> Vec<Result<TransactionResult, TransactionFailure>> {
+        self.batch_with_timeout(statements, max_rows, continue_on_error, None).await
+    }
+
+    pub async fn batch_with_timeout(
+        mut self,
+        statements: Vec<String>,
+        max_rows: Option<usize>,
+        continue_on_error: bool,
+        timeout: Option<Duration>,
+    ) -> Vec<Result<TransactionResult, TransactionFailure>> {
         let mut results = Vec::with_capacity(statements.len());
         for statement in statements {
-            let result = self.run_ref(Operation::Query { sql: statement, max_rows }).await;
+            let result = self.run_ref(Operation::Query { sql: statement, max_rows, timeout }).await;
             let stop = match &result {
                 Ok(_) => false,
                 Err(error) => error.state == TransactionState::Unknown || !continue_on_error,
@@ -518,11 +572,13 @@ async fn handle_command(
 
     let is_begin = matches!(&command.operation, Operation::Begin);
     let is_commit = matches!(&command.operation, Operation::Commit);
-    let (sql, max_rows, success_outcome) = match command.operation {
-        Operation::Begin => ("START TRANSACTION".to_string(), None, None),
-        Operation::Query { sql, max_rows } => (sql, max_rows, None),
-        Operation::Commit => ("COMMIT".to_string(), None, Some(TransactionOutcome::Committed)),
-        Operation::Rollback => ("ROLLBACK".to_string(), None, Some(TransactionOutcome::RolledBack)),
+    let (sql, max_rows, success_outcome, timeout) = match command.operation {
+        Operation::Begin => ("START TRANSACTION".to_string(), None, None, timeout),
+        Operation::Query { sql, max_rows, timeout: override_timeout } => {
+            (sql, max_rows, None, override_timeout.unwrap_or(timeout))
+        }
+        Operation::Commit => ("COMMIT".to_string(), None, Some(TransactionOutcome::Committed), timeout),
+        Operation::Rollback => ("ROLLBACK".to_string(), None, Some(TransactionOutcome::RolledBack), timeout),
     };
 
     let execution = tokio::select! {
@@ -569,6 +625,10 @@ async fn handle_command(
                 state: status.state,
                 outcome: status.outcome,
             }));
+            false
+        }
+        Ok(Err(TransactionIoError::Policy(message))) => {
+            let _ = command.response.send(Err(failure("TRANSACTION_SQL_BLOCKED", message, None, current)));
             false
         }
         Ok(Err(TransactionIoError::Server { code, message })) => {
@@ -662,6 +722,18 @@ fn failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_charset_fixed_session_policy_preserves_only_exact_lifecycle_commands() {
+        use dbx_core::db::mysql::MySqlDataCharset;
+        for sql in ["SELECT 1", "START TRANSACTION", "COMMIT", "ROLLBACK"] {
+            assert!(super::check_mysql_data_charset_transaction_sql(Some(MySqlDataCharset::Gbk), sql, "test").is_ok());
+        }
+        for sql in ["UPDATE t SET value=1", "SET NAMES latin1", "SET @v=1", "COMMIT; UPDATE t SET value=1"] {
+            assert!(super::check_mysql_data_charset_transaction_sql(Some(MySqlDataCharset::Gbk), sql, "test").is_err());
+            assert!(super::check_mysql_data_charset_transaction_sql(None, sql, "test").is_ok());
+        }
+    }
+
     use std::{
         collections::VecDeque,
         sync::{
@@ -683,6 +755,7 @@ mod tests {
     #[derive(Clone)]
     enum Step {
         Success { in_transaction: bool },
+        PolicyError,
         ServerError { code: u16, message: &'static str },
         TransportError(&'static str),
         Ping { in_transaction: bool },
@@ -732,6 +805,7 @@ mod tests {
             self.max_active_calls.fetch_max(active, Ordering::SeqCst);
             let result = match step {
                 Step::Success { in_transaction } => Ok(TransactionIoSuccess { result: empty_result(), in_transaction }),
+                Step::PolicyError => Err(TransactionIoError::Policy("MYSQL_DATA_CHARSET_READ_ONLY".into())),
                 Step::ServerError { code, message } => {
                     Err(TransactionIoError::Server { code, message: message.to_string() })
                 }
@@ -781,6 +855,7 @@ mod tests {
     fn step_name(step: &Step) -> &'static str {
         match step {
             Step::Success { .. } => "success",
+            Step::PolicyError => "policy error",
             Step::ServerError { .. } => "server error",
             Step::TransportError(_) => "transport error",
             Step::Ping { .. } => "ping",
@@ -793,13 +868,16 @@ mod tests {
         QueryResult {
             columns: Vec::new(),
             column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
+            raw_key_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: Vec::new(),
             affected_rows: 0,
             execution_time_ms: 0,
             server_execute_time_us: None,
+            query_timings_ms: None,
             truncated: false,
             session_id: None,
             has_more: false,
@@ -814,6 +892,25 @@ mod tests {
             operation_timeout: Duration::from_secs(30),
             cleanup_timeout: Duration::from_secs(1),
         }
+    }
+
+    #[tokio::test]
+    async fn data_charset_policy_denial_preserves_owner_state_without_ping_or_disconnect() {
+        let (io, probe) = ScriptedIo::new([
+            Step::Success { in_transaction: true },
+            Step::PolicyError,
+            Step::Success { in_transaction: false },
+        ]);
+        let owner = TransactionOwner::spawn(io, config());
+        owner.acquire().await.unwrap().begin().await.unwrap();
+        let error = owner.acquire().await.unwrap().query("UPDATE t SET v=1", None).await.unwrap_err();
+        assert_eq!(error.code, "TRANSACTION_SQL_BLOCKED");
+        assert_eq!(error.mysql_code, None);
+        assert_eq!(error.state, TransactionState::Active);
+        assert_eq!(probe.ping_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.disconnects.load(Ordering::SeqCst), 0);
+        owner.acquire().await.unwrap().rollback().await.unwrap();
+        owner.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -1211,5 +1308,30 @@ mod tests {
         assert_eq!(results[0].as_ref().unwrap_err().state, TransactionState::Unknown);
         unknown.wait_closed().await;
         assert_eq!(unknown_probe.executed_sql.lock().unwrap().as_slice(), ["UPDATE first"]);
+    }
+
+    #[tokio::test]
+    async fn per_call_query_timeout_overrides_longer_owner_timeout() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (io, probe) = ScriptedIo::new([Step::Wait(gate)]);
+        let owner = TransactionOwner::spawn(
+            io,
+            TransactionOwnerConfig {
+                idle_ttl: Duration::from_secs(30),
+                operation_timeout: Duration::from_secs(30),
+                cleanup_timeout: Duration::from_millis(20),
+            },
+        );
+        let failure = owner
+            .acquire()
+            .await
+            .unwrap()
+            .query_with_timeout("SELECT SLEEP(10)", None, Some(Duration::from_millis(25)))
+            .await
+            .expect_err("per-call timeout must interrupt slow transaction query");
+        assert_eq!(failure.code, "TRANSACTION_TIMEOUT");
+        assert_eq!(failure.state, TransactionState::Unknown);
+        owner.wait_closed().await;
+        assert_eq!(probe.disconnects.load(Ordering::SeqCst), 1);
     }
 }

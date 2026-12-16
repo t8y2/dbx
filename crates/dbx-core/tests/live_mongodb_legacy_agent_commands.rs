@@ -3,9 +3,11 @@
 use dbx_core::{
     connection::{AppState, PoolKind},
     models::connection::ConnectionConfig,
-    mongo_ops::{execute_mongo_command_core, mongo_run_command_core},
+    mongo_ops::{
+        execute_mongo_command_core, mongo_collection_stats_core, mongo_create_collection_core,
+        mongo_create_database_core, mongo_list_databases_core, mongo_run_command_core,
+    },
     mongo_shell,
-    storage::Storage,
 };
 use mongodb::bson::{doc, Document};
 
@@ -50,7 +52,8 @@ async fn find_and_modify_commands_run_over_the_legacy_agent() {
     let (host, port) = endpoint.split_once(':').expect("host:port");
     let files = tempfile::tempdir().unwrap();
     let database = format!("dbx_legacy_fam_{}", uuid::Uuid::new_v4().simple());
-    let state = AppState::new(Storage::open(&files.path().join("storage.db")).await.unwrap());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
     let id = "legacy-find-and-modify-test";
     let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy findAndModify test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
     state.configs.write().await.insert(id.into(), config);
@@ -160,7 +163,8 @@ async fn distinct_runs_over_the_legacy_agent() {
     let (host, port) = endpoint.split_once(':').expect("host:port");
     let files = tempfile::tempdir().unwrap();
     let database = format!("dbx_legacy_distinct_{}", uuid::Uuid::new_v4().simple());
-    let state = AppState::new(Storage::open(&files.path().join("storage.db")).await.unwrap());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
     let id = "legacy-distinct-test";
     let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy distinct test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
     state.configs.write().await.insert(id.into(), config);
@@ -198,6 +202,231 @@ async fn distinct_runs_over_the_legacy_agent() {
     // No matches: empty result, not an error.
     let none = shell(&state, id, &database, r#"db.orders.distinct("status", {status: "missing"})"#).await.unwrap();
     assert_eq!(none.rows.len(), 0);
+
+    command(&state, id, &database, doc! { "dropDatabase": 1 }).await;
+}
+
+#[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_LEGACY_DUMP_TEST_HOST (host:port, MongoDB 3.6+ without auth) and an installed MongoDB Legacy Agent; creates temporary databases"]
+async fn collection_stats_and_create_database_run_over_the_legacy_agent() {
+    let endpoint = std::env::var("DBX_MONGO_LEGACY_DUMP_TEST_HOST").expect("DBX_MONGO_LEGACY_DUMP_TEST_HOST");
+    let (host, port) = endpoint.split_once(':').expect("host:port");
+    let files = tempfile::tempdir().unwrap();
+    let database = format!("dbx_legacy_admin_{}", uuid::Uuid::new_v4().simple());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
+    let id = "legacy-admin-test";
+    let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy admin test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
+    state.configs.write().await.insert(id.into(), config);
+    let key = state.get_or_create_pool(id, Some(&database)).await.unwrap();
+    assert!(matches!(state.pool_handle(&key).await, Some(PoolKind::Agent(_))), "test must run over the legacy agent");
+
+    command(
+        &state,
+        id,
+        &database,
+        doc! { "insert": "orders", "documents": [ { "_id": 1, "n": 1 }, { "_id": 2, "n": 2 }, { "_id": 3, "n": 3 } ] },
+    )
+    .await;
+    command(
+        &state,
+        id,
+        &database,
+        doc! { "createIndexes": "orders", "indexes": [ { "key": { "n": 1 }, "name": "n_1" } ] },
+    )
+    .await;
+
+    // The database view's object statistics take the same numbers per collection, skipping views.
+    command(&state, id, &database, doc! { "create": "orders_view", "viewOn": "orders", "pipeline": [] }).await;
+    command(&state, id, &database, doc! { "create": "empty" }).await;
+    let mut objects = dbx_core::schema::list_object_statistics_core(&state, id, &database, "").await.unwrap();
+    objects.sort_by(|a, b| a.name.cmp(&b.name));
+    // `system.views` is a real collection and is listed on the native path too; the view is not.
+    let names: Vec<&str> = objects.iter().map(|o| o.name.as_str()).collect();
+    assert!(!names.contains(&"orders_view"), "views own no storage and are skipped: {names:?}");
+    let by_name =
+        |name: &str| objects.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("{name} missing: {names:?}"));
+    assert_eq!(by_name("orders").estimated_rows, Some(3), "{objects:?}");
+    assert!(by_name("orders").total_bytes.is_some_and(|bytes| bytes > 0), "{objects:?}");
+    assert_eq!(by_name("orders").schema.as_deref(), Some(database.as_str()));
+    assert_eq!(by_name("empty").estimated_rows, Some(0), "{objects:?}");
+
+    let stats = mongo_collection_stats_core(&state, id, &database, "orders", None).await.unwrap();
+    assert_eq!(stats.count, serde_json::json!(3), "{stats:?}");
+    assert_eq!(stats.nindexes, serde_json::json!(2), "{stats:?}");
+    assert!(stats.size.as_u64().is_some_and(|size| size > 0), "{stats:?}");
+    // scale divides byte sizes; count and index count are unaffected.
+    let scaled = mongo_collection_stats_core(&state, id, &database, "orders", Some(serde_json::Number::from(1024)))
+        .await
+        .unwrap();
+    assert_eq!(scaled.count, serde_json::json!(3));
+    assert!(scaled.storage_size.as_u64().unwrap() <= stats.storage_size.as_u64().unwrap());
+    let missing = mongo_collection_stats_core(&state, id, &database, "no_such_collection", None).await.unwrap_err();
+    assert!(
+        missing.contains("not found") || missing.contains("ns not found") || missing.contains("NamespaceNotFound"),
+        "{missing}"
+    );
+
+    // Create database: the new database becomes visible with its placeholder collection.
+    let created = format!("{database}_created");
+    mongo_create_database_core(&state, id, &created).await.unwrap();
+    let databases = mongo_list_databases_core(&state, id).await.unwrap();
+    assert!(databases.iter().any(|name| name == &created), "{databases:?}");
+    let listed = command(&state, id, &created, doc! { "listCollections": 1 }).await;
+    let names: Vec<String> = listed
+        .get_document("cursor")
+        .unwrap()
+        .get_array("firstBatch")
+        .unwrap()
+        .iter()
+        .map(|b| b.as_document().unwrap().get_str("name").unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["dbx_init"]);
+    assert!(mongo_create_database_core(&state, id, "   ").await.unwrap_err().contains("Database name is required"));
+
+    command(&state, id, &created, doc! { "dropDatabase": 1 }).await;
+    command(&state, id, &database, doc! { "dropDatabase": 1 }).await;
+}
+
+#[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_LEGACY_DUMP_TEST_HOST (host:port, MongoDB 3.6+ without auth) and an installed MongoDB Legacy Agent; creates a temporary database"]
+async fn create_collection_runs_over_the_legacy_agent() {
+    let endpoint = std::env::var("DBX_MONGO_LEGACY_DUMP_TEST_HOST").expect("DBX_MONGO_LEGACY_DUMP_TEST_HOST");
+    let (host, port) = endpoint.split_once(':').expect("host:port");
+    let files = tempfile::tempdir().unwrap();
+    let database = format!("dbx_legacy_create_{}", uuid::Uuid::new_v4().simple());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
+    let id = "legacy-create-collection-test";
+    let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy create collection test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
+    state.configs.write().await.insert(id.into(), config);
+    let key = state.get_or_create_pool(id, Some(&database)).await.unwrap();
+    assert!(matches!(state.pool_handle(&key).await, Some(PoolKind::Agent(_))), "test must run over the legacy agent");
+
+    mongo_create_collection_core(&state, id, &database, "events").await.unwrap();
+
+    let listed = command(&state, id, &database, doc! { "listCollections": 1 }).await;
+    let names: Vec<String> = listed
+        .get_document("cursor")
+        .unwrap()
+        .get_array("firstBatch")
+        .unwrap()
+        .iter()
+        .map(|b| b.as_document().unwrap().get_str("name").unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"events".to_string()), "{names:?}");
+
+    // The agent surfaces the server's duplicate namespace error unchanged.
+    let duplicate = mongo_create_collection_core(&state, id, &database, "events").await.unwrap_err();
+    assert!(duplicate.to_lowercase().contains("already exists"), "{duplicate}");
+
+    command(&state, id, &database, doc! { "dropDatabase": 1 }).await;
+}
+
+/// MongoDB pools are keyed `<connection id>:<database>`. Dump, restore and collection
+/// import/export used to resolve the pool by the bare connection id instead, which only worked
+/// while some earlier call happened to have left a pool under that key.
+#[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_LEGACY_DUMP_TEST_HOST (host:port, MongoDB 3.6+ without auth) and an installed MongoDB Legacy Agent; creates a temporary database"]
+async fn dump_and_export_resolve_the_per_database_pool() {
+    use dbx_core::mongodb_dump::*;
+
+    let endpoint = std::env::var("DBX_MONGO_LEGACY_DUMP_TEST_HOST").expect("DBX_MONGO_LEGACY_DUMP_TEST_HOST");
+    let (host, port) = endpoint.split_once(':').expect("host:port");
+    let files = tempfile::tempdir().unwrap();
+    let database = format!("dbx_legacy_pool_{}", uuid::Uuid::new_v4().simple());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
+    let id = "legacy-pool-key-test";
+    let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy pool key test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
+    state.configs.write().await.insert(id.into(), config);
+
+    command(
+        &state,
+        id,
+        &database,
+        doc! { "insert": "orders", "documents": [ { "_id": 1, "n": 1 }, { "_id": 2, "n": 2 } ] },
+    )
+    .await;
+
+    // Seeding went through the bare-connection pool. Drop it, leaving only the per-database pool
+    // the dump itself creates — the state the app is normally in.
+    state.remove_pool_by_key(id).await;
+    let key = state.get_or_create_pool(id, Some(&database)).await.unwrap();
+    assert_eq!(key, format!("{id}:{database}"), "MongoDB pools are keyed per database");
+    assert!(
+        state.pool_handle(id).await.is_none(),
+        "the bare-connection pool must be gone for this test to mean anything"
+    );
+
+    let catalog = inspect_mongodb_database_dump(&state, id, &database).await.unwrap();
+    assert_eq!(catalog.collections.len(), 1, "{catalog:?}");
+
+    let output = files.path().join("pool-key.archive");
+    let dump = MongoDatabaseDumpRequest {
+        task_id: uuid::Uuid::new_v4().to_string(),
+        connection_id: id.into(),
+        database: database.clone(),
+        file_path: output.to_str().unwrap().into(),
+        format: MongoDumpFormat::Archive,
+        gzip: false,
+        collections: None,
+    };
+    let dumped = dump_mongodb_database(&state, &dump, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(dumped.collections_done, 1);
+    assert_eq!(dumped.documents_read, 2);
+
+    // Restore writes through the same lookup.
+    let preview = prepare_mongodb_restore_source(MongoRestoreSourceRequest {
+        path: output.to_str().unwrap().into(),
+        format: MongoDumpFormat::Archive,
+        gzip: false,
+    })
+    .await
+    .unwrap();
+    let restored = format!("{database}_restored");
+    let restore = MongoDatabaseRestoreRequest {
+        task_id: uuid::Uuid::new_v4().to_string(),
+        connection_id: id.into(),
+        database: restored.clone(),
+        source_database: database.clone(),
+        source_ref: preview.source_ref.clone(),
+        collections: None,
+        drop_existing: false,
+        restore_options: true,
+        restore_indexes: true,
+        stop_on_error: true,
+        objcheck: false,
+        batch_size: 500,
+        execution_id: None,
+    };
+    let result = restore_mongodb_database(&state, &restore, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(result.documents_written, 2);
+    assert!(release_mongodb_restore_source(&preview.source_ref));
+
+    command(&state, id, &restored, doc! { "dropDatabase": 1 }).await;
+    command(&state, id, &database, doc! { "dropDatabase": 1 }).await;
+}
+
+#[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_LEGACY_DUMP_TEST_HOST (host:port, MongoDB 3.6+ without auth) and an installed MongoDB Legacy Agent; creates a temporary database"]
+async fn missing_collection_returns_error() {
+    let endpoint = std::env::var("DBX_MONGO_LEGACY_DUMP_TEST_HOST").expect("DBX_MONGO_LEGACY_DUMP_TEST_HOST");
+    let (host, port) = endpoint.split_once(':').expect("host:port");
+    let files = tempfile::tempdir().unwrap();
+    let database = format!("dbx_legacy_missing_{}", uuid::Uuid::new_v4().simple());
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
+    let id = "legacy-missing-collection-test";
+    let config: ConnectionConfig = serde_json::from_value(serde_json::json!({ "id": id, "name": "Legacy missing test", "db_type": "mongodb", "host": host, "port": port.parse::<u16>().unwrap(), "username": "", "password": "", "database": database, "driver_profile": "mongodb-legacy" })).unwrap();
+    state.configs.write().await.insert(id.into(), config);
+    let key = state.get_or_create_pool(id, Some(&database)).await.unwrap();
+    assert!(matches!(state.pool_handle(&key).await, Some(PoolKind::Agent(_))), "test must run over the legacy agent");
+
+    mongo_create_database_core(&state, id, &database).await.unwrap();
+
+    let err = shell(&state, id, &database, "db.getCollection('does_not_exist').find()").await.unwrap_err();
+    assert!(err.contains("does not exist"), "Expected error about missing collection, got: {err}");
 
     command(&state, id, &database, doc! { "dropDatabase": 1 }).await;
 }

@@ -1,8 +1,9 @@
+import { EditorState } from "@codemirror/state";
+import { sqlRegionDialect, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
+import { analyzeSqlStatements } from "@/lib/sql/sqlStatementAnalysis";
 import { describe, expect, it } from "vitest";
 import * as langSql from "@codemirror/lang-sql";
-import { Compartment, EditorState } from "@codemirror/state";
-import { ensureSyntaxTree } from "@codemirror/language";
-import { createDbxCodeMirrorSqlDialect, postgresKeywordSyntaxTerms, sqlServerBuiltinSyntaxTerms } from "@/lib/editor/codemirrorSqlDialect";
+import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, postgresKeywordSyntaxTerms, sqlServerBuiltinSyntaxTerms } from "@/lib/editor/codemirrorSqlDialect";
 import type { DatabaseType } from "@/types/database";
 
 function nodeNameAt(dialect: langSql.SQLDialect, statement: string, word: string): string | undefined {
@@ -16,6 +17,86 @@ function nodeNameAt(dialect: langSql.SQLDialect, statement: string, word: string
 }
 
 describe("codemirrorSqlDialect", () => {
+  it.each([
+    ["oracle", "SELECT NVL(\"name\", 'n/a') FROM t", '"name"', "QuotedIdentifier"],
+    ["mysql", "SELECT IFNULL(`name`, 'n/a') FROM t", "`name`", "QuotedIdentifier"],
+    ["postgres", "SELECT now(), data #>> '{name}' FROM t", "now", "Builtin"],
+    ["sqlserver", "SELECT GETDATE() FROM #temp", "#temp", "SpecialVar"],
+  ] as const)("uses the %s lexer for Kingbase without replacing its physical type", (mode, sql, token, expected) => {
+    expect(nodeNameAt(createDbxCodeMirrorSqlDialect(langSql, mode, "kingbase"), sql, token)).toBe(expected);
+  });
+
+  it.each([
+    ["mysql", "`", "`"],
+    ["sqlserver", "[", "]"],
+    ["postgres", '"', '"'],
+    ["oracle", '"', '"'],
+  ] as const)("keeps region markers inside Kingbase %s identifiers out of foreground and background folds", (mode, open, close) => {
+    const sql = [`SELECT ${open}name`, "-- region hidden", "value", "-- endregion", `${close};`, "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, mode, "kingbase");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, mode, "kingbase"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([6]);
+    const background = analyzeSqlStatements({ sql, databaseType: "kingbase", syntaxDialect: mode, includeFolds: true });
+    expect(background.folds?.has(2)).toBe(false);
+    expect(background.folds?.get(6)).toEqual(sqlRegionFoldRanges(state).get(6));
+  });
+
+  it("does not let raw GoogleSQL triple strings swallow following regions", () => {
+    const sql = [String.raw`SELECT r'''body\'''`, "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "bigquery");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "bigquery"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
+  });
+
+  it("does not let raw GoogleSQL rb/br single- or double-quoted strings swallow following regions", () => {
+    const sql = [String.raw`SELECT rb'body\', br"body\"`, "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "bigquery");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "bigquery"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
+  });
+
+  it.each(["doris", "starrocks"] as const)("keeps MySQL-compatible double-dash highlighting while folding compact regions in %s", (databaseType) => {
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
+    expect(dialect.spec.spaceAfterDashes).toBe(true);
+    const sql = ["--region compact", "SELECT 1;", "--endregion"].join("\n");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", databaseType))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([1]);
+  });
+
+  it("supports CnosDB region folding with conservative flat block comments", () => {
+    const sql = ["/* outer", "/* inner */", "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "cnosdb");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "cnosdb"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([3]);
+    const background = analyzeSqlStatements({ sql, databaseType: "cnosdb", includeFolds: true });
+    expect(background.folds?.get(3)).toEqual(sqlRegionFoldRanges(state).get(3));
+  });
+
+  it("uses flat block comments for generic JDBC Oracle regions", () => {
+    const sql = ["SELECT 1 /* outer /* inner */", "-- region visible", "SELECT 2;", "-- endregion", "*/"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "oracle", "jdbc");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "oracle", "jdbc"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
+  });
+
+  it("keeps legacy region scanning aligned with flat execution comments", () => {
+    const sql = ["/* outer", "/* inner */", "-- region visible", "SELECT 1;", "-- endregion", "SELECT 2;"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "saphana");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "saphana"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([3]);
+    const background = analyzeSqlStatements({ sql, databaseType: "saphana", includeFolds: true });
+    expect(background.folds?.get(3)).toEqual(sqlRegionFoldRanges(state).get(3));
+  });
+
+  it("keeps InfluxDB 3 nested comments out of region folds", () => {
+    const sql = ["/* outer", "/* inner */", "-- region hidden", "SELECT 1;", "*/", "SELECT 2;"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "influxdb3");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "influxdb3"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([]);
+    const background = analyzeSqlStatements({ sql, databaseType: "influxdb3", includeFolds: true });
+    expect(background.folds?.has(3)).toBe(false);
+  });
+
   it("keeps common PostgreSQL identifier names out of keyword highlighting", () => {
     const keywords = new Set(postgresKeywordSyntaxTerms(langSql.PostgreSQL.spec.keywords || "").split(/\s+/));
 
@@ -147,59 +228,26 @@ describe("codemirrorSqlDialect", () => {
     expect(nodeNameAt(dialect, doubleQuoteStatement, '"escaped\\"quote"')).toBe("String");
     expect(nodeNameAt(dialect, doubleQuoteStatement, "col")).toBe("Identifier");
   });
-});
 
-describe("MyBatis placeholders in the SQL editor (#9878)", () => {
-  it.each(["mysql", "doris"] as const)("keeps SQL after a Chinese placeholder visible in %s", (databaseType) => {
-    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
-    const sql = "SELECT * FROM t WHERE code IN (#{工厂编号}) AND del_flag = 0;";
-    expect(nodeNameAt(dialect, sql, "AND")).toBe("Keyword");
-    expect(nodeNameAt(dialect, sql, "del_flag")).toBe("Identifier");
-    const errors: number[] = [];
-    dialect.language.parser.parse(sql).iterate({
-      enter: (node) => {
-        if (node.type.isError) errors.push(node.from);
-      },
-    });
-    expect(errors).toEqual([]);
-  });
+  it("tags QuotedIdentifier as tags.name so quoted columns/tables match unquoted identifiers (#12122)", async () => {
+    const { highlightTree, tags } = await import("@lezer/highlight");
+    const { HighlightStyle } = await import("@codemirror/language");
 
-  it("retains genuine comments and quoted text around valid placeholders", () => {
-    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
-    const sql = "SELECT '#{literal}', `#{column}` FROM t WHERE id = #{params.id} AND active = 1 # real #{comment}\nLIMIT 100;";
-    expect(nodeNameAt(dialect, sql, "'#{literal}'")).toBe("String");
-    expect(nodeNameAt(dialect, sql, "`#{column}`")).toBe("QuotedIdentifier");
-    expect(nodeNameAt(dialect, sql, "AND")).toBe("Keyword");
-    expect(nodeNameAt(dialect, sql, "# real #{comment}")).toBe("LineComment");
-    expect(nodeNameAt(dialect, sql, "LIMIT")).toBe("Keyword");
-  });
+    const style = HighlightStyle.define([
+      { tag: tags.keyword, color: "keyword" },
+      { tag: tags.string, color: "string" },
+      { tag: tags.name, color: "identifier" },
+    ]);
 
-  it("treats malformed placeholders as real hash comments", () => {
-    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
-    for (const text of ["#{missing AND active = 1", "#{1invalid} AND active = 1", "#{invalid-name} AND active = 1"]) {
-      expect(nodeNameAt(dialect, `SELECT 1 ${text}`, text)).toBe("LineComment");
-    }
-  });
+    const mysqlDialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
+    const doc = "SELECT `quoted_col`, plain_col, 'literal_string' FROM `tbl`";
+    const tree = mysqlDialect.language.parser.parse(doc);
+    const classes = new Map<string, string>();
+    highlightTree(tree, style, (from, to, cls) => classes.set(doc.slice(from, to), cls));
 
-  it("reconfigures the real editor parser when MyBatis substitution is toggled", () => {
-    const compartment = new Compartment();
-    const sql = "SELECT * FROM t WHERE id = #{id} AND active = 1";
-    const language = (enabledSyntaxes: Array<"mybatis">) => langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql", undefined, { enabledSyntaxes }) });
-    let state = EditorState.create({ doc: sql, extensions: [compartment.of(language(["mybatis"]))] });
-    const tokenAtAnd = () => ensureSyntaxTree(state, sql.length, 500)!.resolveInner(sql.indexOf("AND") + 1).name;
-    expect(tokenAtAnd()).toBe("Keyword");
-    state = state.update({ effects: compartment.reconfigure(language([])) }).state;
-    expect(tokenAtAnd()).toBe("LineComment");
-    state = state.update({ effects: compartment.reconfigure(language(["mybatis"])) }).state;
-    expect(tokenAtAnd()).toBe("Keyword");
-  });
-
-  it("updates the syntax tree when an incomplete placeholder becomes valid", () => {
-    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql");
-    const sql = "SELECT * FROM t WHERE id = #{id AND active = 1";
-    let state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect })] });
-    expect(ensureSyntaxTree(state, sql.length, 500)!.resolveInner(sql.indexOf("AND") + 1).name).toBe("LineComment");
-    state = state.update({ changes: { from: sql.indexOf(" AND"), insert: "}" } }).state;
-    expect(ensureSyntaxTree(state, state.doc.length, 500)!.resolveInner(state.doc.toString().indexOf("AND") + 1).name).toBe("Keyword");
+    expect(classes.get("`quoted_col`")).toBeDefined();
+    expect(classes.get("`quoted_col`")).toBe(classes.get("plain_col"));
+    expect(classes.get("`quoted_col`")).toBe(classes.get("`tbl`"));
+    expect(classes.get("`quoted_col`")).not.toBe(classes.get("'literal_string'"));
   });
 });

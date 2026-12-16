@@ -13,7 +13,6 @@ use dbx_core::query::{
 use dbx_core::query_result_export::{export_query_result_core, ExportStatus, QueryResultExportRequest};
 use dbx_core::sql::{split_sql_statements_for_database, SqlFileRequest};
 use dbx_core::sql_file_import::execute_sql_file_path;
-use dbx_core::storage::Storage;
 use dbx_core::table_import::{
     build_import_insert_batch_from_rows, parse_csv_bytes, parse_xlsx_file, TableImportColumnMapping,
 };
@@ -46,7 +45,7 @@ fn live_mysql_sql_file_config(id: &str) -> ConnectionConfig {
 
 async fn app_state_with_config(config: ConnectionConfig) -> (AppState, std::path::PathBuf) {
     let db_path = std::env::temp_dir().join(format!("dbx-live-sql-file-{}.db", uuid::Uuid::new_v4().simple()));
-    let storage = Storage::open(&db_path).await.expect("open temp storage");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open temp storage");
     let state = AppState::new(storage);
     state.configs.write().await.insert(config.id.clone(), config);
     (state, db_path)
@@ -436,7 +435,7 @@ async fn live_mysql_query_result_export_xlsx_streams_single_query_without_duplic
     let config = live_mysql_query_export_config(&connection_id, &host, port, &user, &password, &database);
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-query-export-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = AppState::new(storage);
     state.configs.write().await.insert(config.id.clone(), config);
 
@@ -475,17 +474,24 @@ async fn live_mysql_query_result_export_xlsx_streams_single_query_without_duplic
         timeout_secs: Some(30),
         keyset_optimization_enabled: false,
         client_session_id: None,
+        txn_session_id: None,
         execution_id: Some(format!("live-mysql-query-export-{suffix}")),
         date_time_format: None,
         csv_quote_mode: Default::default(),
+        csv_without_bom: false,
+        null_literal: String::new(),
         export_table_name: None,
+        export_schema: None,
         export_column_types: None,
+        selected_columns: None,
         export_column_extras: None,
         column_comments: None,
+        header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
-        exclude_primary_keys: false,
+        primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,
         primary_keys: Vec::new(),
     };
     let done_seen = AtomicBool::new(false);
@@ -531,7 +537,7 @@ async fn live_mysql_csv_temporal_export_round_trip_preserves_dbx_force_text_valu
     let config = live_mysql_query_export_config(&connection_id, &host, port, &user, &password, &database);
     let dir = std::env::temp_dir().join(format!("dbx-live-issue-8803-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = AppState::new(storage);
     state.configs.write().await.insert(config.id.clone(), config);
 
@@ -569,17 +575,24 @@ async fn live_mysql_csv_temporal_export_round_trip_preserves_dbx_force_text_valu
         timeout_secs: Some(30),
         keyset_optimization_enabled: false,
         client_session_id: None,
+        txn_session_id: None,
         execution_id: Some(format!("live-mysql-issue-8803-{suffix}")),
         date_time_format: None,
         csv_quote_mode: Default::default(),
+        csv_without_bom: false,
+        null_literal: String::new(),
         export_table_name: None,
+        export_schema: None,
         export_column_types: None,
+        selected_columns: None,
         export_column_extras: None,
         column_comments: None,
+        header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
-        exclude_primary_keys: false,
+        primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,
         primary_keys: Vec::new(),
     };
     export_query_result_core(&state, &request, None, |_| {}).await.expect("export fixture");
@@ -593,6 +606,7 @@ async fn live_mysql_csv_temporal_export_round_trip_preserves_dbx_force_text_valu
             source_column: column.clone(),
             target_column: column.clone(),
             target_data_type: None,
+            generator: None,
         })
         .collect::<Vec<_>>();
     let batch = build_import_insert_batch_from_rows(
@@ -645,7 +659,7 @@ async fn live_mysql_xlsx_export_can_outlive_query_timeout_while_rows_keep_arrivi
     let config = live_mysql_query_export_config(&connection_id, &host, port, &user, &password, &database);
     let dir = std::env::temp_dir().join(format!("dbx-live-mysql-query-export-timeout-{suffix}"));
     std::fs::create_dir_all(&dir).unwrap();
-    let storage = Storage::open(&dir.join("storage.db")).await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
     let state = AppState::new(storage);
     state.configs.write().await.insert(config.id.clone(), config);
 
@@ -687,17 +701,24 @@ async fn live_mysql_xlsx_export_can_outlive_query_timeout_while_rows_keep_arrivi
         timeout_secs: Some(1),
         keyset_optimization_enabled: false,
         client_session_id: None,
+        txn_session_id: None,
         execution_id: Some(format!("live-mysql-query-export-timeout-{suffix}")),
         date_time_format: None,
         csv_quote_mode: Default::default(),
+        csv_without_bom: false,
+        null_literal: String::new(),
         export_table_name: None,
+        export_schema: None,
         export_column_types: None,
+        selected_columns: None,
         export_column_extras: None,
         column_comments: None,
+        header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
-        exclude_primary_keys: false,
+        primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,
         primary_keys: Vec::new(),
     };
     let rows_exported = AtomicU64::new(0);
@@ -829,6 +850,67 @@ DROP PROCEDURE IF EXISTS {procedure};"
 }
 
 #[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* env vars pointing at a writable MySQL connection"]
+async fn live_mysql_repeated_delimiter_executes_original_user_script() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let config = live_mysql_sql_file_config(&format!("live-mysql-repeated-delimiter-{suffix}"));
+    let (state, db_path) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_repeated_delimiter_{suffix}");
+    let sql = "\
+DELIMITER ;;
+drop procedure if exists p_ludp_data_table_scripts;;
+delimiter ;;
+create procedure p_ludp_data_table_scripts()
+begin
+    -- 定义变量,存储表及字段存在状态
+   declare filedExist INT DEFAULT 0;
+   declare currentDatabaseName VARCHAR(200) DEFAULT '';
+   declare tableCount INT DEFAULT 0;
+
+end ;;
+call p_ludp_data_table_scripts();";
+
+    let execution = async {
+        execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await?;
+        let results = execute_multi_core(&state, &config.id, &database, sql, None, None).await?;
+        assert_eq!(results.len(), 3);
+        for result in &results {
+            assert_ne!(result.columns, vec!["Error"], "script failed: {result:?}");
+        }
+
+        let source = execute_sql_statement(
+            &state,
+            &config.id,
+            &database,
+            "SHOW CREATE PROCEDURE p_ludp_data_table_scripts",
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(source.rows.len(), 1);
+
+        // Exercise the same UTF-16 cursor lookup used by the desktop command,
+        // then execute the extracted routine against the live server.
+        let cursor = sql[..sql.find("declare currentDatabaseName").unwrap()].encode_utf16().count();
+        let current = dbx_core::sql::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Mysql);
+        assert!(current.starts_with("create procedure"));
+        execute_sql_statement(&state, &config.id, &database, "DROP PROCEDURE p_ludp_data_table_scripts", None, None)
+            .await?;
+        execute_sql_statement(&state, &config.id, &database, &current, None, None).await?;
+        execute_sql_statement(&state, &config.id, &database, "CALL p_ludp_data_table_scripts()", None, None).await?;
+        Ok::<_, String>(())
+    }
+    .await;
+
+    let cleanup =
+        execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE IF EXISTS `{database}`"), None, None)
+            .await;
+    let _ = std::fs::remove_file(db_path);
+    cleanup.expect("remove isolated test database");
+    execution.expect("original repeated DELIMITER script and cursor execution should succeed");
+}
+
+#[tokio::test]
 #[ignore = "requires a remote OceanBase MySQL-compatible endpoint"]
 async fn live_oceanbase_mysql_setup_applies_query_timeout() {
     let url = std::env::var("DBX_LIVE_OCEANBASE_MYSQL_URL").expect("DBX_LIVE_OCEANBASE_MYSQL_URL");
@@ -880,7 +962,9 @@ async fn live_mysql_query_cancel_kills_running_sleep() {
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    dbx_core::db::mysql::kill_query_with_opts(kill_opts, connection_id).await.unwrap();
+    dbx_core::db::mysql::kill_query_with_opts(kill_opts, connection_id, dbx_core::db::connection_timeout())
+        .await
+        .unwrap();
 
     let started = std::time::Instant::now();
     let result = query.await.unwrap();
@@ -1292,6 +1376,7 @@ INSERT INTO install_check (id) VALUES (1), (2);
         execution_id: format!("exec-{suffix}"),
         connection_id: config.id.clone(),
         database: String::new(),
+        schema: None,
         file_path: std::env::temp_dir()
             .join(format!("issue-2356-mysql-install-{suffix}.sql"))
             .to_string_lossy()
@@ -1300,6 +1385,10 @@ INSERT INTO install_check (id) VALUES (1), (2);
         selected_tables: None,
         part_cooldown_ms: 0,
         skip_relational_constraints: false,
+        failure_log_enabled: true,
+        resolve_includes: false,
+        mysql_disable_autocommit: false,
+        encoding: Default::default(),
     };
 
     let _ = execute_sql_statement(
@@ -1381,6 +1470,7 @@ INSERT INTO children (parent_id) VALUES (LAST_INSERT_ID());
         execution_id: format!("exec-{suffix}"),
         connection_id: config.id.clone(),
         database: String::new(),
+        schema: None,
         file_path: std::env::temp_dir()
             .join(format!("issue-7738-mysql-order-{suffix}.sql"))
             .to_string_lossy()
@@ -1389,6 +1479,10 @@ INSERT INTO children (parent_id) VALUES (LAST_INSERT_ID());
         selected_tables: None,
         part_cooldown_ms: 0,
         skip_relational_constraints: false,
+        failure_log_enabled: true,
+        resolve_includes: false,
+        mysql_disable_autocommit: false,
+        encoding: Default::default(),
     };
 
     let _ = execute_sql_statement(
@@ -1457,11 +1551,16 @@ async fn live_sql_file_import_preserves_raw_mysql_binary_literal_bytes() {
         execution_id: format!("exec-{suffix}"),
         connection_id: config.id.clone(),
         database: String::new(),
+        schema: None,
         file_path: std::env::temp_dir().join(format!("mysql-binary-dump-{suffix}.sql")).to_string_lossy().into_owned(),
         continue_on_error: false,
         selected_tables: None,
         part_cooldown_ms: 0,
         skip_relational_constraints: false,
+        failure_log_enabled: true,
+        resolve_includes: false,
+        mysql_disable_autocommit: false,
+        encoding: Default::default(),
     };
 
     tokio::fs::write(&request.file_path, script).await.unwrap();
@@ -1498,4 +1597,91 @@ async fn live_sql_file_import_preserves_raw_mysql_binary_literal_bytes() {
     result.expect("binary SQL file import should succeed");
     let verify = verify.expect("verify imported binary bytes");
     assert_eq!(verify.rows, vec![vec![serde_json::json!("ACED0005")]]);
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
+async fn live_sql_file_mysql_disable_autocommit() {
+    use dbx_core::sql::SqlFileStatus;
+
+    let config = live_mysql_sql_file_config("sql-file-disable-autocommit");
+    let (state, storage_path) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_autocommit_{}", uuid::Uuid::new_v4().simple());
+    execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("restore.sql");
+    let mut request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+        "executionId": "file-autocommit",
+        "connectionId": config.id,
+        "database": database,
+        "filePath": path,
+        "mysqlDisableAutocommit": true,
+        "continueOnError": false
+    }))
+    .unwrap();
+
+    let insert = |id: u32| format!("INSERT INTO t VALUES ({id}, @@session.autocommit);");
+    let cases = [
+        (
+            format!("CREATE TABLE t(id INT PRIMARY KEY, autocommit_setting INT) ENGINE=InnoDB; {}", insert(1)),
+            false,
+            false,
+            true,
+            SqlFileStatus::Done,
+            vec![(1, 0)],
+        ),
+        (
+            format!("{} CREATE TABLE commits_prefix(id INT); {} {}", insert(2), insert(3), insert(1)),
+            false,
+            false,
+            true,
+            SqlFileStatus::Error,
+            vec![(1, 0), (2, 0)],
+        ),
+        (format!("{} {}", insert(3), insert(4)), false, true, true, SqlFileStatus::Cancelled, vec![(1, 0), (2, 0)]),
+        (
+            format!("{} {} {}", insert(5), insert(1), insert(6)),
+            true,
+            false,
+            true,
+            SqlFileStatus::Done,
+            vec![(1, 0), (2, 0), (5, 0), (6, 0)],
+        ),
+        (insert(7), false, false, false, SqlFileStatus::Done, vec![(1, 0), (2, 0), (5, 0), (6, 0), (7, 1)]),
+    ];
+    for (script, continue_on_error, cancel, disable_autocommit, expected_status, expected_rows) in cases {
+        std::fs::write(&path, script).unwrap();
+        request.mysql_disable_autocommit = disable_autocommit;
+        request.continue_on_error = continue_on_error;
+        let token = CancellationToken::new();
+        let mut status = None;
+        let result = execute_sql_file_path(&state, &request, &path, token.clone(), Instant::now(), |event| {
+            if cancel && event.status == SqlFileStatus::StatementDone {
+                token.cancel();
+            }
+            status = Some(event.status);
+        })
+        .await;
+        assert_eq!(result.is_err(), expected_status == SqlFileStatus::Error, "{result:?}");
+        assert_eq!(status, Some(expected_status));
+        let rows = execute_sql_statement(
+            &state,
+            &config.id,
+            &database,
+            "SELECT id, autocommit_setting, @@session.autocommit FROM t ORDER BY id",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .rows;
+        let actual: Vec<Vec<_>> = rows.iter().map(|row| row.iter().map(json_cell_text).collect()).collect();
+        let expected: Vec<_> = expected_rows
+            .into_iter()
+            .map(|(id, autocommit)| vec![id.to_string(), autocommit.to_string(), "1".into()])
+            .collect();
+        assert_eq!(actual, expected);
+    }
+    execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
+    let _ = std::fs::remove_file(storage_path);
 }

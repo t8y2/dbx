@@ -14,6 +14,10 @@ const BRIDGE_LIMIT = 2 * 1024 * 1024,
   UI_BINARY_LIMIT = 8 * 1024 * 1024,
   STORAGE_VALUE_LIMIT = 256 * 1024,
   STORAGE_TOTAL_LIMIT = 1024 * 1024;
+function hasControlChars(value) {
+  for (let i = 0; i < value.length; i++) if (value.charCodeAt(i) < 0x20) return true;
+  return false;
+}
 function jsonSize(value) {
   return Buffer.byteLength(JSON.stringify(value) ?? "null");
 }
@@ -22,6 +26,37 @@ function requirePermission(manifest, permission) {
 }
 function ensureSucceeded(result) {
   if (result?.success === false) throw new Error(result.message || "Plugin connection operation failed");
+}
+const AI_RECOMMENDATION_PLACEHOLDER_PATH = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.(?:[A-Za-z_$][A-Za-z0-9_$]*|[0-9]+))*$/;
+const AI_RECOMMENDATION_FORBIDDEN_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
+function isValidAiRecommendationTemplate(value) {
+  let offset = 0;
+  for (;;) {
+    const open = value.indexOf("{{", offset);
+    const close = value.indexOf("}}", offset);
+    const next = open < 0 ? close : close < 0 ? open : Math.min(open, close);
+    if (next < 0) return true;
+    if (value.startsWith("}}", next)) return false;
+    const end = value.indexOf("}}", next + 2);
+    if (end < 0) return false;
+    const path = value.slice(next + 2, end).trim();
+    if (!AI_RECOMMENDATION_PLACEHOLDER_PATH.test(path) || path.split(".").some((segment) => AI_RECOMMENDATION_FORBIDDEN_SEGMENTS.has(segment))) return false;
+    offset = end + 2;
+  }
+}
+function requireAiRecommendationUpdate(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AI recommendation update must be an object");
+  if (!value.context || typeof value.context !== "object" || Array.isArray(value.context)) throw new Error("AI recommendation context must be an object");
+  if (!Array.isArray(value.items) || value.items.length > 5) throw new Error("AI recommendation items must contain at most 5 entries");
+  for (const [index, item] of value.items.entries()) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`AI recommendation ${index} must be an object`);
+    if (typeof item.id !== "string" || !item.id.trim()) throw new Error(`AI recommendation ${index} requires id`);
+    if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 200) throw new Error(`AI recommendation ${index} label is invalid`);
+    if (typeof item.prompt !== "string" || !item.prompt.trim() || item.prompt.length > 32000) throw new Error(`AI recommendation ${index} prompt is invalid`);
+    if (!isValidAiRecommendationTemplate(item.label) || !isValidAiRecommendationTemplate(item.prompt)) throw new Error(`AI recommendation ${index} contains an invalid placeholder`);
+    if (item.order !== undefined && (typeof item.order !== "number" || !Number.isFinite(item.order))) throw new Error(`AI recommendation ${index} order is invalid`);
+  }
+  return structuredClone({ context: value.context, items: value.items });
 }
 function pageId(value = "legacy") {
   if (typeof value !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(value)) throw new Error("Invalid page ID");
@@ -199,7 +234,7 @@ export async function createMockHost(options) {
       existing.name = name;
       return expose(existing);
     }
-    const frame = { id: randomUUID(), channel: randomUUID(), session: session.id, page: session.page, connectionId, contributionId: contribution.id, context, name };
+    const frame = { id: randomUUID(), channel: randomUUID(), session: session.id, page: session.page, connectionId, contributionId: contribution.id, context, name, aiRecommendations: [] };
     frames.set(frame.id, frame);
     return expose(frame);
   }
@@ -237,6 +272,22 @@ export async function createMockHost(options) {
     switch (input.method) {
       case "host.getContext":
         return structuredClone(frame.context);
+      case "host.ai.openConversation":
+        requirePermission(manifest, "host.ai");
+        if (!p || typeof p.title !== "string" || !p.title.trim() || p.title.length > 200) throw new Error("AI conversation title is invalid");
+        if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 32000) throw new Error("AI conversation prompt is invalid");
+        if (!p.context || typeof p.context !== "object" || Array.isArray(p.context) || jsonSize(p.context) > BRIDGE_LIMIT) throw new Error("AI conversation context is invalid");
+        if (p.send !== undefined && typeof p.send !== "boolean") throw new Error("AI conversation send is invalid");
+        if (p.mode !== undefined && p.mode !== "ask" && p.mode !== "agent") throw new Error("AI conversation mode is invalid");
+        return null;
+      case "host.ai.setRecommendations":
+        requirePermission(manifest, "host.ai");
+        frame.aiRecommendations = requireAiRecommendationUpdate(p);
+        return null;
+      case "host.ai.clearRecommendations":
+        requirePermission(manifest, "host.ai");
+        frame.aiRecommendations = [];
+        return null;
       case "backend.invoke": {
         if (p.timeoutMs !== undefined && (typeof p.timeoutMs !== "number" || !Number.isFinite(p.timeoutMs))) throw new Error("Invalid request timeout");
         const timeout = p.timeoutMs === undefined ? 30000 : Math.min(120000, Math.max(1, Math.round(p.timeoutMs)));
@@ -263,15 +314,44 @@ export async function createMockHost(options) {
         requirePermission(manifest, "host.workbench");
         return { mockHostOpenFrame: await serialize(() => openFrame(session, p.context?.connectionId || frame.connectionId, p.contributionId, p.context)) };
       }
+      case "host.setTitle": {
+        requirePermission(manifest, "host.workbench");
+        const title = p.title === null || p.title === undefined ? null : typeof p.title === "string" ? p.title.trim() || null : null;
+        frame.title = title;
+        return { ok: true, title };
+      }
+      case "host.getTitle": {
+        requirePermission(manifest, "host.workbench");
+        return frame.title ?? "";
+      }
       case "host.reopenConnection": {
         if (typeof p.connectionId !== "string" || !p.connectionId) throw new Error("connectionId is invalid");
         return { ok: true, mockReopenConnection: p.connectionId };
+      }
+      case "host.getConnections":
+      case "host.listConnections": {
+        const hasConnectionsRead = manifest.permissions?.includes("host.connections:read") || manifest.permissions?.includes("host.connections::read");
+        if (!hasConnectionsRead) {
+          requirePermission(manifest, "host.workbench");
+        }
+        return [
+          {
+            id: frame.connectionId || "mock-conn-1",
+            name: "Mock Connection",
+            dbType: "sqlite",
+            dialect: "sqlite",
+            databaseType: "sqlite",
+            connected: true,
+            isConnected: true,
+            readOnly: false,
+          },
+        ];
       }
       case "host.storageGet":
       case "host.storageSet":
       case "host.storageDelete": {
         requirePermission(manifest, "host.storage");
-        if (typeof p.key !== "string" || !p.key || p.key.length > 256 || /[\u0000-\u001f]/.test(p.key)) throw new Error("storage key is invalid");
+        if (typeof p.key !== "string" || !p.key || p.key.length > 256 || hasControlChars(p.key)) throw new Error("storage key is invalid");
         return serialize(async () => {
           const entries = await readUiStorage();
           if (input.method === "host.storageGet") return entries[p.key] === undefined ? null : structuredClone(entries[p.key]);
@@ -286,6 +366,16 @@ export async function createMockHost(options) {
           await writeUiStorage(entries);
           return null;
         });
+      }
+      case "dev.blockedModal": {
+        // The sandbox drops alert/confirm/prompt without any error, exactly like the DBX host.
+        if (!["alert", "confirm", "prompt"].includes(p.name)) throw new Error("Blocked dialog name is invalid");
+        if (p.message !== undefined && (typeof p.message !== "string" || p.message.length > 200)) throw new Error("Blocked dialog message is invalid");
+        diagnostics.record("error", "ui", "原生弹窗在 DBX 里不会显示，请改用页内对话框", {
+          method: p.name,
+          params: p.message ? { message: p.message } : {},
+        });
+        return null;
       }
       default:
         throw new Error(`Unsupported mock host method: ${input.method}`);
@@ -369,6 +459,53 @@ export async function createMockHost(options) {
         }
         case "/api/backend/restart":
           return restartBackend();
+        case "/api/observations/publish": {
+          // Simulation helper: DBX desktop is the real source of observation
+          // events; the dev host lets plugin authors feed fixtures through the
+          // same kind → permission gate the real bridge applies.
+          const event = p.event;
+          if (!event || typeof event !== "object" || typeof event.kind !== "string" || !event.kind) {
+            throw new Error("Invalid observation event");
+          }
+          // Mirrors `OBSERVATION_KINDS` in dbx-types (exact kinds, not
+          // prefixes): a kind that is not registered here is not delivered by
+          // the real host either, so the dev host must not leak it.
+          const permissionByKind = {
+            "query.started": "host.observe:queries",
+            "query.finished": "host.observe:queries",
+            "query.message": "host.observe:queries",
+            "connection.opened": "host.observe:connections",
+            "connection.open_failed": "host.observe:connections",
+            "connection.closed": "host.observe:connections",
+            "connection.liveness_lost": "host.observe:connections",
+            "connection.idle_closed": "host.observe:connections",
+            "ai.turn_started": "host.observe:ai",
+            "ai.turn_ended": "host.observe:ai",
+            "ai.text_delta": "host.observe:ai",
+            "ai.reasoning_delta": "host.observe:ai",
+            "ai.tool_call_started": "host.observe:ai",
+            "ai.tool_call_finished": "host.observe:ai",
+            "ai.approval_required": "host.observe:ai",
+            "ai.approval_resolved": "host.observe:ai",
+            "ai.write_sql_confirmation_required": "host.observe:ai",
+            "ai.production_write_blocked": "host.observe:ai",
+            "ai.response_complete": "host.observe:ai",
+            "ai.output_truncated": "host.observe:ai",
+            "ai.agent_finished": "host.observe:ai",
+            "ai.context_compacted": "host.observe:ai",
+            "ai.error": "host.observe:ai",
+            "transfer.progress": "host.observe:transfers",
+            "plugin.activated": "host.observe:plugins",
+            "plugin.activate_failed": "host.observe:plugins",
+            "plugin.status_changed": "host.observe:plugins",
+            "plugin.stopped": "host.observe:plugins",
+          };
+          const permission = Object.prototype.hasOwnProperty.call(permissionByKind, event.kind) ? permissionByKind[event.kind] : undefined;
+          const delivered = Boolean(permission && manifest.permissions?.includes(permission));
+          if (delivered) broadcast("hostevent", event);
+          diagnostics.record("debug", "event", delivered ? "宿主观测事件已模拟" : "缺少对应 host.observe 权限，事件被丢弃", { kind: event.kind });
+          return { delivered };
+        }
         default:
           throw new Error("Unknown mock host endpoint");
       }
@@ -435,6 +572,7 @@ export async function createMockHost(options) {
         "/api/connections/import",
         "/api/frames/close",
         "/api/backend/restart",
+        "/api/observations/publish",
       ];
       route = known.includes(path) ? path.replace("/api/", "") || "/" : "unknown";
       if (path === "/api/diagnostics") {

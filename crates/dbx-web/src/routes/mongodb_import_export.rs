@@ -440,6 +440,7 @@ pub async fn start_export(
     let ext = match req.format {
         MongoExportFormat::Csv => "csv",
         MongoExportFormat::Ndjson => "ndjson",
+        MongoExportFormat::Js => "js",
         MongoExportFormat::Bson if req.gzip => "bson.gz",
         MongoExportFormat::Bson => "bson",
     };
@@ -554,6 +555,7 @@ pub(crate) async fn export_file_response(export_file: WebExportFile) -> Result<R
     let content_type = match export_file.format.as_str() {
         "csv" => "text/csv; charset=utf-8",
         "ndjson" => "application/x-ndjson; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
         "bson.gz" | "archive.gz" => "application/gzip",
         "bson" => "application/bson",
         _ => "application/octet-stream",
@@ -576,7 +578,9 @@ mod tests {
 
     #[tokio::test]
     async fn download_keeps_file_until_body_is_consumed_or_abandoned() {
-        for extension in ["bson", "bson.gz"] {
+        for (extension, content_type) in
+            [("bson", "application/bson"), ("bson.gz", "application/gzip"), ("js", "text/javascript; charset=utf-8")]
+        {
             for consume in [true, false] {
                 let directory = tempfile::tempdir().unwrap();
                 let path = directory.path().join(format!("records.{extension}"));
@@ -590,10 +594,7 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{}", error.message));
                 assert!(path.exists(), "download file was removed before streaming");
-                assert_eq!(
-                    response.headers()[header::CONTENT_TYPE],
-                    if extension == "bson" { "application/bson" } else { "application/gzip" }
-                );
+                assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
                 assert!(response.headers()[header::CONTENT_DISPOSITION]
                     .to_str()
                     .unwrap()
@@ -613,11 +614,12 @@ mod tests {
     #[tokio::test]
     async fn export_failure_and_cancellation_are_replayed_to_late_subscribers() {
         use axum::response::IntoResponse;
-        use dbx_core::{connection::AppState, storage::Storage};
+        use dbx_core::connection::AppState;
 
         for cancelled in [false, true] {
             let directory = tempfile::tempdir().unwrap();
-            let storage = Storage::open(&directory.path().join("storage.db")).await.unwrap();
+            let storage =
+                dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
             let state = Arc::new(WebState::for_tests(Arc::new(AppState::new(storage)), directory.path().into()));
             let id = uuid::Uuid::new_v4().to_string();
             let expected = if cancelled { MongoExportStatus::Cancelled } else { MongoExportStatus::Error };
@@ -674,10 +676,10 @@ mod tests {
 
     #[tokio::test]
     async fn early_import_failure_finishes_progress_and_cleans_source() {
-        use dbx_core::{connection::AppState, storage::Storage};
+        use dbx_core::connection::AppState;
 
         let directory = tempfile::tempdir().unwrap();
-        let storage = Storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
         let state = Arc::new(WebState::for_tests(Arc::new(AppState::new(storage)), directory.path().into()));
         let upload_dir = import_upload_dir(directory.path());
         std::fs::create_dir_all(&upload_dir).unwrap();

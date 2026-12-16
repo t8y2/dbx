@@ -98,6 +98,11 @@ describe("omitDdlIdentifierQuotes", () => {
     expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "mysql")).toBe("CREATE TABLE `order` (`with space` int)");
   });
 
+  it("unquotes safe TDengine backtick identifiers with the MySQL rules", () => {
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `demo_table` (`id` int)", "tdengine")).toBe("CREATE TABLE demo_table (id int)");
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "tdengine")).toBe("CREATE TABLE `order` (`with space` int)");
+  });
+
   it("supports PostgreSQL and SQL Server identifier delimiters", () => {
     expect(omitDdlIdentifierQuotes('CREATE TABLE "demo_table" ("id" integer)', "postgres")).toBe("CREATE TABLE demo_table (id integer)");
     expect(omitDdlIdentifierQuotes("CREATE TABLE [demo_table] ([id] int)", "sqlserver")).toBe("CREATE TABLE demo_table (id int)");
@@ -178,10 +183,13 @@ describe("ddlFormatDialectFor", () => {
   });
 
   it("keeps case-sensitive quoted Oracle names quoted in the DDL view", () => {
-    const ddl = 'CREATE TABLE "SYSTEM"."TEST" ("id" VARCHAR2(32), "cName" VARCHAR2(100))';
+    // MYDB is reserved in no dialect: the old "SYSTEM" fixture schema is on the
+    // MySQL reserved list, so mysql-highlighted omitDdlIdentifierQuotes kept it
+    // quoted and broke the case-sensitivity expectation this test verifies.
+    const ddl = 'CREATE TABLE "MYDB"."TEST" ("id" VARCHAR2(32), "cName" VARCHAR2(100))';
     const highlightDialect = "mysql";
     const resolved = ddlFormatDialectFor({ databaseType: "oracle", highlightDialect });
-    expect(omitDdlIdentifierQuotes(ddl, highlightDialect)).toBe("CREATE TABLE SYSTEM.TEST (id VARCHAR2(32), cName VARCHAR2(100))");
-    expect(omitDdlIdentifierQuotes(ddl, resolved)).toBe('CREATE TABLE SYSTEM.TEST ("id" VARCHAR2(32), "cName" VARCHAR2(100))');
+    expect(omitDdlIdentifierQuotes(ddl, highlightDialect)).toBe("CREATE TABLE MYDB.TEST (id VARCHAR2(32), cName VARCHAR2(100))");
+    expect(omitDdlIdentifierQuotes(ddl, resolved)).toBe('CREATE TABLE MYDB.TEST ("id" VARCHAR2(32), "cName" VARCHAR2(100))');
   });
 });

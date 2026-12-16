@@ -40,10 +40,29 @@ pub trait MessageQueueAdmin: Send + Sync {
 
     // ---- Topics ----
     async fn list_topics(&self, ns: &NamespaceRef, opts: ListTopicsOpts) -> Result<Vec<TopicInfo>, String>;
+
+    /// Bounded topic listing for providers that support server-side paging.
+    /// The legacy unbounded method remains available for existing callers and
+    /// providers whose native APIs already return small lists.
+    async fn list_topics_page(
+        &self,
+        _ns: &NamespaceRef,
+        _opts: ListTopicsOpts,
+        _pagination: MqListPageRequest,
+    ) -> Result<MqListPage<TopicInfo>, String> {
+        Err("Paged topic listing is not supported by this MQ system".to_string())
+    }
+
     async fn create_topic(&self, topic: &TopicRef, partitions: Option<u32>) -> Result<(), String>;
     async fn delete_topic(&self, topic: &TopicRef, force: bool) -> Result<(), String>;
     async fn update_partitions(&self, topic: &TopicRef, partitions: u32) -> Result<(), String>;
     async fn get_topic_stats(&self, topic: &TopicRef) -> Result<TopicStats, String>;
+    async fn get_topic_message_counts(
+        &self,
+        _topic_names: &[String],
+    ) -> Result<std::collections::HashMap<String, u64>, String> {
+        Err("Topic message estimates are not supported by this MQ system".to_string())
+    }
     async fn get_topic_internal_stats(&self, topic: &TopicRef) -> Result<serde_json::Value, String>;
 
     async fn get_topic_route(&self, _topic: &TopicRef) -> Result<serde_json::Value, String> {
@@ -54,6 +73,14 @@ pub trait MessageQueueAdmin: Send + Sync {
 
     async fn list_exchanges(&self, _ns: &NamespaceRef) -> Result<Vec<MqExchangeInfo>, String> {
         Err("Exchanges are not supported by this MQ system".to_string())
+    }
+
+    async fn list_exchanges_page(
+        &self,
+        _ns: &NamespaceRef,
+        _pagination: MqListPageRequest,
+    ) -> Result<MqListPage<MqExchangeInfo>, String> {
+        Err("Paged exchange listing is not supported by this MQ system".to_string())
     }
 
     async fn create_exchange(
@@ -212,6 +239,10 @@ pub trait MessageQueueAdmin: Send + Sync {
     /// Cluster-level info for the Broker monitoring panel.
     async fn get_cluster_info(&self) -> Result<ClusterInfo, String> {
         Err("Cluster info is not supported by this MQ system".to_string())
+    }
+
+    async fn get_broker_config(&self, _broker_id: i32) -> Result<serde_json::Value, String> {
+        Err("Broker configuration is not supported by this MQ system".to_string())
     }
 
     /// Escape hatch: proxy an arbitrary admin REST call. Covers any endpoint the

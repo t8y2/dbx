@@ -1,11 +1,59 @@
-import type { DatabaseType, ObjectSourceKind, TreeNode, TreeNodeType } from "@/types/database";
+import type { DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, TreeNode, TreeNodeType } from "@/types/database";
 import { customTypeCapabilities, supportsTypeObjectSource } from "@/lib/database/databaseObjectCapabilities";
+import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
 
-export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "toggle" | "none";
-export type TreeNodeRowDoubleClickAction = "open-data" | "activate-data" | "open-database-browser" | "open-object-browser" | "open-object-browser-and-expand" | "open-source" | "open-extension-details" | "open-saved-sql" | "toggle" | "none";
+export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "locate-column" | "toggle" | "none";
+export type TreeNodeRowDoubleClickAction =
+  | "open-data"
+  | "activate-data"
+  | "open-database-browser"
+  | "open-object-browser"
+  | "open-object-browser-and-expand"
+  | "open-source"
+  | "open-extension-details"
+  | "open-event-trigger-details"
+  | "open-saved-sql"
+  | "locate-column"
+  | "open-structure-editor"
+  | "toggle"
+  | "none";
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
+
+/**
+ * Sidebar table double-click preference:
+ * - `"default"`: follow the sidebar activation mode and data tab reuse settings.
+ * - `"new-tab"`: single click locates an open same-table tab; double click opens data following `dataTabReuseMode`.
+ * - `"structure"`: single click locates an open same-table tab without opening data; double click opens the table structure editor.
+ */
+export type SidebarTableDoubleClickAction = "default" | "new-tab" | "structure";
+
+export type SidebarTablePointerClickPolicy = "default" | "locate-only";
+export type SidebarTablePointerDoubleClickPolicy = "default" | "open-data-reuse" | "open-structure";
+
+export function sidebarTablePointerClickPolicy(action: SidebarTableDoubleClickAction): SidebarTablePointerClickPolicy {
+  if (action === "new-tab" || action === "structure") return "locate-only";
+  return "default";
+}
+
+export function sidebarTablePointerDoubleClickPolicy(action: SidebarTableDoubleClickAction, canOpenStructureEditor: boolean): SidebarTablePointerDoubleClickPolicy {
+  if (action === "new-tab") return "open-data-reuse";
+  if (action === "structure") return canOpenStructureEditor ? "open-structure" : "open-data-reuse";
+  return "default";
+}
+
+/**
+ * Normalize the persisted/imported preference. Older builds stored the same
+ * preference as the boolean `sidebarTableClickNavigation`, where `true` meant
+ * "single click locates, double click opens table data". Accept both shapes
+ * so existing settings files keep importing.
+ */
+export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyValue?: unknown): SidebarTableDoubleClickAction {
+  if (value === "default" || value === "new-tab" || value === "structure") return value;
+  if (legacyValue === true) return "new-tab";
+  return "default";
+}
 
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
@@ -31,11 +79,14 @@ const toggleLeafNodeTypes = new Set<TreeNodeType>([
   "user-admin",
   "dameng-users",
   "dameng-roles",
+  "dameng-job-admin",
+  "database-job-admin",
+  "postgres-aggregate-functions",
 ]);
 // These are application entry points rather than database objects. They should
 // always navigate on a single click, even when the user prefers double-click
 // activation for ordinary tree objects.
-const directNavigationTreeNodeTypes = new Set<TreeNodeType>(["consul-root", "consul-overview", "etcd-root", "etcd-dashboard", "etcd-access-control", "nacos-namespace", "nacos-access-control", "meilisearch-system"]);
+const directNavigationTreeNodeTypes = new Set<TreeNodeType>(["consul-root", "consul-overview", "etcd-root", "etcd-dashboard", "etcd-access-control", "nacos-namespace", "nacos-access-control", "meilisearch-system", "postgres-aggregate-functions"]);
 const repeatableNavigationTreeNodeTypes = new Set<TreeNodeType>(["etcd-root", "etcd-dashboard", "etcd-access-control", "nacos-namespace", "nacos-access-control"]);
 
 export function isDirectNavigationTreeNode(type: TreeNodeType): boolean {
@@ -54,6 +105,19 @@ const databaseActivationNodeTypes = new Set<TreeNodeType>(["database", "schema",
 export function shouldBrowseObjectsOnDatabaseActivation(type: TreeNodeType, enabled: boolean): boolean {
   return enabled && databaseActivationNodeTypes.has(type);
 }
+const queryOnActivationNodeTypes = new Set<TreeNodeType>(["connection", "database", "schema", "mongo-db"]);
+
+/**
+ * Whether activating this row should open (or focus) the connection's query
+ * page for the "open query on connection open" preference. Specialized
+ * workbench connections (nacos, consul, hbase, etcd, zookeeper, plugin, mq, mqtt,
+ * meilisearch, salesforce) keep their dedicated surfaces instead — the same
+ * `supportsConnectionQueryActions` gate the context menu applies to its
+ * "New Query" entry.
+ */
+export function shouldOpenQueryOnTreeNodeActivation(node: Pick<TreeNode, "type" | "connectionId">, dbType: DatabaseType | undefined, enabled: boolean): boolean {
+  return enabled && !!node.connectionId && queryOnActivationNodeTypes.has(node.type) && supportsConnectionQueryActions(dbType);
+}
 const sourceNodeTypes = new Set<TreeNodeType>(["materialized_view", "procedure", "function", "trigger", "event", "sequence", "synonym", "job", "package", "package-body", "type", "type-body"]);
 const savedSqlNodeTypes = new Set<TreeNodeType>(["saved-sql-file"]);
 const tableChildGroupNodeTypes = new Set<TreeNodeType>(["group-columns", "group-indexes", "group-fkeys", "group-triggers", "group-constraints", "group-partitions", "group-table-partitions", "group-table-subpartitions"]);
@@ -64,15 +128,37 @@ const databaseChildGroupNodeTypes = new Set<TreeNodeType>([
   "group-materialized-views",
   "group-procedures",
   "group-functions",
+  "group-internal-functions",
+  "group-udf-functions",
   "group-triggers",
   "group-events",
   "group-sequences",
+  "group-database-indexes",
   "group-synonyms",
   "group-jobs",
   "group-packages",
+  "group-package-bodies",
   "group-types",
 ]);
-const displayPathObjectNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "procedure", "function", "trigger", "event"]);
+const displayPathObjectNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "procedure", "function", "trigger", "event", "sequence", "synonym", "package", "package-body", "type", "type-body"]);
+
+const groupNodeObjectBrowserFilters: Partial<Record<TreeNodeType, ObjectBrowserFilter>> = {
+  "group-tables": "tables",
+  "group-views": "views",
+  "group-materialized-views": "materializedViews",
+  "group-procedures": "procedures",
+  "group-functions": "functions",
+  "group-triggers": "triggers",
+  "group-events": "events",
+};
+
+/** 分组节点对应的对象浏览器分类：双击分组行时对象浏览器直接选中该分类。
+ *  `group-triggers` 同时用于数据库级与表级分组；表级分组属于具体表节点，
+ *  双击时应保持展开行为，而不是跳转到数据库范围的对象浏览器。 */
+export function objectBrowserFilterForGroupNode(type: TreeNodeType, tableName?: string | null): ObjectBrowserFilter | undefined {
+  if (type === "group-triggers" && tableName) return undefined;
+  return groupNodeObjectBrowserFilters[type];
+}
 
 export function objectSourceKindForTreeNode(type: TreeNodeType): ObjectSourceKind | null {
   if (type === "view") return "VIEW";
@@ -98,13 +184,21 @@ export interface TreeNodeObjectSourceTarget {
   signature?: string;
 }
 
+/**
+ * 包成员打开的是**包体**：实现在那里，光标才能落到子程序上（DataGrip 同行为）。
+ * 只有包头、没有包体的包（纯常量/类型声明）由取源的 PACKAGE_BODY→PACKAGE 回退
+ * 兜底（`loadObjectSourceWithRoutineFallback`），不会因此打不开。
+ *
+ * 成员签名**不进**取源身份：它描述的是成员而不是这个包体，带上去既会让后端按
+ * 重载去匹配一个不存在的独立子程序，又会让同一个包体的每个成员各开一个 tab。
+ * 成员身份另走 `packageMemberFocusForTreeNode`，只用于把光标放到实现上。
+ */
 export function objectSourceTargetForTreeNode(node: TreeNode): TreeNodeObjectSourceTarget | null {
   if ((node.type === "procedure" || node.type === "function") && node.parentType === "package" && node.parentName) {
     return {
       name: node.parentName,
       schema: node.parentSchema || node.schema,
-      objectType: "PACKAGE",
-      signature: node.signature,
+      objectType: "PACKAGE_BODY",
     };
   }
   const objectType = objectSourceKindForTreeNode(node.type);
@@ -117,6 +211,14 @@ export function objectSourceTargetForTreeNode(node: TreeNode): TreeNodeObjectSou
   };
 }
 
+/** 树上选中的包成员身份；非包成员返回 null。打开包体后据此把光标放到实现上。 */
+export function packageMemberFocusForTreeNode(node: TreeNode): PackageMemberFocus | null {
+  if ((node.type !== "procedure" && node.type !== "function") || node.parentType !== "package" || !node.parentName) return null;
+  const name = node.objectName || node.label;
+  if (!name) return null;
+  return { name, kind: node.type, ...(node.signature ? { signature: node.signature } : {}) };
+}
+
 export function isDocumentBrowserTreeNode(type: TreeNodeType): boolean {
   return documentBrowserNodeTypes.has(type);
 }
@@ -124,23 +226,26 @@ export function isDocumentBrowserTreeNode(type: TreeNodeType): boolean {
 /**
  * Whether a tree node type may open an object source dialog for the given
  * connection type. TYPE/TYPE_BODY only have a real source implementation on
- * Xugu; other databases list types without a DDL getter this cycle.
+ * Oracle-family databases and Xugu; PostgreSQL-family databases list types
+ * without a CREATE TYPE getter this cycle.
  */
 function canOpenTreeNodeSource(type: TreeNodeType, dbType?: DatabaseType): boolean {
   if (type === "type" || type === "type-body") return supportsTypeObjectSource(dbType);
   return true;
 }
 
-export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activation: SidebarActivation = "single", dbType?: DatabaseType, browseObjectsOnDatabaseActivation = false, canOpenObjectBrowser = false): TreeNodeRowAction {
+export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activation: SidebarActivation = "single", dbType?: DatabaseType, browseObjectsOnDatabaseActivation = false, canOpenObjectBrowser = false, autoExpandOnDatabaseActivation = true): TreeNodeRowAction {
   if (!shouldActivateTreeNodeOnSingleClick(type, activation)) return "none";
   if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {
-    return canExpand ? "open-object-browser-and-expand" : "open-object-browser";
+    return canExpand && autoExpandOnDatabaseActivation ? "open-object-browser-and-expand" : "open-object-browser";
   }
   if (type === "extension") return "open-extension-details";
+  if (type === "event-trigger") return "open-event-trigger-details";
   if (savedSqlNodeTypes.has(type)) return "open-saved-sql";
   if (dataNodeTypes.has(type)) return "open-data";
+  if (type === "column") return "locate-column";
   // PostgreSQL-family custom types: open read-only details (toggle when expandable).
-  if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : "none";
+  if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : supportsTypeObjectSource(dbType) ? "open-source" : "none";
   // Xugu and other databases: expandable package/type nodes toggle their members.
   if ((type === "package" || type === "type") && canExpand) return "toggle";
   if (sourceNodeTypes.has(type) && canOpenTreeNodeSource(type, dbType)) return "open-source";
@@ -156,21 +261,36 @@ export function shouldRunTreeNodeRowAction(action: TreeNodeRowAction, clickDetai
   return action !== "none" && clickDetail <= 1;
 }
 
-export function treeNodeRowDoubleClickAction(type: TreeNodeType, canOpenObjectBrowser: boolean, activation: SidebarActivation = "single", canExpand = false, dbType?: DatabaseType, canOpenDatabaseBrowser = false, browseObjectsOnDatabaseActivation = false): TreeNodeRowDoubleClickAction {
+export function treeNodeRowDoubleClickAction(
+  type: TreeNodeType,
+  canOpenObjectBrowser: boolean,
+  activation: SidebarActivation = "single",
+  canExpand = false,
+  dbType?: DatabaseType,
+  canOpenDatabaseBrowser = false,
+  browseObjectsOnDatabaseActivation = false,
+  autoExpandOnDatabaseActivation = true,
+): TreeNodeRowDoubleClickAction {
   // Single-click activation already handles the first click in a dblclick
-  // sequence. Only double-click activation needs a second-stage table action.
+  // sequence. Most rows have no trailing action, while field/index rows have
+  // an explicit structure-editor action in either activation mode.
   if (type === "table") return activation === "double" ? "activate-data" : "none";
   // 双击激活模式下，双击连接节点应当展开树（与单击模式下单击展开一致），
   // “打开数据库浏览”只保留给单击激活模式下的双击手势。
   if (type === "connection" && canOpenDatabaseBrowser && activation !== "double") return "open-database-browser";
+  // Field and index rows have an explicit double-click action regardless of
+  // the sidebar activation preference. Single-click field navigation remains
+  // responsible for locating a column in the data grid.
+  if (type === "column" || type === "index") return "open-structure-editor";
   if (activation === "double") {
     if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {
-      return canExpand ? "open-object-browser-and-expand" : "open-object-browser";
+      return canExpand && autoExpandOnDatabaseActivation ? "open-object-browser-and-expand" : "open-object-browser";
     }
     if (canOpenObjectBrowser && type === "object-browser") return "open-object-browser";
     if (type === "extension") return "open-extension-details";
+    if (type === "event-trigger") return "open-event-trigger-details";
     if (dataNodeTypes.has(type)) return "open-data";
-    if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : "none";
+    if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : supportsTypeObjectSource(dbType) ? "open-source" : "none";
     if (sourceNodeTypes.has(type) && canOpenTreeNodeSource(type, dbType)) return "open-source";
     if (savedSqlNodeTypes.has(type)) return "open-saved-sql";
     if (toggleLeafNodeTypes.has(type)) return "toggle";
@@ -184,6 +304,7 @@ export function sidebarSelectionCopyAction(event: ShortcutLikeEvent, platform?: 
 }
 
 export function copyNameForTreeNode(node: TreeNode): string {
+  if (node.type === "index" && node.objectScope === "schema" && node.objectName) return node.objectName;
   if (tableChildGroupNodeTypes.has(node.type) && node.tableName) return node.tableName;
   if (databaseChildGroupNodeTypes.has(node.type)) return node.schema || node.database || node.label;
   if (node.type === "column") {
@@ -196,9 +317,28 @@ export function copyNameForTreeNode(node: TreeNode): string {
 export function copyDisplayPathForTreeNode(node: TreeNode, connectionName: string): string | null {
   const connection = connectionName.trim();
   const database = node.database?.trim();
-  if (!connection || !database) return null;
-  if (node.type === "database") return `${connection}.${database}`;
+  const schema = (node.schema || (node.type === "schema" ? node.label : undefined))?.trim();
+  if (!connection) return null;
+  if (!database && !schema) return null;
+
+  if (node.type === "database") {
+    return database ? `${connection}.${database}` : null;
+  }
+
+  if (node.type === "schema") {
+    const parts = [connection];
+    if (database) parts.push(database);
+    if (schema && schema !== database) parts.push(schema);
+    return parts.length > 1 ? parts.join(".") : null;
+  }
+
   if (!displayPathObjectNodeTypes.has(node.type)) return null;
   const objectName = (node.objectName || (node.type === "table" ? node.tableName : undefined) || node.label).trim();
-  return objectName ? `${connection}.${database}.${objectName}` : null;
+  if (!objectName) return null;
+
+  const parts = [connection];
+  if (database) parts.push(database);
+  if (schema && schema !== database) parts.push(schema);
+  parts.push(objectName);
+  return parts.join(".");
 }

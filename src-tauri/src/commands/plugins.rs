@@ -123,7 +123,7 @@ pub async fn install_marketplace_plugin(
         PluginMarketplace::new(state.plugins.root_dir().to_path_buf(), state.plugins.app_version().to_string())?
             .with_lifecycle(state.plugins.lifecycle());
     let result = marketplace.install(request).await?;
-    stop_replaced_plugin_runtime(&state, &result.plugin).await;
+    stop_replaced_plugin_runtime(&state, &result.plugin).await?;
     emit_plugin_runtime_replaced(&app, &result.plugin);
     Ok(result.response())
 }
@@ -142,6 +142,141 @@ struct PluginBinaryEventPayload {
     plugin_id: String,
     channel: String,
     data_base64: String,
+}
+
+/// Event name for host observation events delivered to plugin UIs.
+pub const HOST_OBSERVATION_EVENT: &str = "dbx-host-observation";
+/// Event name signalling that the bus dropped events before delivery.
+pub const HOST_OBSERVATION_GAP_EVENT: &str = "dbx-host-observation-gap";
+/// Method name used when forwarding host observations to sidecar backends.
+pub const HOST_OBSERVATION_SIDECAR_METHOD: &str = "host/observation";
+
+/// Wire the host observation bus to both plugin run surfaces.
+///
+/// * UI: every event goes out as `dbx-host-observation`; each plugin bridge
+///   filters by the `host.observe:*` permissions of its own manifest, so the
+///   permission boundary lives in one place (pluginHostBridge.ts).
+/// * Sidecar: events are pushed as `host/observation` notifications to
+///   already-running sessions that declared the matching permission. High
+///   frequency delta streams stay UI-only (see
+///   `HostObservationEvent::is_delivered_to_sidecar`).
+/// * Back-pressure: the bus is a bounded broadcast channel, so a lagging
+///   consumer is disconnected with a `Lagged(n)` error instead of blocking
+///   publishers. Both bridges turn that into an explicit gap signal
+///   (`dbx-host-observation-gap`, `host/observation_gap`) rather than leaving
+///   consumers to infer drops from `id` gaps, which permission filtering and
+///   concurrent publishers make meaningless.
+pub fn install_host_observation_bridge(app: &tauri::AppHandle, state: Arc<AppState>) {
+    let app_handle = app.clone();
+    let mut observations = state.host_observations.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match observations.recv().await {
+                Ok(event) => {
+                    let _ = app_handle.emit(HOST_OBSERVATION_EVENT, event);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    log::warn!("Desktop host observation bridge skipped {skipped} events");
+                    let _ = app_handle.emit(HOST_OBSERVATION_GAP_EVENT, serde_json::json!({ "skipped": skipped }));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let plugin_host = state.plugin_host.clone();
+    let mut observations = state.host_observations.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match observations.recv().await {
+                Ok(event) => {
+                    if !event.is_delivered_to_sidecar() {
+                        continue;
+                    }
+                    let Some(permission) =
+                        dbx_core::models::observability::HostObservationEvent::permission_for_kind(&event.kind)
+                    else {
+                        continue;
+                    };
+                    let Ok(params) = serde_json::to_value(&event) else {
+                        continue;
+                    };
+                    plugin_host.broadcast_observation(permission, HOST_OBSERVATION_SIDECAR_METHOD, params);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    log::warn!("Desktop host observation sidecar bridge skipped {skipped} events");
+                    plugin_host.broadcast_observation_gap(skipped);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Register a plugin workbench as a host observation observer.
+///
+/// Interest is what gates payload construction upstream (see
+/// `HostObservationBus::is_enabled`): the shell bridges stay subscribed for the
+/// whole process, so their receivers cannot express "nobody is watching".
+/// `owner_id` is per workbench mount so several tabs of one plugin are
+/// refcounted independently; the permissions come from the installed manifest,
+/// never from the caller.
+///
+/// The owner id is scoped by the calling webview's label. A renderer can vanish
+/// without running its unmount path (window teardown, WebView2 renderer crash
+/// and reload), so the shell releases the whole `<label>/` scope on page load
+/// and window destruction instead of trusting the frontend cleanup.
+#[tauri::command]
+pub async fn set_plugin_observation_interest(
+    state: State<'_, Arc<AppState>>,
+    webview: tauri::Webview,
+    owner_id: String,
+    plugin_id: String,
+) -> Result<(), String> {
+    let owner_id = observation_interest_owner(webview.label(), &owner_id);
+    let registry = state.plugins.clone();
+    let permissions = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>(registry.find_plugin(&plugin_id)?.map(|plugin| plugin.manifest.permissions))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    match permissions {
+        Some(permissions) => {
+            state.host_observations.interest().acquire(&owner_id, &permissions);
+        }
+        // Uninstalled between mount and registration: nothing to observe.
+        None => state.host_observations.interest().release(&owner_id),
+    }
+    Ok(())
+}
+
+/// Drop a workbench's observation interest (`set_plugin_observation_interest`'s
+/// counterpart). Unknown owners are a no-op.
+#[tauri::command]
+pub async fn clear_plugin_observation_interest(
+    state: State<'_, Arc<AppState>>,
+    webview: tauri::Webview,
+    owner_id: String,
+) -> Result<(), String> {
+    state.host_observations.interest().release(&observation_interest_owner(webview.label(), &owner_id));
+    Ok(())
+}
+
+/// Owner id namespace for one webview. `release_webview_observation_interest`
+/// drops everything under it, so a destroyed renderer cannot leave interest
+/// behind and keep payload construction enabled forever.
+pub fn observation_interest_owner(webview_label: &str, owner_id: &str) -> String {
+    format!("{webview_label}/{owner_id}")
+}
+
+/// Release every workbench interest registered by `webview_label`.
+///
+/// Called from renderer teardown paths that cannot run the frontend's unmount
+/// handler (webview destruction, renderer crash reload). Returns the number of
+/// owners released (0 is the common, harmless case).
+pub fn release_webview_observation_interest(state: &AppState, webview_label: &str) -> usize {
+    let prefix = format!("{webview_label}/");
+    state.host_observations.interest().release_prefix(&prefix)
 }
 
 pub fn install_plugin_event_bridge(app: &tauri::AppHandle, state: Arc<AppState>) {
@@ -200,7 +335,7 @@ pub async fn install_plugin_package(
     })
     .await
     .map_err(|error| error.to_string())??;
-    stop_replaced_plugin_runtime(&state, &result.plugin).await;
+    stop_replaced_plugin_runtime(&state, &result.plugin).await?;
     emit_plugin_runtime_replaced(&app, &result.plugin);
     Ok(result.response())
 }
@@ -228,7 +363,7 @@ pub async fn install_plugin_package_from_url(
             );
         })
         .await?;
-    stop_replaced_plugin_runtime(&state, &result.plugin).await;
+    stop_replaced_plugin_runtime(&state, &result.plugin).await?;
     emit_plugin_runtime_replaced(&app, &result.plugin);
     Ok(result.response())
 }
@@ -247,7 +382,7 @@ pub async fn rollback_plugin(
     })
     .await
     .map_err(|error| error.to_string())??;
-    stop_replaced_plugin_runtime(&state, &result.plugin).await;
+    stop_replaced_plugin_runtime(&state, &result.plugin).await?;
     emit_plugin_runtime_replaced(&app, &result.plugin);
     Ok(result.response())
 }
@@ -255,6 +390,7 @@ pub async fn rollback_plugin(
 #[tauri::command]
 pub async fn uninstall_plugin(
     state: State<'_, Arc<AppState>>,
+    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
     plugin_id: String,
 ) -> Result<Vec<InstalledPluginInfo>, String> {
     let dependent_connections = state
@@ -276,17 +412,21 @@ pub async fn uninstall_plugin(
     }
     let plugin = state.plugins.find_plugin(&plugin_id)?;
     state.remove_plugin_connection_pools(&plugin_id).await;
-    state.plugin_host.stop(&plugin_id).await;
     if let Some(plugin) = &plugin {
         stop_external_driver_pools(&state, plugin).await;
     }
-    let root_dir = state.plugins.root_dir().to_path_buf();
-    let app_version = state.plugins.app_version().to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        PluginPackageInstaller::new(root_dir, app_version)?.uninstall(&plugin_id)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    // Stops the runtime and uninstalls the store under one lifecycle update lease, so a plugin
+    // call cannot re-activate the sidecar (and re-lock its container) in between.
+    state.plugin_host.uninstall_plugin(&plugin_id).await?;
+    // Past every validation and the runtime teardown: retire the plugin's
+    // remaining file handles and drop entries — nothing else will close them.
+    // (Before this point an Err return must leave a still-installed plugin's
+    // workbenches fully functional.)
+    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    // A reinstall must ask for AI tool access and data grants again.
+    if let Err(error) = state.storage.forget_plugin_permissions(&plugin_id).await {
+        log::warn!("Failed to clear permissions of uninstalled plugin {plugin_id}: {error}");
+    }
     list_plugins(state).await
 }
 
@@ -305,8 +445,15 @@ pub async fn list_active_plugins(state: State<'_, Arc<AppState>>) -> Result<Vec<
 }
 
 #[tauri::command]
-pub async fn stop_plugin(state: State<'_, Arc<AppState>>, plugin_id: String) -> Result<(), String> {
-    state.plugin_host.stop(&plugin_id).await;
+pub async fn stop_plugin(
+    state: State<'_, Arc<AppState>>,
+    file_state: State<'_, crate::commands::plugin_file::PluginFileState>,
+    plugin_id: String,
+) -> Result<(), String> {
+    // The plugin's workbenches are going away with its runtime; without this
+    // sweep, handles it never closed would pin the shared registry quota.
+    crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
+    state.plugin_host.stop(&plugin_id).await?;
     Ok(())
 }
 
@@ -521,10 +668,10 @@ fn emit_plugin_runtime_replaced(app: &AppHandle, plugin: &InstalledPlugin) {
     );
 }
 
-async fn stop_replaced_plugin_runtime(state: &Arc<AppState>, plugin: &InstalledPlugin) {
+async fn stop_replaced_plugin_runtime(state: &Arc<AppState>, plugin: &InstalledPlugin) -> Result<(), String> {
     state.remove_plugin_connection_pools(&plugin.manifest.id).await;
     stop_external_driver_pools(state, plugin).await;
-    state.plugin_host.stop(&plugin.manifest.id).await;
+    state.plugin_host.stop(&plugin.manifest.id).await
 }
 
 async fn stop_external_driver_pools(state: &Arc<AppState>, plugin: &InstalledPlugin) {

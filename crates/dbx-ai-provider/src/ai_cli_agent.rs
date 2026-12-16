@@ -23,6 +23,10 @@ pub struct CliAgentRunOptions {
     /// match this SQL after trimming only surrounding whitespace.
     pub confirmed_write_sql: Option<String>,
     pub mcp_server_command: Option<CliAgentCommandSpec>,
+    /// Authorized read-only external plugin tool names (`dbx_<prefix>__<tool>`)
+    /// resolved for the scoped connection. Only names in the plugin namespace
+    /// are admitted into CLI allowlists.
+    pub plugin_enabled_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +72,44 @@ pub fn dbx_mcp_enabled_tools(agent_mode: bool) -> Vec<&'static str> {
     if agent_mode {
         tools.push("dbx_execute_query");
         tools.push("dbx_execute_redis_command");
+        // Read-only Salesforce identity, so an agent working against an org can tell the
+        // user who a change would be attributed to. The `dbx_salesforce_prepare_write` /
+        // `dbx_salesforce_apply_write` pair is deliberately absent: DBX spawns these CLI
+        // agents with `--permission-mode dontAsk`, so a tool listed here runs with no
+        // interactive gate, and a Salesforce write cannot be rolled back. The two-step
+        // confirmation belongs to MCP clients that do put the summary in front of a
+        // person; the connection-level DML switch alone is not a substitute.
+        tools.push("dbx_salesforce_current_user");
+    }
+    tools
+}
+
+/// Whether `name` sits in the external plugin-tool namespace
+/// (`dbx_<prefix>__<tool>`). Static built-in DBX MCP tools never contain `__`,
+/// so restricting extra CLI allowlist entries to this namespace ensures plugin
+/// discovery can never widen built-in database/write/admin tools.
+pub fn is_plugin_external_tool_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("dbx_") else {
+        return false;
+    };
+    let Some((prefix, tool)) = rest.split_once("__") else {
+        return false;
+    };
+    !prefix.is_empty()
+        && !tool.is_empty()
+        && prefix.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && tool.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Built-in DBX MCP tools for `options.agent_mode` plus any validated,
+/// deduplicated external plugin tools resolved for this run's connection scope.
+pub fn dbx_mcp_enabled_tools_for_options(options: &CliAgentRunOptions) -> Vec<String> {
+    let mut tools: Vec<String> = dbx_mcp_enabled_tools(options.agent_mode).into_iter().map(str::to_string).collect();
+    for tool in &options.plugin_enabled_tools {
+        let tool = tool.trim();
+        if is_plugin_external_tool_name(tool) && !tools.iter().any(|existing| existing == tool) {
+            tools.push(tool.to_string());
+        }
     }
     tools
 }
@@ -125,6 +167,7 @@ mod scope_env_tests {
                 allow_dangerous: false,
                 confirmed_write_sql: None,
                 mcp_server_command: None,
+                plugin_enabled_tools: Vec::new(),
             };
             let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&options).into_iter().collect();
             assert_eq!(env["DBX_MCP_SCOPE_DATABASE"], expected_database);
@@ -149,6 +192,7 @@ mod scope_env_tests {
             allow_dangerous: true,
             confirmed_write_sql: Some("DELETE FROM sessions WHERE id = 7".to_string()),
             mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
         };
 
         let env = dbx_mcp_scope_env(&options);
@@ -157,6 +201,51 @@ mod scope_env_tests {
         assert!(env.contains(&("DBX_MCP_ALLOW_DANGEROUS_SQL", "1".to_string())));
         assert!(env.contains(&("DBX_MCP_SCOPE_DATABASE", "APPDB".to_string())));
         assert!(env.contains(&("DBX_MCP_SCOPE_SCHEMA", "REPORTING".to_string())));
+    }
+
+    #[test]
+    fn plugin_external_tool_names_are_strictly_namespaced_and_deduplicated() {
+        assert!(is_plugin_external_tool_name("dbx_ssh__sftp_stat"));
+        assert!(is_plugin_external_tool_name("dbx_ssh__sftp_list_dir"));
+        assert!(is_plugin_external_tool_name("dbx_ssh_sftp__sftp_stat"));
+        assert!(is_plugin_external_tool_name("dbx_ssh__x__y"));
+
+        assert!(!is_plugin_external_tool_name("dbx_execute_query"));
+        assert!(!is_plugin_external_tool_name("dbx_salesforce_prepare_write"));
+        assert!(!is_plugin_external_tool_name("dbx_remove_connection"));
+        assert!(!is_plugin_external_tool_name("ssh__sftp_stat"));
+        assert!(!is_plugin_external_tool_name("dbx____"));
+        assert!(!is_plugin_external_tool_name("dbx_ssh__"));
+        assert!(!is_plugin_external_tool_name("dbx_ssh__sftp stat"));
+        assert!(!is_plugin_external_tool_name("dbx_ssh__sftp_stat\n"));
+
+        let ask_options = CliAgentRunOptions {
+            connection_id: "ssh-1".to_string(),
+            connection_name: "SSH".to_string(),
+            database: String::new(),
+            selected_databases: Vec::new(),
+            schema: None,
+            agent_mode: false,
+            allow_writes: false,
+            allow_dangerous: false,
+            confirmed_write_sql: None,
+            mcp_server_command: None,
+            plugin_enabled_tools: vec![
+                " dbx_ssh__sftp_stat ".to_string(),
+                "dbx_ssh__sftp_list_dir".to_string(),
+                "dbx_ssh__sftp_stat".to_string(),
+                "dbx_execute_query".to_string(),
+                "dbx_salesforce_prepare_write".to_string(),
+                "dbx_remove_connection".to_string(),
+            ],
+        };
+        let tools = dbx_mcp_enabled_tools_for_options(&ask_options);
+        assert!(tools.iter().any(|tool| tool == "dbx_ssh__sftp_stat"));
+        assert!(tools.iter().any(|tool| tool == "dbx_ssh__sftp_list_dir"));
+        assert_eq!(tools.iter().filter(|tool| tool.as_str() == "dbx_ssh__sftp_stat").count(), 1);
+        assert!(!tools.iter().any(|tool| tool == "dbx_execute_query"));
+        assert!(!tools.iter().any(|tool| tool == "dbx_salesforce_prepare_write"));
+        assert!(!tools.iter().any(|tool| tool == "dbx_remove_connection"));
     }
 }
 

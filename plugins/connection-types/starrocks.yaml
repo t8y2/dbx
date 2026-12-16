@@ -1,6 +1,7 @@
 schemaVersion: 1
 order: 230
 dbType: starrocks
+compareModes: [schema, data]
 rustVariant: StarRocks
 label: StarRocks
 dialect: StarRocks
@@ -10,6 +11,8 @@ singleConnectionPool: false
 metadataConnectionScoped: true
 skipTcpProbe: false
 defaultPort: 9030
+traits:
+  showSystemDatabases: true
 supportLevel: operate
 capabilities:
   queryExecution: true

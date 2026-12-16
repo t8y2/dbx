@@ -25,15 +25,19 @@ Each agent runs as a standalone process and communicates with DBX via stdin/stdo
 | exasol | Exasol | Exasol JDBC |
 | oceanbase-oracle | OceanBase Oracle Mode | OceanBase JDBC |
 | gbase8a | GBase 8a | External GBase 8a JDBC |
+| gbase8c | GBase 8c | Bundled GBase 8c JDBC |
 | gbase8s | GBase 8s | External GBase 8s JDBC |
 | oracle | Oracle 10g+ | go-ora native agent |
+| oracle-oci | Oracle OCI (thick driver) | godror native agent (Windows x64, CGO; shares `drivers/oracle-go`, built with `-tags oci`) |
 | h2 | H2 | H2 JDBC |
 | snowflake | Snowflake | Snowflake JDBC |
 | trino | Trino (Presto) | Trino JDBC |
 | hive | Apache Hive | Native Go HS2 agent |
+| transwarp | Transwarp Inceptor | Bundled vendor JDBC agent |
 | db2 | IBM DB2 | DB2 JDBC |
 | informix | IBM Informix | Informix JDBC |
 | neo4j | Neo4j | Official Neo4j Go Driver native agent |
+| nebula | NebulaGraph 3.x | Official NebulaGraph Go Client native agent |
 | cassandra | Apache Cassandra 2.1+ | Apache cassandra-gocql-driver native agent |
 | bigquery | Google BigQuery | BigQuery JDBC |
 | spanner | Google Cloud Spanner | Google Cloud Spanner JDBC |
@@ -49,10 +53,18 @@ Each agent runs as a standalone process and communicates with DBX via stdin/stdo
 | etcd2 | etcd 2.0–2.3, 3.0–3.5 with --enable-v2 (v2 API) | etcd v2 HTTP/JSON native Go agent |
 | zookeeper | Apache ZooKeeper | go-zookeeper native agent |
 | rabbitmq | RabbitMQ | amqp091-go native agent |
-| rocketmq | Apache RocketMQ | rocketmq-admin-go native agent |
+| rocketmq | Apache RocketMQ | rocketmq-admin-go (Remoting) and official Go v5 SDK (Proxy gRPC) native agent |
 | iris | InterSystems IRIS | InterSystems IRIS JDBC |
 | cache | InterSystems Caché | InterSystems Caché JDBC (CacheDB) |
 
+
+## RocketMQ Connection Modes
+
+The same `rocketmq` Agent supports NameServer/Remoting and the official RocketMQ 5.x Proxy gRPC protocol. Proxy mode requires the handshake feature `rocketmq_proxy_grpc`; configurations without a mode continue to use Remoting.
+
+Proxy messaging uses the official Go v5 SDK's RPC, signing and protocol types with per-connection TLS and dialers. SDK v5.1.4 does not forward the high-level Producer's connection options, so this implementation does not replace global TLS switches or transport constructors. It registers Producer settings through Telemetry before checking Heartbeat, keeps the stream open, and sends ordinary messages with keys, tags and user properties. It does not map consumption to a non-mutating peek. Optional NameServer administration reuses Remoting and reports its own degraded state.
+
+Run `go test ./...` and `go test -race ./...` in the RocketMQ driver directory. The official Proxy integration test is opt-in: prepare a NORMAL topic, set `ROCKETMQ_PROXY_INTEGRATION=1`, `ROCKETMQ_PROXY_ENDPOINT`, `ROCKETMQ_PROXY_TOPIC` and `ROCKETMQ_PROXY_TLS`, then run the test. It publishes a test message. The native Agent does not require Java; Java is only used by the local official-service fixture.
 
 ## Multi-JRE Support
 
@@ -73,7 +85,10 @@ The default maximum is 8 physical connections per immutable connection identity,
 | `dbx.agent.jdbc.pool.validationTimeoutMillis` | `DBX_AGENT_JDBC_POOL_VALIDATION_TIMEOUT_MILLIS` | `5000` |
 | `dbx.agent.jdbc.pool.idleTimeoutMillis` | `DBX_AGENT_JDBC_POOL_IDLE_TIMEOUT_MILLIS` | `120000` |
 | `dbx.agent.jdbc.pool.maxLifetimeMillis` | `DBX_AGENT_JDBC_POOL_MAX_LIFETIME_MILLIS` | `1800000` |
+| `dbx.agent.jdbc.pool.keepaliveTimeMillis` | `DBX_AGENT_JDBC_POOL_KEEPALIVE_TIME_MILLIS` | `30000` |
 | `dbx.agent.jdbc.pool.retireMillis` | `DBX_AGENT_JDBC_POOL_RETIRE_MILLIS` | `300000` |
+
+`keepaliveTimeMillis` is how often HikariCP validates an idle pooled connection, so that NAT gateways and tunnels do not silently drop an idle link. Set it to `0` to disable keepalive. Positive values below `30000` are raised to `30000` (HikariCP's minimum), and the value is always kept below `maxLifetimeMillis`; keepalive is disabled when `maxLifetimeMillis` is `30000`.
 
 HikariCP is shaded into each pooled Agent JAR. Existing installations already using the managed JRE 21 do not need to reinstall or replace the JRE.
 Set `DBX_AGENT_JDBC_POOL_ENABLED=false` for a runtime-level compatibility fallback to the previous one-connection-per-logical-session behavior.
@@ -86,6 +101,12 @@ For new agents, prefer a **native (Go or Rust) driver** over a Java/JDBC agent w
 - **Java/JDBC** — the default fallback when only a JDBC driver exists for the database, or when the native driver is immature or unmaintained. Most agents still fall in this category.
 
 Native agents implement the same JSON-RPC contract and `versions.json` registration as Java agents; they ship an `agent` executable instead of `agent.jar`. If both native and Java source implementations exist for the same database, publish only the native artifact unless the Java variant has a separately registered compatibility profile, such as `oracle-legacy` / `oracle-10g`.
+
+### Windows 7 compatibility
+
+Windows 7 / Server 2008 R2 can only run binaries produced by Go 1.20 or older; Go 1.21 and later require Windows 10 / Server 2016. Native Go agents published for Windows x64 (`hive`, which also serves Impala and Kyuubi, plus `oracle`, `kingbase`, `xugu`, and `rabbitmq`) are therefore built with Go 1.20.14, and the release workflow asserts the artifact with `go version -m`.
+
+When extending a Go agent, avoid Go 1.21+ language and standard-library features (`min`/`max` builtins, `clear`, `slices`/`maps`/`cmp`, `math/rand/v2`, `log/slog`) and keep third-party dependencies at versions whose `go` directive is 1.20 or lower. `hive-go` therefore uses the HiveServer2 Thrift bindings from `github.com/beltran/gohive v1.8.0`, which still declares go 1.19, instead of the v2 module that declares go 1.23.
 
 ## Build
 

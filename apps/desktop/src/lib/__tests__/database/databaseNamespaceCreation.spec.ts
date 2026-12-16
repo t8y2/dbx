@@ -7,7 +7,7 @@ const databaseNode = { type: "database" as const, database: "dcss" };
 
 describe("database namespace creation targets", () => {
   it("offers Create Database (not Create Schema) for GBase 8s", () => {
-    const gbase8s = { db_type: "gbase", driver_profile: "gbase8s" } as Conn;
+    const gbase8s = { db_type: "gbase8s", driver_profile: "gbase8s" } as Conn;
 
     expect(connectionNamespaceCreationTarget(gbase8s)).toBe("database");
     expect(databaseNodeNamespaceCreationTarget(gbase8s, databaseNode)).toBeNull();
@@ -32,5 +32,19 @@ describe("database namespace creation targets", () => {
 
     expect(connectionNamespaceCreationTarget(postgres)).toBe("database");
     expect(databaseNodeNamespaceCreationTarget(postgres, databaseNode)).toBe("schema");
+  });
+
+  it("offers top-level database creation for Inceptor without nested schemas", () => {
+    const transwarp = { db_type: "transwarp", driver_profile: "transwarp-inceptor" } as Conn;
+
+    expect(connectionNamespaceCreationTarget(transwarp)).toBe("database");
+    expect(databaseNodeNamespaceCreationTarget(transwarp, databaseNode)).toBeNull();
+  });
+
+  it("offers Create Database for CnosDB without throwing on menu open", () => {
+    const cnosdb = { db_type: "cnosdb" } as Conn;
+
+    expect(connectionNamespaceCreationTarget(cnosdb)).toBe("database");
+    expect(databaseNodeNamespaceCreationTarget(cnosdb, databaseNode)).toBeNull();
   });
 });

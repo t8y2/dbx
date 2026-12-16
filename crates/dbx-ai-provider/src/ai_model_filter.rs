@@ -110,6 +110,12 @@ pub(crate) fn model_is_assistant_compatible(provider: &AiProvider, model_id: &st
 
 pub(crate) fn retain_known_assistant_models(provider: &AiProvider, models: &mut Vec<AiModelInfo>) {
     models.retain(|model| model_is_assistant_compatible(provider, &model.id));
+    if matches!(provider, AiProvider::MiniMax) {
+        // Only constrain discovery; saved and manually entered model IDs remain valid.
+        const ASSISTANT_MODELS: &[&str] = &["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"];
+        models.retain(|model| ASSISTANT_MODELS.contains(&model.id.as_str()));
+        models.sort_by_key(|model| ASSISTANT_MODELS.iter().position(|id| *id == model.id));
+    }
 }
 
 pub(crate) fn gemini_item_is_assistant_compatible(item: &Value) -> bool {

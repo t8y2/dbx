@@ -82,7 +82,7 @@ function removeExactCondition(expression: string, target: string): RemovedCondit
   };
 }
 
-function unwrapOuterParentheses(expression: string): string {
+export function unwrapOuterParentheses(expression: string): string {
   if (!expression.startsWith("(") || !expression.endsWith(")")) return expression;
   let depth = 0;
   let quote: "'" | '"' | "`" | null = null;
@@ -183,8 +183,17 @@ export function filterModeUsesRange(mode: DataGridContextFilterMode): boolean {
   return mode === "between" || mode === "not-between";
 }
 
+export function filterModeUsesLikePattern(mode: DataGridContextFilterMode): boolean {
+  return mode === "like-pattern" || mode === "not-like-pattern";
+}
+
+// Mirrors `is_postgres_like_pattern_database` in the Rust SQL builder.
+const ILIKE_DATABASE_TYPES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "opengauss"]);
+
 export function filterModeIsSupportedForDatabase(mode: DataGridContextFilterMode, databaseType?: DatabaseType): boolean {
   if (databaseType === "victoriametrics") return false;
+  if (filterModeUsesLikePattern(mode)) return databaseType === "mysql";
+  if (mode === "ilike" || mode === "not-ilike") return !!databaseType && ILIKE_DATABASE_TYPES.has(databaseType);
   if (!filterModeUsesList(mode) && !filterModeUsesRange(mode)) return true;
   // These targets do not support all four new SQL predicates reliably.
   return databaseType !== "cassandra" && databaseType !== "influxdb" && databaseType !== "jdbc";
@@ -210,6 +219,12 @@ export function parseFilterValue(rawValue: string, columnInfo?: Pick<DataGridCol
   }
 
   if (!dataType && isNumericLiteral(unquoted)) {
+    // Leading zeros are part of the user's text value, not numeric noise:
+    // Number("0000000") is 0, which turned a text-column filter into an
+    // integer comparison when the column type was not available (#13059).
+    if (/^[+-]?0\d/.test(unquoted)) {
+      return unquoted;
+    }
     const numeric = Number(unquoted);
     if (Number.isFinite(numeric)) {
       // Keep large integers as strings to avoid JS precision loss (> Number.MAX_SAFE_INTEGER).
@@ -226,8 +241,23 @@ export function parseFilterValue(rawValue: string, columnInfo?: Pick<DataGridCol
 export function parseFilterValues(rawValue: string, columnInfo?: Pick<DataGridColumnInfo, "data_type">, databaseType?: DatabaseType): GridCellValue[] {
   return splitFilterValues(rawValue).map(({ value, quoted }) => {
     if (!quoted && value.toLowerCase() === "null") return null;
-    return parseFilterValue(value, columnInfo, databaseType);
+    return parseFilterValue(quoted ? formatFilterRawValue(value, true) : value, columnInfo, databaseType);
   });
+}
+
+export function formatFilterRawValue(value: GridCellValue, quoteStrings = false): string {
+  if (typeof value === "string") {
+    const wrappedInMatchingQuotes = value.length >= 2 && ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"')));
+    if (!quoteStrings && value.trim() === value && !wrappedInMatchingQuotes) return value;
+    return `'${value.replaceAll("'", "''")}'`;
+  }
+  if (value === null) return "null";
+  if (typeof value === "object") return `'${JSON.stringify(value).replaceAll("'", "''")}'`;
+  return String(value);
+}
+
+export function formatFilterRawValues(values: readonly GridCellValue[]): string {
+  return values.map((value) => formatFilterRawValue(value, true)).join(", ");
 }
 
 type ParsedFilterValue = {
@@ -295,17 +325,19 @@ function unwrapMatchingQuotes(text: string): string {
     const first = text[0];
     const last = text[text.length - 1];
     if ((first === "'" && last === "'") || (first === '"' && last === '"')) {
-      return text.slice(1, -1);
+      const quote = first as "'" | '"';
+      return text.slice(1, -1).replaceAll(`${quote}${quote}`, quote);
     }
   }
   return text;
 }
 
-function isNumericType(dataType: string): boolean {
-  return ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].some((part) => dataType.split(/[^a-z0-9]+/).includes(part));
+export function isNumericType(dataType: string): boolean {
+  const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
+  return tokens.some((token) => /^(?:u?int|b?float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
 }
 
-function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
+export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
   return dataType.split(/[^a-z0-9]+/).some((part) => part === "bool" || part === "boolean" || (part === "bit" && databaseType !== "postgres"));
 }
 

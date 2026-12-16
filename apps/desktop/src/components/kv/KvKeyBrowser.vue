@@ -48,6 +48,7 @@ import { useTabUiState } from "@/lib/tabs/tabUiState";
 import { detectKvValueFormat, validateKvValue, type KvValueFormat } from "@/lib/kv/kvValueFormat";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { saveTextFile } from "@/lib/export/saveTextFile";
 
 interface KvKeyBrowserLabels {
   prefixPlaceholder: string;
@@ -933,7 +934,50 @@ async function refreshLazyParent(parentPath: string) {
   }
 }
 
-async function loadSelectedKey(input: string | KvKeyRoute) {
+async function refreshVisibleLazyTree(signal: AbortSignal) {
+  const context = currentLazyLoadContext();
+  const isCurrent = () => !signal.aborted && !document.hidden && lazyLoadContextValid(context) && connectionStore.connectedIds.has(context.connectionId) && !loading.value && !loadingMore.value && !showEditDialog.value && !showDeleteConfirm.value && !showRenameDialog.value;
+  if (!props.lazyHierarchy || props.lazyPathStyle !== "absolute" || !isCurrent()) return;
+
+  const rootPath = lazyTreeState.rootPath;
+  const focusedRoot = rootPath !== lazyKvRootPath(props.lazyPathStyle);
+  const branches = visibleRows.value.flatMap((row) => (row.type === "node" && row.node.kind === "lazy" && expandedGroupIds.value.has(row.node.id) && row.node.key !== rootPath ? [row.node.key] : []));
+  const previousSelection = selectedKey.value && lazyTreeState.nodeByKey.has(selectedKey.value) ? selectedKey.value : null;
+
+  // Refresh ancestors first. An external deletion can remove a branch before
+  // its turn, while retaining the pages already loaded beneath surviving nodes.
+  for (const path of [rootPath, ...branches]) {
+    if (!isCurrent()) return;
+    const parent = lazyTreeState.nodeByKey.get(path);
+    if (parent?.loading || (path !== rootPath && (!parent || !expandedGroupIds.value.has(parent.id)))) continue;
+    const children = parent?.children ?? lazyTreeState.roots;
+    const unchanged = () => {
+      const latest = lazyTreeState.nodeByKey.get(path);
+      return isCurrent() && latest === parent && !latest?.loading && (latest?.children ?? lazyTreeState.roots) === children;
+    };
+
+    const result = await props.api.listPrefix(context.connectionId, path, Math.max(pageSize, children.length), null, { recursive: false });
+    if (!unchanged()) continue;
+    if (path !== rootPath && parent && !expandedGroupIds.value.has(parent.id)) continue;
+    if (path === rootPath && focusedRoot && (!parent || result.keys.length === 0)) {
+      const value = await props.api.get(context.connectionId, path);
+      if (!unchanged()) continue;
+      if (!value.found) {
+        resetLazyKvKeyTree(lazyTreeState, rootPath);
+        continue;
+      }
+      if (!parent) {
+        replaceLazyKvFocusedRoot(lazyTreeState, { ...value.metadata, key: path, hasValue: true }, result.keys, result.continuation);
+        expandFocusedRoot(rootPath);
+        continue;
+      }
+    }
+    replaceLazyKvChildren(lazyTreeState, parent?.key ?? null, result.keys, result.continuation);
+  }
+  if (isCurrent() && previousSelection && selectedKey.value === previousSelection && !lazyTreeState.nodeByKey.has(previousSelection)) clearSelectedKey();
+}
+
+async function loadSelectedKey(input: string | KvKeyRoute): Promise<boolean> {
   const route = routeFromKey(input);
   const key = route.key;
   const keyIdentity = routeIdentity(route);
@@ -950,7 +994,7 @@ async function loadSelectedKey(input: string | KvKeyRoute) {
   detailError.value = "";
   try {
     const result = await props.api.get(connectionId, key, route.keyBytes ? { keyBytes: route.keyBytes } : undefined);
-    if (requestId !== detailRequestId || selectedKey.value !== key || connectionId !== props.connectionId) return;
+    if (requestId !== detailRequestId || selectedKey.value !== key || connectionId !== props.connectionId) return false;
     const lazyNode = lazyTreeState.nodeByKey.get(key);
     if (lazyNode) {
       lazyNode.hasValue = result.found;
@@ -958,16 +1002,18 @@ async function loadSelectedKey(input: string | KvKeyRoute) {
     }
     if (!result.found) {
       removeExpiredSelectedKey(key);
-      return;
+      return false;
     }
     selectedValue.value = result;
     selectedKeyIdentity.value = result.keyIdentity ?? selectedKeyIdentity.value;
     selectedRouteKeyBytes.value = result.keyBytes ?? selectedRouteKeyBytes.value;
     startMetadataRefresh(key);
     startKeyListRefresh();
+    return true;
   } catch (error) {
-    if (requestId !== detailRequestId || selectedKey.value !== key || connectionId !== props.connectionId) return;
+    if (requestId !== detailRequestId || selectedKey.value !== key || connectionId !== props.connectionId) return false;
     detailError.value = formatError(error);
+    return false;
   } finally {
     if (requestId === detailRequestId && connectionId === props.connectionId) detailLoading.value = false;
   }
@@ -1487,54 +1533,47 @@ function watchSelectedKey() {
   });
 }
 
-function downloadText(filename: string, content: string, type = "application/json") {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
-function exportSelectedKey() {
-  if (!selectedKey.value || !selectedValue.value?.found) return;
-  downloadText(
-    `${selectedKey.value.split("/").filter(Boolean).pop() || props.exportFallbackName}${props.exportFileExtension}`,
-    JSON.stringify(
-      {
-        format: props.exportFormat,
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        prefix: selectedKey.value,
-        scopeKind: "key",
-        entries: [
-          {
-            key: selectedKeyBytes.value ?? { encoding: "utf8", data: selectedKey.value },
-            value: selectedValue.value.value,
-            metadata: selectedValue.value.metadata,
-            formatHint: detectKvValueFormat(selectedTextValue.value, selectedValueIsBase64.value ? "base64" : "utf8"),
-          },
-        ],
-      },
-      null,
-      2,
-    ),
+async function exportSelectedKey(): Promise<boolean> {
+  if (!selectedKey.value || !selectedValue.value?.found) return false;
+  const filename = `${selectedKey.value.split("/").filter(Boolean).pop() || props.exportFallbackName}${props.exportFileExtension}`;
+  const content = JSON.stringify(
+    {
+      format: props.exportFormat,
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      prefix: selectedKey.value,
+      scopeKind: "key",
+      entries: [
+        {
+          key: selectedKeyBytes.value ?? { encoding: "utf8", data: selectedKey.value },
+          value: selectedValue.value.value,
+          metadata: selectedValue.value.metadata,
+          formatHint: detectKvValueFormat(selectedTextValue.value, selectedValueIsBase64.value ? "base64" : "utf8"),
+        },
+      ],
+    },
+    null,
+    2,
   );
+  return Boolean(await saveTextFile(content, filename, "DBX KV Bundle", "json", { operation: "kv-key-export" }));
 }
 
 async function exportNode(node: BrowserTreeNode) {
-  const request: KvExportScopeRequest = {
-    path: nodePath(node),
-    kind: nodeIsExpandable(node) ? "prefix" : "key",
-    keyBytes: node.kind === "lazy" ? null : node.keyBytes,
-  };
-  if (props.api.exportScope) {
-    await props.api.exportScope(props.connectionId, request);
-    return;
+  try {
+    const request: KvExportScopeRequest = {
+      path: nodePath(node),
+      kind: nodeIsExpandable(node) ? "prefix" : "key",
+      keyBytes: node.kind === "lazy" ? null : node.keyBytes,
+    };
+    if (props.api.exportScope) {
+      await props.api.exportScope(props.connectionId, request);
+      return;
+    }
+    if (!nodeHasValue(node)) return;
+    if (await loadSelectedKey(routeFromNode(node))) await exportSelectedKey();
+  } catch (error) {
+    toast(formatError(error), 4000);
   }
-  if (!nodeHasValue(node)) return;
-  await loadSelectedKey(routeFromNode(node));
-  exportSelectedKey();
 }
 
 async function openCloneDialog() {
@@ -1825,7 +1864,7 @@ watch(
     clearSelectedKey();
     clearMultiSelection();
     try {
-      await connectionStore.ensureConnected(props.connectionId);
+      await connectionStore.ensureConnected(props.connectionId, { skipIfClosedByUser: true });
     } catch {
       // Connection failed — loadKeys will show the error state
     }
@@ -1872,7 +1911,7 @@ watch(editKey, () => {
 onMounted(() => {
   initialLoadPromise = (async () => {
     try {
-      await connectionStore.ensureConnected(props.connectionId);
+      await connectionStore.ensureConnected(props.connectionId, { skipIfClosedByUser: true });
     } catch (e) {
       console.warn("[DBX] ensureConnected failed for", props.connectionId, e);
     }
@@ -1895,6 +1934,7 @@ onBeforeUnmount(() => {
 defineExpose({
   focusSearch,
   refresh,
+  refreshVisibleLazyTree,
   selectKey: selectKeyFromNavigation,
   openCreate: (parentPath?: string) => openCreateDialog(parentPath),
   selection: () => ({ key: selectedKey.value, value: selectedValue.value }),

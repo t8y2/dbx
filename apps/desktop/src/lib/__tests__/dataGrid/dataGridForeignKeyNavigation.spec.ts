@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyCellNavigable, foreignKeyMetadataRequestCurrent, foreignKeyNavigationTarget, foreignKeySourceColumnName, foreignKeyTableIdentity } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import {
+  buildColumnForeignKeyMap,
+  combineForeignKeyConditions,
+  foreignKeyAssociationCells,
+  foreignKeyCellNavigable,
+  foreignKeyMetadataRequestCurrent,
+  foreignKeyNavigationSourceColumns,
+  foreignKeyNavigationTarget,
+  foreignKeySourceColumnName,
+  foreignKeyTableIdentity,
+} from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import type { ForeignKeyInfo } from "@/types/database";
 
 function fk(overrides: Partial<ForeignKeyInfo> = {}): ForeignKeyInfo {
@@ -93,6 +103,50 @@ describe("foreignKeyAssociationCells", () => {
   });
 });
 
+describe("foreignKeyNavigationSourceColumns", () => {
+  it("recovers physical bindings from display-only single-table query metadata", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 3,
+        tableMeta: { tableName: "_ArticleUC", schema: "dbo" },
+        displaySourceColumns: [
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "IDArticleUC" },
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "CodeArticleUC" },
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "IDArticleBC" },
+        ],
+      }),
+    ).toEqual(["IDArticleUC", "CodeArticleUC", "IDArticleBC"]);
+  });
+
+  it("keeps explicit source bindings first", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 1,
+        sourceColumns: ["customer_id"],
+        displaySourceColumns: [{ tableName: "orders", sourceColumn: "wrong" }],
+        tableMeta: { tableName: "orders" },
+      }),
+    ).toEqual(["customer_id"]);
+  });
+
+  it("does not attribute columns from another source table or schema", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 2,
+        tableMeta: { tableName: "orders", schema: "public" },
+        displaySourceColumns: [
+          { tableName: "customers", schema: "public", sourceColumn: "customer_id" },
+          { tableName: "orders", schema: "archive", sourceColumn: "customer_id" },
+        ],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("does not guess result column names when there is no display mapping", () => {
+    expect(foreignKeyNavigationSourceColumns({ resultColumnCount: 1, tableMeta: { tableName: "orders" } })).toBeUndefined();
+  });
+});
+
 describe("combineForeignKeyConditions", () => {
   it("combina todas las parejas de una FK compuesta con AND", () => {
     expect(combineForeignKeyConditions(['"order_id" = 42', '"line_no" = 7'])).toBe('("order_id" = 42) AND ("line_no" = 7)');
@@ -155,5 +209,99 @@ describe("foreignKeyNavigationTarget", () => {
   it("propaga whereInput", () => {
     const target = foreignKeyNavigationTarget({ connectionId: "c1", database: "db", fk: fk(), whereInput: '"id" = 7' });
     expect(target.whereInput).toBe('"id" = 7');
+  });
+
+  it("en MySQL navega a la base de datos de ref_schema y vacía schema", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: "other_db", ref_table: "tb_company", ref_column: "id" }),
+      databaseType: "mysql",
+    });
+    expect(target.database).toBe("other_db");
+    expect(target.schema).toBeUndefined();
+    expect(target.tableName).toBe("tb_company");
+    expect(target.columnName).toBe("id");
+  });
+
+  it("con conexión nativa MySQL resuelve target.database según ref_schema", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: "other_db", ref_table: "tb_company" }),
+      connection: { db_type: "mysql" },
+    });
+    expect(target.database).toBe("other_db");
+    expect(target.schema).toBeUndefined();
+  });
+
+  it("en MySQL sin ref_schema mantiene la base de datos actual", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: null, ref_table: "tb_company" }),
+      databaseType: "mysql",
+    });
+    expect(target.database).toBe("db_vrent");
+    expect(target.schema).toBeUndefined();
+  });
+
+  it("con conexión JDBC MySQL navega a la base de datos de ref_schema", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: "other_db", ref_table: "tb_company" }),
+      connection: { db_type: "jdbc", driver_profile: "mysql" },
+    });
+    expect(target.database).toBe("other_db");
+    expect(target.schema).toBeUndefined();
+  });
+
+  it("en bases con esquema (PostgreSQL) preserva database y asigna ref_schema como schema", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "app_db",
+      currentSchema: "public",
+      fk: fk({ ref_schema: "sales", ref_table: "customers" }),
+      databaseType: "postgres",
+      connection: { db_type: "postgres" },
+    });
+    expect(target.database).toBe("app_db");
+    expect(target.schema).toBe("sales");
+  });
+
+  it("con objeto de conexión sin db_type pero databaseType postgres preserva schema", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "app_db",
+      currentSchema: "public",
+      fk: fk({ ref_schema: "sales", ref_table: "customers" }),
+      databaseType: "postgres",
+      connection: {},
+    });
+    expect(target.database).toBe("app_db");
+    expect(target.schema).toBe("sales");
+  });
+
+  it("en MySQL con ref_schema de espacios en blanco cae a database actual", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: "   ", ref_table: "tb_company" }),
+      databaseType: "mysql",
+    });
+    expect(target.database).toBe("db_vrent");
+    expect(target.schema).toBeUndefined();
+  });
+
+  it("en MySQL con ref_schema con espacios recorta el nombre del destino", () => {
+    const target = foreignKeyNavigationTarget({
+      connectionId: "c1",
+      database: "db_vrent",
+      fk: fk({ ref_schema: "  other_db  ", ref_table: "tb_company" }),
+      databaseType: "mysql",
+    });
+    expect(target.database).toBe("other_db");
+    expect(target.schema).toBeUndefined();
   });
 });

@@ -40,6 +40,7 @@ fn prepare_schema_diff_function_signature() {
         target_details: vec![],
         source_functions: vec![],
         target_functions: vec![],
+        oracle_routines: None,
         source_sequences: vec![],
         target_sequences: vec![],
         source_rules: vec![],
@@ -51,6 +52,7 @@ fn prepare_schema_diff_function_signature() {
         ignore_comments: false,
         cascade_delete: false,
         compare_column_order: false,
+        compare_charset: true,
         ignore_table_name_case: false,
         ignore_column_name_case: false,
         detect_renames: false,
@@ -79,6 +81,7 @@ fn schema_diff_case_options_are_backward_compatible_and_use_camel_case() {
     .unwrap();
     assert!(!legacy.ignore_table_name_case);
     assert!(!legacy.ignore_column_name_case);
+    assert!(legacy.oracle_routines.is_none());
 
     let mut options = legacy;
     options.ignore_table_name_case = true;
@@ -88,6 +91,7 @@ fn schema_diff_case_options_are_backward_compatible_and_use_camel_case() {
     assert_eq!(json["ignoreColumnNameCase"], true);
     assert!(json.get("ignore_table_name_case").is_none());
     assert!(json.get("ignore_column_name_case").is_none());
+    assert!(json.get("oracleRoutines").is_none());
 }
 
 /// Verify generate_schema_sync_sql accepts all arg types
@@ -141,6 +145,7 @@ fn schema_diff_preparation_field_names() {
         target_details: vec![],
         source_functions: vec![],
         target_functions: vec![],
+        oracle_routines: None,
         source_sequences: vec![],
         target_sequences: vec![],
         source_rules: vec![],
@@ -152,6 +157,7 @@ fn schema_diff_preparation_field_names() {
         ignore_comments: false,
         cascade_delete: false,
         compare_column_order: false,
+        compare_charset: true,
         ignore_table_name_case: false,
         ignore_column_name_case: false,
         detect_renames: false,
@@ -192,6 +198,7 @@ fn data_compare_preparation_field_names() {
 
     let prep = DataComparePreparation {
         result: DataCompareResult {
+            ignored_only_count: 0,
             added: vec![DataCompareRow {
                 key: "1".to_string(),
                 key_values: [("id".to_string(), Value::Number(1.into()))].into(),
@@ -281,6 +288,8 @@ fn column_info_serialization_roundtrip() {
         name: "id".to_string(),
         data_type: "int".to_string(),
         resolved_schema: None,
+        resolved_table: None,
+        resolved_object_type: None,
         is_nullable: false,
         column_default: None,
         is_primary_key: true,
@@ -293,6 +302,7 @@ fn column_info_serialization_roundtrip() {
         enum_values: None,
         character_set: None,
         collation: None,
+        metadata_capabilities: None,
     };
     let json = serde_json::to_value(&col).unwrap();
     assert_eq!(json.get("is_unique"), Some(&serde_json::json!(true)));
@@ -328,6 +338,8 @@ fn table_columns_result_serialization_contract() {
             name: "id".to_string(),
             data_type: "int".to_string(),
             resolved_schema: None,
+            resolved_table: None,
+            resolved_object_type: None,
             is_nullable: false,
             column_default: None,
             is_primary_key: true,
@@ -340,6 +352,7 @@ fn table_columns_result_serialization_contract() {
             enum_values: None,
             character_set: None,
             collation: None,
+            metadata_capabilities: None,
         }],
         error: Some("partial".to_string()),
     };

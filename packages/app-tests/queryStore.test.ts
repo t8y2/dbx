@@ -171,12 +171,12 @@ test("setErrorResult stops loading and shows the error result", () => {
   assert.deepEqual(tab?.result?.rows, [["metadata failed"]]);
 });
 
-test("renames query tab titles", () => {
+test("renames query tab titles", async () => {
   setActivePinia(createPinia());
   const store = useQueryStore();
   const tabId = store.createTab("conn-1", "db");
 
-  assert.equal(store.renameTab(tabId, " Revenue checks "), true);
+  assert.equal(await store.renameTab(tabId, " Revenue checks "), true);
 
   const tab = store.tabs.find((item) => item.id === tabId);
   assert.equal(tab?.title, "Revenue checks");
@@ -374,6 +374,42 @@ test("clean saved SQL tabs persist without duplicating SQL text", async () => {
 
     assert.equal(tab?.sql, "");
     assert.equal(store.isTabDirty(tab!), false);
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("clean saved SQL tabs hydrate after their tabs finish restoring", async () => {
+  const restoreStorage = installMemoryStorage();
+  const fullFile = {
+    id: "saved-startup-race",
+    connectionId: "conn-1",
+    name: "startup.sql",
+    database: "db",
+    sql: "SELECT 1;",
+    sqlLoaded: true,
+    createdAt: "2026-09-27T00:00:00.000Z",
+    updatedAt: "2026-09-27T00:00:00.000Z",
+  };
+  try {
+    setActivePinia(createPinia());
+    let store = useQueryStore();
+    store.openSavedSql(fullFile);
+    await store.flushPendingPersist();
+
+    disposePinia(getActivePinia()!);
+    setActivePinia(createPinia());
+    store = useQueryStore();
+    const savedSqlStore = useSavedSqlStore();
+    savedSqlStore.files = [fullFile];
+
+    await store.hydrateSavedSqlTabs();
+    await store.initOpenTabs();
+    await store.hydrateSavedSqlTabs();
+
+    const restored = store.tabs.find((tab) => tab.savedSqlId === fullFile.id);
+    assert.equal(restored?.sql, fullFile.sql);
+    assert.equal(restored?.originalSql, fullFile.sql);
   } finally {
     restoreStorage();
   }
@@ -3486,7 +3522,9 @@ test("enables DISTINCT inserts only for an insertable base-table target", async 
   for (const scenario of [
     { id: "table", databaseType: "postgres", tableType: "TABLE" },
     { id: "view", databaseType: "postgres", tableType: "VIEW" },
-    { id: "unsupported", databaseType: "jdbc", tableType: "TABLE" },
+    // influxdb stays non-insertable; generic JDBC became insertable (#14715),
+    // so it no longer represents an unsupported DISTINCT-insert target here.
+    { id: "unsupported", databaseType: "influxdb", tableType: "TABLE" },
     { id: "computed", databaseType: "postgres", tableType: "TABLE" },
   ] as const) {
     const restoreStorage = installMemoryStorage();
@@ -4628,7 +4666,7 @@ test("closing a database flushes only that database's released tabs before resto
   }
 });
 
-test("starting a new query clears the previous result payload immediately", async () => {
+test("keeps the previous result payload visible while a new query is running", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -4672,7 +4710,7 @@ test("starting a new query clears the previous result payload immediately", asyn
 
   try {
     const execution = store.executeTabSql(tabId, "select 1");
-    assert.equal(tab.result, undefined);
+    assert.equal(tab.result?.columns[0], "old");
     assert.equal(tab.results, undefined);
     await execution;
     assert.deepEqual(tab.result?.columns, ["new"]);
@@ -4782,6 +4820,8 @@ test("data tab execution preserves pagination offset metadata", async () => {
     assert.equal(executeBody.schema, undefined);
     assert.equal(tab.resultPageLimit, 100);
     assert.equal(tab.resultPageOffset, 100);
+    assert.equal(tab.resultExecutedPageLimit, 100);
+    assert.equal(tab.resultExecutedPageOffset, 100);
     assert.deepEqual(tab.result?.rows, [[101]]);
   } finally {
     globalThis.fetch = originalFetch;
@@ -4845,6 +4885,8 @@ test("append pagination preserves existing rows and respects the memory cap", as
     assert.equal(tab.result?.has_more, false);
     assert.equal(tab.resultPageOffset, 0, "later refreshes must restart from the logical result origin");
     assert.equal(tab.resultPageLimit, 1000, "a short appended segment must preserve the base display page size");
+    assert.equal(tab.resultExecutedPageOffset, 1, "the SQL shown for the grid describes the appended segment");
+    assert.equal(tab.resultExecutedPageLimit, 2);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();
@@ -5649,10 +5691,11 @@ for (const pageSize of [1_000, 25_000, 100_000]) {
     globalThis.fetch = withConnectionHealthMock(async (input, init) => {
       const url = String(input);
       if (url === "/api/query/prepare-pagination-plan") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
         return new Response(
           JSON.stringify({
             sqlToExecute: "SELECT * FROM LARGE_TABLE",
-            pageLimit: pageSize,
+            pageLimit: body.options?.pagination?.limit ?? pageSize,
             pageOffset: 0,
             useAgentResultSession: true,
           }),
@@ -5696,6 +5739,91 @@ for (const pageSize of [1_000, 25_000, 100_000]) {
     }
   });
 }
+
+test("oracle agent pagination respects a lower user queryResultMaxRows when pageSize is larger and honors explicit override or unlimited mode (#16273)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  let prepareBody: any;
+  let executeBody: any;
+
+  connectionStore.addEphemeralConnection(oracleConn("oracle-1"));
+  const tabId = store.createTab("oracle-1", "ORCL", "Query", "query", "APP");
+  store.setAutoCommit(tabId, true);
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/query/prepare-pagination-plan") {
+      prepareBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          sqlToExecute: "SELECT * FROM LARGE_TABLE",
+          pageLimit: prepareBody.options.pagination.limit,
+          pageOffset: 0,
+          useAgentResultSession: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/execute-multi") {
+      executeBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify([
+          {
+            columns: ["ID"],
+            rows: [],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            truncated: false,
+            has_more: false,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/analyze-editability") {
+      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    // User sets lower row cap (500) with larger pageSize (1000): regular query must stay capped at 500.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 500, pageSize: 1_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(prepareBody.options.pagination.limit, 500);
+    assert.equal(executeBody.pageSize, 500);
+    assert.equal(executeBody.fetchSize, 500);
+    assert.equal(executeBody.maxRows, 500);
+
+    // Explicit per-query override raises cap for this query only without changing persisted settings.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 100 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE", {
+      pagination: { limit: 200_000, offset: 0 },
+      queryResultMaxRowsOverride: 200_000,
+    });
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 200_000);
+    assert.equal(settingsStore.editorSettings.queryResultMaxRows, 100_000);
+
+    // Unlimited mode (queryResultMaxRowsEnabled: false) honors 200,000 rows directly.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: false, queryResultMaxRows: 100_000, pageSize: 200_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 2_147_483_647);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
 
 test("mongo aggregate execution uses editor page size when pagination plan has no limit", async () => {
   const restoreStorage = installMemoryStorage();
@@ -7464,6 +7592,48 @@ test("buildQueryResultExportRequest includes PostgreSQL batch setup for a trunca
   }
 });
 
+test("buildQueryResultExportRequest includes MySQL batch setup so user variables reach the export session (#13111)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+
+  connectionStore.addEphemeralConnection({ ...conn("conn-mysql"), db_type: "mysql", port: 3306 });
+  const tabId = store.createTab("conn-mysql", "lishi", "Query");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  const batchSql = ["SET @ID = '123'", "SELECT * FROM NewTable nt WHERE ID = @ID"].join(";\n");
+  tab.lastExecutedSql = batchSql;
+  tab.resultBaseSql = batchSql;
+  tab.result = {
+    columns: ["ID"],
+    rows: [["123"]],
+    affected_rows: 0,
+    execution_time_ms: 1,
+    statement_index: 1,
+    sourceStatement: "SELECT * FROM NewTable nt WHERE ID = @ID",
+    truncated: true,
+    has_more: false,
+  };
+
+  globalThis.fetch = withConnectionHealthMock(async () => new Response("unexpected request", { status: 500 }));
+
+  try {
+    const request = await store.buildQueryResultExportRequest(tabId, {
+      exportId: "export-mysql-vars",
+      filePath: "C:\\tmp\\new-table.xlsx",
+      format: "xlsx",
+    });
+
+    assert.equal(request?.sql, "SELECT * FROM NewTable nt WHERE ID = @ID");
+    assert.deepEqual(request?.setupSql, ["SET @ID = '123'"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("buildQueryResultExportRequest caps progress total when export row limit is enabled", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
@@ -7650,53 +7820,55 @@ test("Spark query execution applies the selected database as schema context", as
   }
 });
 
-test.each([
-  { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
-  { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
-  { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
-])("$label query execution sends the selected schema context", async ({ connection, connectionId }) => {
-  const restoreStorage = installMemoryStorage();
-  setActivePinia(createPinia());
-  const connectionStore = useConnectionStore();
-  const store = useQueryStore();
-  const originalFetch = globalThis.fetch;
+test("$label query execution sends the selected schema context", async () => {
+  for (const { connection, connectionId } of [
+    { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
+    { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
+    { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
+  ]) {
+    const restoreStorage = installMemoryStorage();
+    setActivePinia(createPinia());
+    const connectionStore = useConnectionStore();
+    const store = useQueryStore();
+    const originalFetch = globalThis.fetch;
 
-  connectionStore.addEphemeralConnection(connection);
-  const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
-  let executeBody: any;
+    connectionStore.addEphemeralConnection(connection);
+    const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
+    let executeBody: any;
 
-  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/query/prepare-pagination-plan") {
-      return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+    globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/query/prepare-pagination-plan") {
+        return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/execute-multi") {
+        executeBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/analyze-editability") {
+        return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected request", { status: 500 });
+    });
+
+    try {
+      await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
+
+      assert.equal(executeBody.database, "qinzhou");
+      assert.equal(executeBody.schema, "sdy_smartsite");
+    } finally {
+      globalThis.fetch = originalFetch;
+      restoreStorage();
     }
-    if (url === "/api/query/execute-multi") {
-      executeBody = JSON.parse(String(init?.body ?? "{}"));
-      return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (url === "/api/query/analyze-editability") {
-      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return new Response("unexpected request", { status: 500 });
-  });
-
-  try {
-    await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
-
-    assert.equal(executeBody.database, "qinzhou");
-    assert.equal(executeBody.schema, "sdy_smartsite");
-  } finally {
-    globalThis.fetch = originalFetch;
-    restoreStorage();
   }
 });
 
@@ -8406,19 +8578,31 @@ test("SQL Server keeps the requested page size when the final fetch is narrowed"
       queryResultMaxRowsEnabled: true,
       queryResultMaxRows: 9001,
     });
-    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    paginationPlan = { pageLimit: 1000, pageOffset: 9000 };
     await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
       pagination: { limit: 1000, offset: 9000 },
     });
-    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow the execution plan");
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1000, offset: 9000 }, "discrete server-side SQL pagination must not be narrowed by queryResultMaxRows (#16521)");
+    assert.equal(executeBody.maxRows, 1000);
+    assert.equal(executeBody.fetchSize, 1000);
+    assert.equal(tab.resultPageLimit, 1000);
+    assert.equal(tab.resultPageOffset, 9000);
+    assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
+
+    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
+      pagination: { limit: 1000, offset: 9000 },
+      appendResult: { maxRows: 9001 },
+    });
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow cumulative append fetches");
     assert.equal(executeBody.maxRows, 1);
     assert.equal(executeBody.fetchSize, 1);
     assert.equal(tab.resultPageLimit, 1000, "the max-row cap must not replace the requested display size");
     assert.equal(tab.resultPageOffset, 9000);
     assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
 
-    assert.equal(prepareRequests, 5);
-    assert.equal(executeRequests, 5);
+    assert.equal(prepareRequests, 6);
+    assert.equal(executeRequests, 6);
     assert.equal(countRequests, 0, "the state fix must not add a COUNT request");
   } finally {
     globalThis.fetch = originalFetch;
@@ -8429,14 +8613,15 @@ test("SQL Server keeps the requested page size when the final fetch is narrowed"
 for (const scenario of [
   { label: "TOP equal to one page", bound: 100, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 100 },
   { label: "TOP below one page", bound: 50, pageLimit: 100, pageOffset: 0, rowCount: 50, expectedTotal: 50 },
-  { label: "TOP above the first page", bound: 250, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 250 },
-  { label: "TOP above an intermediate page", bound: 250, pageLimit: 100, pageOffset: 100, rowCount: 100, expectedTotal: 250 },
+  { label: "TOP above the first page", bound: 250, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 230, countedTotal: 230 },
+  { label: "TOP above an intermediate page", bound: 250, pageLimit: 100, pageOffset: 100, rowCount: 100, expectedTotal: 230, countedTotal: 230 },
   { label: "TOP reached on the final page", bound: 250, pageLimit: 100, pageOffset: 200, rowCount: 50, expectedTotal: 250 },
   { label: "TOP above the actual matching rows", bound: 500, pageLimit: 100, pageOffset: 200, rowCount: 37, expectedTotal: 237 },
-  { label: "TOP above the enabled result cap", bound: 200_000, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 180, queryResultMaxRows: 180 },
+  { label: "TOP above the enabled result cap", bound: 200_000, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 230, countedTotal: 230, queryResultMaxRows: 180 },
+  { label: "TOP above the first page with automatic counting disabled", bound: 250, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: undefined, autoCalculateTotalRows: false },
   { label: "TOP overrides an unrelated exact backend total", bound: 100, pageLimit: 100, pageOffset: 0, rowCount: 100, expectedTotal: 100, affectedRows: 500 },
 ]) {
-  test(`SQL Server ${scenario.label} resolves an exact bounded total without COUNT`, async () => {
+  test(`SQL Server ${scenario.label} resolves totals from observed rows or the count policy`, async () => {
     const restoreStorage = installMemoryStorage();
     setActivePinia(createPinia());
     const connectionStore = useConnectionStore();
@@ -8446,7 +8631,7 @@ for (const scenario of [
     let countRequests = 0;
 
     settingsStore.updateEditorSettings({
-      autoCalculateTotalRows: true,
+      autoCalculateTotalRows: scenario.autoCalculateTotalRows ?? true,
       queryResultMaxRowsEnabled: true,
       queryResultMaxRows: scenario.queryResultMaxRows ?? 100_000,
     });
@@ -8480,7 +8665,8 @@ for (const scenario of [
       }
       if (url === "/api/query/execute") {
         countRequests += 1;
-        return new Response("unexpected count", { status: 500 });
+        if (scenario.countedTotal === undefined) return new Response("unexpected count", { status: 500 });
+        return Response.json({ columns: ["total"], rows: [[scenario.countedTotal]], affected_rows: 0, execution_time_ms: 1 });
       }
       if (url === "/api/query/analyze-editability") {
         return Response.json({ editable: false, reason: "complex-source" });
@@ -8493,9 +8679,10 @@ for (const scenario of [
         pagination: { limit: scenario.pageLimit, offset: scenario.pageOffset },
       });
 
+      await waitFor(() => tab.resultTotalRowCount === scenario.expectedTotal && tab.resultTotalRowCountLoading === false);
       assert.equal(tab.resultTotalRowCount, scenario.expectedTotal);
       assert.equal(tab.resultTotalRowCountLoading, false);
-      assert.equal(countRequests, 0);
+      assert.equal(countRequests, scenario.countedTotal === undefined ? 0 : 1);
     } finally {
       globalThis.fetch = originalFetch;
       restoreStorage();
@@ -9058,20 +9245,24 @@ test("query results keep readable table source labels with active database conte
       });
     }
     if (url === "/api/query/execute-multi") {
+      // Multi-statement pagination plans each statement separately, so the
+      // prepare mock's shared currentSql may hold the last planned statement
+      // here. Match on the batch this request actually executes instead.
+      const requestSql: string = JSON.parse(String(init?.body ?? "{}")).sql ?? currentSql;
       const results =
-        currentSql === "select * from users; select * from orders"
+        requestSql === "select * from users; select * from orders"
           ? [
               { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
               { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
             ]
-          : currentSql === "SELECT *\nFROM apis AS ap\nLIMIT 10;\n\nSELECT *\nFROM menus AS mn\nLIMIT 10;"
+          : requestSql === "SELECT *\nFROM apis AS ap\nLIMIT 10;\n\nSELECT *\nFROM menus AS mn\nLIMIT 10;"
             ? [
                 { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
                 { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
               ]
-            : currentSql === "select * from public.users"
+            : requestSql === "select * from public.users"
               ? [{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]
-              : currentSql === "select u.id from users u join orders o on o.user_id = u.id"
+              : requestSql === "select u.id from users u join orders o on o.user_id = u.id"
                 ? [{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]
                 : [
                     { columns: [], rows: [], affected_rows: 1, execution_time_ms: 1 },

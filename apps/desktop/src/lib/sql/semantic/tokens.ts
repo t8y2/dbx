@@ -1,8 +1,6 @@
-import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
-
-const WORD_START = /[A-Za-z_@$#\p{ID_Start}]/u;
-const WORD_PART = /[A-Za-z0-9_@$#\p{ID_Continue}]/u;
+import { hasExplicitBracedParameterSyntax, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
+import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
 function characterAt(input: string, index: number): string {
   const codePoint = input.codePointAt(index);
@@ -104,11 +102,19 @@ export function matchDollarQuoteTag(input: string, index: number): string | unde
  * decides string-vs-identifier per token position instead of per dialect (see that function's doc
  * comment) -- but the option stays available as a general tokenizer capability.
  */
-export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?: Pick<SqlParameterOptions, "enabledSyntaxes"> & { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean }): SqlSemanticToken[] {
+export function tokenizeSqlSemantic(
+  input: string,
+  dialectId = "mysql",
+  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean; parameterOptions?: SqlBracedParameterOptions },
+): SqlSemanticToken[] {
   const tokens: SqlSemanticToken[] = [];
   const mysqlDashCommentRequiresWhitespace = !!options?.mysqlDashCommentRequiresWhitespace;
   const mysqlBackslashEscape = !!options?.mysqlBackslashEscape;
   const mysqlDoubleQuoteIsString = !!options?.mysqlDoubleQuoteIsString;
+  // MySQL names can contain （）. Only INSERT hint expressions opt back into IME
+  // tolerance; other dialects retain their existing delimiter behavior.
+  const fullwidthParenthesesAsDelimiters = options?.fullwidthParenthesesAsDelimiters ?? dialectId !== "mysql";
+  const identifierDialectId = fullwidthParenthesesAsDelimiters ? "generic" : dialectId;
   let index = 0;
   let depth = 0;
 
@@ -129,8 +135,8 @@ export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?
       continue;
     }
 
-    if (ch === "#" && next === "{") {
-      const parameter = readSqlBracedParameterAt(input, index, options);
+    if ((ch === "#" || ch === "$") && next === "{" && hasExplicitBracedParameterSyntax(options?.parameterOptions)) {
+      const parameter = readSqlBracedParameterAt(input, start, options?.parameterOptions);
       if (parameter) {
         index = parameter.end;
         tokens.push(token("parameter", parameter.token, start, index, depth));
@@ -159,12 +165,13 @@ export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?
       continue;
     }
 
-    if (dialectId === "oracle" && (ch === "q" || ch === "Q") && next === "'" && input[index + 2]) {
-      const opener = input[index + 2]!;
+    const oracleQuoteStart = (ch === "n" || ch === "N") && (next === "q" || next === "Q") ? index + 1 : index;
+    if (dialectId === "oracle" && (input[oracleQuoteStart] === "q" || input[oracleQuoteStart] === "Q") && input[oracleQuoteStart + 1] === "'" && input[oracleQuoteStart + 2]) {
+      const opener = characterAt(input, oracleQuoteStart + 2);
       const closer = ({ "[": "]", "{": "}", "(": ")", "<": ">" } as Record<string, string>)[opener] ?? opener;
-      const end = input.indexOf(closer + "'", index + 3);
-      index = end < 0 ? input.length : end + 2;
-      tokens.push(token("string", input.slice(start, index), start, index, depth, "q'", end >= 0));
+      const end = input.indexOf(closer + "'", oracleQuoteStart + 2 + opener.length);
+      index = end < 0 ? input.length : end + closer.length + 1;
+      tokens.push(token("string", input.slice(start, index), start, index, depth, oracleQuoteStart === start ? "q'" : "nq'", end >= 0));
       continue;
     }
 
@@ -206,7 +213,7 @@ export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?
       continue;
     }
 
-    if (ch === "[") {
+    if (ch === "[" && !options?.squareBracketsAsDelimiters) {
       const quoted = readQuoted(input, start, "[", "]");
       index = quoted.end;
       tokens.push(token("quoted_identifier", input.slice(start, index), start, index, depth, "[", quoted.closed));
@@ -217,7 +224,7 @@ export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?
       index += ch.length;
       while (index < input.length) {
         const part = characterAt(input, index);
-        if (!WORD_PART.test(part)) break;
+        if (!isSqlIdentifierPart(part)) break;
         index += part.length;
       }
       tokens.push(token("parameter", input.slice(start, index), start, index, depth));
@@ -231,22 +238,22 @@ export function tokenizeSqlSemantic(input: string, dialectId = "mysql", options?
       continue;
     }
 
-    if (WORD_START.test(ch)) {
+    if (isSqlIdentifierStart(ch, identifierDialectId)) {
       index += ch.length;
       while (index < input.length) {
         const part = characterAt(input, index);
-        if (!WORD_PART.test(part) || (dialectId === "postgres" && part === "#")) break;
+        if (!isSqlIdentifierPart(part, identifierDialectId) || (dialectId === "postgres" && part === "#")) break;
         index += part.length;
       }
       tokens.push(token("word", input.slice(start, index), start, index, depth));
       continue;
     }
 
-    if ("(),.;*".includes(ch)) {
-      if (ch === ")") depth = Math.max(0, depth - 1);
-      tokens.push(token("punctuation", ch, start, start + 1, depth));
-      if (ch === "(") depth += 1;
-      index += 1;
+    if ("(),.;*".includes(ch) || (fullwidthParenthesesAsDelimiters && isFullwidthParenthesis(ch)) || (options?.squareBracketsAsDelimiters && (ch === "[" || ch === "]"))) {
+      if (ch === ")" || ch === "\uFF09" || ch === "]") depth = Math.max(0, depth - 1);
+      tokens.push(token("punctuation", ch, start, start + ch.length, depth));
+      if (ch === "(" || ch === "\uFF08" || ch === "[") depth += 1;
+      index += ch.length;
       continue;
     }
 

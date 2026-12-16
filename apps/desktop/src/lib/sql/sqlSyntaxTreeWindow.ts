@@ -1,7 +1,10 @@
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { StreamLanguage, language, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import { matchDollarQuoteTag } from "@/lib/sql/semantic/tokens";
-import { expandToSqlStatementWindow, type TextRange } from "@/lib/sql/insertValueHints";
+import type { TextRange } from "@/lib/sql/insertValueHints";
+import { isEditorStatePlausibleFor, registerEditorStatementWindowResolver, resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
+
+export { isEditorStatePlausibleFor, resolveSqlStatementWindow };
 
 // `@lezer/common` (the package that declares `SyntaxNode`) is a transitive dependency, not a
 // direct one, so pnpm's strict linking doesn't expose it for a direct type-only import here.
@@ -41,15 +44,18 @@ type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolve"]>;
 // as a safety check rather than as the primary boundary-finding mechanism.
 const DOLLAR_QUOTE_DISTRUST_LOOKBACK = 32 * 1024;
 
-export function isEditorStatePlausibleFor(state: EditorState, sql: string): boolean {
-  return state.doc.length === sql.length;
+/** The node names these helpers read belong to the Lezer SQL grammar. Documents past the grammar
+ * budget are highlighted by a stream tokenizer whose tree has different (or no) node names, so every
+ * lookup here must report "unknown" for them and let the caller use the bounded scanner. */
+function hasLezerSqlGrammar(state: EditorState): boolean {
+  return !(state.facet(language) instanceof StreamLanguage);
 }
 
 function hasUnresolvedDollarQuoteBefore(doc: Text, from: number, lookback: number): boolean {
   const scanStart = Math.max(0, from - lookback);
   const slice = doc.sliceString(scanStart, from);
   let openTag: string | null = null;
-  for (let index = 0; index < slice.length; ) {
+  for (let index = 0; index < slice.length;) {
     if (slice[index] === "$") {
       const marker = matchDollarQuoteTag(slice, index);
       if (marker) {
@@ -66,13 +72,62 @@ function hasUnresolvedDollarQuoteBefore(doc: Text, from: number, lookback: numbe
   return openTag !== null;
 }
 
-export function resolveSqlStatementWindow(sql: string, cursor: number, editorState: EditorState | undefined, dialectId: string): TextRange {
-  const safeCursor = Math.max(0, Math.min(cursor, sql.length));
-  if (editorState && isEditorStatePlausibleFor(editorState, sql)) {
-    const window = resolveStatementWindowFromSyntaxTree(editorState, safeCursor);
-    if (window) return window;
+function hasSqlParameterLineAncestor(node: SyntaxNode | null): boolean {
+  let current = node;
+  while (current) {
+    if (current.name === "SqlParameterLine") return true;
+    current = current.parent;
   }
-  return expandToSqlStatementWindow(sql, safeCursor, safeCursor, dialectId);
+  return false;
+}
+
+function isCommentNodeName(name: string): boolean {
+  return name === "LineComment" || name === "BlockComment";
+}
+
+function hasAdjacentSqlParameterLine(statementNode: SyntaxNode, hasTrailingSemicolon: boolean): boolean {
+  let prev = statementNode.prevSibling;
+  while (prev && isCommentNodeName(prev.name)) prev = prev.prevSibling;
+  if (prev?.name === "SqlParameterLine") return true;
+
+  if (!hasTrailingSemicolon) {
+    let next = statementNode.nextSibling;
+    while (next && isCommentNodeName(next.name)) next = next.nextSibling;
+    if (next?.name === "SqlParameterLine") return true;
+  }
+  return false;
+}
+
+function docRangeContainsHashBrace(doc: Text, from: number, to: number): boolean {
+  if (to - from < 2) return false;
+  let previousEndedWithHash = false;
+  const iter = doc.iterRange(from, to);
+  while (!iter.next().done) {
+    const chunk = iter.value;
+    if (!chunk) continue;
+    if (previousEndedWithHash && chunk[0] === "{") return true;
+    if (chunk.includes("#{")) return true;
+    previousEndedWithHash = chunk[chunk.length - 1] === "#";
+  }
+  return false;
+}
+
+function hasSqlParameterLineDescendant(state: EditorState, from: number, to: number): boolean {
+  if (!docRangeContainsHashBrace(state.doc, from, to)) return false;
+  let found = false;
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter(node) {
+      if (found) return false;
+      if (node.name === "SqlParameterLine") {
+        found = true;
+        return false;
+      }
+      return undefined;
+    },
+  });
+  return found;
 }
 
 /** Finds the nearest enclosing `Statement` node for `cursor`, resolving the trailing-whitespace
@@ -82,10 +137,14 @@ export function resolveSqlStatementWindow(sql: string, cursor: number, editorSta
 function statementNodeAt(state: EditorState, cursor: number): SyntaxNode | null {
   const tree = syntaxTree(state);
   let node: SyntaxNode | null = tree.resolve(cursor, -1);
+  // MyBatis `#{...}` placeholders on MySQL-family hash-comment dialects are mounted via
+  // `parseMixed` on top of an outer `LineComment` node (`SqlParameterLine`). Any `Statement`
+  // inside that overlay only covers the tail of one line, so its boundaries cannot be trusted.
+  if (hasSqlParameterLineAncestor(node)) return null;
   if (node.name === "Script") {
     node = tree.topNode.childBefore(cursor + 1);
   }
-  if (!node || node.type.isError) return null;
+  if (!node || node.type.isError || hasSqlParameterLineAncestor(node)) return null;
 
   let statementNode: SyntaxNode | null = node;
   while (statementNode && statementNode.name !== "Statement") {
@@ -96,10 +155,11 @@ function statementNodeAt(state: EditorState, cursor: number): SyntaxNode | null 
 
 /** Tree-based replacement for `expandToSqlStatementWindow`'s outer boundary, for callers with a
  * live `EditorState`. Returns `null` when the tree hasn't parsed up to `cursor` yet, when the
- * resolved node looks like an error-recovery node, or when a dollar-quoted body might be hiding
- * the true boundary (see module doc comment) -- the caller should fall back to the scanner. */
+ * resolved node looks like an error-recovery node, or when a dollar-quoted body or MyBatis
+ * `SqlParameterLine` overlay might be hiding the true boundary -- the caller should fall back to
+ * the scanner. */
 export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor: number): TextRange | null {
-  if (!syntaxTreeAvailable(state, cursor)) return null;
+  if (!hasLezerSqlGrammar(state) || !syntaxTreeAvailable(state, cursor)) return null;
 
   const statementNode = statementNodeAt(state, cursor);
   if (!statementNode) return null;
@@ -110,7 +170,13 @@ export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor:
 
   let to = statementEnd;
   const last = statementNode.lastChild;
-  if (last && last.name === ";") to = last.from;
+  const hasTrailingSemicolon = !!last && last.name === ";";
+  if (hasTrailingSemicolon) to = last.from;
+
+  // An outer `Statement` that contains or abuts a `SqlParameterLine` overlay originally parsed
+  // that `#{...}` tail as a `LineComment`, so a trailing `;` or continuation tokens on that line
+  // were hidden from the outer SQL grammar. Fall back to the placeholder-aware scanner.
+  if (hasAdjacentSqlParameterLine(statementNode, hasTrailingSemicolon) || hasSqlParameterLineDescendant(state, from, statementEnd)) return null;
 
   // Error recovery can produce a partial Statement node that ends before the
   // completion cursor (for example `SELECT alias.`). Such a window is not an
@@ -126,7 +192,7 @@ export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor:
  * `QuotedIdentifier` (double-quote/backtick/bracket) and everything else is neither, matching
  * getSqlLexicalContext's existing "only single/dollar-quoted text is a value literal" semantics. */
 export function resolveLexicalLeafFromSyntaxTree(state: EditorState, cursor: number): { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean } | null {
-  if (!syntaxTreeAvailable(state, cursor)) return null;
+  if (!hasLezerSqlGrammar(state) || !syntaxTreeAvailable(state, cursor)) return null;
 
   const tree = syntaxTree(state);
   const node = tree.resolve(cursor, -1);
@@ -138,3 +204,5 @@ export function resolveLexicalLeafFromSyntaxTree(state: EditorState, cursor: num
     inStringLiteral: node.name === "String",
   };
 }
+
+registerEditorStatementWindowResolver(resolveStatementWindowFromSyntaxTree);

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,8 +14,11 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::agent_manager::{AgentManager, SQLITE_WORKER_DRIVER_KEY};
+use crate::db::http_tunnel::HttpTunnelManager;
+use crate::db::proxy_tunnel::ProxyTunnelManager;
 use crate::db::ssh_prompt::{self, SshPromptAnswer, SshPromptKind, SshPromptRequest};
 use crate::db::ssh_tunnel::{self, SshClient, TunnelManager};
+use crate::db::transport_layer_tunnel;
 use crate::models::connection::{ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig};
 use crate::types::QueryResult;
 
@@ -24,6 +27,11 @@ const DEFAULT_PERSIST_DIR: &str = "~/.cache/dbx/sqlite-worker";
 const CONSENT_FILE_NAME: &str = "sqlite-worker-consent.json";
 const SQLITE_WORKER_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 static SQLITE_SSH_RUNTIME_ENABLED: AtomicBool = AtomicBool::new(false);
+// ponytail: one mutex per host+path for the process lifetime. Opening a table
+// prewarms and queries at once; both used to `cat` the same `.part` and publish
+// a corrupt worker. Upgrade path: evict idle keys if the map ever matters.
+static SQLITE_WORKER_INSTALLS: std::sync::OnceLock<AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
+    std::sync::OnceLock::new();
 
 pub fn sqlite_worker_chain_id(connection_id: &str) -> String {
     format!("{connection_id}:sqlite-worker")
@@ -44,8 +52,8 @@ pub enum SqliteWorkerPlacement {
     Preplaced,
 }
 
-pub fn sqlite_ssh_worker_requested(config: &ConnectionConfig) -> bool {
-    config.db_type == DatabaseType::Sqlite && config.has_effective_ssh_tunnels()
+pub fn sqlite_remote_worker_requested(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Sqlite && config.has_effective_transport_layers()
 }
 
 fn sqlite_worker_placement(config: &ConnectionConfig) -> SqliteWorkerPlacement {
@@ -61,7 +69,7 @@ fn removes_remote_worker_on_disconnect(placement: SqliteWorkerPlacement) -> bool
 }
 
 fn session_worker_path(connection_id: &str, digest: &str) -> String {
-    format!("{DEFAULT_PERSIST_DIR}/session-{connection_id}-{digest}")
+    format!("{DEFAULT_PERSIST_DIR}/session-{connection_id}-{digest}-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub fn sqlite_worker_remote_path(config: &ConnectionConfig) -> String {
@@ -89,6 +97,58 @@ pub struct SqliteWorkerClient {
     remove_remote_path: Option<String>,
 }
 
+struct SqliteWorkerStartup {
+    session: Option<Arc<Handle<SshClient>>>,
+    remove_paths: Vec<String>,
+}
+
+impl SqliteWorkerStartup {
+    fn cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let session = self.session.take()?;
+        let paths = std::mem::take(&mut self.remove_paths);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            log::warn!("SQLite worker SSH cleanup is unconfirmed: async runtime unavailable");
+            return None;
+        };
+        Some(runtime.spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            // Unlink the upload part before its destination to prevent a late promotion after cleanup.
+            for path in paths.into_iter().rev() {
+                let result = tokio::time::timeout_at(
+                    deadline,
+                    ssh_exec_with_stdin(session.as_ref(), remove_session_worker_command(&path), tokio::io::empty()),
+                )
+                .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    log::warn!("SQLite worker private file cleanup is unconfirmed: {path}");
+                }
+            }
+            let result = tokio::time::timeout_at(
+                deadline,
+                session.disconnect(russh::Disconnect::ByApplication, "SQLite worker closed", "en"),
+            )
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                log::warn!("SQLite worker SSH disconnect request is unconfirmed");
+            }
+            match Arc::try_unwrap(session) {
+                Ok(session) => {
+                    if !matches!(tokio::time::timeout_at(deadline, session).await, Ok(Ok(()))) {
+                        log::warn!("SQLite worker local SSH task exit is unconfirmed");
+                    }
+                }
+                Err(_) => log::warn!("SQLite worker local SSH task exit is unconfirmed: handle still shared"),
+            }
+        }))
+    }
+}
+
+impl Drop for SqliteWorkerStartup {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 enum WorkerIo {
     #[allow(dead_code)]
     Process {
@@ -102,19 +162,29 @@ enum WorkerIo {
     Closed,
 }
 
-impl SqliteWorkerClient {
-    pub async fn query(&self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
+/// Holds the worker I/O lock so consecutive requests, such as the statements of
+/// one transaction, cannot interleave with other callers on the worker's single connection.
+pub struct SqliteWorkerSession<'a> {
+    client: &'a SqliteWorkerClient,
+    io: tokio::sync::MutexGuard<'a, WorkerIo>,
+}
+
+impl SqliteWorkerSession<'_> {
+    pub async fn query(&mut self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
         match self.roundtrip(WorkerOp::Query { sql: sql.to_string(), max_rows }).await? {
             WorkerBody::Ok { columns, column_types, rows, affected_rows, truncated, .. } => Ok(QueryResult {
                 columns: columns.unwrap_or_default(),
                 column_types: column_types.unwrap_or_default(),
+                deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
+                raw_key_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: rows.unwrap_or_default(),
                 affected_rows: affected_rows.unwrap_or(0),
                 execution_time_ms: 0,
                 server_execute_time_us: None,
+                query_timings_ms: None,
                 truncated: truncated.unwrap_or(false),
                 session_id: None,
                 has_more: false,
@@ -123,6 +193,47 @@ impl SqliteWorkerClient {
             }),
             WorkerBody::Err { error } => Err(error),
         }
+    }
+
+    async fn roundtrip(&mut self, op: WorkerOp) -> Result<WorkerBody, String> {
+        let id = self.client.next_id.fetch_add(1, Ordering::SeqCst);
+        let mut encoded = serde_json::to_vec(&WorkerRequest { id, op }).map_err(|e| e.to_string())?;
+        encoded.push(b'\n');
+        match &mut *self.io {
+            WorkerIo::Process { stdin, stdout, .. } => {
+                stdin.write_all(&encoded).await.map_err(|e| e.to_string())?;
+                stdin.flush().await.map_err(|e| e.to_string())?;
+                let mut line = String::new();
+                stdout.read_line(&mut line).await.map_err(|e| e.to_string())?;
+                parse_response(id, &line)
+            }
+            WorkerIo::Closed => Err("SQLite worker session is closed".to_string()),
+            WorkerIo::Ssh { stream, .. } => {
+                stream.write_all(&encoded).await.map_err(|e| e.to_string())?;
+                stream.flush().await.map_err(|e| e.to_string())?;
+                parse_response(id, &read_jsonl_line(stream).await?)
+            }
+        }
+    }
+}
+
+impl SqliteWorkerClient {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_stream(stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> Self {
+        Self {
+            io: AsyncMutex::new(WorkerIo::Ssh { stream: BufReader::new(Box::pin(stream)) }),
+            next_id: AtomicU64::new(1),
+            ssh_session: None,
+            remove_remote_path: None,
+        }
+    }
+
+    pub async fn session(&self) -> SqliteWorkerSession<'_> {
+        SqliteWorkerSession { client: self, io: self.io.lock().await }
+    }
+
+    pub async fn query(&self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult, String> {
+        self.session().await.query(sql, max_rows).await
     }
 
     pub async fn backup(&self, dest: &str) -> Result<(), String> {
@@ -208,25 +319,7 @@ impl SqliteWorkerClient {
     }
 
     async fn roundtrip(&self, op: WorkerOp) -> Result<WorkerBody, String> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let mut encoded = serde_json::to_vec(&WorkerRequest { id, op }).map_err(|e| e.to_string())?;
-        encoded.push(b'\n');
-        let mut io = self.io.lock().await;
-        match &mut *io {
-            WorkerIo::Process { stdin, stdout, .. } => {
-                stdin.write_all(&encoded).await.map_err(|e| e.to_string())?;
-                stdin.flush().await.map_err(|e| e.to_string())?;
-                let mut line = String::new();
-                stdout.read_line(&mut line).await.map_err(|e| e.to_string())?;
-                parse_response(id, &line)
-            }
-            WorkerIo::Closed => Err("SQLite worker session is closed".to_string()),
-            WorkerIo::Ssh { stream, .. } => {
-                stream.write_all(&encoded).await.map_err(|e| e.to_string())?;
-                stream.flush().await.map_err(|e| e.to_string())?;
-                parse_response(id, &read_jsonl_line(stream).await?)
-            }
-        }
+        self.session().await.roundtrip(op).await
     }
 }
 
@@ -241,17 +334,13 @@ impl Drop for SqliteWorkerClient {
                 WorkerIo::Closed => {}
             }
         }
-        let Some(path) = self.remove_remote_path.take() else {
-            return;
-        };
         let Some(session) = self.ssh_session.take() else {
             return;
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                remove_uploaded_session_worker(session.as_ref(), &path).await;
-            });
-        }
+        drop(SqliteWorkerStartup {
+            session: Some(session),
+            remove_paths: self.remove_remote_path.take().into_iter().collect(),
+        });
     }
 }
 
@@ -291,12 +380,38 @@ async fn read_jsonl_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Stri
 
 pub async fn connect_sqlite_worker(
     tunnels: &TunnelManager,
+    proxy_tunnels: &ProxyTunnelManager,
+    http_tunnels: &HttpTunnelManager,
     agent_manager: &AgentManager,
     data_dir: &Path,
     connection_id: &str,
     config: &ConnectionConfig,
     transport_layers: &[TransportLayerConfig],
 ) -> Result<Arc<SqliteWorkerClient>, String> {
+    let route = prepare_sqlite_worker_route(config, transport_layers)?;
+    let chain_id = format!("{}:{}", sqlite_worker_chain_id(connection_id), uuid::Uuid::new_v4().simple());
+    let result = connect_sqlite_worker_with_route(
+        tunnels,
+        proxy_tunnels,
+        http_tunnels,
+        agent_manager,
+        data_dir,
+        connection_id,
+        config,
+        &route,
+        &chain_id,
+    )
+    .await;
+    if result.is_err() {
+        stop_sqlite_transport_layers(&chain_id, tunnels, proxy_tunnels, http_tunnels).await;
+    }
+    result
+}
+
+pub fn prepare_sqlite_worker_route(
+    config: &ConnectionConfig,
+    transport_layers: &[TransportLayerConfig],
+) -> Result<ResolvedSqliteWorkerRoute, String> {
     if !sqlite_ssh_runtime_enabled() {
         return Err("Remote SQLite over SSH is only available in the DBX Desktop app".to_string());
     }
@@ -310,8 +425,7 @@ pub async fn connect_sqlite_worker(
         return Err("Remote SQLite over SSH does not support attached databases in v1".to_string());
     }
 
-    let hops = ssh_hops(transport_layers)?;
-    let chain_id = (hops.len() > 1).then(|| sqlite_worker_chain_id(connection_id));
+    let route = sqlite_worker_route(transport_layers)?;
     let db_path = config.host.trim();
     if db_path.is_empty() {
         return Err("Remote SQLite path is empty".to_string());
@@ -321,56 +435,110 @@ pub async fn connect_sqlite_worker(
     }
     validate_remote_path(db_path)?;
 
+    let prefix = transport_layer_tunnel::ResolvedTransportLayers::resolve(&route.prefix_layers)?;
+    let mut final_ssh = route.final_ssh;
+    final_ssh.id.clear();
+    final_ssh.name.clear();
+    final_ssh.profile_id.clear();
+    final_ssh.enabled = true;
+    final_ssh.expose_lan = false;
+    final_ssh.allow_exec_channel_proxy = false;
+    final_ssh.connect_timeout_secs = ssh_tunnel::effective_hop_timeout(&final_ssh);
+    Ok(ResolvedSqliteWorkerRoute { prefix, final_ssh })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedSqliteWorkerRoute {
+    prefix: transport_layer_tunnel::ResolvedTransportLayers,
+    final_ssh: SshTunnelConfig,
+}
+
+impl ResolvedSqliteWorkerRoute {
+    pub fn prefix(&self) -> &transport_layer_tunnel::ResolvedTransportLayers {
+        &self.prefix
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_sqlite_worker_with_route(
+    tunnels: &TunnelManager,
+    proxy_tunnels: &ProxyTunnelManager,
+    http_tunnels: &HttpTunnelManager,
+    agent_manager: &AgentManager,
+    data_dir: &Path,
+    connection_id: &str,
+    config: &ConnectionConfig,
+    route: &ResolvedSqliteWorkerRoute,
+    chain_id: &str,
+) -> Result<Arc<SqliteWorkerClient>, String> {
+    let db_path = config.host.trim();
+
     let placement = sqlite_worker_placement(config);
     let remove_remote_on_close = removes_remote_worker_on_disconnect(placement);
     let configured_path = sqlite_worker_remote_path(config);
-    let session = open_final_hop_session(tunnels, connection_id, &hops).await?;
-    let remote_home = ssh_capture(&session, "printf %s \"$HOME\"").await?;
-    let expand_home = |path: &str| {
-        if let Some(rest) = path.strip_prefix("~/") {
-            format!("{}/{}", remote_home.trim_end_matches('/'), rest)
-        } else if path == "~" {
-            remote_home.clone()
-        } else {
-            path.to_string()
-        }
-    };
-
-    let platform = remote_linux_platform(&session).await?;
-    if std::env::var_os(WORKER_PATH_ENV).is_none() && !agent_manager.driver_native_installed(SQLITE_WORKER_DRIVER_KEY) {
-        crate::agent_service::ensure_sqlite_worker_driver_ready(agent_manager).await?;
-    }
-    let local_worker = resolve_local_worker(agent_manager, &platform).await?;
-    let digest = local_worker.digest.clone();
-    let identity = hop_identity(hops.last().ok_or("SSH hop list is empty")?);
-
-    let remote_path = match placement {
-        SqliteWorkerPlacement::Preplaced => {
-            if configured_path.trim().is_empty() {
-                return Err("Pre-placed SQLite worker path is required".to_string());
-            }
-            validate_remote_path(&configured_path)?;
-            expand_home(&configured_path)
-        }
-        SqliteWorkerPlacement::Persist => {
-            let path = if configured_path.trim().is_empty() {
-                format!("{DEFAULT_PERSIST_DIR}/{digest}")
-            } else {
-                validate_remote_path(&configured_path)?;
-                configured_path
-            };
-            expand_home(&path)
-        }
-        SqliteWorkerPlacement::Session => expand_home(&session_worker_path(connection_id, &digest)),
-    };
-
-    let expanded_db = expand_home(db_path);
-    let session = Arc::new(session);
+    let session = Arc::new(
+        open_final_hop_session(tunnels, proxy_tunnels, http_tunnels, chain_id, &route.prefix, &route.final_ssh).await?,
+    );
+    let mut startup = SqliteWorkerStartup { session: Some(session.clone()), remove_paths: Vec::new() };
     let start_worker = async {
+        let remote_home = ssh_capture(&session, "printf %s \"$HOME\"").await?;
+        let expand_home = |path: &str| {
+            if let Some(rest) = path.strip_prefix("~/") {
+                format!("{}/{}", remote_home.trim_end_matches('/'), rest)
+            } else if path == "~" {
+                remote_home.clone()
+            } else {
+                path.to_string()
+            }
+        };
+
+        let platform = remote_linux_platform(&session).await?;
+        // Only the remote host's architecture matters: an offline import of that one
+        // platform is a complete installation and must not trigger a download, while
+        // a missing binary for this host still gets fetched when it can be (#8987).
+        if std::env::var_os(WORKER_PATH_ENV).is_none() && !agent_manager.sqlite_worker_platform_installed(&platform) {
+            crate::agent_service::ensure_sqlite_worker_driver_ready(agent_manager).await?;
+        }
+        let local_worker = resolve_local_worker(agent_manager, &platform).await?;
+        let digest = local_worker.digest.clone();
+        let identity = hop_identity(&route.final_ssh);
+
+        let remote_path = match placement {
+            SqliteWorkerPlacement::Preplaced => {
+                if configured_path.trim().is_empty() {
+                    return Err("Pre-placed SQLite worker path is required".to_string());
+                }
+                validate_remote_path(&configured_path)?;
+                expand_home(&configured_path)
+            }
+            SqliteWorkerPlacement::Persist => {
+                let path = if configured_path.trim().is_empty() {
+                    format!("{DEFAULT_PERSIST_DIR}/{digest}")
+                } else {
+                    validate_remote_path(&configured_path)?;
+                    configured_path
+                };
+                expand_home(&path)
+            }
+            SqliteWorkerPlacement::Session => expand_home(&session_worker_path(connection_id, &digest)),
+        };
+
+        let expanded_db = expand_home(db_path);
+        if remove_remote_on_close {
+            startup.remove_paths.push(remote_path.clone());
+        }
         ensure_remote_sqlite_file_exists(session.as_ref(), &expanded_db).await?;
         if placement != SqliteWorkerPlacement::Preplaced {
             ensure_worker_consent(data_dir, &identity, &remote_path, &digest).await?;
-            upload_worker(session.as_ref(), &remote_path, &local_worker.bytes).await?;
+        }
+        let _install = remote_worker_install_lock(&identity, &remote_path).await;
+        if placement != SqliteWorkerPlacement::Preplaced
+            && verify_remote_digest(session.as_ref(), &remote_path, &digest).await.is_err()
+        {
+            let part_path = worker_part_path(&remote_path);
+            startup.remove_paths.push(part_path.clone());
+            upload_worker(session.as_ref(), &remote_path, &part_path, &local_worker.bytes).await?;
+            startup.remove_paths.retain(|path| path != &part_path);
         }
         verify_remote_digest(session.as_ref(), &remote_path, &digest).await?;
         let channel = session.channel_open_session().await.map_err(|e| format!("SSH session channel failed: {e}"))?;
@@ -382,20 +550,24 @@ pub async fn connect_sqlite_worker(
         let client = SqliteWorkerClient {
             io: AsyncMutex::new(WorkerIo::Ssh { stream: BufReader::new(stream) }),
             next_id: AtomicU64::new(1),
-            ssh_session: Some(Arc::clone(&session)),
-            remove_remote_path: remove_remote_on_close.then(|| remote_path.clone()),
+            ssh_session: None,
+            remove_remote_path: None,
         };
         client.open_database(&expanded_db).await?;
-        Ok(client)
+        Ok((client, remove_remote_on_close.then_some(remote_path)))
     };
-    match start_worker.await {
-        Ok(client) => Ok(Arc::new(client)),
+    let result = start_worker.await;
+    drop(session);
+    match result {
+        Ok((mut client, remove_remote_path)) => {
+            client.ssh_session = startup.session.take();
+            client.remove_remote_path = remove_remote_path;
+            startup.remove_paths.clear();
+            Ok(Arc::new(client))
+        }
         Err(error) => {
-            if remove_remote_on_close {
-                remove_uploaded_session_worker(session.as_ref(), &remote_path).await;
-            }
-            if let Some(chain_id) = chain_id.as_deref() {
-                tunnels.stop_tunnel(chain_id).await;
+            if let Some(cleanup) = startup.cleanup() {
+                let _ = cleanup.await;
             }
             Err(error)
         }
@@ -418,7 +590,8 @@ async fn resolve_local_worker(agent_manager: &AgentManager, platform: &str) -> R
         return Ok(LocalWorker { digest: sha256_hex(&bytes), bytes });
     }
     Err(format!(
-        "{SQLITE_WORKER_DRIVER_KEY} driver is not installed. Please install it from the Driver Manager or set {WORKER_PATH_ENV}."
+        "{SQLITE_WORKER_DRIVER_KEY} driver for remote platform '{platform}' is not installed. Import the matching \
+dbx-agent-{SQLITE_WORKER_DRIVER_KEY} package from the Driver Manager, or set {WORKER_PATH_ENV}."
     ))
 }
 
@@ -489,53 +662,63 @@ fn remember_consent(data_dir: &Path, identity: &str, digest: &str) {
 
 async fn open_final_hop_session(
     tunnels: &TunnelManager,
-    connection_id: &str,
-    hops: &[SshTunnelConfig],
+    proxy_tunnels: &ProxyTunnelManager,
+    http_tunnels: &HttpTunnelManager,
+    chain_id: &str,
+    prefix_layers: &transport_layer_tunnel::ResolvedTransportLayers,
+    final_ssh: &SshTunnelConfig,
 ) -> Result<Handle<SshClient>, String> {
-    let last = hops.last().ok_or("SSH hop list is empty")?;
-    if hops.len() == 1 {
+    if prefix_layers.layers().is_empty() {
         return ssh_tunnel::connect_and_authenticate(
-            &last.host,
-            last.port,
-            &last.host,
-            last.port,
-            &last.user,
-            &last.password,
-            &last.key_path,
-            &last.key_passphrase,
-            last.use_ssh_agent,
-            &last.ssh_agent_sock_path,
-            &last.auth_method,
-            ssh_tunnel::effective_hop_timeout(last),
+            &final_ssh.host,
+            final_ssh.port,
+            &final_ssh.host,
+            final_ssh.port,
+            &final_ssh.user,
+            &final_ssh.password,
+            &final_ssh.key_path,
+            &final_ssh.key_passphrase,
+            final_ssh.use_ssh_agent,
+            &final_ssh.ssh_agent_sock_path,
+            &final_ssh.ssh_agent_key_fingerprint,
+            &final_ssh.auth_method,
+            ssh_tunnel::effective_hop_timeout(final_ssh),
             tunnels.known_hosts_path(),
+            &final_ssh.proxy_command,
         )
         .await;
     }
-    let chain_id = sqlite_worker_chain_id(connection_id);
-    let local_port = tunnels.start_chain(&chain_id, &hops[..hops.len() - 1], &last.host, last.port).await?;
-    match ssh_tunnel::connect_and_authenticate(
+    let local_port =
+        prefix_layers.start(chain_id, &final_ssh.host, final_ssh.port, tunnels, proxy_tunnels, http_tunnels).await?;
+    ssh_tunnel::connect_and_authenticate(
         "127.0.0.1",
         local_port,
-        &last.host,
-        last.port,
-        &last.user,
-        &last.password,
-        &last.key_path,
-        &last.key_passphrase,
-        last.use_ssh_agent,
-        &last.ssh_agent_sock_path,
-        &last.auth_method,
-        ssh_tunnel::effective_hop_timeout(last),
+        &final_ssh.host,
+        final_ssh.port,
+        &final_ssh.user,
+        &final_ssh.password,
+        &final_ssh.key_path,
+        &final_ssh.key_passphrase,
+        final_ssh.use_ssh_agent,
+        &final_ssh.ssh_agent_sock_path,
+        &final_ssh.ssh_agent_key_fingerprint,
+        &final_ssh.auth_method,
+        ssh_tunnel::effective_hop_timeout(final_ssh),
         tunnels.known_hosts_path(),
+        &final_ssh.proxy_command,
     )
     .await
-    {
-        Ok(session) => Ok(session),
-        Err(error) => {
-            tunnels.stop_tunnel(&chain_id).await;
-            Err(error)
-        }
-    }
+}
+
+async fn stop_sqlite_transport_layers(
+    chain_id: &str,
+    tunnels: &TunnelManager,
+    proxy_tunnels: &ProxyTunnelManager,
+    http_tunnels: &HttpTunnelManager,
+) {
+    tunnels.stop_tunnels_with_prefix(chain_id).await;
+    proxy_tunnels.stop_tunnels_with_prefix(chain_id).await;
+    http_tunnels.stop_tunnels_with_prefix(chain_id).await;
 }
 
 async fn remote_linux_platform(session: &Handle<SshClient>) -> Result<String, String> {
@@ -644,25 +827,47 @@ fn empty_cache_dirs_to_remove(worker_path: &str) -> Vec<String> {
 }
 
 fn remove_session_worker_command(path: &str) -> String {
-    let mut command = format!("rm -f {}", shell_quote(path));
+    let mut command = format!("rm -f {}; status=$?", shell_quote(path));
     for dir in empty_cache_dirs_to_remove(path) {
         command.push_str("; rmdir ");
         command.push_str(&shell_quote(&dir));
         command.push_str(" 2>/dev/null");
     }
+    command.push_str("; exit \"$status\"");
     command
 }
 
 async fn remove_uploaded_session_worker(session: &Handle<SshClient>, path: &str) {
-    if let Err(err) = ssh_capture(session, &remove_session_worker_command(path)).await {
+    if let Err(err) = ssh_exec_with_stdin(session, remove_session_worker_command(path), tokio::io::empty()).await {
         log::warn!("Failed to remove session SQLite worker at {path}: {err}");
     }
 }
 
-async fn upload_worker(session: &Handle<SshClient>, dest: &str, bytes: &[u8]) -> Result<(), String> {
+fn worker_part_path(dest: &str) -> String {
+    format!("{dest}.part-{}", uuid::Uuid::new_v4().simple())
+}
+
+fn worker_upload_command(dest: &str, part: &str, byte_len: usize) -> String {
     let quoted = shell_quote(dest);
-    let command =
-        format!("mkdir -p \"$(dirname {quoted})\" && cat > {quoted}.part && chmod 700 {quoted}.part && mv {quoted}.part {quoted}");
+    // Unique part file: two connects must not `cat` into the same path.
+    let part = shell_quote(part);
+    format!(
+        "mkdir -p \"$(dirname {quoted})\" && cat > {part} && test \"$(wc -c < {part})\" -eq {byte_len} && chmod 700 {part} && mv {part} {quoted}"
+    )
+}
+
+async fn remote_worker_install_lock(identity: &str, remote_path: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let key = format!("{identity}\n{remote_path}");
+    let installs = SQLITE_WORKER_INSTALLS.get_or_init(|| AsyncMutex::new(HashMap::new()));
+    let slot = {
+        let mut installs = installs.lock().await;
+        installs.entry(key).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
+    };
+    slot.lock_owned().await
+}
+
+async fn upload_worker(session: &Handle<SshClient>, dest: &str, part: &str, bytes: &[u8]) -> Result<(), String> {
+    let command = worker_upload_command(dest, part, bytes.len());
     ssh_exec_with_stdin(session, command, bytes).await
 }
 
@@ -676,29 +881,41 @@ async fn ssh_exec_with_stdin<R: tokio::io::AsyncRead + Unpin>(
     channel.data(stdin).await.map_err(|e| e.to_string())?;
     channel.eof().await.map_err(|e| e.to_string())?;
     let mut exit_status = None;
+    let mut stderr = Vec::new();
     loop {
         match channel.wait().await {
             Some(ChannelMsg::ExitStatus { exit_status: status }) => exit_status = Some(status),
             Some(ChannelMsg::Close) | None => break,
-            Some(ChannelMsg::Eof | ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. }) => {}
+            Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(data.as_ref()),
+            Some(ChannelMsg::Eof | ChannelMsg::Data { .. }) => {}
             Some(_) => {}
         }
     }
-    remote_exec_status(exit_status)
+    remote_exec_status(exit_status, &String::from_utf8_lossy(&stderr))
 }
 
-fn remote_exec_status(exit_status: Option<u32>) -> Result<(), String> {
+fn remote_exec_status(exit_status: Option<u32>, stderr: &str) -> Result<(), String> {
     match exit_status {
         Some(0) => Ok(()),
-        Some(code) => Err(format!("remote command exited with status {code}")),
-        None => Err("remote command closed without an exit status".to_string()),
+        Some(code) => Err(remote_command_failure(format!("remote command exited with status {code}"), stderr)),
+        None => Err(remote_command_failure("remote command closed without an exit status".to_string(), stderr)),
+    }
+}
+
+fn remote_command_failure(message: String, stderr: &str) -> String {
+    let detail = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let detail = detail.chars().take(400).collect::<String>();
+    if detail.is_empty() {
+        message
+    } else {
+        format!("{message}: {detail}")
     }
 }
 
 fn validate_remote_download(copied: u64, exit_status: Option<u32>) -> Result<(), String> {
     // Check exit status first: a failed `cat` with empty output is better
     // explained by the nonzero status than by the emptiness it caused.
-    remote_exec_status(exit_status)?;
+    remote_exec_status(exit_status, "")?;
     if copied == 0 {
         return Err("Downloaded SQLite backup was empty".to_string());
     }
@@ -715,24 +932,37 @@ async fn verify_remote_digest(session: &Handle<SshClient>, path: &str, digest: &
     Ok(())
 }
 
-fn ssh_hops(layers: &[TransportLayerConfig]) -> Result<Vec<SshTunnelConfig>, String> {
-    let hops = layers
-        .iter()
-        .map(|layer| match layer {
-            TransportLayerConfig::Ssh(ssh) => {
-                let ssh = crate::ssh_config::resolve_ssh_tunnel_config(ssh);
-                if ssh.host.trim().is_empty() {
-                    return Err("SSH host is required.".to_string());
-                }
-                Ok(ssh)
-            }
-            _ => Err("Remote SQLite over SSH does not support proxy or HTTP tunnel layers".to_string()),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if hops.is_empty() {
-        return Err("Remote SQLite requires at least one SSH hop".to_string());
+#[derive(Debug)]
+struct SqliteWorkerRoute {
+    prefix_layers: Vec<TransportLayerConfig>,
+    final_ssh: SshTunnelConfig,
+}
+
+fn sqlite_worker_route(layers: &[TransportLayerConfig]) -> Result<SqliteWorkerRoute, String> {
+    if layers.iter().any(|layer| matches!(layer, TransportLayerConfig::HttpTunnel(_))) {
+        return Err("Remote SQLite does not support HTTP tunnel layers".to_string());
     }
-    Ok(hops)
+    let Some((last, prefix_layers)) = layers.split_last() else {
+        return Err("Remote SQLite requires at least one SSH hop".to_string());
+    };
+    let TransportLayerConfig::Ssh(final_ssh) = last else {
+        return Err("Remote SQLite transport must end with an SSH hop".to_string());
+    };
+    let final_ssh = crate::ssh_config::resolve_ssh_tunnel_config(final_ssh);
+    if final_ssh.host.trim().is_empty() {
+        return Err("SSH host is required.".to_string());
+    }
+    let prefix_layers = prefix_layers
+        .iter()
+        .cloned()
+        .map(|mut layer| {
+            if let TransportLayerConfig::Ssh(ssh) = &mut layer {
+                ssh.expose_lan = false;
+            }
+            layer
+        })
+        .collect();
+    Ok(SqliteWorkerRoute { prefix_layers, final_ssh })
 }
 
 fn hop_identity(hop: &SshTunnelConfig) -> String {
@@ -768,6 +998,262 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::server::{self, Server};
+
+    #[derive(Clone)]
+    struct WorkerSshEvents {
+        commands: Arc<std::sync::Mutex<Vec<String>>>,
+        home_entered: Arc<tokio::sync::Notify>,
+        closed: Arc<AtomicBool>,
+        block_home: bool,
+        block_auth: bool,
+        auth_entered: Arc<tokio::sync::Notify>,
+        release_auth: Arc<tokio::sync::Notify>,
+    }
+
+    struct WorkerSshServer(WorkerSshEvents);
+    struct WorkerSshHandler(WorkerSshEvents);
+
+    impl Server for WorkerSshServer {
+        type Handler = WorkerSshHandler;
+
+        fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> Self::Handler {
+            WorkerSshHandler(self.0.clone())
+        }
+    }
+
+    impl Drop for WorkerSshHandler {
+        fn drop(&mut self) {
+            self.0.closed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl server::Handler for WorkerSshHandler {
+        type Error = russh::Error;
+
+        async fn auth_none(&mut self, _user: &str) -> Result<server::Auth, Self::Error> {
+            self.0.auth_entered.notify_one();
+            if self.0.block_auth {
+                self.0.release_auth.notified().await;
+            }
+            Ok(server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<server::Msg>,
+            _session: &mut server::Session,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            let command = String::from_utf8(data.to_vec()).unwrap();
+            self.0.commands.lock().unwrap().push(command.clone());
+            session.channel_success(channel)?;
+            if command == "printf %s \"$HOME\"" {
+                self.0.home_entered.notify_one();
+                if self.0.block_home {
+                    return Ok(());
+                }
+                session.data(channel, b"/fixture/home".to_vec())?;
+            } else if command == "uname -m" {
+                session.data(channel, b"unsupported-fixture-platform".to_vec())?;
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    async fn worker_ssh_fixture(
+        block_home: bool,
+        block_auth: bool,
+    ) -> (u16, russh::keys::ssh_key::PublicKey, WorkerSshEvents, tokio::task::JoinHandle<()>) {
+        let pem = openssl::rsa::Rsa::generate(2048).unwrap().private_key_to_pem().unwrap();
+        let key = russh::keys::decode_secret_key(std::str::from_utf8(&pem).unwrap(), None).unwrap();
+        let public_key = key.public_key().clone();
+        let config = Arc::new(server::Config { keys: vec![key], ..Default::default() });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let events = WorkerSshEvents {
+            commands: Arc::new(std::sync::Mutex::new(Vec::new())),
+            home_entered: Arc::new(tokio::sync::Notify::new()),
+            closed: Arc::new(AtomicBool::new(false)),
+            block_home,
+            block_auth,
+            auth_entered: Arc::new(tokio::sync::Notify::new()),
+            release_auth: Arc::new(tokio::sync::Notify::new()),
+        };
+        let mut server = WorkerSshServer(events.clone());
+        let task = tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+        (port, public_key, events, task)
+    }
+
+    async fn wait_for_worker_ssh_exit(events: &WorkerSshEvents) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !events.closed.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("original SSH server session must observe disconnect");
+    }
+
+    #[tokio::test]
+    async fn transport_worker_frozen_start_and_early_error_close_original_session() {
+        enable_sqlite_ssh_runtime("fixture");
+        let (port, key, events, server) = worker_ssh_fixture(false, false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let tunnels = TunnelManager::new(directory.path().to_path_buf());
+        crate::db::ssh_host_key::HostKeyVerifier::new(tunnels.known_hosts_path().to_path_buf())
+            .learn("127.0.0.1", port, &key)
+            .unwrap();
+        let mut config = empty_config();
+        let mut layer = ssh_layer("127.0.0.1", "fixture-user");
+        let TransportLayerConfig::Ssh(ssh) = &mut layer else { unreachable!() };
+        ssh.port = port;
+        ssh.auth_method = "none".into();
+        config.transport_layers = vec![layer];
+        let route = prepare_sqlite_worker_route(&config, &config.transport_layers).unwrap();
+        config.transport_layers = vec![ssh_layer("unresolvable.invalid", "changed-user")];
+        let result = connect_sqlite_worker_with_route(
+            &tunnels,
+            &ProxyTunnelManager::new(),
+            &HttpTunnelManager::new(),
+            &AgentManager::new_with_base_dir(directory.path().join("agents")),
+            directory.path(),
+            "original",
+            &config,
+            &route,
+            "original:sqlite-worker",
+        )
+        .await;
+        assert!(result.err().unwrap().contains("unsupported-fixture-platform"));
+        wait_for_worker_ssh_exit(&events).await;
+        assert_eq!(events.commands.lock().unwrap().as_slice(), ["printf %s \"$HOME\"", "uname -m"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn transport_worker_cancelled_home_read_closes_original_session() {
+        enable_sqlite_ssh_runtime("fixture");
+        let (port, key, events, server) = worker_ssh_fixture(true, false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let tunnels = TunnelManager::new(directory.path().to_path_buf());
+        crate::db::ssh_host_key::HostKeyVerifier::new(tunnels.known_hosts_path().to_path_buf())
+            .learn("127.0.0.1", port, &key)
+            .unwrap();
+        let config = empty_config();
+        let mut layer = ssh_layer("127.0.0.1", "fixture-user");
+        let TransportLayerConfig::Ssh(ssh) = &mut layer else { unreachable!() };
+        ssh.port = port;
+        ssh.auth_method = "none".into();
+        let route = prepare_sqlite_worker_route(&config, &[layer]).unwrap();
+        let starting = tokio::spawn(async move {
+            connect_sqlite_worker_with_route(
+                &tunnels,
+                &ProxyTunnelManager::new(),
+                &HttpTunnelManager::new(),
+                &AgentManager::new_with_base_dir(directory.path().join("agents")),
+                directory.path(),
+                "cancelled",
+                &config,
+                &route,
+                "cancelled:sqlite-worker",
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), events.home_entered.notified()).await.unwrap();
+        starting.abort();
+        assert!(starting.await.is_err_and(|error| error.is_cancelled()));
+        wait_for_worker_ssh_exit(&events).await;
+        assert_eq!(events.commands.lock().unwrap().as_slice(), ["printf %s \"$HOME\""]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn transport_worker_cleanup_keeps_original_private_paths_and_observes_session_exit() {
+        let (port, key, events, server) = worker_ssh_fixture(false, false).await;
+        let directory = tempfile::tempdir().unwrap();
+        let known_hosts = directory.path().join("known_hosts");
+        crate::db::ssh_host_key::HostKeyVerifier::new(known_hosts.clone()).learn("127.0.0.1", port, &key).unwrap();
+        let session = ssh_tunnel::connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "fixture-user",
+            "",
+            "",
+            "",
+            false,
+            "",
+            "",
+            "none",
+            5,
+            &known_hosts,
+            "",
+        )
+        .await
+        .unwrap();
+        let mut startup = SqliteWorkerStartup {
+            session: Some(Arc::new(session)),
+            remove_paths: vec!["/fixture/session-original".into(), "/fixture/cache.part-original".into()],
+        };
+        let cleanup = startup.cleanup().unwrap();
+        drop(startup);
+        cleanup.await.unwrap();
+        wait_for_worker_ssh_exit(&events).await;
+        let commands = events.commands.lock().unwrap();
+        assert_eq!(commands.len(), 2, "original owner must not run cleanup twice");
+        assert_eq!(commands[0], "rm -f '/fixture/cache.part-original'; status=$?; exit \"$status\"");
+        assert_eq!(commands[1], "rm -f '/fixture/session-original'; status=$?; exit \"$status\"");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn transport_worker_authentication_cancellation_closes_acquired_handle() {
+        let (port, key, events, server) = worker_ssh_fixture(false, true).await;
+        let directory = tempfile::tempdir().unwrap();
+        let known_hosts = directory.path().join("known_hosts");
+        crate::db::ssh_host_key::HostKeyVerifier::new(known_hosts.clone()).learn("127.0.0.1", port, &key).unwrap();
+        let starting = tokio::spawn(async move {
+            ssh_tunnel::connect_and_authenticate(
+                "127.0.0.1",
+                port,
+                "127.0.0.1",
+                port,
+                "fixture-user",
+                "",
+                "",
+                "",
+                false,
+                "",
+                "",
+                "none",
+                5,
+                &known_hosts,
+                "",
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), events.auth_entered.notified()).await.unwrap();
+        starting.abort();
+        assert!(starting.await.is_err_and(|error| error.is_cancelled()));
+        events.release_auth.notify_one();
+        wait_for_worker_ssh_exit(&events).await;
+        assert!(events.commands.lock().unwrap().is_empty());
+        server.abort();
+    }
 
     #[test]
     fn default_placement_is_session() {
@@ -785,7 +1271,9 @@ mod tests {
         assert!(removes_remote_worker_on_disconnect(SqliteWorkerPlacement::Session));
         assert!(!removes_remote_worker_on_disconnect(SqliteWorkerPlacement::Persist));
         assert!(!removes_remote_worker_on_disconnect(SqliteWorkerPlacement::Preplaced));
-        assert_eq!(session_worker_path("conn-1", "abc123"), "~/.cache/dbx/sqlite-worker/session-conn-1-abc123");
+        assert!(
+            session_worker_path("conn-1", "abc123").starts_with("~/.cache/dbx/sqlite-worker/session-conn-1-abc123-")
+        );
         assert_eq!(
             empty_cache_dirs_to_remove("/home/u/.cache/dbx/sqlite-worker/session-conn-1-abc123"),
             vec!["/home/u/.cache/dbx/sqlite-worker".to_string(), "/home/u/.cache/dbx".to_string()]
@@ -793,6 +1281,33 @@ mod tests {
         assert!(empty_cache_dirs_to_remove("/opt/dbx/dbx-sqlite-worker").is_empty());
         assert!(remove_session_worker_command("/home/u/.cache/dbx/sqlite-worker/session-conn-1-abc123")
             .contains("rmdir '/home/u/.cache/dbx/sqlite-worker' 2>/dev/null; rmdir '/home/u/.cache/dbx' 2>/dev/null"));
+    }
+
+    #[test]
+    fn transport_worker_session_paths_are_private_to_each_candidate() {
+        let first = session_worker_path("shared-connection", "same-binary");
+        let second = session_worker_path("shared-connection", "same-binary");
+        assert_ne!(first, second, "two candidates can delete or replace each other's Session worker file");
+    }
+
+    #[test]
+    fn transport_worker_frozen_route_compares_only_consumed_final_ssh_fields() {
+        enable_sqlite_ssh_runtime("fixture");
+        let mut config = empty_config();
+        config.host = "/fixture/data.db".into();
+        let mut layer = ssh_layer("203.0.113.10", "fixture-user");
+        let original = prepare_sqlite_worker_route(&config, &[layer.clone()]).unwrap();
+        let TransportLayerConfig::Ssh(ssh) = &mut layer else { unreachable!() };
+        ssh.id = "renamed".into();
+        ssh.name = "Display change".into();
+        ssh.expose_lan = true;
+        ssh.allow_exec_channel_proxy = true;
+        let same = prepare_sqlite_worker_route(&config, &[layer.clone()]).unwrap();
+        assert!(original == same);
+        let TransportLayerConfig::Ssh(ssh) = &mut layer else { unreachable!() };
+        ssh.password = "changed-password".into();
+        let changed = prepare_sqlite_worker_route(&config, &[layer]).unwrap();
+        assert!(original != changed);
     }
 
     #[test]
@@ -807,6 +1322,30 @@ mod tests {
     #[test]
     fn sqlite_worker_chain_id_is_distinct_from_connection_id() {
         assert_eq!(sqlite_worker_chain_id("conn-1"), "conn-1:sqlite-worker");
+    }
+
+    #[test]
+    fn worker_upload_uses_a_private_part_file_and_checks_size() {
+        let part = worker_part_path("/home/u/.cache/dbx/sqlite-worker/abc");
+        let command = worker_upload_command("/home/u/.cache/dbx/sqlite-worker/abc", &part, 12);
+        assert!(command.contains("mkdir -p"));
+        assert!(command.contains(".part-"));
+        assert!(!command.contains(".part &&"));
+        assert!(command.contains("test \"$(wc -c < "));
+        assert!(command.contains("-eq 12"));
+        assert!(command.contains("&& mv "));
+        assert!(command.contains(&shell_quote(&part)));
+        assert_ne!(worker_part_path("/tmp/worker"), worker_part_path("/tmp/worker"));
+    }
+
+    #[test]
+    fn remote_command_failure_keeps_stderr() {
+        assert_eq!(remote_exec_status(Some(0), "noise").unwrap(), ());
+        assert_eq!(
+            remote_exec_status(Some(1), "cannot execute binary file").unwrap_err(),
+            "remote command exited with status 1: cannot execute binary file"
+        );
+        assert!(remote_exec_status(None, "").unwrap_err().contains("without an exit status"));
     }
 
     #[test]
@@ -847,37 +1386,90 @@ mod tests {
     }
 
     #[test]
-    fn remote_sqlite_requires_ssh() {
+    fn remote_sqlite_requires_a_transport_layer() {
         let config = empty_config();
-        assert!(!sqlite_ssh_worker_requested(&config));
+        assert!(!sqlite_remote_worker_requested(&config));
     }
 
     #[test]
-    fn ssh_hops_uses_resolved_layers_instead_of_profile_stubs() {
-        let hops = ssh_hops(&[ssh_layer("203.0.113.10", "testuser")]).unwrap();
-        assert_eq!(hops.len(), 1);
-        assert_eq!(hops[0].host, "203.0.113.10");
-        assert_eq!(hops[0].user, "testuser");
+    fn sqlite_worker_route_uses_resolved_final_ssh() {
+        let layers = [ssh_layer("203.0.113.10", "testuser")];
+        let route = sqlite_worker_route(&layers).unwrap();
+        assert!(route.prefix_layers.is_empty());
+        assert_eq!(route.final_ssh.host, "203.0.113.10");
+        assert_eq!(route.final_ssh.user, "testuser");
     }
 
     #[test]
-    fn ssh_hops_rejects_unresolved_profile_stubs() {
-        let error = ssh_hops(&[ssh_layer("", "")]).unwrap_err();
+    fn sqlite_worker_route_rejects_unresolved_profile_stubs() {
+        let error = sqlite_worker_route(&[ssh_layer("", "")]).unwrap_err();
         assert!(error.contains("SSH host is required"), "{error}");
     }
 
     #[test]
-    fn ssh_hops_rejects_non_ssh_layers() {
+    fn sqlite_worker_route_accepts_proxy_before_final_ssh() {
+        let layers = [proxy_layer("proxy-1"), ssh_layer("203.0.113.10", "testuser")];
+        let route = sqlite_worker_route(&layers).unwrap();
+        assert_eq!(route.prefix_layers, layers[..1]);
+        assert_eq!(route.final_ssh.host, "203.0.113.10");
+    }
+
+    #[test]
+    fn sqlite_worker_route_keeps_earlier_ssh_hops_in_the_prefix() {
+        let mut jump = ssh_layer("203.0.113.10", "jump");
+        if let TransportLayerConfig::Ssh(ssh) = &mut jump {
+            ssh.expose_lan = true;
+        }
+        let layers = [jump, ssh_layer("203.0.113.11", "target")];
+        let route = sqlite_worker_route(&layers).unwrap();
+        assert_eq!(route.prefix_layers.len(), 1);
+        let TransportLayerConfig::Ssh(prefix) = &route.prefix_layers[0] else { panic!("expected SSH prefix") };
+        assert_eq!(prefix.host, "203.0.113.10");
+        assert!(!prefix.expose_lan);
+        assert_eq!(route.final_ssh.host, "203.0.113.11");
+    }
+
+    #[test]
+    fn sqlite_worker_route_rejects_proxy_only() {
+        let error = sqlite_worker_route(&[proxy_layer("proxy-1")]).unwrap_err();
+        assert!(error.contains("must end with an SSH hop"), "{error}");
+    }
+
+    #[test]
+    fn sqlite_worker_route_rejects_ssh_followed_by_proxy() {
+        let error = sqlite_worker_route(&[ssh_layer("203.0.113.10", "testuser"), proxy_layer("proxy-1")]).unwrap_err();
+        assert!(error.contains("must end with an SSH hop"), "{error}");
+    }
+
+    #[test]
+    fn sqlite_worker_route_rejects_http_tunnel_layers() {
         let layer = serde_json::from_value(serde_json::json!({
+            "type": "http_tunnel",
+            "id": "http-1",
+            "enabled": true,
+            "url": "https://example.com/tunnel.php"
+        }))
+        .unwrap();
+        let error = sqlite_worker_route(&[layer, ssh_layer("203.0.113.10", "testuser")]).unwrap_err();
+        assert!(error.contains("does not support HTTP tunnel"), "{error}");
+    }
+
+    #[test]
+    fn proxy_only_sqlite_uses_remote_worker_validation() {
+        let mut config = empty_config();
+        config.transport_layers = vec![proxy_layer("proxy-1")];
+        assert!(sqlite_remote_worker_requested(&config));
+    }
+
+    fn proxy_layer(id: &str) -> TransportLayerConfig {
+        serde_json::from_value(serde_json::json!({
             "type": "proxy",
-            "id": "proxy-1",
+            "id": id,
             "enabled": true,
             "host": "203.0.113.10",
             "port": 1080
         }))
-        .unwrap();
-        let error = ssh_hops(&[layer]).unwrap_err();
-        assert!(error.contains("proxy or HTTP"), "{error}");
+        .unwrap()
     }
 
     fn ssh_layer(host: &str, user: &str) -> TransportLayerConfig {

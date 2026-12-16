@@ -43,6 +43,21 @@ pub struct SaveAiConversationRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateConversationPluginConnectionsRequest {
+    pub conversation_id: String,
+    pub plugin_connection_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAiConversationPinRequest {
+    pub id: String,
+    pub pinned: bool,
+    pub pinned_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AiCompleteRequest {
     pub request: AiCompletionRequest,
 }
@@ -94,6 +109,10 @@ pub struct AiAgentStreamRequest {
     pub database: String,
     #[serde(default)]
     pub selected_databases: Vec<String>,
+    /// Plugin connections the user attached to this conversation. Absent means
+    /// "nothing attached": opening a connection is not consent for the agent.
+    #[serde(default)]
+    pub plugin_connection_ids: Vec<String>,
     #[serde(default)]
     pub schema: Option<String>,
     pub db_type: String,
@@ -258,6 +277,36 @@ pub async fn save_ai_conversation(
     Ok(Json(()))
 }
 
+/// Patches only the plugin attachment list; used by attachment toggles and the
+/// stale-snapshot repair so an older transcript is never re-written.
+pub async fn update_ai_conversation_plugin_connections(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<UpdateConversationPluginConnectionsRequest>,
+) -> Result<Json<()>, AppError> {
+    state
+        .app
+        .storage
+        .update_ai_conversation_plugin_connection_ids(&body.conversation_id, &body.plugin_connection_ids)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+/// Column-only pin write (#14226): the pin toggle must not rewrite the transcript.
+/// `false` means the conversation no longer exists; the client drops its row.
+pub async fn save_ai_conversation_pin(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<SaveAiConversationPinRequest>,
+) -> Result<Json<bool>, AppError> {
+    let updated = state
+        .app
+        .storage
+        .save_ai_conversation_pin(&body.id, body.pinned, body.pinned_at)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(updated))
+}
+
 pub async fn load_ai_conversations(State(state): State<Arc<WebState>>) -> Result<Json<Vec<AiConversation>>, AppError> {
     let conversations = state.app.storage.load_ai_conversations().await.map_err(AppError::from)?;
     Ok(Json(conversations))
@@ -342,6 +391,61 @@ pub async fn ai_resolve_model_effort(
 pub async fn ai_cancel_stream(Json(body): Json<AiCancelStreamRequest>) -> Result<Json<bool>, AppError> {
     let result = dbx_core::ai::cancel_stream(&body.session_id).await;
     Ok(Json(result))
+}
+
+// ---------------------------------------------------------------------------
+// Plugin tools for the built-in agent
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiResolveToolApprovalRequest {
+    pub session_id: String,
+    pub approval_id: String,
+    pub approved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPluginToolPluginRequest {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Answers a pending plugin tool approval of the agent run `session_id`.
+pub async fn ai_resolve_tool_approval(Json(body): Json<AiResolveToolApprovalRequest>) -> Result<Json<bool>, AppError> {
+    Ok(Json(dbx_core::tool_approval::resolve_tool_approval(&body.session_id, &body.approval_id, body.approved)))
+}
+
+pub async fn get_ai_plugin_tool_plugins(State(state): State<Arc<WebState>>) -> Result<Json<Vec<String>>, AppError> {
+    let mut ids =
+        dbx_core::ai::plugin_tools::effective_ai_tool_plugin_ids(&state.app).await.into_iter().collect::<Vec<_>>();
+    ids.sort();
+    Ok(Json(ids))
+}
+
+pub async fn set_ai_plugin_tool_plugin_enabled(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<AiPluginToolPluginRequest>,
+) -> Result<Json<Vec<String>>, AppError> {
+    let plugin_ids = state
+        .app
+        .storage
+        .set_ai_plugin_tool_plugin_enabled(&body.plugin_id, body.enabled)
+        .await
+        .map_err(AppError::bad_request)?;
+    Ok(Json(plugin_ids))
+}
+
+pub async fn preview_plugin_ai_tools(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<AiPluginToolPluginRequest>,
+) -> Result<Json<dbx_core::plugin_tools::PluginToolPreview>, AppError> {
+    let preview = dbx_core::plugin_tools::preview_plugin_tools(&state.app, None, &body.plugin_id)
+        .await
+        .map_err(AppError::bad_request)?;
+    Ok(Json(preview))
 }
 
 // ---------------------------------------------------------------------------
@@ -455,12 +559,22 @@ pub async fn ai_agent_stream(
         connection_id: body.connection_id,
         database: body.database,
         selected_databases: body.selected_databases,
+        plugin_connection_ids: body.plugin_connection_ids,
         schema: body.schema,
         db_type: parsed_db_type,
         cli_mcp_server_command: None,
         sql_permissions,
         max_agent_turns,
         prompt_cache_key: request.prompt_cache_key.clone(),
+        session_id: Some(session_id.clone()),
+        // The loop below runs on its own current-thread runtime; plugin
+        // sidecar calls must stay on the server runtime that owns the sessions.
+        host_runtime: Some(tokio::runtime::Handle::current()),
+        // Always false, and deliberately not a request field: the on-demand
+        // skill tools read the user's local skill files, which the web server
+        // never exposes (prd 09-30-skill-listing-use-skill, Requirement 16).
+        // A future caller cannot opt in by adding a JSON key.
+        allow_skills: false,
     };
 
     let sid = session_id.clone();
@@ -543,6 +657,7 @@ mod tests {
             pi_agent_cli_env: Default::default(),
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
             cursor_cli_path: None,
             cursor_cli_env: Default::default(),
             grok_cli_path: None,
@@ -603,7 +718,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("dbx-web-intg-max-retries-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&dir);
-        let storage = dbx_core::storage::Storage::open(&dir.join("storage.db")).await.unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
         storage.save_max_retries(0).await.unwrap();
         assert_eq!(storage.load_max_retries().await.unwrap(), 0);
 
@@ -652,6 +767,7 @@ mod tests {
             pi_agent_cli_env: Default::default(),
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
             cursor_cli_path: None,
             cursor_cli_env: Default::default(),
             grok_cli_path: None,

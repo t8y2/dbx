@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { supportsDatabaseFeature } from "@/lib/database/databaseDriverManifest";
 import {
   dorisGrantPrivilegesSql,
   dorisGrantsResult,
@@ -8,10 +9,16 @@ import {
   getDatabaseUserAdminProvider,
   kingbaseShowGrantsSql,
   kingbaseUserAdminProvider,
+  mysqlCreateUserSql,
+  mysqlLimitsFromResult,
   mysqlPrivilegeSelectionFromGrants,
   nativeMysqlUserAdminProvider,
+  postgresTableGrantsResult,
+  postgresTableGrantsSql,
   postgresUserAdminProvider,
   resolveDatabaseUserAdminProviderForConnection,
+  starrocksTableGrantsResult,
+  supportsDatabaseUserAdmin,
 } from "@/lib/database/databaseUserAdmin";
 import type { ConnectionConfig, QueryResult } from "@/types/database";
 
@@ -31,6 +38,27 @@ function connection(dbType: ConnectionConfig["db_type"], driverProfile?: string)
     password: "",
   };
 }
+
+describe("Vastbase password changes", () => {
+  const user = { user: 'fixture"role', host: "LOGIN" };
+
+  it("quotes both passwords and the role in the exact self-change grammar", () => {
+    const provider = getDatabaseUserAdminProvider("vastbase")!;
+    expect(provider.alterPasswordSql!(user, "new'password", "old'password")).toBe(`ALTER ROLE "fixture""role" IDENTIFIED BY 'new''password' REPLACE 'old''password';`);
+  });
+
+  it("allows the server to authorize a reset without the old password", () => {
+    const provider = getDatabaseUserAdminProvider("vastbase")!;
+    expect(provider.alterPasswordSql!(user, "new", "")).toBe('ALTER ROLE "fixture""role" IDENTIFIED BY \'new\';');
+    expect(provider.alterPasswordSql!(user, "new")).toBe('ALTER ROLE "fixture""role" IDENTIFIED BY \'new\';');
+  });
+
+  it("keeps whitespace in old passwords and preserves PostgreSQL and MySQL defaults", () => {
+    expect(getDatabaseUserAdminProvider("vastbase")!.alterPasswordSql!(user, "new", " ")).toContain(" REPLACE ' ';");
+    expect(getDatabaseUserAdminProvider("postgres")!.alterPasswordSql!(user, "new", "old")).toBe('ALTER ROLE "fixture""role" PASSWORD \'new\';');
+    expect(getDatabaseUserAdminProvider("mysql")!.alterPasswordSql!({ user: "fixture", host: "%" }, "new", "old")).toBe("ALTER USER 'fixture'@'%' IDENTIFIED BY 'new';");
+  });
+});
 
 describe("MySQL grant privilege selection", () => {
   const availablePrivileges = ["SELECT", "INSERT", "UPDATE", "EXECUTE"];
@@ -81,6 +109,13 @@ describe("MySQL grant privilege selection", () => {
 });
 
 describe("database user admin providers", () => {
+  it("keeps Xugu on its dedicated permission surface despite the product capability", () => {
+    expect(supportsDatabaseFeature("xugu", "userAdmin")).toBe(true);
+    expect(supportsDatabaseUserAdmin("xugu")).toBe(false);
+    expect(getDatabaseUserAdminProvider("xugu")).toBeNull();
+    expect(resolveDatabaseUserAdminProviderForConnection(connection("xugu"))).toBeNull();
+  });
+
   it("opts only native MySQL connections into account Host changes", () => {
     const legacyNative = resolveDatabaseUserAdminProviderForConnection(connection("mysql"));
     const blankLegacyNative = resolveDatabaseUserAdminProviderForConnection(connection("mysql", "  "));
@@ -143,11 +178,36 @@ describe("database user admin providers", () => {
     expect(sql).not.toContain(" || ");
   });
 
-  it("keeps native GaussDB, PostgreSQL, and Kingbase providers unchanged", () => {
-    expect(resolveDatabaseUserAdminProviderForConnection(connection("gaussdb"))).toBe(postgresUserAdminProvider);
+  it("limits PostgreSQL table selection to native PostgreSQL", () => {
+    const gaussdb = resolveDatabaseUserAdminProviderForConnection(connection("gaussdb"));
+
+    expect(gaussdb).not.toBe(postgresUserAdminProvider);
+    expect(gaussdb?.supportsTableGrantsOnCreate).toBeUndefined();
     expect(resolveDatabaseUserAdminProviderForConnection(connection("postgres"))).toBe(postgresUserAdminProvider);
     expect(resolveDatabaseUserAdminProviderForConnection(connection("kingbase"))).toBe(kingbaseUserAdminProvider);
-    expect(getDatabaseUserAdminProvider("gaussdb")).toBe(postgresUserAdminProvider);
+    expect(postgresUserAdminProvider.supportsTableGrantsOnCreate).toBe(true);
+    expect(getDatabaseUserAdminProvider("gaussdb")?.supportsTableGrantsOnCreate).toBeUndefined();
+  });
+
+  it("loads direct PostgreSQL table grants with database and schema identity", () => {
+    const sql = postgresTableGrantsSql({ user: "role'o", host: "LOGIN" });
+    const grants = postgresTableGrantsResult(
+      result(
+        ["schema", "table", "privilege", "grant_option"],
+        [
+          ["sales", "orders", "SELECT", "NO"],
+          ['odd"schema', 'daily"rollup', "UPDATE", "YES"],
+        ],
+      ),
+      { database: "app-db" },
+    );
+
+    expect(sql).toContain("FROM information_schema.table_privileges");
+    expect(sql).toContain("WHERE grantee = 'role''o'");
+    expect(grants).toEqual([
+      { database: "app-db", schema: "sales", table: "orders", privilege: "SELECT", grantOption: false },
+      { database: "app-db", schema: 'odd"schema', table: 'daily"rollup', privilege: "UPDATE", grantOption: true },
+    ]);
   });
 
   it("uses Doris 2.x user and privilege syntax", () => {
@@ -188,10 +248,31 @@ describe("database user admin providers", () => {
     expect(postgresProvider?.privilegeSelectionFromGrants).toBeUndefined();
     expect(dorisProvider?.privilegeSelectionFromGrants).toBeUndefined();
     expect(starrocksProvider?.privilegeSelectionFromGrants).toBeUndefined();
+    expect(postgresProvider?.parseTableGrants).toBe(postgresTableGrantsResult);
+    expect(starrocksProvider?.parseTableGrants).toBe(starrocksTableGrantsResult);
     expect(mysqlProvider?.defaultPrivilegesForScope?.("mysql")).toEqual(["SELECT"]);
     expect(postgresProvider?.defaultPrivilegesForScope?.("database")).toEqual(["CONNECT"]);
     expect(dorisProvider?.defaultPrivilegesForScope?.("table")).toEqual(["SELECT_PRIV"]);
     expect(starrocksProvider?.defaultPrivilegesForScope?.("table")).toEqual(["SELECT"]);
+  });
+
+  it("parses StarRocks table grants with catalog and escaped identifiers", () => {
+    const grants = starrocksTableGrantsResult(
+      result(
+        ["UserIdentity", "Catalog", "Grants"],
+        [
+          ["'reader'@'%'", "default", "GRANT SELECT ON ALL TABLES IN DATABASE `sales.db` TO USER 'reader'@'%'"],
+          ["'reader'@'%'", "ice`berg", "GRANT INSERT, UPDATE ON TABLE `sales.db`.`daily``rollup` TO USER 'reader'@'%' WITH GRANT OPTION"],
+          ["'reader'@'%'", null, "GRANT analyst TO USER 'reader'@'%'"],
+        ],
+      ),
+    );
+
+    expect(grants).toEqual([
+      { catalog: "default_catalog", database: "sales.db", table: "*", privilege: "SELECT", grantOption: false },
+      { catalog: "ice`berg", database: "sales.db", table: "daily`rollup", privilege: "INSERT", grantOption: true },
+      { catalog: "ice`berg", database: "sales.db", table: "daily`rollup", privilege: "UPDATE", grantOption: true },
+    ]);
   });
 
   it("uses sys_catalog for Kingbase role metadata", () => {
@@ -220,4 +301,13 @@ describe("database user admin providers", () => {
     expect(sql).not.toContain("pg_catalog");
     expect(sql).not.toContain("pg_roles");
   });
+});
+
+it("uses native MySQL resource options only for configured limits", () => {
+  const account = { user: "app", host: "%", password: "pwd" };
+  const resourceLimits = { max_user_connections: "1", max_connections: "60", max_questions: "2000", max_updates: "30" };
+  expect(mysqlCreateUserSql({ ...account, resourceLimits })).toBe("CREATE USER 'app'@'%' IDENTIFIED BY 'pwd' WITH MAX_USER_CONNECTIONS 1 MAX_CONNECTIONS_PER_HOUR 60 MAX_QUERIES_PER_HOUR 2000 MAX_UPDATES_PER_HOUR 30;");
+  expect(mysqlCreateUserSql({ ...account, resourceLimits: { max_user_connections: "0", max_connections: "0", max_questions: "0", max_updates: "0" } })).toBe(mysqlCreateUserSql(account));
+  expect(() => mysqlCreateUserSql({ ...account, resourceLimits: { ...resourceLimits, max_updates: "1;" } })).toThrow();
+  expect(mysqlLimitsFromResult({ columns: ["max_questions"], rows: [[1]] } as Parameters<typeof mysqlLimitsFromResult>[0])).toBeUndefined();
 });

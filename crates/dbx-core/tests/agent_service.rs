@@ -128,6 +128,7 @@ fn registry_with_driver(db_type: &str, version: &str, jre: &str) -> AgentRegistr
                 sha256: None,
                 size: 42,
                 format: None,
+                delta: None,
             }),
             native: std::collections::HashMap::new(),
         },
@@ -158,6 +159,7 @@ fn registry_with_native_driver(db_type: &str, version: &str, jre: &str) -> Agent
                 sha256: None,
                 size: 0,
                 format: None,
+                delta: None,
             }),
             native: [(
                 AgentManager::current_platform().to_string(),
@@ -166,6 +168,7 @@ fn registry_with_native_driver(db_type: &str, version: &str, jre: &str) -> Agent
                     sha256: None,
                     size: 42,
                     format: None,
+                    delta: None,
                 },
             )]
             .into_iter()
@@ -173,6 +176,106 @@ fn registry_with_native_driver(db_type: &str, version: &str, jre: &str) -> Agent
         },
     );
     AgentRegistry { jre: None, jres: std::collections::HashMap::new(), drivers }
+}
+
+/// A native-only driver the registry publishes for every platform *except* this
+/// one, mirroring the Windows-only Oracle OCI agent on macOS and Linux.
+fn registry_with_foreign_platform_native_driver(db_type: &str, version: &str) -> AgentRegistry {
+    let current = AgentManager::current_platform();
+    let native = ["macos-aarch64", "macos-x64", "linux-aarch64", "linux-x64", "windows-aarch64", "windows-x64"]
+        .into_iter()
+        .filter(|platform| *platform != current)
+        .map(|platform| {
+            (
+                platform.to_string(),
+                ArtifactInfo {
+                    url: format!("https://example.com/dbx-agent-{db_type}-{platform}"),
+                    sha256: None,
+                    size: 42,
+                    format: None,
+                    delta: None,
+                },
+            )
+        })
+        .collect();
+    let mut drivers = std::collections::HashMap::new();
+    drivers.insert(
+        db_type.to_string(),
+        DriverInfo {
+            version: version.to_string(),
+            label: db_type.to_string(),
+            min_app_version: "0.1.0".to_string(),
+            jre: DEFAULT_JRE_KEY.to_string(),
+            // Native-only drivers still carry a zero-size legacy JAR placeholder,
+            // which must not be mistaken for an installable fallback.
+            jar: Some(ArtifactInfo {
+                url: format!("https://example.com/dbx-agent-{db_type}-legacy-placeholder.jar"),
+                sha256: None,
+                size: 0,
+                format: None,
+                delta: None,
+            }),
+            native,
+        },
+    );
+    AgentRegistry { jre: None, jres: std::collections::HashMap::new(), drivers }
+}
+
+#[test]
+fn agent_list_hides_a_driver_the_registry_publishes_for_other_platforms_only() {
+    let manager = test_manager("foreign-platform-hidden");
+    let registry = registry_with_foreign_platform_native_driver("oracle-oci", "0.1.0");
+
+    let agents = build_agent_list(&manager, Some(&registry));
+
+    assert!(
+        !agents.iter().any(|agent| agent.db_type == "oracle-oci"),
+        "a driver with no artifact for this platform must not be offered for install"
+    );
+}
+
+#[test]
+fn agent_list_keeps_an_installed_driver_the_registry_publishes_for_other_platforms_only() {
+    let manager = test_manager("foreign-platform-installed");
+    let native_path = manager.driver_native_path("oracle-oci");
+    std::fs::create_dir_all(native_path.parent().unwrap()).unwrap();
+    std::fs::write(&native_path, b"agent").unwrap();
+    manager
+        .save_state(&dbx_core::agent_manager::AgentState {
+            installed_drivers: [(
+                "oracle-oci".to_string(),
+                InstalledDriver {
+                    version: "0.1.0".to_string(),
+                    installed_at: "2026-05-18T00:00:00Z".to_string(),
+                    jre: DEFAULT_JRE_KEY.to_string(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        })
+        .unwrap();
+    let registry = registry_with_foreign_platform_native_driver("oracle-oci", "0.1.0");
+
+    let agents = build_agent_list(&manager, Some(&registry));
+
+    let oci = agents
+        .iter()
+        .find(|agent| agent.db_type == "oracle-oci")
+        .expect("an installed driver must stay listed so it can be upgraded or removed");
+    assert!(oci.installed);
+}
+
+#[test]
+fn agent_list_keeps_the_sqlite_worker_although_its_binaries_target_another_platform() {
+    // The SSH worker executes on the remote host, so a `native` set without a
+    // desktop platform must not hide it (#8987).
+    let manager = test_manager("sqlite-worker-platform-gate");
+    let registry = registry_with_foreign_platform_native_driver("sqlite-worker", "0.1.0");
+
+    let agents = build_agent_list(&manager, Some(&registry));
+
+    assert!(agents.iter().any(|agent| agent.db_type == "sqlite-worker"));
 }
 
 #[test]
@@ -457,6 +560,12 @@ fn accepts_current_app_when_min_version_is_not_newer() {
     assert!(is_app_version_compatible("0.5.13", "0.5.13"));
     assert!(is_app_version_compatible("0.5.12", "0.5.13"));
     assert!(!is_app_version_compatible("0.5.14", "0.5.13"));
+}
+
+#[test]
+fn accepts_promoted_beta_for_same_base_minimum_version() {
+    assert!(is_app_version_compatible("0.6.60", "0.6.60-beta.20261029.1"));
+    assert!(!is_app_version_compatible("0.6.61", "0.6.60-beta.20261029.1"));
 }
 
 #[test]
@@ -946,6 +1055,26 @@ fn offline_zip_inspection_reports_drivers_and_jre() {
 }
 
 #[test]
+fn offline_zip_inspection_reports_the_size_of_a_truncated_package() {
+    let zip_path = test_path("offline-truncated").join("agents.zip");
+    std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    write_offline_driver_zip_with_jre(&zip_path, "h2", "0.2.0", "21.0.12");
+
+    let complete = std::fs::read(&zip_path).unwrap();
+    // Cut well past the registry entry so no nested archive leaves a stray
+    // end-of-central-directory signature behind; that is the shape a copy
+    // interrupted early leaves on disk.
+    let truncated = &complete[..complete.len() / 2];
+    std::fs::write(&zip_path, truncated).unwrap();
+
+    let err = inspect_offline_zip(&zip_path).unwrap_err();
+
+    assert!(err.contains("Invalid ZIP file"), "unexpected error: {err}");
+    assert!(err.contains(&format!("({} bytes)", truncated.len())), "truncated size missing from: {err}");
+    assert!(err.contains("truncated or corrupted"), "actionable hint missing from: {err}");
+}
+
+#[test]
 fn offline_zip_import_rejects_unknown_driver_type() {
     let zip_path = test_path("offline-unknown-driver").join("agents.zip");
     std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
@@ -1373,13 +1502,25 @@ fn write_test_agent_jar(path: &std::path::Path) {
     std::fs::write(path, test_agent_jar_bytes()).unwrap();
 }
 
+#[test]
+fn agent_jar_fixture_uses_a_fixed_entry_timestamp() {
+    let bytes = test_agent_jar_bytes();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.by_name("META-INF/MANIFEST.MF").unwrap().last_modified(), Some(zip::DateTime::default()));
+}
+
 fn test_agent_jar_bytes() -> Vec<u8> {
     let cursor = std::io::Cursor::new(Vec::new());
     let mut zip = zip::ZipWriter::new(cursor);
-    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default());
     // The production validator rejects corrupt driver artifacts by requiring a real JAR manifest.
     zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
     std::io::Write::write_all(&mut zip, b"Manifest-Version: 1.0\nMain-Class: com.dbx.agent.TestAgent\n\n").unwrap();
+    // ... and the class that manifest names, otherwise the install boundary refuses the jar.
+    zip.start_file("com/dbx/agent/TestAgent.class", options).unwrap();
+    std::io::Write::write_all(&mut zip, b"class-bytes").unwrap();
     zip.finish().unwrap().into_inner()
 }
 

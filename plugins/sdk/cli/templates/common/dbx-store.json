@@ -1,0 +1,13 @@
+{
+  "name": "{{PLUGIN_NAME_JSON}}",
+  "description": "{{DESCRIPTION_JSON}}",
+  "icon": "assets/plugin.svg",
+  "license": "Apache-2.0",
+  "releaseNotes": "Initial release.",
+  "localizations": {
+    "zh-CN": {
+      "name": "{{PLUGIN_NAME_JSON}}",
+      "description": "{{DESCRIPTION_JSON}}"
+    }
+  }
+}

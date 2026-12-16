@@ -3,16 +3,19 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::Json;
 use dbx_core::cloud_sync::{
-    apply_sync_snapshot, build_sync_snapshot, build_sync_snapshot_with_saved_secrets, finalize_snippet_migration,
-    forget_snippet_token, forget_webdav_password,
-    forget_webdav_sync_secrets_passphrase as core_forget_webdav_sync_secrets_passphrase, resolve_snippet_token,
-    resolve_webdav_password, resolve_webdav_sync_secrets_passphrase, retry_pending_snippet_cleanup,
+    apply_file_sync_snapshot, apply_sync_snapshot_with_selection, build_file_sync_snapshot,
+    build_sync_snapshot_with_selection, describe_file_sync_snapshot, describe_local_sync_state, describe_sync_snapshot,
+    finalize_snippet_migration, forget_s3_secret, forget_snippet_token, forget_webdav_password,
+    forget_webdav_sync_secrets_passphrase as core_forget_webdav_sync_secrets_passphrase, resolve_s3_secret,
+    resolve_snippet_token, resolve_webdav_password, resolve_webdav_sync_secrets_passphrase,
+    retry_pending_snippet_cleanup, s3_saved_secret_status, save_s3_secret, save_snippet_passphrase,
     save_snippet_sync_id_for_instance as core_save_snippet_sync_id, save_snippet_token, save_webdav_password,
-    save_webdav_sync_secrets_preference as core_save_webdav_sync_secrets_preference, snippet_saved_token_status,
-    snippet_sync_settings_for_instance as core_snippet_sync_settings, webdav_saved_password_status,
-    webdav_sync_secrets_status as core_webdav_sync_secrets_status, ApplySnapshotOptions, ApplySnapshotSummary,
-    SnippetProvider, SnippetSyncClient, SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus,
-    WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSyncSecretsStatus, WebDavSyncSummary,
+    save_webdav_sync_secrets_preference as core_save_webdav_sync_secrets_preference, snippet_saved_passphrase_status,
+    snippet_saved_token_status, snippet_sync_settings_for_instance as core_snippet_sync_settings,
+    webdav_saved_password_status, webdav_sync_secrets_status as core_webdav_sync_secrets_status, ApplySnapshotOptions,
+    ApplySnapshotSummary, S3Client, S3Config, S3SecretStatus, S3SyncSummary, SnippetPassphraseStatus, SnippetProvider,
+    SnippetSyncClient, SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus, SyncSelection,
+    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSyncSecretsStatus, WebDavSyncSummary,
 };
 use dbx_core::storage::DesktopSettings;
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,15 @@ use crate::state::WebState;
 #[serde(rename_all = "camelCase")]
 pub struct WebDavDownloadResult {
     pub summary: WebDavSyncSummary,
+    pub editor_settings: Option<serde_json::Value>,
+    pub desktop_settings: DesktopSettings,
+    pub apply_summary: ApplySnapshotSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3DownloadResult {
+    pub summary: S3SyncSummary,
     pub editor_settings: Option<serde_json::Value>,
     pub desktop_settings: DesktopSettings,
     pub apply_summary: ApplySnapshotSummary,
@@ -57,6 +69,11 @@ pub struct WebDavUploadRequest {
     pub config: WebDavConfig,
     pub editor_settings: Option<serde_json::Value>,
     pub secrets_passphrase: Option<String>,
+    /// Explicit opt-in for exporting credentials.
+    #[serde(default)]
+    pub include_secrets: bool,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,6 +81,73 @@ pub struct WebDavUploadRequest {
 pub struct WebDavDownloadRequest {
     pub config: WebDavConfig,
     pub secrets_passphrase: Option<String>,
+    /// Explicitly controls whether encrypted or legacy plaintext secrets may
+    /// be restored. Older clients omitted this field and retain the historical
+    /// restore behavior.
+    #[serde(default = "default_restore_secrets")]
+    pub restore_secrets: bool,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebDavInspectRequest {
+    pub config: WebDavConfig,
+    pub secrets_passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3ConfigRequest {
+    pub config: S3Config,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveS3SecretRequest {
+    pub config: S3Config,
+    pub secret_access_key: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3UploadRequest {
+    pub config: S3Config,
+    pub editor_settings: Option<serde_json::Value>,
+    pub secrets_passphrase: Option<String>,
+    /// Explicit opt-in for exporting credentials.
+    #[serde(default)]
+    pub include_secrets: bool,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3DownloadRequest {
+    pub config: S3Config,
+    pub secrets_passphrase: Option<String>,
+    pub restore_secrets: bool,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3InspectRequest {
+    pub config: S3Config,
+    pub secrets_passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCatalogRequest {
+    pub editor_settings: Option<serde_json::Value>,
+}
+
+fn default_restore_secrets() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +172,13 @@ pub struct SaveSnippetTokenRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SaveSnippetPassphraseRequest {
+    pub config: SnippetSyncConfig,
+    pub passphrase: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnippetUploadRequest {
     pub config: SnippetSyncConfig,
     pub editor_settings: Option<serde_json::Value>,
@@ -95,6 +186,11 @@ pub struct SnippetUploadRequest {
     #[serde(default)]
     pub include_secrets: bool,
     pub secrets_passphrase: Option<String>,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
+    pub expected_remote_content_hash: Option<String>,
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +200,16 @@ pub struct SnippetDownloadRequest {
     pub snippet_passphrase: Option<String>,
     #[serde(default)]
     pub restore_secrets: bool,
+    pub secrets_passphrase: Option<String>,
+    #[serde(default)]
+    pub selection: Option<SyncSelection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetInspectRequest {
+    pub config: SnippetSyncConfig,
+    pub snippet_passphrase: Option<String>,
     pub secrets_passphrase: Option<String>,
 }
 
@@ -179,16 +285,42 @@ pub async fn webdav_sync_upload(
     State(state): State<Arc<WebState>>,
     Json(mut req): Json<WebDavUploadRequest>,
 ) -> Result<Json<WebDavSyncSummary>, AppError> {
+    state.ensure_secret_export_allowed(req.include_secrets)?;
     resolve_webdav_password(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
-    let snapshot = build_sync_snapshot_with_saved_secrets(
+    let snapshot = build_file_sync_snapshot(
         &state.app.storage,
         env!("CARGO_PKG_VERSION"),
         req.editor_settings,
         req.secrets_passphrase.as_deref(),
+        req.include_secrets,
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
     )
     .await
     .map_err(AppError::from)?;
     WebDavClient::new(req.config).put_snapshot(&snapshot).await.map(Json).map_err(AppError::from)
+}
+
+pub async fn cloud_sync_local_catalog(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<LocalCatalogRequest>,
+) -> Result<Json<SyncSnapshotCatalog>, AppError> {
+    describe_local_sync_state(&state.app.storage, req.editor_settings, Some(&state.app.plugins))
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
+pub async fn webdav_sync_inspect(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<WebDavInspectRequest>,
+) -> Result<Json<SyncSnapshotCatalog>, AppError> {
+    resolve_webdav_password(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let (snapshot, _) = WebDavClient::new(req.config).get_snapshot().await.map_err(AppError::from)?;
+    describe_file_sync_snapshot(&state.app.storage, &snapshot, req.secrets_passphrase.as_deref())
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn webdav_sync_download(
@@ -197,26 +329,111 @@ pub async fn webdav_sync_download(
 ) -> Result<Json<WebDavDownloadResult>, AppError> {
     resolve_webdav_password(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
     let (snapshot, summary) = WebDavClient::new(req.config).get_snapshot().await.map_err(AppError::from)?;
-    let explicit_passphrase = req.secrets_passphrase.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    let saved_passphrase = if explicit_passphrase.is_some() {
-        None
-    } else {
-        resolve_webdav_sync_secrets_passphrase(&state.app.storage).await.map_err(AppError::from)?
-    };
-    let apply_summary = apply_sync_snapshot(
+    let apply_summary = apply_file_sync_snapshot(
         &state.app.storage,
         &snapshot,
-        ApplySnapshotOptions {
-            secrets_passphrase: explicit_passphrase.or(saved_passphrase.as_deref()),
-            restore_secrets: true,
-        },
+        req.secrets_passphrase.as_deref(),
+        req.restore_secrets,
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
     )
     .await
     .map_err(AppError::from)?;
     Ok(Json(WebDavDownloadResult {
         summary,
-        editor_settings: snapshot.editor_settings,
-        desktop_settings: snapshot.desktop_settings,
+        editor_settings: state.app.storage.load_editor_settings().await.map_err(AppError::from)?,
+        desktop_settings: state.app.storage.load_desktop_settings().await.map_err(AppError::from)?,
+        apply_summary,
+    }))
+}
+
+pub async fn s3_sync_test(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<S3ConfigRequest>,
+) -> Result<Json<()>, AppError> {
+    resolve_s3_secret(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    S3Client::new(req.config).map_err(AppError::from)?.test().await.map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+pub async fn s3_secret_status(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<S3ConfigRequest>,
+) -> Result<Json<S3SecretStatus>, AppError> {
+    s3_saved_secret_status(&state.app.storage, &req.config).await.map(Json).map_err(AppError::from)
+}
+
+pub async fn save_s3_saved_secret(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SaveS3SecretRequest>,
+) -> Result<Json<()>, AppError> {
+    save_s3_secret(&state.app.storage, &req.config, &req.secret_access_key).await.map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+pub async fn forget_s3_saved_secret(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<S3ConfigRequest>,
+) -> Result<Json<()>, AppError> {
+    forget_s3_secret(&state.app.storage, &req.config).await.map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+pub async fn s3_sync_upload(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<S3UploadRequest>,
+) -> Result<Json<S3SyncSummary>, AppError> {
+    state.ensure_secret_export_allowed(req.include_secrets)?;
+    resolve_s3_secret(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let client = S3Client::new(req.config).map_err(AppError::from)?;
+    let snapshot = build_file_sync_snapshot(
+        &state.app.storage,
+        env!("CARGO_PKG_VERSION"),
+        req.editor_settings,
+        req.secrets_passphrase.as_deref(),
+        req.include_secrets,
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
+    )
+    .await
+    .map_err(AppError::from)?;
+    client.put_snapshot(&snapshot).await.map(Json).map_err(AppError::from)
+}
+
+pub async fn s3_sync_inspect(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<S3InspectRequest>,
+) -> Result<Json<SyncSnapshotCatalog>, AppError> {
+    resolve_s3_secret(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let (snapshot, _) =
+        S3Client::new(req.config).map_err(AppError::from)?.get_snapshot().await.map_err(AppError::from)?;
+    describe_file_sync_snapshot(&state.app.storage, &snapshot, req.secrets_passphrase.as_deref())
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
+pub async fn s3_sync_download(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<S3DownloadRequest>,
+) -> Result<Json<S3DownloadResult>, AppError> {
+    resolve_s3_secret(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let (snapshot, summary) =
+        S3Client::new(req.config).map_err(AppError::from)?.get_snapshot().await.map_err(AppError::from)?;
+    let apply_summary = apply_file_sync_snapshot(
+        &state.app.storage,
+        &snapshot,
+        req.secrets_passphrase.as_deref(),
+        req.restore_secrets,
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
+    )
+    .await
+    .map_err(AppError::from)?;
+    Ok(Json(S3DownloadResult {
+        summary,
+        editor_settings: state.app.storage.load_editor_settings().await.map_err(AppError::from)?,
+        desktop_settings: state.app.storage.load_desktop_settings().await.map_err(AppError::from)?,
         apply_summary,
     }))
 }
@@ -250,6 +467,29 @@ pub async fn forget_snippet_saved_token(
     Json(req): Json<SnippetConfigRequest>,
 ) -> Result<Json<()>, AppError> {
     forget_snippet_token(&state.app.storage, &req.config).await.map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+pub async fn snippet_passphrase_status(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SnippetConfigRequest>,
+) -> Result<Json<SnippetPassphraseStatus>, AppError> {
+    snippet_saved_passphrase_status(&state.app.storage, &req.config).await.map(Json).map_err(AppError::from)
+}
+
+pub async fn save_snippet_saved_passphrase(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SaveSnippetPassphraseRequest>,
+) -> Result<Json<()>, AppError> {
+    save_snippet_passphrase(&state.app.storage, &req.config, &req.passphrase).await.map_err(AppError::from)?;
+    Ok(Json(()))
+}
+
+pub async fn forget_snippet_saved_passphrase(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SnippetConfigRequest>,
+) -> Result<Json<()>, AppError> {
+    dbx_core::cloud_sync::forget_snippet_passphrase(&state.app.storage, &req.config).await.map_err(AppError::from)?;
     Ok(Json(()))
 }
 
@@ -287,7 +527,15 @@ pub async fn snippet_sync_upload(
     State(state): State<Arc<WebState>>,
     Json(mut req): Json<SnippetUploadRequest>,
 ) -> Result<Json<SnippetSyncSummary>, AppError> {
+    state.ensure_secret_export_allowed(req.include_secrets)?;
     resolve_snippet_token(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let snippet_passphrase = dbx_core::cloud_sync::resolve_snippet_passphrase(
+        &state.app.storage,
+        &req.config,
+        req.snippet_passphrase.as_deref(),
+    )
+    .await
+    .map_err(AppError::from)?;
     let secrets_passphrase = if req.include_secrets {
         Some(
             req.secrets_passphrase
@@ -299,13 +547,32 @@ pub async fn snippet_sync_upload(
     } else {
         None
     };
-    let snapshot =
-        build_sync_snapshot(&state.app.storage, env!("CARGO_PKG_VERSION"), req.editor_settings, secrets_passphrase)
-            .await
-            .map_err(AppError::from)?;
+    let include_secrets = req.include_secrets;
+    let snapshot = build_sync_snapshot_with_selection(
+        &state.app.storage,
+        env!("CARGO_PKG_VERSION"),
+        req.editor_settings,
+        dbx_core::cloud_sync::SyncExportOptions {
+            include_secrets,
+            sync_passphrase: secrets_passphrase,
+            include_ai_secrets: include_secrets,
+            include_tunnel_secrets: include_secrets,
+            include_plugin_secrets: include_secrets,
+        },
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
+    )
+    .await
+    .map_err(AppError::from)?;
     let client = SnippetSyncClient::new(req.config).map_err(AppError::from)?;
     let mut summary = client
-        .put_snapshot(&snapshot, req.snippet_passphrase.as_deref(), secrets_passphrase)
+        .put_snapshot_guarded(
+            &snapshot,
+            snippet_passphrase.as_deref(),
+            secrets_passphrase,
+            req.expected_remote_content_hash.as_deref(),
+            req.automatic,
+        )
         .await
         .map_err(AppError::from)?;
     finalize_snippet_migration(&state.app.storage, &client, &mut summary).await.map_err(AppError::from)?;
@@ -317,27 +584,62 @@ pub async fn snippet_sync_download(
     Json(mut req): Json<SnippetDownloadRequest>,
 ) -> Result<Json<SnippetDownloadResult>, AppError> {
     resolve_snippet_token(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let snippet_passphrase = dbx_core::cloud_sync::resolve_snippet_passphrase(
+        &state.app.storage,
+        &req.config,
+        req.snippet_passphrase.as_deref(),
+    )
+    .await
+    .map_err(AppError::from)?;
     let (snapshot, summary) = SnippetSyncClient::new(req.config)
         .map_err(AppError::from)?
-        .get_snapshot(req.snippet_passphrase.as_deref())
+        .get_snapshot(snippet_passphrase.as_deref())
         .await
         .map_err(AppError::from)?;
-    let apply_summary = apply_sync_snapshot(
+    let apply_summary = apply_sync_snapshot_with_selection(
         &state.app.storage,
         &snapshot,
         ApplySnapshotOptions {
             secrets_passphrase: req.secrets_passphrase.as_deref(),
             restore_secrets: req.restore_secrets,
         },
+        req.selection.as_ref(),
+        Some(&state.app.plugins),
     )
     .await
     .map_err(AppError::from)?;
     Ok(Json(SnippetDownloadResult {
         summary,
-        editor_settings: snapshot.editor_settings,
-        desktop_settings: snapshot.desktop_settings,
+        editor_settings: state.app.storage.load_editor_settings().await.map_err(AppError::from)?,
+        desktop_settings: state.app.storage.load_desktop_settings().await.map_err(AppError::from)?,
         apply_summary,
     }))
+}
+
+pub async fn snippet_sync_inspect(
+    State(state): State<Arc<WebState>>,
+    Json(mut req): Json<SnippetInspectRequest>,
+) -> Result<Json<SyncSnapshotCatalog>, AppError> {
+    resolve_snippet_token(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
+    let snippet_passphrase = dbx_core::cloud_sync::resolve_snippet_passphrase(
+        &state.app.storage,
+        &req.config,
+        req.snippet_passphrase.as_deref(),
+    )
+    .await
+    .map_err(AppError::from)?;
+    let (snapshot, _) = SnippetSyncClient::new(req.config)
+        .map_err(AppError::from)?
+        .get_snapshot(snippet_passphrase.as_deref())
+        .await
+        .map_err(AppError::from)?;
+    let explicit = req.secrets_passphrase.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let saved = if explicit.is_none() {
+        resolve_webdav_sync_secrets_passphrase(&state.app.storage).await.map_err(AppError::from)?
+    } else {
+        None
+    };
+    describe_sync_snapshot(&snapshot, explicit.or(saved.as_deref())).map(Json).map_err(AppError::from)
 }
 
 #[cfg(test)]
@@ -348,7 +650,6 @@ mod tests {
     use axum::Json;
     use dbx_core::cloud_sync::SnippetProvider;
     use dbx_core::connection::AppState;
-    use dbx_core::storage::Storage;
 
     use crate::state::WebState;
 
@@ -357,11 +658,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dbx-web-snippet-cleanup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("storage.db");
-        let storage = Storage::open(&db).await.unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();
         storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
         drop(storage);
 
-        let storage = Storage::open(&db).await.unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();
         let app = Arc::new(AppState::new_with_plugin_dir(storage, dir.join("plugins")));
         let state = Arc::new(WebState::for_tests(app, dir.clone()));
         let Json(settings) = super::snippet_sync_settings(

@@ -90,10 +90,11 @@ func newDiscoveryConnector(config connectionConfig) *discoveryConnector {
 				BrowserResponseTimeout:     config.BrowserResponseTimeout,
 				BrowserDisableSSLCheck:     config.BrowserDisableSSLCheck,
 				WaitForNonQueryCompletion:  waitsForNonQueryCompletion(config.DatabaseType),
+				IdentifierQuote:            config.identifierQuote(),
 			})
 		},
 		driver:        &gohive.Driver{},
-		retries:       max(config.Retries, 1),
+		retries:       maxOf(config.Retries, 1),
 		retryInterval: config.RetryInterval,
 	}
 }
@@ -130,7 +131,7 @@ func kerberosServiceForEndpoint(config connectionConfig, target endpoint) string
 
 func (connector *discoveryConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	var failures []string
-	for attempt := 0; attempt < max(connector.retries, 1); attempt++ {
+	for attempt := 0; attempt < maxOf(connector.retries, 1); attempt++ {
 		rejected := map[string]bool{}
 		for {
 			endpoints, err := connector.discovery.Endpoints(ctx, rejected)

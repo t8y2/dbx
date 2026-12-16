@@ -36,6 +36,7 @@ interface EngineeringCluster {
   entityX: number;
   entityY: number;
   attributes: EngineeringAttributeNode[];
+  selfRelationships: Array<{ id: string; x: number; y: number }>;
 }
 
 export interface EngineeringEntityNode {
@@ -84,6 +85,32 @@ export interface EngineeringDiagram {
     width: number;
     height: number;
   };
+}
+
+export interface EngineeringDiagramLine {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface EngineeringDiagramConnections {
+  attributeLines: EngineeringDiagramLine[];
+  relationshipLines: EngineeringDiagramLine[];
+}
+
+export interface EngineeringDiagramViewport {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface EngineeringDiagramRenderSlice extends EngineeringDiagramConnections {
+  entities: EngineeringEntityNode[];
+  attributes: EngineeringAttributeNode[];
+  relationships: EngineeringRelationshipNode[];
 }
 
 function attributeWidth(label: string): number {
@@ -171,7 +198,7 @@ function localAttributeNode(table: DiagramTable, item: AttributeDraft, x: number
   };
 }
 
-function buildEngineeringCluster(table: DiagramTable): EngineeringCluster {
+function buildEngineeringCluster(table: DiagramTable, selfRelationships: DiagramRelationship[]): EngineeringCluster {
   const groups = distributeAttributes(table);
   const topSize = horizontalBlockSize(groups.top);
   const rightSize = verticalBlockSize(groups.right);
@@ -216,13 +243,23 @@ function buildEngineeringCluster(table: DiagramTable): EngineeringCluster {
     attributes.push(localAttributeNode(table, item, (leftSize.width - item.width) / 2, centerY + (centerHeight - leftSize.height) / 2 + index * (ENGINEERING_ATTRIBUTE_HEIGHT + ATTRIBUTE_GAP_Y)));
   });
 
+  const width = leftSize.width + leftGap + centerWidth + rightGap + rightSize.width;
+  const height = topSize.height + topGap + centerHeight + bottomGap + bottomSize.height;
+  const relationshipStep = ENGINEERING_RELATIONSHIP_HEIGHT + ATTRIBUTE_GAP_Y;
+  const relationshipHeight = selfRelationships.length * relationshipStep - ATTRIBUTE_GAP_Y;
+  // Put self-relationships beside their own cluster so the diamond is not hidden by its entity or attributes.
   return {
     tableName: table.name,
-    width: leftSize.width + leftGap + centerWidth + rightGap + rightSize.width,
-    height: topSize.height + topGap + centerHeight + bottomGap + bottomSize.height,
+    width: width + (selfRelationships.length ? ATTRIBUTE_ENTITY_GAP + ENGINEERING_RELATIONSHIP_WIDTH : 0),
+    height: Math.max(height, relationshipHeight),
     entityX,
     entityY,
     attributes,
+    selfRelationships: selfRelationships.map((relationship, index) => ({
+      id: relationship.id,
+      x: width + ATTRIBUTE_ENTITY_GAP,
+      y: Math.max(0, (height - relationshipHeight) / 2) + index * relationshipStep,
+    })),
   };
 }
 
@@ -250,8 +287,8 @@ function orderedTableRows(tables: DiagramTable[], positions: Record<string, Diag
 }
 
 function normalizeDiagram(diagram: Omit<EngineeringDiagram, "canvas">): EngineeringDiagram {
-  const rects = [...diagram.entities, ...diagram.attributes, ...diagram.relationships];
-  if (rects.length === 0) {
+  const groups: ReadonlyArray<Array<{ x: number; y: number; width: number; height: number }>> = [diagram.entities, diagram.attributes, diagram.relationships];
+  if (groups.every((group) => group.length === 0)) {
     return {
       ...diagram,
       canvas: {
@@ -261,27 +298,97 @@ function normalizeDiagram(diagram: Omit<EngineeringDiagram, "canvas">): Engineer
     };
   }
 
-  const minX = Math.min(...rects.map((rect) => rect.x));
-  const minY = Math.min(...rects.map((rect) => rect.y));
-  const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
-  const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const group of groups) {
+    for (const rect of group) {
+      minX = Math.min(minX, rect.x);
+      minY = Math.min(minY, rect.y);
+      maxX = Math.max(maxX, rect.x + rect.width);
+      maxY = Math.max(maxY, rect.y + rect.height);
+    }
+  }
   const dx = CANVAS_PADDING - minX;
   const dy = CANVAS_PADDING - minY;
 
-  const shift = <T extends { x: number; y: number }>(node: T): T => ({
-    ...node,
-    x: node.x + dx,
-    y: node.y + dy,
-  });
+  for (const group of groups) {
+    for (const rect of group) {
+      rect.x += dx;
+      rect.y += dy;
+    }
+  }
 
   return {
-    entities: diagram.entities.map(shift),
-    attributes: diagram.attributes.map(shift),
-    relationships: diagram.relationships.map(shift),
+    ...diagram,
     canvas: {
       width: maxX + dx + CANVAS_PADDING,
       height: maxY + dy + CANVAS_PADDING,
     },
+  };
+}
+
+function nodeIntersectsViewport(node: { x: number; y: number; width: number; height: number }, viewport: EngineeringDiagramViewport): boolean {
+  return node.x <= viewport.right && node.x + node.width >= viewport.left && node.y <= viewport.bottom && node.y + node.height >= viewport.top;
+}
+
+function lineIntersectsViewport(line: EngineeringDiagramLine, viewport: EngineeringDiagramViewport): boolean {
+  return Math.min(line.x1, line.x2) <= viewport.right && Math.max(line.x1, line.x2) >= viewport.left && Math.min(line.y1, line.y2) <= viewport.bottom && Math.max(line.y1, line.y2) >= viewport.top;
+}
+
+export function buildEngineeringDiagramConnections(diagram: EngineeringDiagram): EngineeringDiagramConnections {
+  const entityMap = new Map(diagram.entities.map((entity) => [entity.name, entity]));
+  const attributeMap = new Map(diagram.attributes.map((attribute) => [`${attribute.tableName}:${attribute.columnName}`, attribute]));
+  const attributeLines: EngineeringDiagramLine[] = [];
+  for (const attribute of diagram.attributes) {
+    const entity = entityMap.get(attribute.tableName);
+    if (!entity) continue;
+    attributeLines.push({
+      id: `attribute:${attribute.id}`,
+      x1: entity.x + entity.width / 2,
+      y1: entity.y + entity.height / 2,
+      x2: attribute.x + attribute.width / 2,
+      y2: attribute.y + attribute.height / 2,
+    });
+  }
+  const relationshipLines: EngineeringDiagramLine[] = [];
+  for (const relationship of diagram.relationships) {
+    const source = attributeMap.get(`${relationship.sourceTable}:${relationship.sourceColumn}`) ?? entityMap.get(relationship.sourceTable);
+    const target = attributeMap.get(`${relationship.targetTable}:${relationship.targetColumn}`) ?? entityMap.get(relationship.targetTable);
+    if (!source || !target) continue;
+    const relationshipCenter = {
+      x: relationship.x + relationship.width / 2,
+      y: relationship.y + relationship.height / 2,
+    };
+    relationshipLines.push(
+      {
+        id: `relationship:${relationship.id}:source`,
+        x1: source.x + source.width / 2,
+        y1: source.y + source.height / 2,
+        x2: relationshipCenter.x,
+        y2: relationshipCenter.y,
+      },
+      {
+        id: `relationship:${relationship.id}:target`,
+        x1: relationshipCenter.x,
+        y1: relationshipCenter.y,
+        x2: target.x + target.width / 2,
+        y2: target.y + target.height / 2,
+      },
+    );
+  }
+
+  return { attributeLines, relationshipLines };
+}
+
+export function sliceEngineeringDiagramForViewport(diagram: EngineeringDiagram, connections: EngineeringDiagramConnections, viewport: EngineeringDiagramViewport): EngineeringDiagramRenderSlice {
+  return {
+    entities: diagram.entities.filter((entity) => nodeIntersectsViewport(entity, viewport)),
+    attributes: diagram.attributes.filter((attribute) => nodeIntersectsViewport(attribute, viewport)),
+    relationships: diagram.relationships.filter((relationship) => nodeIntersectsViewport(relationship, viewport)),
+    attributeLines: connections.attributeLines.filter((line) => lineIntersectsViewport(line, viewport)),
+    relationshipLines: connections.relationshipLines.filter((line) => lineIntersectsViewport(line, viewport)),
   };
 }
 
@@ -293,8 +400,16 @@ function attributeCenter(attribute: EngineeringAttributeNode): DiagramPosition {
 }
 
 export function buildEngineeringDiagram(tables: DiagramTable[], relationships: DiagramRelationship[], positions: Record<string, DiagramPosition>): EngineeringDiagram {
-  const clusters = new Map(tables.map((table) => [table.name, buildEngineeringCluster(table)]));
+  const selfRelationshipsByTable = new Map<string, DiagramRelationship[]>();
+  for (const relationship of relationships) {
+    if (relationship.sourceTable !== relationship.targetTable) continue;
+    const selfRelationships = selfRelationshipsByTable.get(relationship.sourceTable) ?? [];
+    selfRelationships.push(relationship);
+    selfRelationshipsByTable.set(relationship.sourceTable, selfRelationships);
+  }
+  const clusters = new Map(tables.map((table) => [table.name, buildEngineeringCluster(table, selfRelationshipsByTable.get(table.name) ?? [])]));
   const rows = orderedTableRows(tables, positions);
+  const selfRelationshipPositions = new Map<string, DiagramPosition>();
   const entities: EngineeringEntityNode[] = [];
   const attributes: EngineeringAttributeNode[] = [];
   let nextRowY = 0;
@@ -324,6 +439,9 @@ export function buildEngineeringDiagram(tables: DiagramTable[], relationships: D
         })),
       );
 
+      for (const relationship of cluster.selfRelationships) {
+        selfRelationshipPositions.set(relationship.id, { x: originX + relationship.x, y: originY + relationship.y });
+      }
       nextX += cluster.width + ENGINEERING_CLUSTER_GAP_X;
     });
 
@@ -342,6 +460,7 @@ export function buildEngineeringDiagram(tables: DiagramTable[], relationships: D
 
     const sourceCenter = sourceAttr ? attributeCenter(sourceAttr) : entityCenter(sourceEntity);
     const targetCenter = targetAttr ? attributeCenter(targetAttr) : entityCenter(targetEntity);
+    const selfPosition = selfRelationshipPositions.get(relationship.id);
     return [
       {
         id: relationship.id,
@@ -352,8 +471,8 @@ export function buildEngineeringDiagram(tables: DiagramTable[], relationships: D
         targetColumn: relationship.targetColumn,
         sourceCardinality: relationship.sourceCardinality ?? "N",
         targetCardinality: relationship.targetCardinality ?? "1",
-        x: (sourceCenter.x + targetCenter.x) / 2 - ENGINEERING_RELATIONSHIP_WIDTH / 2,
-        y: (sourceCenter.y + targetCenter.y) / 2 - ENGINEERING_RELATIONSHIP_HEIGHT / 2,
+        x: selfPosition?.x ?? (sourceCenter.x + targetCenter.x) / 2 - ENGINEERING_RELATIONSHIP_WIDTH / 2,
+        y: selfPosition?.y ?? (sourceCenter.y + targetCenter.y) / 2 - ENGINEERING_RELATIONSHIP_HEIGHT / 2,
         width: ENGINEERING_RELATIONSHIP_WIDTH,
         height: ENGINEERING_RELATIONSHIP_HEIGHT,
       },

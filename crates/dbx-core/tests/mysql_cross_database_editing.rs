@@ -55,6 +55,7 @@ fn mysql_cross_database_query_flow_preserves_target_database() {
     let save = prepare_data_grid_save(DataGridSaveStatementOptions {
         database_type: Some(DatabaseType::Mysql),
         identifier_quote: None,
+        server_version: None,
         table_meta: DataGridTableMeta {
             catalog: None,
             database: None,
@@ -69,6 +70,7 @@ fn mysql_cross_database_query_flow_preserves_target_database() {
                     is_primary_key: true,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
                 DataGridColumnInfo {
                     name: "name".to_string(),
@@ -77,6 +79,7 @@ fn mysql_cross_database_query_flow_preserves_target_database() {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
             ]),
         },

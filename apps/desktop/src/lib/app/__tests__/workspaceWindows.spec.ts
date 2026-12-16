@@ -57,12 +57,35 @@ beforeEach(() => {
   mocks.created.mockClear();
   mocks.announce.mockClear();
   mocks.invoke.mockImplementation(async (command, args) => {
-    if (command === "save_detached_tab_handoff") {
-      mocks.records.set(args.tabId, JSON.parse(JSON.stringify(args.handoff)));
+    // Mirror the backend: the snapshot key is derived there from the caller
+    // window, not from the Vite build mode.
+    if (command === "save_workspace_window_snapshot") {
+      const key = `workspace-window:${mocks.label}`;
+      mocks.records.set(
+        key,
+        JSON.parse(
+          JSON.stringify({
+            kind: "workspace-window",
+            key,
+            windowLabel: mocks.label,
+            payload: args.payload,
+            position: args.position,
+            size: args.size,
+            maximized: args.maximized,
+          }),
+        ),
+      );
       return;
     }
-    if (command === "load_detached_tab_handoff") return mocks.records.get(args.tabId) ?? null;
-    if (command === "list_detached_tab_handoffs") return [...mocks.records.values()];
+    if (command === "load_workspace_window_snapshot") {
+      const key = `workspace-window:${mocks.label}`;
+      const record = mocks.records.get(key) as { payload?: OpenTabsStatePayload } | undefined;
+      mocks.records.delete(key);
+      return record?.payload ?? null;
+    }
+    if (command === "list_workspace_window_snapshots") {
+      return [...mocks.records.values()].filter((record) => (record as { kind?: string } | undefined)?.kind === "workspace-window");
+    }
     throw new Error(command);
   });
 });
@@ -72,12 +95,12 @@ describe("durable multi-window sessions", () => {
     await saveWorkspaceWindow(state("main-query"));
     mocks.label = "dbx-tab-a";
     await saveWorkspaceWindow(state("child-query"));
-    expect(await loadWorkspaceWindow()).toEqual(state("child-query"));
-    mocks.label = "main";
-    expect(await loadWorkspaceWindow()).toEqual(state("main-query"));
     const records = await listWorkspaceWindows();
     expect(records).toHaveLength(2);
     expect(records[1]).toMatchObject({ position: { x: 200, y: 100 }, size: { width: 1200, height: 800 }, maximized: true });
+    expect(await loadWorkspaceWindow()).toEqual(state("child-query"));
+    mocks.label = "main";
+    expect(await loadWorkspaceWindow()).toEqual(state("main-query"));
   });
 
   it("recreates each saved child once and routes it to its own saved state", async () => {

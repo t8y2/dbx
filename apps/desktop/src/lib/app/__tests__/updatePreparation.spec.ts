@@ -82,6 +82,11 @@ describe("update restart preparation", () => {
     expect(() => assertUpdateAllowsCommand("execute_query")).toThrow();
     expect(() => assertUpdateAllowsCommand("unknown_future_mutation")).toThrow();
     expect(() => assertUpdateAllowsCommand("save_open_tabs_state")).not.toThrow();
+    // Workspace snapshots are flushed by the same persist() pass; their keys are
+    // backend-owned, so these are the commands the draft callback now invokes.
+    expect(() => assertUpdateAllowsCommand("save_workspace_window_snapshot")).not.toThrow();
+    expect(() => assertUpdateAllowsCommand("load_workspace_window_snapshot")).not.toThrow();
+    expect(() => assertUpdateAllowsCommand("list_workspace_window_snapshots")).not.toThrow();
     expect(() => assertUpdateAllowsCommand("install_downloaded_update")).not.toThrow();
     // Restart happens after preparation succeeds while the barrier is still up.
     expect(() => assertUpdateAllowsCommand("relaunch_app")).not.toThrow();

@@ -1111,6 +1111,8 @@ export interface EditorSettings {
   /** Insert built-in snippet bodies on one line instead of their authored multi-line template. */
   snippetCompletionSingleLine: boolean;
   sqlServerSpaceConfirmsCompletion: boolean;
+  /** Re-case the keyword just typed when a space, punctuation character or line break is entered, using `sqlFormatter.keywordCase`. */
+  autoKeywordCase: boolean;
   functionCompletionIncludeParams: boolean;
   sequenceCompletionEnabled: boolean;
   sortCompletionColumnsAlphabetically: boolean;
@@ -1604,6 +1606,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   insertSpaceAfterCompletion: true,
   snippetCompletionSingleLine: false,
   sqlServerSpaceConfirmsCompletion: false,
+  autoKeywordCase: false,
   functionCompletionIncludeParams: true,
   sequenceCompletionEnabled: true,
   snippetTriggerKey: "tab",
@@ -2462,6 +2465,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     insertSpaceAfterCompletion: typeof settings.insertSpaceAfterCompletion === "boolean" ? settings.insertSpaceAfterCompletion : DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion,
     snippetCompletionSingleLine: typeof settings.snippetCompletionSingleLine === "boolean" ? settings.snippetCompletionSingleLine : DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine,
     sqlServerSpaceConfirmsCompletion: typeof settings.sqlServerSpaceConfirmsCompletion === "boolean" ? settings.sqlServerSpaceConfirmsCompletion : DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion,
+    autoKeywordCase: typeof settings.autoKeywordCase === "boolean" ? settings.autoKeywordCase : DEFAULT_EDITOR_SETTINGS.autoKeywordCase,
     functionCompletionIncludeParams: typeof settings.functionCompletionIncludeParams === "boolean" ? settings.functionCompletionIncludeParams : DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams,
     sequenceCompletionEnabled: typeof settings.sequenceCompletionEnabled === "boolean" ? settings.sequenceCompletionEnabled : DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled,
     snippetTriggerKey: settings.snippetTriggerKey === "space" || settings.snippetTriggerKey === "both" ? settings.snippetTriggerKey : DEFAULT_EDITOR_SETTINGS.snippetTriggerKey,
@@ -3530,6 +3534,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.insertSpaceAfterCompletion !== undefined) editorSettings.value.insertSpaceAfterCompletion = partial.insertSpaceAfterCompletion === true;
     if (partial.snippetCompletionSingleLine !== undefined) editorSettings.value.snippetCompletionSingleLine = partial.snippetCompletionSingleLine === true;
     if (partial.sqlServerSpaceConfirmsCompletion !== undefined) editorSettings.value.sqlServerSpaceConfirmsCompletion = partial.sqlServerSpaceConfirmsCompletion === true;
+    if (partial.autoKeywordCase !== undefined) editorSettings.value.autoKeywordCase = partial.autoKeywordCase === true;
     if (partial.functionCompletionIncludeParams !== undefined) editorSettings.value.functionCompletionIncludeParams = partial.functionCompletionIncludeParams === true;
     if (partial.sequenceCompletionEnabled !== undefined) editorSettings.value.sequenceCompletionEnabled = partial.sequenceCompletionEnabled === true;
     if (partial.snippetTriggerKey !== undefined) editorSettings.value.snippetTriggerKey = partial.snippetTriggerKey === "space" || partial.snippetTriggerKey === "both" ? partial.snippetTriggerKey : "tab";

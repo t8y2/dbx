@@ -45,6 +45,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "insertSpaceAfterCompletion",
   "snippetCompletionSingleLine",
   "sqlServerSpaceConfirmsCompletion",
+  "autoKeywordCase",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",
   "snippetTriggerKey",

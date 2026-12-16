@@ -746,6 +746,13 @@ fn extract_server_large_value_markers_with_charset(
         cell.column_index = retained_index(cell.column_index);
         true
     });
+    result.raw_blob_cells.retain_mut(|cell| {
+        if removed.contains(&cell.column_index) {
+            return false;
+        }
+        cell.column_index = retained_index(cell.column_index);
+        true
+    });
     result.spatial_columns.retain_mut(|column| {
         if removed.contains(&column.column_index) {
             return false;
@@ -1682,6 +1689,7 @@ pub fn truncate_result_with_max_rows(mut result: db::QueryResult, max_rows: Opti
     if result.rows.len() > row_limit {
         result.rows.truncate(row_limit);
         result.raw_key_cells.retain(|cell| cell.row_index < row_limit);
+        result.raw_blob_cells.retain(|cell| cell.row_index < row_limit);
         result.truncated = true;
     }
     result
@@ -5966,6 +5974,7 @@ fn error_query_result(message: String) -> db::QueryResult {
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![vec![serde_json::Value::String(message)]],
         affected_rows: 0,
@@ -5988,6 +5997,7 @@ fn empty_query_result(execution_time_ms: u128) -> db::QueryResult {
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: 0,
@@ -6414,6 +6424,7 @@ async fn execute_statements_inner(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: total_affected,
@@ -7032,6 +7043,7 @@ async fn exec_tx_pg_inner(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![],
             affected_rows: total_affected,
@@ -7131,6 +7143,7 @@ async fn exec_tx_mysql_inner(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: total_affected,
@@ -7330,6 +7343,7 @@ async fn exec_tx_sqlite_inner(
                         column_sortables: vec![],
                         spatial_columns: vec![],
                         raw_key_cells: Vec::new(),
+                        raw_blob_cells: Vec::new(),
                         spatial_values: vec![],
                         rows: vec![],
                         affected_rows: total_affected,
@@ -7466,6 +7480,7 @@ async fn exec_tx_explicit_inner(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: total_affected,
@@ -8959,6 +8974,7 @@ async fn execute_manual_txn_mysql_statement(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows,
@@ -8998,6 +9014,7 @@ async fn execute_manual_txn_mysql_statement(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: data,
             affected_rows: 0,
@@ -9022,6 +9039,7 @@ async fn execute_manual_txn_mysql_statement(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
@@ -9086,6 +9104,7 @@ pub async fn commit_manual_transaction(state: &AppState, txn_session_id: &str) -
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: 0,
@@ -9122,6 +9141,7 @@ pub async fn rollback_manual_transaction(state: &AppState, txn_session_id: &str)
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows: vec![],
         affected_rows: 0,
@@ -12093,6 +12113,7 @@ for line in sys.stdin:
                     column_sortables: vec![],
                     spatial_columns: vec![],
                     raw_key_cells: Vec::new(),
+                    raw_blob_cells: Vec::new(),
                     spatial_values: vec![],
                     rows: vec![vec![serde_json::json!(2)]],
                     affected_rows: 0,
@@ -12444,6 +12465,7 @@ for line in sys.stdin:
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!(value)]],
             affected_rows: 0,
@@ -13842,6 +13864,7 @@ done
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 0,
@@ -13871,6 +13894,7 @@ done
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: 0,
@@ -16195,6 +16219,7 @@ for line in sys.stdin:
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![vec![
                 serde_json::json!(2_041_797_190_226_354_178_i64),
@@ -16231,6 +16256,7 @@ for line in sys.stdin:
             column_sortables: vec![true, true, true, true],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![
                 vec![
@@ -16294,6 +16320,7 @@ for line in sys.stdin:
             column_sortables: vec![true, true, true, true],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![
                 vec![
@@ -16362,6 +16389,7 @@ for line in sys.stdin:
             column_sortables: vec![true; 5],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![
                 vec![
@@ -16432,6 +16460,7 @@ for line in sys.stdin:
             column_sortables: vec![true, true],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: ["0x", "0X", "\\x"]
                 .into_iter()
@@ -16608,6 +16637,7 @@ for line in sys.stdin:
             column_sortables: vec![true; 3],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![
                 vec![serde_json::json!(1), serde_json::json!("<CLOB>"), serde_json::json!("D:1")],
@@ -16652,6 +16682,7 @@ for line in sys.stdin:
             column_sortables: vec![true, true],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![
                 vec![serde_json::json!("[0.1,0.2,0.3]"), serde_json::json!("V:9")],
@@ -16691,6 +16722,7 @@ for line in sys.stdin:
             column_sortables: vec![true; 4],
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows: Vec::new(),
             affected_rows: 0,

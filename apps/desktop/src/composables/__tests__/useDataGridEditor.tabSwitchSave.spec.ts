@@ -78,7 +78,7 @@ interface GridFixture {
  * grid editor for one query tab. The query tab unmounts the grid when the user
  * leaves it or switches to the summary view, and mounts a fresh one on return.
  */
-function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: boolean; databaseType?: DatabaseType; result?: Pick<QueryResult, "columns" | "rows" | "raw_key_cells"> } = {}) {
+function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: boolean; databaseType?: DatabaseType; result?: Pick<QueryResult, "columns" | "rows" | "raw_blob_cells"> } = {}) {
   const tabId = options.tabId ?? "query-tab-1";
   const cacheKey = options.cacheKey ?? "query-tab-1-current-0";
   const host = document.createElement("div");
@@ -93,7 +93,7 @@ function mountGrid(options: { tabId?: string; cacheKey?: string; withoutTabId?: 
     setup() {
       const result = ref(options.result ?? { columns: ["id", "status"], rows });
       editor = useDataGridEditor({
-        result: result as Ref<Pick<QueryResult, "columns" | "rows" | "raw_key_cells">>,
+        result: result as Ref<Pick<QueryResult, "columns" | "rows" | "raw_blob_cells">>,
         editable: ref(true),
         databaseType: ref(options.databaseType ?? "postgres"),
         connectionId: ref("connection-1"),
@@ -166,7 +166,7 @@ describe("useDataGridEditor save across a grid unmount (#13226)", () => {
     mocks.addHistory.mockReset().mockResolvedValue(undefined);
   });
 
-  it("sends SQLite blob locators only for the original blob rows, without changing displayed keys", async () => {
+  it.each(["sqlite", "turso"] as const)("sends %s blob locators only for modified blob rows, without changing displayed keys", async (databaseType) => {
     const preparedRows: DataGridSaveStatementOptions["rows"][] = [];
     mocks.prepareDataGridSave.mockImplementation(async (options: DataGridSaveStatementOptions) => {
       preparedRows.push(options.rows.map((row) => [...row]));
@@ -180,13 +180,13 @@ describe("useDataGridEditor save across a grid unmount (#13226)", () => {
       ["0x01", "pending"],
     ];
     const fixture = mountGrid({
-      databaseType: "sqlite",
+      databaseType,
       result: {
         columns: ["id", "status"],
         rows,
-        raw_key_cells: [
-          { row_index: 0, column_index: 0, value: { $dbxSqliteBlob: "00abff" } },
-          { row_index: 2, column_index: 0, value: { $dbxSqliteBlob: "01" } },
+        raw_blob_cells: [
+          { row_index: 0, column_index: 0, hex: "00abff" },
+          { row_index: 2, column_index: 0, hex: "01" },
         ],
       },
     });

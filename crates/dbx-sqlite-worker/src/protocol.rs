@@ -25,6 +25,8 @@ pub struct WorkerResponse {
     pub body: WorkerBody,
 }
 
+pub const MAX_SQLITE_BLOB_LOCATOR_BYTES: usize = 512 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SqliteBlobCell {
     pub row_index: usize,

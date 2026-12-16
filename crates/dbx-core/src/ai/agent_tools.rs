@@ -2698,6 +2698,7 @@ for line in sys.stdin:
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: Vec::new(),
             rows,
             affected_rows,

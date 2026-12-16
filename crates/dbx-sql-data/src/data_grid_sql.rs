@@ -1533,25 +1533,25 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
 }
 
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if options.database_type == Some(DatabaseType::Sqlite) {
+    if is_sqlite_literal_database(options.database_type) {
         let columns = effective_columns(options);
-        let unavailable = |row_index: usize, required: &dyn Fn(usize) -> bool| {
+        let identity_columns = if options.table_meta.primary_keys.is_empty() {
+            columns.iter().enumerate().filter_map(|(index, column)| column.as_ref().map(|_| index)).collect()
+        } else {
+            options
+                .table_meta
+                .primary_keys
+                .iter()
+                .filter_map(|key| find_column_index(options.database_type, &columns, key))
+                .collect::<Vec<_>>()
+        };
+        let unavailable_identity = |row_index: usize| {
             options.rows.get(row_index).is_some_and(|row| {
-                row.iter().enumerate().any(|(index, value)| {
-                    value.get(SQLITE_BLOB_CELL_KEY).is_some_and(|hex| sqlite_blob_hex(hex).is_none()) && required(index)
-                })
+                identity_columns.iter().any(|&index| row.get(index).is_some_and(is_unavailable_sqlite_blob))
             })
         };
-        if options.deleted_rows.iter().any(|&row_index| unavailable(row_index, &|_| true))
-            || options.dirty_rows.iter().any(|(row_index, changes)| {
-                unavailable(*row_index, &|index| {
-                    options.table_meta.primary_keys.is_empty()
-                        || columns.get(index).and_then(Option::as_ref).is_some_and(|column| {
-                            options.table_meta.primary_keys.iter().any(|key| key.eq_ignore_ascii_case(column))
-                        })
-                        || changes.iter().any(|(column_index, _)| *column_index == index)
-                })
-            })
+        if options.deleted_rows.iter().copied().any(unavailable_identity)
+            || options.dirty_rows.iter().any(|&(row_index, _)| unavailable_identity(row_index))
         {
             return Some("Cannot save this row because its original SQLite BLOB value is unavailable.".to_string());
         }
@@ -2361,6 +2361,11 @@ fn build_data_grid_rollback_statements(
                 !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
+        if is_sqlite_literal_database(options.database_type)
+            && insert_pairs.iter().any(|(_, value)| is_unavailable_sqlite_blob(value))
+        {
+            return Vec::new();
+        }
         let overriding = if supports_overriding_system_value(options.database_type)
             && insert_pairs
                 .iter()
@@ -2439,6 +2444,11 @@ fn build_data_grid_rollback_statements(
                 Some((change, column))
             })
             .collect();
+        if is_sqlite_literal_database(options.database_type)
+            && writable_changes.iter().any(|((index, _), _)| row.get(*index).is_some_and(is_unavailable_sqlite_blob))
+        {
+            return Vec::new();
+        }
         let sets = writable_changes
             .iter()
             .map(|((column_index, _), column)| {
@@ -2981,7 +2991,7 @@ fn format_grid_assignment_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if database_type == Some(DatabaseType::Sqlite) {
+    if is_sqlite_literal_database(database_type) {
         if let Some(hex) = value.get(SQLITE_BLOB_CELL_KEY).and_then(sqlite_blob_hex) {
             return format!("X'{hex}'");
         }
@@ -3021,6 +3031,10 @@ fn format_grid_assignment_sql_literal_with_spatial(
 fn sqlite_blob_hex(value: &Value) -> Option<&str> {
     let hex = value.as_str()?;
     (hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn is_unavailable_sqlite_blob(value: &Value) -> bool {
+    value.get(SQLITE_BLOB_CELL_KEY).is_some_and(|hex| sqlite_blob_hex(hex).is_none())
 }
 
 fn format_oracle_lob_assignment_literal(text: &str, constructor: &str) -> String {
@@ -12045,6 +12059,14 @@ mod tests {
 
     #[test]
     fn sqlite_blob_primary_keys_round_trip_in_grid_updates_and_deletes() {
+        for database_type in
+            [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1]
+        {
+            assert_sqlite_blob_primary_key_round_trip(database_type);
+        }
+    }
+
+    fn assert_sqlite_blob_primary_key_round_trip(database_type: DatabaseType) {
         let connection = rusqlite::Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
@@ -12056,7 +12078,7 @@ mod tests {
             .unwrap();
 
         let options = DataGridSaveStatementOptions {
-            database_type: Some(DatabaseType::Sqlite),
+            database_type: Some(database_type),
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
@@ -12085,6 +12107,12 @@ mod tests {
         let refused = prepare_data_grid_save(incomplete);
         assert!(refused.validation_error.is_some());
         assert!(refused.statements.is_empty());
+        let mut incomplete_undo = options.clone();
+        incomplete_undo.rows[2][1] = json!({"$dbxSqliteBlob": null});
+        let saved = prepare_data_grid_save(incomplete_undo);
+        assert_eq!(saved.validation_error, None);
+        assert_eq!(saved.statements.len(), 4);
+        assert!(saved.rollback_statements.is_empty());
         let preparation = prepare_data_grid_save(options);
 
         assert_eq!(preparation.validation_error, None);

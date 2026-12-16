@@ -22,6 +22,10 @@ describe("appendQueryResultSegment spatial merge", () => {
         { row_index: 0, column_index: 0, value: "raw B" },
         { row_index: 1, column_index: 0, value: "discard" },
       ],
+      raw_blob_cells: [
+        { row_index: 0, column_index: 0, hex: "ab" },
+        { row_index: 1, column_index: 0, hex: null },
+      ],
       large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 20000, pending_decode: true }],
     };
     const merged = appendQueryResultSegment(previous, segment, 2);
@@ -30,6 +34,7 @@ describe("appendQueryResultSegment spatial merge", () => {
       { row_index: 1, column_index: 0, value: "raw B" },
     ]);
     expect(merged.large_value_cells).toEqual([{ row_index: 1, column_index: 0, original_bytes: 20000, pending_decode: true }]);
+    expect(merged.raw_blob_cells).toEqual([{ row_index: 1, column_index: 0, hex: "ab" }]);
   });
   it("sums client request wait across loaded pages", () => {
     const previous = { ...make(1), client_request_wait_ms: 45 };

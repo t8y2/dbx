@@ -6,11 +6,9 @@ export function createResultKeyLocator(result: QueryResult, indexes: readonly nu
   const keys = new Map<string, CellValue>();
   const duplicates = new Set<string>();
   for (const cell of result.raw_key_cells ?? []) {
-    const value = cell.value;
-    if (value !== null && typeof value === "object") continue;
     const key = `${cell.row_index}:${cell.column_index}`;
     if (keys.has(key)) duplicates.add(key);
-    keys.set(key, value);
+    keys.set(key, cell.value);
   }
   function values(rowIndex: number): CellValue[] {
     const row = result.rows[rowIndex];

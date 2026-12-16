@@ -3295,6 +3295,7 @@ fn query_result(columns: Vec<String>, rows: Vec<Vec<Value>>, affected_rows: u64)
         column_sortables: Vec::new(),
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Vec::new(),
         spatial_values: vec![],
         rows,
         affected_rows,

@@ -20,7 +20,7 @@ use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
-    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, OriginalKeyCell, QueryResult, TableInfo,
+    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, RawBlobCell, TableInfo,
     TriggerInfo,
 };
 
@@ -807,9 +807,14 @@ mod tests {
         let result = execute_query(&pool, "SELECT id FROM threads ORDER BY id").await.unwrap();
         assert_eq!(result.rows, vec![vec![serde_json::json!("0x00abff")]; 2]);
         assert_eq!(
-            serde_json::to_value(result).unwrap()["raw_key_cells"],
-            serde_json::json!([{"row_index": 1, "column_index": 0, "value": {"$dbxSqliteBlob": "00abff"}}]),
+            serde_json::to_value(&result).unwrap()["raw_blob_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 0, "hex": "00abff"}]),
         );
+        assert!(result.raw_key_cells.is_empty());
+
+        let result = execute_query(&pool, "SELECT zeroblob(524288), zeroblob(524289)").await.unwrap();
+        assert_eq!(result.raw_blob_cells[0].hex.as_ref().unwrap().len(), 2 * 524288);
+        assert_eq!(result.raw_blob_cells[1].hex, None);
     }
 
     #[tokio::test]
@@ -3087,7 +3092,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
-            let mut raw_key_cells = Vec::new();
+            let mut raw_blob_cells = Vec::new();
 
             while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 if let Some(progress_clock) = progress_clock {
@@ -3098,11 +3103,11 @@ fn execute_query_blocking_with_foreign_key_policy(
                     let value = row.get_ref(i).map_err(|e| e.to_string())?;
                     let display = value_ref_to_json(value, column_decl_types.get(i).and_then(Option::as_deref));
                     if let ValueRef::Blob(bytes) = value {
-                        raw_key_cells.push(OriginalKeyCell::sqlite_blob(
-                            result_rows.len(),
-                            i,
-                            Some(&super::hex_encode(bytes)),
-                        ));
+                        raw_blob_cells.push(RawBlobCell {
+                            row_index: result_rows.len(),
+                            column_index: i,
+                            hex: super::sqlite_blob_locator_hex(bytes),
+                        });
                     }
                     values.push(display);
                 }
@@ -3115,7 +3120,7 @@ fn execute_query_blocking_with_foreign_key_policy(
             let truncated = result_rows.len() > row_limit;
             if truncated {
                 result_rows.truncate(row_limit);
-                raw_key_cells.retain(|cell| cell.row_index < row_limit);
+                raw_blob_cells.retain(|cell| cell.row_index < row_limit);
             }
 
             QueryResult {
@@ -3124,7 +3129,8 @@ fn execute_query_blocking_with_foreign_key_policy(
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],
-                raw_key_cells,
+                raw_key_cells: Vec::new(),
+                raw_blob_cells,
                 spatial_values: vec![],
                 rows: result_rows,
                 affected_rows: 0,
@@ -3146,6 +3152,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: fk_guard.conn.changes(),

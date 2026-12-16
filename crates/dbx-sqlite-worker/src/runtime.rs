@@ -7,9 +7,11 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::protocol::{SqliteBlobCell, WorkerBody, WorkerOp, WorkerRequest, WorkerResponse};
+use crate::protocol::{
+    SqliteBlobCell, WorkerBody, WorkerOp, WorkerRequest, WorkerResponse,
+    MAX_SQLITE_BLOB_LOCATOR_BYTES as MAX_BLOB_BYTES,
+};
 
-const MAX_BLOB_BYTES: usize = 512 * 1024;
 const MAX_RESPONSE_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn run_stdio() -> Result<(), String> {

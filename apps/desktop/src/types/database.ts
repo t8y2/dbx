@@ -1834,8 +1834,6 @@ export interface QueryMessage {
 
 export type QueryResultSourceLabelKind = "source" | "comment";
 
-export type SqliteBlobLocator = { $dbxSqliteBlob: string | null };
-
 export interface QueryResult {
   columns: string[];
   /** Typed Neo4j node properties; source columns remain unchanged for paging. */
@@ -1933,7 +1931,9 @@ export interface QueryResult {
     pending_decode?: boolean;
   }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
-  raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null | SqliteBlobLocator }>;
+  raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
+  /** Original BLOB bytes for saves, or null when the bytes are unavailable. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */
   large_value_context?: { connectionId: string; database: string; clientSessionId?: string; txnSessionId?: string; catalog?: string };
   /** Retained result refs also cover cells already hydrated into complete local values. */
@@ -2094,6 +2094,7 @@ export interface QueryResultRun {
   resultLocalSortOriginalRows?: QueryResult["rows"];
   resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
   resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
+  resultLocalSortOriginalRawBlobCells?: QueryResult["raw_blob_cells"];
   resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
   orderByInput?: string;
@@ -2812,6 +2813,7 @@ export interface QueryTab {
   resultLocalSortOriginalRows?: QueryResult["rows"];
   resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
   resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
+  resultLocalSortOriginalRawBlobCells?: QueryResult["raw_blob_cells"];
   resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
   orderByInput?: string;

@@ -440,6 +440,7 @@ function markQueryResultRowsRaw(result: QueryResult): QueryResult {
   if (result.neo4j_node_cells) markRaw(result.neo4j_node_cells);
   if (result.large_value_cells) markRaw(result.large_value_cells);
   if (result.raw_key_cells) markRaw(result.raw_key_cells);
+  if (result.raw_blob_cells) markRaw(result.raw_blob_cells);
   if (result.mongo_documents) markRaw(result.mongo_documents);
   if (result.mongo_copy_documents) markRaw(result.mongo_copy_documents);
   return result;
@@ -501,6 +502,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     spatial_values: appendParallelValues(previous.spatial_values, segment.spatial_values),
     large_value_cells: appendLargeValueCells(previous.large_value_cells, segment.large_value_cells, previous.rows.length, appendedRowCount),
     raw_key_cells: appendIndexedResultCells(previous.raw_key_cells, segment.raw_key_cells, previous.rows.length, appendedRowCount),
+    raw_blob_cells: appendIndexedResultCells(previous.raw_blob_cells, segment.raw_blob_cells, previous.rows.length, appendedRowCount),
     large_value_context: segment.large_value_context ?? previous.large_value_context,
     large_value_refs: [
       ...new Set([...(previous.large_value_refs ?? []), ...(segment.large_value_refs ?? []), ...(previous.large_value_cells ?? []).flatMap((cell) => (cell.value_ref ? [cell.value_ref] : [])), ...(segment.large_value_cells ?? []).flatMap((cell) => (cell.value_ref ? [cell.value_ref] : []))]),
@@ -529,6 +531,7 @@ function markQueryResultRunsRowsRaw(resultRuns: NonNullable<QueryTab["resultRuns
     if (run.resultLocalSortOriginalRows) markRaw(run.resultLocalSortOriginalRows);
     if (run.resultLocalSortOriginalLargeValueCells) markRaw(run.resultLocalSortOriginalLargeValueCells);
     if (run.resultLocalSortOriginalRawKeyCells) markRaw(run.resultLocalSortOriginalRawKeyCells);
+    if (run.resultLocalSortOriginalRawBlobCells) markRaw(run.resultLocalSortOriginalRawBlobCells);
     if (run.resultLocalSortOriginalMongoDocuments) markRaw(run.resultLocalSortOriginalMongoDocuments);
     if (run.resultLocalSortOriginalMongoCopyDocuments) markRaw(run.resultLocalSortOriginalMongoCopyDocuments);
   }
@@ -552,6 +555,7 @@ function releaseResultObjectPayload(result: QueryResult): void {
   result.mongo_copy_documents = undefined;
   result.large_value_cells = undefined;
   result.raw_key_cells = undefined;
+  result.raw_blob_cells = undefined;
   result.elasticsearch_raw_body = undefined;
   result.redis_console_output = undefined;
   result.messages = undefined;
@@ -2211,6 +2215,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
     tab.resultLocalSortOriginalRawKeyCells = undefined;
+    tab.resultLocalSortOriginalRawBlobCells = undefined;
     tab.resultLocalSortOriginalMongoDocuments = undefined;
     tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     tab.resultSortMode = undefined;
@@ -2250,6 +2255,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
     tab.resultLocalSortOriginalRawKeyCells = undefined;
+    tab.resultLocalSortOriginalRawBlobCells = undefined;
     tab.resultLocalSortOriginalMongoDocuments = undefined;
     tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     tab.orderByInput = undefined;
@@ -2299,6 +2305,7 @@ export const useQueryStore = defineStore("query", () => {
     run.resultLocalSortOriginalRows = undefined;
     run.resultLocalSortOriginalLargeValueCells = undefined;
     run.resultLocalSortOriginalRawKeyCells = undefined;
+    run.resultLocalSortOriginalRawBlobCells = undefined;
     run.resultLocalSortOriginalMongoDocuments = undefined;
     run.resultLocalSortOriginalMongoCopyDocuments = undefined;
     run.resultSessionId = undefined;
@@ -2339,6 +2346,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = run.resultLocalSortOriginalRows;
     tab.resultLocalSortOriginalLargeValueCells = run.resultLocalSortOriginalLargeValueCells;
     tab.resultLocalSortOriginalRawKeyCells = run.resultLocalSortOriginalRawKeyCells;
+    tab.resultLocalSortOriginalRawBlobCells = run.resultLocalSortOriginalRawBlobCells;
     tab.resultLocalSortOriginalMongoDocuments = run.resultLocalSortOriginalMongoDocuments;
     tab.resultLocalSortOriginalMongoCopyDocuments = run.resultLocalSortOriginalMongoCopyDocuments;
     tab.orderByInput = run.orderByInput;
@@ -2738,6 +2746,7 @@ export const useQueryStore = defineStore("query", () => {
       resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows,
       resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells,
       resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells,
+      resultLocalSortOriginalRawBlobCells: tab.resultLocalSortOriginalRawBlobCells,
       resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments,
       resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments,
       orderByInput: tab.orderByInput,
@@ -2865,6 +2874,7 @@ export const useQueryStore = defineStore("query", () => {
       resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows,
       resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells,
       resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells,
+      resultLocalSortOriginalRawBlobCells: tab.resultLocalSortOriginalRawBlobCells,
       resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments,
       resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments,
       orderByInput: tab.orderByInput,
@@ -2952,6 +2962,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultLocalSortOriginalRows = tab.result.rows.slice();
       tab.resultLocalSortOriginalLargeValueCells = tab.result.large_value_cells?.map((cell) => ({ ...cell }));
       tab.resultLocalSortOriginalRawKeyCells = tab.result.raw_key_cells?.map((cell) => ({ ...cell }));
+      tab.resultLocalSortOriginalRawBlobCells = tab.result.raw_blob_cells?.map((cell) => ({ ...cell }));
       tab.resultLocalSortOriginalMongoDocuments = tab.result.mongo_documents?.slice();
       tab.resultLocalSortOriginalMongoCopyDocuments = tab.result.mongo_copy_documents?.slice();
     }
@@ -2974,7 +2985,8 @@ export const useQueryStore = defineStore("query", () => {
     const mongo_copy_documents = originalMongoCopyDocuments ? rowIndexes.map((index) => originalMongoCopyDocuments[index]) : undefined;
     const large_value_cells = remapLargeValueCells(tab.resultLocalSortOriginalLargeValueCells, rowIndexes);
     const raw_key_cells = remapIndexedResultCells(tab.resultLocalSortOriginalRawKeyCells, rowIndexes);
-    assignDisplayedResult(tab, { ...tab.result, rows, large_value_cells, raw_key_cells, mongo_documents, mongo_copy_documents });
+    const raw_blob_cells = remapIndexedResultCells(tab.resultLocalSortOriginalRawBlobCells, rowIndexes);
+    assignDisplayedResult(tab, { ...tab.result, rows, large_value_cells, raw_key_cells, raw_blob_cells, mongo_documents, mongo_copy_documents });
     // Reordering rows invalidates source-index view snapshots.
     publishResultGeneration(tab, "local-sort");
 
@@ -2987,6 +2999,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultLocalSortOriginalRows = undefined;
       tab.resultLocalSortOriginalLargeValueCells = undefined;
       tab.resultLocalSortOriginalRawKeyCells = undefined;
+      tab.resultLocalSortOriginalRawBlobCells = undefined;
       tab.resultLocalSortOriginalMongoDocuments = undefined;
       tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     }
@@ -6194,6 +6207,7 @@ export const useQueryStore = defineStore("query", () => {
       resultLocalSortOriginalRows: undefined,
       resultLocalSortOriginalLargeValueCells: undefined,
       resultLocalSortOriginalRawKeyCells: undefined,
+      resultLocalSortOriginalRawBlobCells: undefined,
       resultLocalSortOriginalMongoDocuments: undefined,
       resultLocalSortOriginalMongoCopyDocuments: undefined,
       orderByInput: original.mode === "data" ? original.orderByInput : undefined,
@@ -7678,6 +7692,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultLocalSortOriginalRows = undefined;
       tab.resultLocalSortOriginalLargeValueCells = undefined;
       tab.resultLocalSortOriginalRawKeyCells = undefined;
+      tab.resultLocalSortOriginalRawBlobCells = undefined;
       tab.resultLocalSortOriginalMongoDocuments = undefined;
       tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     }
@@ -9308,6 +9323,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
     tab.resultLocalSortOriginalRawKeyCells = undefined;
+    tab.resultLocalSortOriginalRawBlobCells = undefined;
     tab.resultLocalSortOriginalMongoDocuments = undefined;
     tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     if (captureResultRun && tab.result && !tab.activeResultRunId) {
@@ -11921,6 +11937,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
     tab.resultLocalSortOriginalRawKeyCells = undefined;
+    tab.resultLocalSortOriginalRawBlobCells = undefined;
     tab.resultLocalSortOriginalMongoDocuments = undefined;
     tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
     tab.resultSortColumn = undefined;
@@ -12053,6 +12070,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultLocalSortOriginalRows = snapshot.resultLocalSortOriginalRows ? markRaw(snapshot.resultLocalSortOriginalRows) : undefined;
     tab.resultLocalSortOriginalLargeValueCells = snapshot.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell }));
     tab.resultLocalSortOriginalRawKeyCells = snapshot.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell }));
+    tab.resultLocalSortOriginalRawBlobCells = snapshot.resultLocalSortOriginalRawBlobCells?.map((cell) => ({ ...cell }));
     tab.resultLocalSortOriginalMongoDocuments = snapshot.resultLocalSortOriginalMongoDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoDocuments) : undefined;
     tab.resultLocalSortOriginalMongoCopyDocuments = snapshot.resultLocalSortOriginalMongoCopyDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoCopyDocuments) : undefined;
     // 快照编解码会重建负载，落盘前的各 run 估算值不再对应恢复后的对象，

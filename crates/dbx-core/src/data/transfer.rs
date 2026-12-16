@@ -17274,6 +17274,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows,
             affected_rows: 0,

@@ -118,7 +118,7 @@ export interface DataGridSaveConfirmationRequest {
 }
 
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "raw_key_cells">>;
+  result: ComputedRef<Pick<QueryResult, "columns" | "rows" | "column_types" | "raw_blob_cells">>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -2067,13 +2067,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   }
 
   function applyDirtyRowsToResult(snapshot: PendingSaveSnapshot) {
-    // Keep the displayed cell and its SQLite locator consistent until the reload supplies the new storage class.
-    const blobCells = resolvedDatabaseType.value === "sqlite" ? new Set(result.value.raw_key_cells?.map((cell) => `${cell.row_index}:${cell.column_index}`)) : undefined;
+    // Don't replace displays that still have an original BLOB locator until the result reloads.
+    const blobCells = new Set(result.value.raw_blob_cells?.map((cell) => `${cell.row_index}:${cell.column_index}`));
     for (const [sourceIndex, changes] of snapshot.dirtyRows) {
       const row = result.value.rows[sourceIndex];
       if (row) {
         for (const [colIdx, value] of changes) {
-          if (blobCells?.has(`${sourceIndex}:${colIdx}`)) continue;
+          if (blobCells.has(`${sourceIndex}:${colIdx}`)) continue;
           row[colIdx] = value;
         }
       }
@@ -2158,15 +2158,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         : meta;
     const rows: GridCellValue[][] = result.value.rows;
     let saveRows = rows;
-    if (resolvedDatabaseType.value === "sqlite") {
-      for (const { row_index, column_index, value } of result.value.raw_key_cells ?? []) {
-        if (!value || typeof value !== "object" || (!snapshot.dirtyRows.has(row_index) && !snapshot.deletedRows.has(row_index))) continue;
-        const row = rows[row_index];
-        if (!row || column_index < 0 || column_index >= row.length) continue;
-        if (saveRows === rows) saveRows = [...rows];
-        if (saveRows[row_index] === row) saveRows[row_index] = [...row];
-        saveRows[row_index]![column_index] = value;
-      }
+    for (const { row_index, column_index, hex } of result.value.raw_blob_cells ?? []) {
+      if (!snapshot.dirtyRows.has(row_index) && !snapshot.deletedRows.has(row_index)) continue;
+      const row = rows[row_index];
+      if (!row || column_index < 0 || column_index >= row.length) continue;
+      if (saveRows === rows) saveRows = [...rows];
+      if (saveRows[row_index] === row) saveRows[row_index] = [...row];
+      saveRows[row_index]![column_index] = { $dbxSqliteBlob: hex };
     }
     return {
       databaseType: resolvedDatabaseType.value,
@@ -2999,11 +2997,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     } catch (e) {
       console.warn("[DBX] failed to record data grid history", e);
     }
-    const requiresSqliteBlobReload = resolvedDatabaseType.value === "sqlite" && result.value.raw_key_cells?.some((cell) => snapshot.dirtyRows.has(cell.row_index));
     applyDirtyRowsToResult(snapshot);
     options.onResultPayloadMutated?.();
     let savedRowsRefreshed = false;
-    if (!requiresSqliteBlobReload && !joinedWriteTargets.value?.length && !txnSessionId && !shouldReloadAfterSave && snapshot.dirtyRows.size > 0 && options.refreshSavedRows) {
+    if (!joinedWriteTargets.value?.length && !txnSessionId && !shouldReloadAfterSave && snapshot.dirtyRows.size > 0 && options.refreshSavedRows) {
       try {
         savedRowsRefreshed = await options.refreshSavedRows({
           dirtyRows: snapshot.dirtyRows,

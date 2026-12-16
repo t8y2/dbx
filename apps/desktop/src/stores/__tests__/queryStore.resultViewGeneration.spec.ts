@@ -93,6 +93,7 @@ describe("queryStore resultViewGeneration", { timeout: 30_000 }, () => {
         { row_index: 0, column_index: 1, value: "original B" },
         { row_index: 1, column_index: 1, value: "original A" },
       ],
+      raw_blob_cells: [{ row_index: 1, column_index: 1, hex: "ab" }],
       large_value_cells: [{ row_index: 0, column_index: 1, original_bytes: 20000, pending_decode: true }],
     };
     store.sortTabResultLocally(tabId, "id", 0, "asc");
@@ -101,6 +102,7 @@ describe("queryStore resultViewGeneration", { timeout: 30_000 }, () => {
       { row_index: 0, column_index: 1, value: "original A" },
     ]);
     expect(tab.result.large_value_cells).toEqual([{ row_index: 1, column_index: 1, original_bytes: 20000, pending_decode: true }]);
+    expect(tab.result.raw_blob_cells).toEqual([{ row_index: 0, column_index: 1, hex: "ab" }]);
     // Disk snapshots clone the original ordering separately. A later explicit
     // full read must survive clearing the sort without restoring pending state.
     tab.resultLocalSortOriginalRows = tab.resultLocalSortOriginalRows!.map((row) => [...row]);
@@ -112,6 +114,7 @@ describe("queryStore resultViewGeneration", { timeout: 30_000 }, () => {
       { row_index: 1, column_index: 1, value: "original A" },
     ]);
     expect(tab.result.large_value_cells).toBeUndefined();
+    expect(tab.result.raw_blob_cells).toEqual([{ row_index: 1, column_index: 1, hex: "ab" }]);
     expect(tab.result.rows[0]![1]).toBe("resolved B");
     expect(tab.resultLocalSortOriginalRawKeyCells).toBeUndefined();
   });

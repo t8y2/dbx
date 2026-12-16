@@ -207,6 +207,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultLocalSortOriginalRows = undefined;
       tab.resultLocalSortOriginalLargeValueCells = undefined;
       tab.resultLocalSortOriginalRawKeyCells = undefined;
+      tab.resultLocalSortOriginalRawBlobCells = undefined;
       tab.resultLocalSortOriginalMongoDocuments = undefined;
       tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
       tab.resultSortedSql = undefined;

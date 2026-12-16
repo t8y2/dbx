@@ -10778,6 +10778,7 @@ mod tests {
             column_sortables: vec![true],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![vec![serde_json::json!("M")]],
             affected_rows: 0,

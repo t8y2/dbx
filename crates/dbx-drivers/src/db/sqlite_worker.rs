@@ -20,7 +20,7 @@ use crate::db::ssh_prompt::{self, SshPromptAnswer, SshPromptKind, SshPromptReque
 use crate::db::ssh_tunnel::{self, SshClient, TunnelManager};
 use crate::db::transport_layer_tunnel;
 use crate::models::connection::{ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig};
-use crate::types::{OriginalKeyCell, QueryResult};
+use crate::types::{QueryResult, RawBlobCell};
 
 const WORKER_PATH_ENV: &str = "DBX_SQLITE_WORKER_PATH";
 const DEFAULT_PERSIST_DIR: &str = "~/.cache/dbx/sqlite-worker";
@@ -179,10 +179,13 @@ impl SqliteWorkerSession<'_> {
                     deferred_large_value_cells: Vec::new(),
                     column_sortables: vec![],
                     spatial_columns: vec![],
-                    raw_key_cells: blob_cells
+                    raw_key_cells: Vec::new(),
+                    raw_blob_cells: blob_cells
                         .into_iter()
-                        .map(|cell| {
-                            OriginalKeyCell::sqlite_blob(cell.row_index, cell.column_index, cell.hex.as_deref())
+                        .map(|cell| RawBlobCell {
+                            row_index: cell.row_index,
+                            column_index: cell.column_index,
+                            hex: cell.hex,
                         })
                         .collect(),
                     spatial_values: vec![],

@@ -9,8 +9,8 @@ use super::{
 };
 use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, TableInfo,
-    TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, RawBlobCell,
+    TableInfo, TriggerInfo,
 };
 
 #[derive(Clone)]
@@ -393,6 +393,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![],
             affected_rows: 0,
@@ -419,6 +420,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
@@ -442,6 +444,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: Vec::new(),
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -569,15 +572,35 @@ async fn send_pipeline_batch(client: &TursoClient, statements: &[&str]) -> Resul
 struct TursoExtractedResult {
     columns: Vec<String>,
     values: Vec<Vec<serde_json::Value>>,
+    raw_blob_cells: Vec<RawBlobCell>,
     #[allow(dead_code)]
     rows_written: Option<u64>,
 }
 
 fn extract_result(result_set: TursoResultSet) -> TursoExtractedResult {
     let columns: Vec<String> = result_set.cols.iter().map(|c| c.name.clone()).collect();
-    let values: Vec<Vec<serde_json::Value>> =
-        result_set.rows.into_iter().map(|row| row.into_iter().map(turso_value_to_json).collect()).collect();
-    TursoExtractedResult { columns, values, rows_written: result_set.rows_written }
+    let mut raw_blob_cells = Vec::new();
+    let values = result_set
+        .rows
+        .into_iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            row.into_iter()
+                .enumerate()
+                .map(|(column_index, value)| {
+                    if value.value_type == "blob" {
+                        let (display, hex) =
+                            value.base64.as_deref().map(hrana_blob_to_json).unwrap_or((serde_json::Value::Null, None));
+                        raw_blob_cells.push(RawBlobCell { row_index, column_index, hex });
+                        display
+                    } else {
+                        turso_value_to_json(value)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    TursoExtractedResult { columns, values, raw_blob_cells, rows_written: result_set.rows_written }
 }
 
 fn turso_value_to_json(v: TursoValue) -> serde_json::Value {
@@ -597,17 +620,16 @@ fn turso_value_to_json(v: TursoValue) -> serde_json::Value {
             .value
             .map(|val| serde_json::Value::String(val.as_str().unwrap_or("").to_string()))
             .unwrap_or(serde_json::Value::Null),
-        "blob" => v.base64.as_deref().map(hrana_blob_to_json).unwrap_or(serde_json::Value::Null),
         "null" => serde_json::Value::Null,
         _ => v.value.unwrap_or(serde_json::Value::Null),
     }
 }
 
-fn hrana_blob_to_json(encoded: &str) -> serde_json::Value {
-    STANDARD_NO_PAD
-        .decode(encoded.trim_end_matches('='))
-        .map(|bytes| binary_value_to_json(&bytes))
-        .unwrap_or_else(|_| serde_json::Value::String(encoded.to_string()))
+fn hrana_blob_to_json(encoded: &str) -> (serde_json::Value, Option<String>) {
+    match STANDARD_NO_PAD.decode(encoded.trim_end_matches('=')) {
+        Ok(bytes) => (binary_value_to_json(&bytes), super::sqlite_blob_locator_hex(&bytes)),
+        Err(_) => (serde_json::Value::String(encoded.to_string()), None),
+    }
 }
 
 fn query_result_from_turso_result(
@@ -619,6 +641,7 @@ fn query_result_from_turso_result(
     let truncated = result.values.len() > row_limit;
     if truncated {
         result.values.truncate(row_limit);
+        result.raw_blob_cells.retain(|cell| cell.row_index < row_limit);
     }
     QueryResult {
         columns: result.columns,
@@ -627,6 +650,7 @@ fn query_result_from_turso_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: result.raw_blob_cells,
         spatial_values: vec![],
         rows: result.values,
         affected_rows: 0,
@@ -692,6 +716,7 @@ mod tests {
                 vec![serde_json::json!(1), serde_json::json!("Ada")],
                 vec![serde_json::json!(2), serde_json::json!("Linus")],
             ],
+            raw_blob_cells: Vec::new(),
             rows_written: None,
         };
 
@@ -776,7 +801,7 @@ mod tests {
                         "rows": [[
                             { "type": "float", "value": 1.5 },
                             { "type": "integer", "value": "42" },
-                            { "type": "text", "value": "abc" },
+                            { "type": "text", "value": "0xcafe" },
                             { "type": "blob", "base64": "yv4" },
                             { "type": "null" }
                         ]]
@@ -792,24 +817,29 @@ mod tests {
             .and_then(|result| result.response)
             .and_then(|response| response.result)
             .expect("Hrana pipeline response should contain a result set");
-        let result = extract_result(result_set);
+        let result = query_result_from_turso_result(extract_result(result_set), 0, None);
 
         assert_eq!(
-            result.values,
+            result.rows,
             vec![vec![
                 serde_json::json!(1.5),
                 serde_json::json!(42),
-                serde_json::json!("abc"),
+                serde_json::json!("0xcafe"),
                 serde_json::json!("0xcafe"),
                 serde_json::Value::Null,
             ]]
+        );
+        assert!(result.raw_key_cells.is_empty());
+        assert_eq!(
+            result.raw_blob_cells,
+            vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()) }]
         );
     }
 
     #[test]
     fn turso_blob_decoder_handles_padding_and_invalid_input() {
-        assert_eq!(hrana_blob_to_json("yv4="), serde_json::json!("0xcafe"));
-        assert_eq!(hrana_blob_to_json("not base64"), serde_json::json!("not base64"));
+        assert_eq!(hrana_blob_to_json("yv4="), (serde_json::json!("0xcafe"), Some("cafe".into())));
+        assert_eq!(hrana_blob_to_json("not base64"), (serde_json::json!("not base64"), None));
     }
 
     #[test]
@@ -840,6 +870,7 @@ mod tests {
         let result = TursoExtractedResult {
             columns: vec!["sql".to_string()],
             values: vec![vec![serde_json::json!("CREATE TABLE t (id INTEGER)")]],
+            raw_blob_cells: Vec::new(),
             rows_written: None,
         };
         assert_eq!(first_string_cell(result).unwrap(), "CREATE TABLE t (id INTEGER)");
@@ -847,7 +878,12 @@ mod tests {
 
     #[test]
     fn first_string_cell_empty_returns_error() {
-        let result = TursoExtractedResult { columns: vec!["sql".to_string()], values: vec![], rows_written: None };
+        let result = TursoExtractedResult {
+            columns: vec!["sql".to_string()],
+            values: vec![],
+            raw_blob_cells: Vec::new(),
+            rows_written: None,
+        };
         assert!(first_string_cell(result).is_err());
     }
 
@@ -868,6 +904,7 @@ mod tests {
         let result = TursoExtractedResult {
             columns: vec!["x".to_string()],
             values: vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
+            raw_blob_cells: Vec::new(),
             rows_written: None,
         };
 

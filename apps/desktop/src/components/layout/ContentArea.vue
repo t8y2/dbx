@@ -4200,9 +4200,11 @@ defineExpose({
           :table-meta="activeTab.tableMeta"
           :state-key="activeTab.id"
           :reveal-column-request="activeTab.gridRevealColumnRequest"
-          @dismiss-column-reveal="(requestId) => {
-            if (activeTab?.gridRevealColumnRequest?.id === requestId) activeTab.gridRevealColumnRequest = undefined;
-          }"
+          @dismiss-column-reveal="
+            (requestId) => {
+              if (activeTab?.gridRevealColumnRequest?.id === requestId) activeTab.gridRevealColumnRequest = undefined;
+            }
+          "
         />
       </div>
     </template>

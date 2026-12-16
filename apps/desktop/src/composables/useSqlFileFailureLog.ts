@@ -8,12 +8,10 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFileFailure } from "@/composables/useExportTracker";
 import { useToast } from "@/composables/useToast";
 import { promptExportSavePath } from "@/lib/export/exportPath";
-import { FAILURE_LOG_TEXT_TOO_LARGE, failureLogListCoverage, failureLogRowKey, selectedFailureLogKeys, takeFailureLogSensitiveNotice } from "@/lib/export/failureLogExport";
-import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
+import { FAILURE_LOG_TEXT_TOO_LARGE, failureLogExportFileName, failureLogListCoverage, failureLogRowKey, failureLogSaveDialogFilter, selectedFailureLogKeys, takeFailureLogSensitiveNotice, type FailureLogExportFormat, type FailureLogExportScope } from "@/lib/export/failureLogExport";
 import { translateBackendError } from "@/i18n/backend-errors";
 
-export type FailureLogExportFormat = "txt" | "csv";
-export type FailureLogExportScope = "all" | "selected";
+export type { FailureLogExportFormat, FailureLogExportScope };
 
 export interface UseSqlFileFailureLogOptions {
   executionId: () => string | undefined;
@@ -182,12 +180,11 @@ export function useSqlFileFailureLog(options: UseSqlFileFailureLogOptions) {
     warnSensitiveLogOnce();
     busy.value = true;
     try {
-      const baseName = sanitizeExportBaseName(options.fileNameHint()) || "sql-file";
-      const defaultFileName = `${baseName}-failures.${format}`;
+      const defaultFileName = failureLogExportFileName(options.fileNameHint(), format);
       if (isTauriRuntime()) {
         const targetPath = await promptExportSavePath({
           defaultFileName,
-          filters: [{ name: format.toUpperCase(), extensions: [format] }],
+          filters: [failureLogSaveDialogFilter(format)],
         });
         if (!targetPath) return;
         const result = await api.exportSqlFileFailureLog(executionId, format, targetPath, keys.length > 0 ? keys : undefined);
@@ -196,12 +193,12 @@ export function useSqlFileFailureLog(options: UseSqlFileFailureLogOptions) {
       }
       // Web: the whole log streams from the server as an attachment; a selected
       // subset comes back as capped text and is saved by the transport.
-      const result = await api.exportSqlFileFailureLog(executionId, format, "", keys.length > 0 ? keys : undefined);
+      const result = await api.exportSqlFileFailureLog(executionId, format, scope === "selected" ? defaultFileName : "", keys.length > 0 ? keys : undefined);
       toast(scope === "selected" ? t("exportProgress.failureLog.exportedRecords", { count: result.records }) : t("exportProgress.failureLog.exportStarted"), 3000);
     } catch (error) {
       const message = errorMessage(error);
       if (message === FAILURE_LOG_TEXT_TOO_LARGE) {
-        toast(t("exportProgress.failureLog.exportSelectionTooLarge"), 5000);
+        toast(t(format === "sql" ? "exportProgress.failureLog.exportSelectedSqlTooLarge" : "exportProgress.failureLog.exportSelectionTooLarge"), 5000);
         return;
       }
       toast(t("exportProgress.failureLog.actionFailed", { message: translateBackendError(t, message) }), 5000);

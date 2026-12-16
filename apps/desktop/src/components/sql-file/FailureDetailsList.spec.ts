@@ -31,7 +31,7 @@ vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: mocks.copy }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 
 import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
-import { failureLogSensitiveNotice } from "@/lib/export/failureLogExport";
+import { FAILURE_LOG_TEXT_TOO_LARGE, failureLogSensitiveNotice } from "@/lib/export/failureLogExport";
 import type { SqlFileFailure } from "@/composables/useExportTracker";
 
 function failure(statementIndex: number, fileName = "a.sql"): SqlFileFailure {
@@ -276,5 +276,75 @@ describe("FailureDetailsList", () => {
 
     expect(root.textContent).toContain("exportProgress.failureLog.degraded");
     expect(buttonWithText("exportProgress.failureLog.openFolder")).toBeUndefined();
+  });
+
+  it("exports all failed statements as a .sql file with failure reasons", async () => {
+    await mountList({ failures: [failure(1), failure(2)] });
+    mocks.savePath.mockResolvedValue("/tmp/dump-failures.sql");
+    mocks.exportLog.mockResolvedValue({ records: 2, bytes: 240, format: "sql" });
+
+    const sqlButton = buttonWithText("exportProgress.failureLog.exportSql")!;
+    expect(sqlButton.getAttribute("title")).toBe("exportProgress.failureLog.exportSqlHint");
+    sqlButton.click();
+    await settle();
+
+    expect(mocks.savePath).toHaveBeenCalledWith({
+      defaultFileName: "dump-failures.sql",
+      filters: [{ name: "SQL", extensions: ["sql"] }],
+    });
+    expect(mocks.exportLog).toHaveBeenCalledWith("exec-1", "sql", "/tmp/dump-failures.sql", undefined);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("exportedRecords"), 3000);
+  });
+
+  it("exports only the selected failed statements as SQL", async () => {
+    await mountList({ failures: [failure(1), failure(2), failure(3)] });
+    mocks.savePath.mockResolvedValue("/tmp/selected-failures.sql");
+    mocks.exportLog.mockResolvedValue({ records: 1, bytes: 128, format: "sql" });
+
+    expect(buttonWithText("exportProgress.failureLog.exportSelectedSql")).toBeUndefined();
+    toggle(rowBox(1));
+    await settle();
+
+    buttonWithText("exportProgress.failureLog.exportSelectedSql")!.click();
+    await settle();
+
+    expect(mocks.savePath).toHaveBeenCalledWith({
+      defaultFileName: "dump-failures.sql",
+      filters: [{ name: "SQL", extensions: ["sql"] }],
+    });
+    expect(mocks.exportLog).toHaveBeenCalledWith("exec-1", "sql", "/tmp/selected-failures.sql", [{ fileIndex: 0, statementIndex: 2 }]);
+  });
+
+  it("supports Web runtime SQL export and directs oversized selected SQL exports to Export SQL", async () => {
+    mocks.desktop = false;
+    await mountList({ failures: [failure(1), failure(2)] });
+    mocks.exportLog.mockResolvedValueOnce({ records: 0, bytes: 0, format: "sql" });
+
+    buttonWithText("exportProgress.failureLog.exportSql")!.click();
+    await settle();
+
+    expect(mocks.savePath).not.toHaveBeenCalled();
+    expect(mocks.exportLog).toHaveBeenCalledWith("exec-1", "sql", "", undefined);
+    expect(mocks.toast).toHaveBeenCalledWith("exportProgress.failureLog.exportStarted", 3000);
+
+    toggle(rowBox(0));
+    await settle();
+    mocks.exportLog.mockRejectedValueOnce(new Error(FAILURE_LOG_TEXT_TOO_LARGE));
+
+    buttonWithText("exportProgress.failureLog.exportSelectedSql")!.click();
+    await settle();
+
+    expect(mocks.exportLog).toHaveBeenCalledWith("exec-1", "sql", "dump-failures.sql", [{ fileIndex: 0, statementIndex: 1 }]);
+    expect(mocks.toast).toHaveBeenCalledWith("exportProgress.failureLog.exportSelectedSqlTooLarge", 5000);
+  });
+
+  it("disables Export SQL when the backend failure log is unavailable", async () => {
+    mocks.logInfo.mockResolvedValue({ status: "unavailable", reason: "disk full" });
+    await mountList({ failures: [failure(1)] });
+
+    expect(buttonWithText("exportProgress.failureLog.exportSql")!.disabled).toBe(true);
+    toggle(rowBox(0));
+    await settle();
+    expect(buttonWithText("exportProgress.failureLog.exportSelectedSql")!.disabled).toBe(true);
   });
 });

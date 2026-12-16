@@ -408,7 +408,15 @@ watch(
       <DialogFooter>
         <Button variant="outline" @click="showRenameObjectDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button
-          :disabled="!renameObjectName.trim() || renameObjectName.trim() === node.label || viewRenameExecuting || (isOracleViewRename && !viewRenamePlan?.executable) || (isOracleRoutineRename && !routineRenamePlan?.executable) || (isOracleTableRename && !tableRenamePlan?.executable)"
+          :disabled="
+            !renameObjectName.trim() ||
+            renameObjectName.trim() === node.label ||
+            viewRenameExecuting ||
+            (node.type === 'schema' && !renameObjectPreviewSql) ||
+            (isOracleViewRename && !viewRenamePlan?.executable) ||
+            (isOracleRoutineRename && !routineRenamePlan?.executable) ||
+            (isOracleTableRename && !tableRenamePlan?.executable)
+          "
           @click="confirmRenameObject"
         >
           {{ t("contextMenu.renameObject") }}

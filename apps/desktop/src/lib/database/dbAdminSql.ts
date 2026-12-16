@@ -5,7 +5,9 @@ import { createColumnDrafts, createForeignKeyDrafts, createIndexDrafts, createTr
 import type { BuildTableStructureChangeSqlOptions } from "@/lib/table/tableStructureEditorSql";
 import { tableDataCopyColumnOptions } from "@/lib/table/tableClipboard";
 import { isMissingKingbaseCatalogOid, isUnsupportedKingbaseTableComment } from "./kingbaseCatalogCompatibility";
+import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "./jdbcDialect";
 import { buildOceanbaseTableClone, type OceanbaseTableClone } from "./oceanbaseTableClone";
+import { isSystemSchemaName } from "./visibleDatabases";
 
 export interface DropObjectSqlOptions {
   databaseType?: DatabaseType;
@@ -553,8 +555,44 @@ export function buildDropSchemaSql(options: SchemaNameSqlOptions): Promise<strin
   return api.buildDropSchemaSql(options);
 }
 
-export function buildRenamePostgresSchemaSql(oldName: string, newName: string): string {
-  return `ALTER SCHEMA ${quotePostgresIdentifier(oldName)} RENAME TO ${quotePostgresIdentifier(newName)};`;
+const POSTGRES_FAMILY_SCHEMA_RENAME_DATABASE_TYPES: ReadonlySet<DatabaseType> = new Set(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "opengauss", "gbase8c"]);
+const POSTGRES_SCHEMA_RENAME_DRIVER_PROFILES = new Set(["postgres", "custom_postgres", "cloudberry", "opentenbase", "cockroachdb"]);
+// CockroachDB and KWDB reject `ALTER SCHEMA ... RENAME TO` on built-in schemas
+// including `public`, whereas standard PostgreSQL allows renaming `public`.
+const COCKROACH_PROTECTED_RENAME_SCHEMAS = new Set(["crdb_internal", "pg_extension", "public"]);
+
+export function supportsPostgresSchemaRename(connection?: JdbcDialectConnection): boolean {
+  if (!connection) return false;
+  const dbType = effectiveDatabaseTypeForConnection(connection);
+  if (!dbType || !POSTGRES_FAMILY_SCHEMA_RENAME_DATABASE_TYPES.has(dbType)) return false;
+  if (connection.db_type === "postgres") {
+    const profile = connection.driver_profile?.trim().toLowerCase();
+    if (profile && !POSTGRES_SCHEMA_RENAME_DRIVER_PROFILES.has(profile)) return false;
+  }
+  return true;
+}
+
+export function isProtectedPostgresSchemaForRename(connection: JdbcDialectConnection | undefined, schemaName: string): boolean {
+  const dbType = effectiveDatabaseTypeForConnection(connection);
+  if (isSystemSchemaName(dbType, schemaName)) return true;
+  const profile = connection?.driver_profile?.trim().toLowerCase();
+  if (dbType === "kwdb" || (dbType === "postgres" && profile === "cockroachdb")) {
+    return COCKROACH_PROTECTED_RENAME_SCHEMAS.has(schemaName.toLowerCase());
+  }
+  return false;
+}
+
+export function isValidPostgresSchemaRenameName(name: string): boolean {
+  return name.length > 0 && !name.startsWith("pg_") && !name.includes("\0") && new TextEncoder().encode(name).length <= 63;
+}
+
+export function buildRenamePostgresSchemaSql(oldName: string, newName: string, identifierQuote?: string): string {
+  const quote = identifierQuote?.trim() === "`" ? "`" : '"';
+  return `ALTER SCHEMA ${quoteSchemaRenameIdentifier(oldName, quote)} RENAME TO ${quoteSchemaRenameIdentifier(newName, quote)};`;
+}
+
+function quoteSchemaRenameIdentifier(value: string, quote: "`" | '"'): string {
+  return `${quote}${value.replaceAll(quote, quote + quote)}${quote}`;
 }
 
 export function damengDropSchemaExecutionSchema(username: string | null | undefined, targetSchema: string): string | null {

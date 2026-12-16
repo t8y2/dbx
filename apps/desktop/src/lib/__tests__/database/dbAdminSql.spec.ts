@@ -18,18 +18,22 @@ vi.mock("@/lib/backend/api", () => apiMock);
 import {
   buildDuplicateTableStructurePlan,
   buildMysqlTableMaintenanceSql,
+  buildRenamePostgresSchemaSql,
   buildVacuumTableSql,
   buildMysqlAutoIncrementSql,
   collectDuplicateTableColumnComments,
   damengDropSchemaExecutionSchema,
   damengDuplicateTableCreateOptions,
   duplicateTableStructureRequiresScript,
+  isProtectedPostgresSchemaForRename,
+  isValidPostgresSchemaRenameName,
   oracleDuplicateTableCreateOptions,
   sqlServerClonePrimaryKeyConstraintName,
   SQLSERVER_IDENTIFIER_MAX_LENGTH,
   summarizeMysqlTableMaintenanceResult,
   supportsMysqlAutoIncrement,
   supportsMysqlTableMaintenance,
+  supportsPostgresSchemaRename,
   tableAdminSqlOptionsForRow,
   truncateTableStatement,
 } from "@/lib/database/dbAdminSql";
@@ -988,5 +992,91 @@ describe("MySQL table maintenance", () => {
       message: "The storage engine for the table doesn't support repair",
     });
     expect(summarizeMysqlTableMaintenanceResult({ columns: [], rows: [] })).toEqual({ ok: true, message: "" });
+  });
+});
+
+describe("PostgreSQL-family schema rename", () => {
+  it("supports verified PostgreSQL-family database types, profiles, and inferred PG JDBC connections", () => {
+    for (const connection of [
+      { db_type: "postgres" },
+      { db_type: "postgres", driver_profile: "postgres" },
+      { db_type: "postgres", driver_profile: "custom_postgres" },
+      { db_type: "postgres", driver_profile: "cloudberry" },
+      { db_type: "postgres", driver_profile: "opentenbase" },
+      { db_type: "postgres", driver_profile: "cockroachdb" },
+      { db_type: "kingbase" },
+      { db_type: "highgo" },
+      { db_type: "opengauss" },
+      { db_type: "gaussdb" },
+      { db_type: "gaussdb", driver_profile: "gaussdb-m" },
+      { db_type: "vastbase" },
+      { db_type: "uxdb" },
+      { db_type: "redshift" },
+      { db_type: "kwdb" },
+      { db_type: "gbase8c" },
+      { db_type: "jdbc", connection_string: "jdbc:postgresql://localhost:5432/app" },
+      { db_type: "jdbc", connection_string: "jdbc:opengauss://localhost:5432/app" },
+      { db_type: "jdbc", connection_string: "jdbc:gaussdb://localhost:5432/app" },
+    ] as const) {
+      expect(supportsPostgresSchemaRename(connection as any), JSON.stringify(connection)).toBe(true);
+    }
+
+    for (const connection of [
+      undefined,
+      { db_type: "mysql" },
+      { db_type: "oracle" },
+      { db_type: "oceanbase-oracle" },
+      { db_type: "dameng" },
+      { db_type: "sqlserver" },
+      { db_type: "sqlite" },
+      { db_type: "duckdb" },
+      { db_type: "snowflake" },
+      { db_type: "yashandb" },
+      { db_type: "postgres", driver_profile: "unknown-pg-fork" },
+      { db_type: "jdbc", connection_string: "jdbc:oracle:thin:@localhost:1521:XE" },
+      { db_type: "jdbc", connection_string: "jdbc:mysql://localhost:3306/app" },
+      { db_type: "jdbc", connection_string: "jdbc:unknown://localhost/app" },
+    ] as const) {
+      expect(supportsPostgresSchemaRename(connection as any), JSON.stringify(connection)).toBe(false);
+    }
+  });
+
+  it("protects dialect-specific system schemas while allowing user schemas", () => {
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "pg_catalog")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "information_schema")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "pg_temp_2")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "public")).toBe(false);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres" }, "analytics")).toBe(false);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kingbase" }, "sys_catalog")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kingbase" }, "sys_temp_1")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kingbase" }, "sales")).toBe(false);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "opengauss" }, "dbe_perf")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "gaussdb" }, "cstore")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "vastbase" }, "blockchain")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "gbase8c" }, "dbe_sql_util")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "redshift" }, "pg_internal")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "redshift" }, "catalog_history")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "uxdb" }, "pg_catalog")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres", driver_profile: "cockroachdb" }, "crdb_internal")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres", driver_profile: "cockroachdb" }, "pg_extension")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres", driver_profile: "cockroachdb" }, "public")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "postgres", driver_profile: "cockroachdb" }, "app")).toBe(false);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kwdb" }, "public")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kwdb" }, "crdb_internal")).toBe(true);
+    expect(isProtectedPostgresSchemaForRename({ db_type: "kwdb" }, "app")).toBe(false);
+  });
+
+  it("validates schema names and quotes double-quote or backtick compatibility dialects", () => {
+    expect(isValidPostgresSchemaRenameName("")).toBe(false);
+    expect(isValidPostgresSchemaRenameName("pg_reserved")).toBe(false);
+    expect(isValidPostgresSchemaRenameName("bad\0name")).toBe(false);
+    expect(isValidPostgresSchemaRenameName("a".repeat(64))).toBe(false);
+    expect(isValidPostgresSchemaRenameName("中".repeat(22))).toBe(false);
+    expect(isValidPostgresSchemaRenameName("a".repeat(63))).toBe(true);
+    expect(isValidPostgresSchemaRenameName("中".repeat(21))).toBe(true);
+
+    expect(buildRenamePostgresSchemaSql('old"schema', 'new"schema')).toBe('ALTER SCHEMA "old""schema" RENAME TO "new""schema";');
+    expect(buildRenamePostgresSchemaSql("old_schema", "new_schema", '"')).toBe('ALTER SCHEMA "old_schema" RENAME TO "new_schema";');
+    expect(buildRenamePostgresSchemaSql("old`schema", "new`schema", "`")).toBe("ALTER SCHEMA `old``schema` RENAME TO `new``schema`;");
   });
 });

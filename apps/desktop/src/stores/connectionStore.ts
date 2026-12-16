@@ -5626,6 +5626,16 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  function applyOracleConnectMode(connectionId: string, mode: ConnectionConfig["oracle_connection_type"], fingerprint: string) {
+    if (!mode || mode === "tns") return fingerprint;
+    const current = getConfig(connectionId);
+    if (!current || current.db_type !== "oracle" || mode === current.oracle_connection_type) return fingerprint;
+    if (connectionConfigFingerprint(current) !== fingerprint) return fingerprint;
+    const updated = { ...current, oracle_connection_type: mode };
+    connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
+    return connectionConfigFingerprint(updated);
+  }
+
   async function syncMongoLegacyDriverFallback(connectionId: string, previousConfig: ConnectionConfig) {
     if (previousConfig.db_type !== "mongodb" || isMongoLegacyDriverProfile(previousConfig.driver_profile)) {
       return;
@@ -6119,7 +6129,15 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number, defaultRememberPassword = false): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean }> {
+  async function connectDbWithPasswordRetry(
+    config: ConnectionConfig,
+    localAttempt: number,
+    defaultRememberPassword = false,
+  ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
+    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
+      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
+      return { config, id: result.id, rememberPassword: false, oracleConnectVariant: result.oracleConnectVariant };
+    }
     try {
       const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
       return { config, id, rememberPassword: false };
@@ -6148,7 +6166,7 @@ export const useConnectionStore = defineStore("connection", () => {
     config = normalizeConnection(config);
     const passwordChangeState = passwordChangeReconnectRequired.get(config.id);
     if (passwordChangeState === "retiring") throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
-    const expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
     if (getBlockingDisconnectInFlight(config.id)) await waitForBlockingDisconnectInFlight(config.id);
     if (passwordChangeReconnectRequired.get(config.id) !== passwordChangeState) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     // 用户显式连接：清掉自动重连冷却，保证“点连接/重试”永远真的会再试一次。
@@ -6179,6 +6197,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
       await syncMongoLegacyDriverFallback(id, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
+      expectedConfigFingerprint = applyOracleConnectMode(id, connection.oracleConnectVariant, expectedConfigFingerprint);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
       if (config.db_type !== "plugin" && refreshMetadataBeforeReady) {
         // Kingbase parsing needs the live mode; DWS needs the current product version.
@@ -6681,7 +6700,7 @@ export const useConnectionStore = defineStore("connection", () => {
       recordConnectionError(connectionId, error);
       throw error;
     }
-    const expectedConfigFingerprint = connectionConfigFingerprint(config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(config);
     if (getBlockingDisconnectInFlight(connectionId)) await waitForBlockingDisconnectInFlight(connectionId);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     const existingConnect = connectInFlight.get(connectionId);
@@ -6723,6 +6742,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
       await syncMongoLegacyDriverFallback(connectionId, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
+      expectedConfigFingerprint = applyOracleConnectMode(connectionId, connection.oracleConnectVariant, expectedConfigFingerprint);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
       if (config.db_type !== "plugin" && refreshMetadataBeforeReady) {
         // Refresh mode/version before reconnect completion, never infer mode from version.

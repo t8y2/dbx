@@ -108,6 +108,53 @@ impl ConnectionTestResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleConnectVariant {
+    ServiceName,
+    Sid,
+    DescriptorServiceName,
+    DescriptorSid,
+    LegacyServiceName,
+}
+
+impl OracleConnectVariant {
+    pub fn from_config(config: &ConnectionConfig, database: &str) -> Option<Self> {
+        if config.db_type != DatabaseType::Oracle
+            || config.oracle_connection_type.as_deref().is_some_and(|mode| mode.eq_ignore_ascii_case("tns"))
+            || config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+            || database.trim().is_empty()
+        {
+            return None;
+        }
+        Some(match config.oracle_connection_type.as_deref() {
+            Some("sid") => Self::Sid,
+            Some("descriptor_service_name") => Self::DescriptorServiceName,
+            Some("descriptor_sid") => Self::DescriptorSid,
+            Some("legacy_service_name") => Self::LegacyServiceName,
+            _ => Self::ServiceName,
+        })
+    }
+
+    pub fn as_config_value(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::Sid => "sid",
+            Self::DescriptorServiceName => "descriptor_service_name",
+            Self::DescriptorSid => "descriptor_sid",
+            Self::LegacyServiceName => "legacy_service_name",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConnectResult {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseInfoEnvelope {

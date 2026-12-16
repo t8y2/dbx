@@ -288,6 +288,16 @@ describe("extractSqlParameters", () => {
     expect(substituteSqlParameters(sql, { actual: { kind: "number", value: "7" } }, { databaseType: "sqlserver" })).toBe("SELECT [column:inside], 7");
   });
 
+  it("recognizes shell parameters inside StarRocks array literals", () => {
+    const sql = "select array_max([1,${a}]);";
+    expect(extractSqlParameterDescriptors(sql, { databaseType: "starrocks" })).toEqual([{ key: "a", name: "a", syntax: "shell", token: "${a}" }]);
+    expect(substituteSqlParameters(sql, { a: { kind: "number", value: "7" } }, { databaseType: "starrocks" })).toBe("select array_max([1,7]);");
+  });
+
+  it.each(["clickhouse", "duckdb", "doris"] as const)("keeps shell parameters in array literals for %s", (databaseType) => {
+    expect(extractSqlParameters("select [1, ${item}, 3], :named", { databaseType })).toEqual(["item", "named"]);
+  });
+
   it.each(["sqlite", "jdbc", "access"] as const)("preserves bracketed identifiers for %s", (databaseType) => {
     expect(extractSqlParameters("SELECT [column:inside], :actual", { databaseType })).toEqual(["actual"]);
   });

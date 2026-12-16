@@ -21,6 +21,9 @@ const connectionStore = {
     return new Set(this.selectedTreeNodeIds);
   },
   canUseLoadedTreeNodeToggle: vi.fn(() => true),
+  isTreeNodeChildrenLoaded: vi.fn((_nodeId: string) => false),
+  sidebarTableSearchQueries: {} as Record<string, string>,
+  toggleConnectionGroupCollapsed: vi.fn(),
   releaseCollapsedTreeNodeChildren: vi.fn(),
   getConfig: vi.fn(() => ({ db_type: "mysql", name: "connection" })),
   getEtcdAccessCapabilities: vi.fn(() => ({ admin: true, writable: true, writePermissions: null })),
@@ -110,6 +113,8 @@ afterEach(() => {
   connectionStore.connectionMultiSelectActive = false;
   vi.clearAllMocks();
   connectionStore.canUseLoadedTreeNodeToggle.mockReturnValue(true);
+  connectionStore.isTreeNodeChildrenLoaded.mockReturnValue(false);
+  connectionStore.sidebarTableSearchQueries = {};
   connectionStore.getConfig.mockReturnValue({ db_type: "mysql", name: "connection" });
   connectionStore.getEtcdAccessCapabilities.mockReturnValue({ admin: true, writable: true, writePermissions: null });
 });
@@ -310,5 +315,84 @@ describe("SidebarTreeRuntimeHost arrow navigation", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(typeNode.isExpanded).toBe(true);
     expect(connectionStore.selectedTreeNodeId).toBe("address");
+  });
+
+  it("ArrowRight ignores an empty connection-group and a loaded zero-child node, while still expanding an unloaded zero-child node", async () => {
+    const emptyGroup: TreeNode = {
+      id: "grp-empty",
+      label: "Empty Group",
+      type: "connection-group",
+      isExpanded: false,
+      children: [],
+    };
+    const loadedEmptyViews: TreeNode = {
+      id: "mysql:basic:__views",
+      label: "tree.views",
+      type: "group-views",
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded: false,
+      children: [],
+    };
+    const unloadedProcs: TreeNode = {
+      id: "mysql:basic:__procedures",
+      label: "tree.procedures",
+      type: "group-procedures",
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded: false,
+      children: [],
+    };
+    const tree = [emptyGroup, loadedEmptyViews, unloadedProcs];
+    connectionStore.treeNodes = tree;
+    connectionStore.connectedIds.add("mysql");
+    connectionStore.canUseLoadedTreeNodeToggle.mockImplementation((n: TreeNode) => n.id === loadedEmptyViews.id);
+    connectionStore.isTreeNodeChildrenLoaded.mockImplementation((id: string) => id === loadedEmptyViews.id);
+
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(
+      defineComponent({
+        setup() {
+          provide(sidebarTreeContextKey, {
+            getVisibleNodes: () => tree,
+            getVisibleNodeIndex: (id) => tree.findIndex((item) => item.id === id),
+            getVisibleFlatNodes: () => flattenTree(tree),
+            focusTreeNode: vi.fn(),
+          });
+          return () => h(SidebarTreeRuntimeHost, { ref: host, node: emptyGroup, depth: 0 });
+        },
+      }),
+    );
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+
+    // 1. Empty connection group: ArrowRight does nothing
+    selectNode(emptyGroup.id);
+    const groupEvent = arrowEvent("ArrowRight");
+    host.value?.handleRowKeydown(emptyGroup, groupEvent);
+    await nextTick();
+    expect(groupEvent.defaultPrevented).toBe(false);
+    expect(emptyGroup.isExpanded).toBe(false);
+    expect(connectionStore.toggleConnectionGroupCollapsed).not.toHaveBeenCalled();
+
+    // 2. Loaded node with 0 children: ArrowRight does nothing
+    selectNode(loadedEmptyViews.id);
+    const loadedEvent = arrowEvent("ArrowRight");
+    host.value?.handleRowKeydown(loadedEmptyViews, loadedEvent);
+    await nextTick();
+    expect(loadedEvent.defaultPrevented).toBe(false);
+    expect(loadedEmptyViews.isExpanded).toBe(false);
+    expect(connectionStore.loadObjectGroupChildren).not.toHaveBeenCalled();
+
+    // 3. Unloaded node with 0 children: ArrowRight expands & loads
+    selectNode(unloadedProcs.id);
+    const unloadedEvent = arrowEvent("ArrowRight");
+    host.value?.handleRowKeydown(unloadedProcs, unloadedEvent);
+    await nextTick();
+    expect(unloadedEvent.defaultPrevented).toBe(true);
+    expect(connectionStore.loadObjectGroupChildren).toHaveBeenCalledWith(unloadedProcs, undefined);
   });
 });

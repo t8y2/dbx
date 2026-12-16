@@ -5134,3 +5134,127 @@ test("table and column completions can be searched by comments (#12033)", () => 
   assert.ok(userLogIndex >= 0 && historyIndex >= 0);
   assert.ok(userLogIndex < historyIndex, "Name match should rank ahead of comment match");
 });
+
+test("qualifies multi-table UPDATE columns across MySQL JOIN/comma forms and keeps PostgreSQL SET LHS bare (#16787)", () => {
+  const updateTables = [
+    { name: "orders", type: "table" as const },
+    { name: "users", type: "table" as const },
+  ];
+  const updateColumns = new Map([
+    [
+      "orders",
+      [
+        { name: "id", table: "orders", dataType: "bigint" },
+        { name: "user_id", table: "orders", dataType: "bigint" },
+        { name: "status", table: "orders", dataType: "varchar(32)" },
+        { name: "amount", table: "orders", dataType: "decimal(10,2)" },
+      ],
+    ],
+    [
+      "users",
+      [
+        { name: "id", table: "users", dataType: "bigint" },
+        { name: "status", table: "users", dataType: "varchar(32)" },
+        { name: "email", table: "users", dataType: "varchar(128)" },
+      ],
+    ],
+  ]);
+
+  const commaSetRhs = "UPDATE orders o, users u SET o.status = e";
+  const commaSetRhsItems = buildSqlCompletionItems(commaSetRhs, commaSetRhs.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaSetRhsItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const commaWhere = "UPDATE orders o, users u SET o.status = u.status WHERE e";
+  const commaWhereItems = buildSqlCompletionItems(commaWhere, commaWhere.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(commaWhereItems.find((item) => item.type === "column" && item.label === "u.email")?.apply, "u.email");
+
+  const pgSetLhs = "UPDATE orders o SET s FROM users u WHERE o.user_id = u.id";
+  const pgSetLhsItems = buildSqlCompletionItems(pgSetLhs, "UPDATE orders o SET s".length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "postgres",
+    dialect: "postgres",
+  });
+  assert.equal(pgSetLhsItems.find((item) => item.type === "column" && item.label === "status")?.apply, "status");
+  assert.equal(
+    pgSetLhsItems.some((item) => item.type === "column" && item.label.includes(".")),
+    false,
+  );
+
+  const singleUpdate = "UPDATE orders o SET a";
+  const singleUpdateItems = buildSqlCompletionItems(singleUpdate, singleUpdate.length, {
+    tables: updateTables,
+    columnsByTable: updateColumns,
+    databaseType: "mysql",
+    dialect: "mysql",
+  });
+  assert.equal(singleUpdateItems.find((item) => item.type === "column" && item.label === "amount")?.apply, "amount");
+});
+
+test("offers SAP HANA regex templates, MySQL 8 window/JSON functions, and FROM JSON_TABLE (#16951)", () => {
+  const hanaRegex = buildSqlCompletionItems("SELECT SUBSTRING_REG", "SELECT SUBSTRING_REG".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "saphana",
+  }).find((item) => item.type === "function" && item.label === "SUBSTRING_REGEXPR");
+  assert.equal(hanaRegex?.apply, "SUBSTRING_REGEXPR(${pattern} IN ${string})");
+
+  const mysqlCume = buildSqlCompletionItems("SELECT CUME_D", "SELECT CUME_D".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "CUME_DIST");
+  assert.equal(mysqlCume?.apply, "CUME_DIST() OVER (PARTITION BY ${col} ORDER BY ${col})");
+
+  const mysqlJsonOverlaps = buildSqlCompletionItems("SELECT JSON_OVER", "SELECT JSON_OVER".length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType: "mysql",
+  }).find((item) => item.type === "function" && item.label === "JSON_OVERLAPS");
+  assert.ok(mysqlJsonOverlaps);
+
+  for (const databaseType of ["saphana", "mysql"] as const) {
+    const jsonTable = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      tables: [],
+      columnsByTable: new Map(),
+      databaseType,
+    }).find((item) => item.type === "function" && item.label === "JSON_TABLE");
+    assert.equal(jsonTable?.apply, "JSON_TABLE(${expr}, ${path} COLUMNS (${column} ${type} PATH ${column_path}))");
+  }
+});
+
+test("ranks SQL clause keywords above functions after table references in MySQL and SAP HANA (#16951)", () => {
+  const cases: Array<[DatabaseType, string, string]> = [
+    ["mysql", "SELECT * FROM users w", "WHERE"],
+    ["mysql", "SELECT * FROM users ord", "ORDER"],
+    ["mysql", "SELECT * FROM users g", "GROUP"],
+    ["mysql", "SELECT * FROM users left", "LEFT"],
+    ["saphana", "SELECT * FROM users w", "WHERE"],
+    ["saphana", "SELECT * FROM users o", "ORDER"],
+    ["saphana", "SELECT * FROM users g", "GROUP"],
+    ["saphana", "SELECT * FROM users left", "LEFT"],
+  ];
+  for (const [databaseType, sql, expectedKeyword] of cases) {
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables,
+      columnsByTable,
+      databaseType,
+    });
+    const keywordIndex = items.findIndex((item) => item.type === "keyword" && item.label === expectedKeyword);
+    const firstFunctionIndex = items.findIndex((item) => item.type === "function");
+    assert.ok(keywordIndex >= 0, `expected ${expectedKeyword} for ${databaseType}: ${sql}`);
+    if (firstFunctionIndex >= 0) {
+      assert.ok(keywordIndex < firstFunctionIndex, `${expectedKeyword} should rank ahead of functions for ${databaseType}: ${sql}`);
+    }
+  }
+});

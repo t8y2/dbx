@@ -213,7 +213,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
                   action: actions.executeAllFromContextMenu,
                   disabled: !canExecuteContextSql,
                   icon: FastForward,
-                  shortcut: shortcuts.executeAllSql,
+                  shortcut: state.selectedSql ? undefined : shortcuts.executeAllSql,
                 },
               ]
             : []),

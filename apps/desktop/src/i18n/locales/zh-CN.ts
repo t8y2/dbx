@@ -12017,7 +12017,7 @@ export default withEnglishFallback({
     queryResultExportFileNameSourceTabTitle: "查询页签名（SQL 文件名）",
     performanceSection: "性能",
     shortcutExecuteSql: "执行 SQL",
-    shortcutExecuteAllSql: "执行全部 SQL",
+    shortcutExecuteAllSql: "执行选中 SQL，未选中时执行全部",
     shortcutExecuteSqlInNewResultTab: "在新结果标签页中执行 SQL",
     shortcutFind: "查找",
     shortcutGotoLine: "跳转到行",

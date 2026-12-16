@@ -1518,8 +1518,14 @@ SELECT @value AS Message;`;
       onExecutionCancelled,
     });
 
-    await execution.tryExecute(undefined, { editorViewportRequestId: 11 });
+    const fullSql = firstSql + ";\n" + secondSql;
+    const selection = { fullSql, selectedSql: firstSql, selectionFrom: 0, selectionTo: firstSql.length, cursorPos: firstSql.length, executionScope: "selection" as const };
+    const blank = await execution.tryExecute({ ...selection, selectedSql: "\n", selectionFrom: firstSql.length + 1, selectionTo: firstSql.length + 2 });
+    expect(blank).toMatchObject({ status: "not-started", reason: "empty-sql" });
+    expect(execution.showSqlParameterDialog.value).toBe(false);
+    await execution.tryExecute(selection, { editorViewportRequestId: 11 });
     expect(execution.showSqlParameterDialog.value).toBe(true);
+    expect(execution.sqlParameterExecutionScope.value).toBe("selection");
     expect(execution.sqlParameterSourceSql.value).toBe(firstSql);
     expect(onDeferredExecutionSettled).not.toHaveBeenCalled();
 
@@ -1530,6 +1536,7 @@ SELECT @value AS Message;`;
 
     expect(outcome).toEqual({ status: "not-started", reason: "blocked", tabId: "tab-1" });
     expect(execution.showSqlParameterDialog.value).toBe(true);
+    expect(execution.sqlParameterExecutionScope.value).toBe("selection");
     expect(execution.sqlParameterSourceSql.value).toBe(firstSql);
     expect(onDeferredExecutionSettled).not.toHaveBeenCalled();
     expect(onExecutionCancelled).not.toHaveBeenCalledWith(11);

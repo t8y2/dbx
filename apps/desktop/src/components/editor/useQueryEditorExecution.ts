@@ -75,7 +75,9 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecuteFromView(currentView: EditorViewType, options: RequestExecuteOptions) {
-    if (!options.ignoreSelection && !options.forceExecuteAll && hasManualExecutionSelection(currentView)) {
+    // The script shortcut overrides the configured cursor mode. Only explicit
+    // "Execute all" commands also override a manual selection.
+    if (!options.ignoreSelection && hasManualExecutionSelection(currentView)) {
       // Capture every range before focus can resync the native selection.
       const snapshot = sqlExecutionSnapshotFromView(currentView);
       currentView.focus();
@@ -87,6 +89,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     if (!supportsExecutionTargetPicker(props.databaseType)) {
       const snapshot = options.forceExecuteAll
         ? sqlExecutionSnapshotForRange(currentView, {
+            kind: "all",
             sql: currentView.state.doc.toString(),
             from: 0,
             to: currentView.state.doc.length,
@@ -103,7 +106,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     if (candidates.length === 0) {
       if (executeMode === "current") toast(t("editor.noExecutableStatementAtCursor"), 3000);
       else if (doc.trim()) {
-        emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, { sql: doc, from: 0, to: doc.length }), options.openInNewResultTab, options.noClientTimeout);
+        emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, { kind: "all", sql: doc, from: 0, to: doc.length }), options.openInNewResultTab, options.noClientTimeout);
       }
       return true;
     }
@@ -132,7 +135,9 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // configured "current" target alone no longer describes them all.
     const hasNestedCandidates = candidates.some((item) => item.kind === "nested");
     if (options.bypassPicker || options.forceExecuteAll || !settingsStore.editorSettings.showExecutionTargetPicker || (!hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions) && !hasNestedCandidates)) {
-      emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab, options.noClientTimeout);
+      const snapshot = sqlExecutionSnapshotForRange(currentView, candidate);
+      if (executeMode === "all") snapshot.executionScope = "all";
+      emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
     closePicker();
@@ -198,6 +203,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // script so statements can share session state (for example, MySQL SET @var).
     return {
       ...sqlExecutionSnapshotForRange(currentView, {
+        kind: ranges.some((range) => !range.empty) ? "selection" : undefined,
         sql: ranges.map(({ from, to }) => currentView.state.sliceDoc(from, to)).join("\n"),
         from: ranges[0]!.from,
         to: ranges[ranges.length - 1]!.to,
@@ -206,13 +212,14 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     };
   }
 
-  function sqlExecutionSnapshotForRange(currentView: EditorViewType, range: Pick<SqlExecutionCandidate, "sql" | "from" | "to">): SqlExecutionSnapshot {
+  function sqlExecutionSnapshotForRange(currentView: EditorViewType, range: Pick<SqlExecutionCandidate, "sql" | "from" | "to"> & { kind?: SqlExecutionSnapshot["executionScope"] }): SqlExecutionSnapshot {
     return {
       fullSql: currentView.state.doc.toString(),
       selectedSql: range.sql,
       cursorPos: currentView.state.selection.main.head,
       selectionFrom: range.from,
       selectionTo: range.to,
+      executionScope: range.kind,
       ...(props.databaseType === "jdbc" ? { syntaxDialect: sqlStatementParameterOptions()?.syntaxDialect } : {}),
     };
   }

@@ -377,7 +377,7 @@ describe("QueryEditor component split integration", () => {
     settingsStore.editorSettings.executeMode = executeMode;
     view.dispatch({ selection: EditorSelection.range(10, 18) });
     const snapshot = editor.captureExecutionSnapshot();
-    expect(snapshot).toEqual({ fullSql: props.modelValue, selectedSql: "SELECT 2", cursorPos: 18, selectionFrom: 10, selectionTo: 18 });
+    expect(snapshot).toEqual({ fullSql: props.modelValue, selectedSql: "SELECT 2", cursorPos: 18, selectionFrom: 10, selectionTo: 18, executionScope: "selection" });
     expect(editor.requestExecute()).toBe(true);
     expect(onExecute).toHaveBeenLastCalledWith(snapshot);
     view.dispatch({ selection: { anchor: 0 } });
@@ -410,6 +410,10 @@ describe("QueryEditor component split integration", () => {
     view.dispatch({ selection });
     expect(editor.requestExecuteInNewResultTab()).toBe(true);
     expect(onExecuteInNewResultTab).toHaveBeenCalledExactlyOnceWith(snapshot);
+    view.dispatch({ selection });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledTimes(3);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
     expect(editor.requestExecuteAll()).toBe(true);
     expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
   });
@@ -425,6 +429,21 @@ describe("QueryEditor component split integration", () => {
     expect(source.selectedSql).toBe(executeMode === "current" ? "SELECT 2" : props.modelValue);
     expect(source.selectionFrom).toBe(executeMode === "current" ? 10 : 0);
     expect(source.selectionTo).toBe(executeMode === "current" ? 18 : props.modelValue.length);
+  });
+
+  it.each(["current", "all"] as const)("runs the selection or the entire script with Alt+X in %s mode", async (executeMode) => {
+    const { host, view, props, settingsStore, onExecute } = await mountEditor();
+    settingsStore.editorSettings.executeMode = executeMode;
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    const executeScript = () => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    view.dispatch({ selection: EditorSelection.range(10, 18) });
+    executeScript();
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: "SELECT 2", selectionFrom: 10, selectionTo: 18, executionScope: "selection" }));
+    view.dispatch({ selection: { anchor: 12 } });
+    executeScript();
+    expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue, executionScope: "all" }));
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
   });
 
   it.each(["current", "all"] as const)("executes the full document despite a selection and the %s execution mode", async (executeMode) => {
@@ -513,7 +532,14 @@ describe("QueryEditor component split integration", () => {
     settingsStore.editorSettings.showExecutionTargetPicker = true;
     expect(editor.requestExecute()).toBe(true);
     await nextTick();
-    expect(onExecute).toHaveBeenCalledWith({ fullSql: props.modelValue, selectedSql: databaseType === "mongodb" ? "" : props.modelValue, cursorPos: 0, selectionFrom: 0, selectionTo: databaseType === "mongodb" ? 0 : props.modelValue.length });
+    expect(onExecute).toHaveBeenCalledWith({
+      fullSql: props.modelValue,
+      selectedSql: databaseType === "mongodb" ? "" : props.modelValue,
+      cursorPos: 0,
+      selectionFrom: 0,
+      selectionTo: databaseType === "mongodb" ? 0 : props.modelValue.length,
+      executionScope: databaseType === "mongodb" ? undefined : "all",
+    });
     expect(host.querySelector('[role="listbox"]')).toBeNull();
     expect(await editor.pasteClipboardAsSqlInCondition()).toBe(false);
   });

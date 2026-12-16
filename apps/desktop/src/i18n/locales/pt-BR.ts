@@ -11876,7 +11876,7 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "Aplica-se apenas a uma barra de abas no topo ou na base com agrupamento ativado: os grupos ocupam uma linha própria e as abas do grupo selecionado aparecem na linha seguinte.",
     linuxFloatingFrame: "Efeito de transparência da janela",
     linuxFloatingFrameDescription: "Ativa automaticamente bordas transparentes em desktops compatíveis. Pode ser desativado se a janela piscar; entra em vigor após aplicar e reiniciar o DBX. As configurações de variáveis de ambiente têm prioridade.",
-    shortcutExecuteAllSql: "Executar todo o SQL",
+    shortcutExecuteAllSql: "Executar a seleção ou todo o SQL se nada estiver selecionado",
     showConnectionGroupPath: "Mostrar caminho completo do grupo da conexão de consulta",
     snippetCompletionSingleLine: "Inserir snippets de conclusão em linha única",
     snippetCompletionSingleLineDescription: "Insere em uma só linha apenas os snippets SQL integrados sem alterações. Os snippets personalizados ou editados mantêm as quebras de linha.",

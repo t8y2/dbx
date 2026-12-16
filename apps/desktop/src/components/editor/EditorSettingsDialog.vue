@@ -100,6 +100,7 @@ import {
   type DisconnectTabHandlingMode,
   type DeleteConnectionTabHandlingMode,
   type DeepLinkConnectionConfirmMode,
+  type AutoConnectAfterCreateMode,
   type DuplicateTabTitleMode,
   type ConnectionTabTitleFormat,
   type DataTabReuseMode,
@@ -1130,6 +1131,7 @@ const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsSto
 const editDeleteConnectionTabHandlingMode = ref<DeleteConnectionTabHandlingMode>(settingsStore.editorSettings.deleteConnectionTabHandlingMode);
 const editRememberConnectionDatabaseOnDelete = ref(settingsStore.editorSettings.rememberConnectionDatabaseOnDelete);
 const editDeepLinkConnectionConfirmMode = ref<DeepLinkConnectionConfirmMode>(settingsStore.editorSettings.deepLinkConnectionConfirmMode);
+const editAutoConnectAfterCreateMode = ref<AutoConnectAfterCreateMode>(settingsStore.editorSettings.autoConnectAfterCreateMode);
 const editDuplicateTabTitleMode = ref<DuplicateTabTitleMode>(settingsStore.editorSettings.duplicateTabTitleMode);
 const editConnectionTabTitleFormat = ref<ConnectionTabTitleFormat>(settingsStore.editorSettings.connectionTabTitleFormat);
 // 「记住的连接名 → 数据库」是累积数据而非偏好设置，不进弹窗草稿；这里直接读写 store，
@@ -1264,6 +1266,18 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
   }
 
   return "deepLinkConnectionConfirmModeAlwaysDescription";
+});
+const autoConnectAfterCreateModeDescriptionKey = computed(() => {
+  switch (editAutoConnectAfterCreateMode.value) {
+    case "off":
+      return "autoConnectAfterCreateModeOffDescription";
+    case "deepLink":
+      return "autoConnectAfterCreateModeDeepLinkDescription";
+    case "all":
+      return "autoConnectAfterCreateModeAllDescription";
+  }
+
+  return "autoConnectAfterCreateModeAllDescription";
 });
 const duplicateTabTitleModeDescriptionKey = computed(() => (editDuplicateTabTitleMode.value === "connection" ? "duplicateTabTitleModeConnectionDescription" : "duplicateTabTitleModeOrdinalDescription"));
 const connectionTabTitleFormatDescriptionKey = computed(() => (editConnectionTabTitleFormat.value === "user-at-connection" ? "connectionTabTitleFormatUserAtConnectionDescription" : "connectionTabTitleFormatConnectionDescription"));
@@ -1581,6 +1595,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode.value,
     rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete.value,
     deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode.value,
+    autoConnectAfterCreateMode: editAutoConnectAfterCreateMode.value,
     duplicateTabTitleMode: editDuplicateTabTitleMode.value,
     connectionTabTitleFormat: editConnectionTabTitleFormat.value,
     dataTabReuseMode: editDataTabReuseMode.value,
@@ -2461,6 +2476,7 @@ function syncEditorSettingsDraftFromStore() {
   editDeleteConnectionTabHandlingMode.value = settingsStore.editorSettings.deleteConnectionTabHandlingMode;
   editRememberConnectionDatabaseOnDelete.value = settingsStore.editorSettings.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = settingsStore.editorSettings.deepLinkConnectionConfirmMode;
+  editAutoConnectAfterCreateMode.value = settingsStore.editorSettings.autoConnectAfterCreateMode;
   editDuplicateTabTitleMode.value = settingsStore.editorSettings.duplicateTabTitleMode;
   editConnectionTabTitleFormat.value = settingsStore.editorSettings.connectionTabTitleFormat;
   editDataTabReuseMode.value = settingsStore.editorSettings.dataTabReuseMode;
@@ -2670,6 +2686,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode,
   rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete,
   deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode,
+  autoConnectAfterCreateMode: editAutoConnectAfterCreateMode,
   duplicateTabTitleMode: editDuplicateTabTitleMode,
   connectionTabTitleFormat: editConnectionTabTitleFormat,
   dataTabReuseMode: editDataTabReuseMode,
@@ -3352,6 +3369,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDeleteConnectionTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.deleteConnectionTabHandlingMode;
     editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
     editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
+    editAutoConnectAfterCreateMode.value = DEFAULT_EDITOR_SETTINGS.autoConnectAfterCreateMode;
     editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
     editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
@@ -10987,6 +11005,27 @@ onUnmounted(() => {
                 </Select>
                 <p class="text-xs text-muted-foreground">
                   {{ t(`settings.${deepLinkConnectionConfirmModeDescriptionKey}`) }}
+                </p>
+              </div>
+              <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="auto-connect-after-create-mode">{{ t("settings.autoConnectAfterCreateMode") }}</Label>
+                  <HelpTooltip :label="t('settings.autoConnectAfterCreateMode')">
+                    {{ t("settings.autoConnectAfterCreateModeDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editAutoConnectAfterCreateMode" @update:model-value="(value) => (editAutoConnectAfterCreateMode = value as AutoConnectAfterCreateMode)">
+                  <SelectTrigger id="auto-connect-after-create-mode" class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="off">{{ t("settings.autoConnectAfterCreateModeOff") }}</SelectItem>
+                    <SelectItem value="deepLink">{{ t("settings.autoConnectAfterCreateModeDeepLink") }}</SelectItem>
+                    <SelectItem value="all">{{ t("settings.autoConnectAfterCreateModeAll") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-muted-foreground">
+                  {{ t(`settings.${autoConnectAfterCreateModeDescriptionKey}`) }}
                 </p>
               </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">

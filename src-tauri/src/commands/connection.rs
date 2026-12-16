@@ -1696,7 +1696,13 @@ async fn drop_mq_adapters_for_connection_ids(_state: &AppState, _connection_ids:
 
 async fn remove_connection_pools_for_connection_ids(state: &AppState, connection_ids: &[String]) {
     for connection_id in connection_ids {
-        state.remove_connection_pools_detached(connection_id).await;
+        // Bastion/SSO logins are single-use: if a config save drops this pool and a
+        // background reconnect logs in again before the old session's COM_QUIT finished,
+        // the proxy answers `ERROR 1043 bad handshake` and burns the fresh token. Wait
+        // for the close to complete before the save command returns.
+        if let Err(error) = state.remove_connection_pools_detached_and_wait(connection_id).await {
+            log::warn!("[config-sync] failed to close pool for {connection_id}: {error}");
+        }
     }
 }
 
@@ -2660,9 +2666,15 @@ async fn connect_db_inner(
     // 重连）只替换池条目，完全跳过旧池拆除——close 会向 sidecar 发
     // connection/disconnect，其语义是"删注册表 + 杀掉该连接全部会话"，会把
     // 同连接其他 tab 的活跃终端一起杀死。用户显式断开仍走 disconnect_db 的
-    // 完整关闭路径（会发 disconnect）。其他类型维持 detached 关闭不变。
+    // 完整关闭路径（会发 disconnect）。
+    //
+    // MySQL 等待旧池真正关闭后再登录：堡垒机（SSO 令牌即用户名）对同一资产只接受一个
+    // 登录代次，旧会话没关完就发起的新登录会被回成 `ERROR 1043 (08S01): bad handshake`，
+    // 且新令牌就此作废。其余类型维持后台关闭，避免阻塞连接。
     if db_config.db_type == DatabaseType::Plugin {
         state.drop_connection_pools_without_close_checked(&id).await?;
+    } else if db_config.db_type == DatabaseType::Mysql {
+        state.remove_connection_pools_detached_and_wait(&id).await?;
     } else {
         state.remove_connection_pools_detached_checked(&id).await?;
     }

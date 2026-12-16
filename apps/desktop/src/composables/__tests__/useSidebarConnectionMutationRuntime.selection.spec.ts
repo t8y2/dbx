@@ -512,6 +512,8 @@ describe("sidebar connection duplication", () => {
     expect(copy.id).not.toBe("conn-1");
     expect(copy.transport_layers[0]).not.toHaveProperty("local_port");
     expect(groupId).toBe("group-1");
+    expect(store.addConnection).toHaveBeenCalledWith(copy, groupId);
+    expect(store.ensureConnected).not.toHaveBeenCalled();
     expect(source.transport_layers?.[0]).toMatchObject({ local_port: 4059 });
   });
 });

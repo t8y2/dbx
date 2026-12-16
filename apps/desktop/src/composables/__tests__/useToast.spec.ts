@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useToast } from "@/composables/useToast";
+import { dismissConnectingToast, showConnectingToast, useToast } from "@/composables/useToast";
 
 describe("toast lifetime", () => {
   beforeEach(() => {
@@ -80,5 +80,47 @@ describe("toast lifetime", () => {
     state.dismissToast();
     expect(state.visible.value).toBe(false);
     expect(state.action.value).toBeUndefined();
+  });
+});
+
+describe("connecting toast", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    dismissConnectingToast("conn-toast-test");
+    const state = useToast();
+    state.dismissToast();
+    for (const message of state.persistentMessages?.value ?? []) state.dismissToast(message.id);
+  });
+
+  afterEach(() => {
+    dismissConnectingToast("conn-toast-test");
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("shows a persistent loading toast and dismisses it immediately on settle", () => {
+    const state = useToast();
+    showConnectingToast("conn-toast-test", "Connecting to db");
+    expect(state.persistentMessages.value.map((entry) => entry.message)).toEqual(["Connecting to db"]);
+
+    dismissConnectingToast("conn-toast-test");
+    expect(state.persistentMessages.value).toEqual([]);
+  });
+
+  it("replaces a stale connecting toast and only dismisses the current one", () => {
+    const state = useToast();
+    showConnectingToast("conn-toast-test", "First connection");
+    showConnectingToast("conn-toast-test", "Second connection");
+    expect(state.persistentMessages.value.map((entry) => entry.message)).toEqual(["Second connection"]);
+
+    dismissConnectingToast("conn-toast-test");
+    expect(state.persistentMessages.value).toEqual([]);
+  });
+
+  it("falls back to the timeout when no settle arrives", () => {
+    const state = useToast();
+    showConnectingToast("conn-toast-test", "Connecting to db");
+    vi.advanceTimersByTime(30_000);
+    expect(state.persistentMessages.value).toEqual([]);
   });
 });

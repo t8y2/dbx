@@ -67,7 +67,7 @@ import { normalizeRedisKeyTemplates, redisKeyTemplatesToTextarea } from "@/lib/r
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { REDIS_VALUE_PREVIEW_LIMIT_KIB_MAX, REDIS_VALUE_PREVIEW_LIMIT_KIB_MIN, normalizeRedisValuePreviewLimitKiB } from "@/lib/redis/redisValuePreviewLimit";
 import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalIdleDisconnectSecs, normalizeGlobalKeepaliveIntervalSecs, normalizeGlobalQueryTimeoutSecs, normalizeGlobalWriteTimeoutSecs, useSettingsStore } from "@/stores/settingsStore";
-import { useToast } from "@/composables/useToast";
+import { dismissConnectingToast, showConnectingToast, useToast } from "@/composables/useToast";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import PluginConnectionFields from "@/components/plugins/PluginConnectionFields.vue";
 import PluginIcon from "@/components/plugins/PluginIcon.vue";
@@ -120,6 +120,7 @@ import {
   type ConnectionDeepLinkDraft,
   type ConnectionDeepLinkUpdate,
 } from "@/lib/connection/connectionDeepLink";
+import { shouldAutoConnectAfterCreate } from "@/lib/connection/connectionAutoConnect";
 import { connectionUrlPlaceholder as getUrlPlaceholder } from "@/lib/connection/connectionPresentation";
 import { MYSQL_DATA_CHARSETS, mysqlDataCharset, setMysqlDataCharset, mysqlDataCharsetValidation, supportsMysqlDataCharset } from "@/lib/connection/mysqlDataCharset";
 import { parseGaussdbHosts, serializeGaussdbHosts, type GaussdbHostEntry } from "@/lib/connection/gaussdbHosts";
@@ -403,6 +404,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   connectStarted: [name: string];
   connectSucceeded: [name: string];
+  connectSettled: [name: string];
   connectFailed: [message: string];
   openDriverStore: [focus?: DriverStoreFocus];
   openTunnelProfileSettings: [];
@@ -3339,13 +3341,19 @@ function switchGbaseProfile(profile: GbaseProfile) {
 }
 
 let applyingConnectionUpdate = false;
-let appliedConnectionUpdate: ConnectionEditPrefill | null = null;
+const appliedConnectionUpdate = shallowRef<ConnectionEditPrefill | null>(null);
 
 /**
  * 免确认保存的去重键。必须早于下面这个 `immediate` watcher 声明——更新链接的
  * 自动保存就在该 watcher 里触发，晚声明会命中 TDZ。
  */
 const submittedAutoCreatePrefillKey = ref<string | null>(null);
+
+/**
+ * 当前这次「新建」是否由连接深链发起（外部唤起，或在连接弹窗里粘贴 `dbx://connection/new`）。
+ * 连接配置本身不带来源标记，只在弹窗生命周期里记录，供「新建连接后自动连接」判定使用。
+ */
+const createdFromDeepLink = ref(false);
 
 function finishApplyingConnectionUpdate() {
   void nextTick(() => {
@@ -3358,8 +3366,9 @@ function finishApplyingConnectionUpdate() {
 // the user edits the port away from the patched value, or the patch targeted
 // another connection, the flag is re-derived from the form like any edit.
 function connectionUpdateExternalConfigPreserved(config: Pick<ConnectionConfig, "id" | "port">): boolean {
-  if (!appliedConnectionUpdate || appliedConnectionUpdate.connectionId !== config.id) return false;
-  const patchedPort = appliedConnectionUpdate.patch.port;
+  const update = appliedConnectionUpdate.value;
+  if (!update || update.connectionId !== config.id) return false;
+  const patchedPort = update.patch.port;
   return patchedPort === undefined || patchedPort === config.port;
 }
 
@@ -3387,7 +3396,7 @@ watch(
     editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
-      appliedConnectionUpdate = connectionUpdate;
+      appliedConnectionUpdate.value = connectionUpdate;
       if (connectionUpdate) applyingConnectionUpdate = true;
       clearSavedDatabaseInfo();
       const legacyConfig = config as LegacyConnectionConfig;
@@ -3568,7 +3577,7 @@ watch(
         if (open.value && props.editConfig?.id === config.id && !props.updatePrefill) applySavedDatabaseInfo(config);
       });
     } else {
-      appliedConnectionUpdate = null;
+      appliedConnectionUpdate.value = null;
       clearSavedDatabaseInfo();
       editingId.value = null;
       selectedConnectionGroupId.value = initialConnectionGroupId();
@@ -5121,15 +5130,18 @@ function applyConnectionUrlToForm(input: string): boolean {
       if (update.connectionId !== editingId.value || props.editConfig?.one_time) throw new Error("Open the saved connection specified by this update link before applying it.");
       const draft = applyConnectionDeepLinkUpdate(form.value, update);
       applyingConnectionUpdate = true;
-      appliedConnectionUpdate = update;
+      appliedConnectionUpdate.value = update;
       form.value = draft;
       finishApplyingConnectionUpdate();
       resetTestState();
       appliedConnectionUrlInput.value = input.trim();
       return true;
     }
-    const draft = parseConnectionDeepLink(input) ?? parseServiceConnectionUrl(input);
+    const deepLinkDraft = parseConnectionDeepLink(input);
+    const draft = deepLinkDraft ?? parseServiceConnectionUrl(input);
     if (draft) {
+      // 在弹窗里粘贴 `dbx://connection/new` 与从外部打开深链一样，都是深链创建。
+      if (deepLinkDraft) createdFromDeepLink.value = true;
       applyConnectionDraftToForm({ ...draft, oneTime: undefined });
       if (form.value.db_type === "meilisearch") {
         syncMeilisearchHostInput(form.value);
@@ -6820,6 +6832,7 @@ function openJdbcDriverManagerFromError() {
 
 function resetForm(options: { preservePickerState?: boolean } = {}) {
   editingId.value = null;
+  createdFromDeepLink.value = false;
   selectedConnectionGroupId.value = initialConnectionGroupId();
   form.value = defaultForm();
   redisKeyTemplatesText.value = "";
@@ -6891,6 +6904,11 @@ function prefillDraftKey(draft: ConnectionDeepLinkDraft) {
  * 打开对应形态后，新建（`create`）与带 `id` 的更新（`update`）链接也走同一条路径：
  * 弹窗完成预填后立刻保存，用户不需要再点确认。
  *
+ * 是否跳过确认只看 `deepLinkConnectionConfirmMode`，与「保存后是否自动连接」无关：
+ * 自动连接策略只在真正发生保存时（用户点了确认，或这里已免确认）才生效。
+ * 即使默认 `autoConnectAfterCreateMode` 为 `all`，确认方式为「始终确认」时也不能替用户
+ * 直接创建或覆盖连接。
+ *
  * 仍然复用弹窗自己的 `save()`，因此驱动安装、URL 解析、校验等逻辑与手动保存完全一致；
  * 一旦校验失败，`save()` 返回 false 且弹窗保持打开，用户可以继续手动补全。
  */
@@ -6902,7 +6920,7 @@ function submitPrefillIfAutoConfirmed(draft: ConnectionDeepLinkDraft) {
   void nextTick(() => save());
 }
 
-/** 带 `id` 的更新链接：预填完成后按设置决定是否直接保存。 */
+/** 带 `id` 的更新链接：预填完成后按 `deepLinkConnectionConfirmMode` 决定是否直接保存。 */
 function submitUpdateIfAutoConfirmed(update: ConnectionDeepLinkUpdate) {
   if (!shouldAutoConfirmConnectionDeepLink("update", settingsStore.editorSettings.deepLinkConnectionConfirmMode)) return;
   const key = `update:${update.connectionId}:${JSON.stringify(update.patch)}`;
@@ -6997,6 +7015,7 @@ function applyDeferredPluginConnectionPrefill(notifyFailure = true): boolean {
 
 function applyConnectionPrefill(draft: ConnectionDeepLinkDraft) {
   resetForm();
+  createdFromDeepLink.value = true;
   if (draft.pluginProvider) {
     // 插件表在这里可能还没加载完（首次打开时 `installedPlugins` 为空），
     // 因此先等插件就绪再落表单，避免预填成一条没有 provider 的连接。
@@ -7438,8 +7457,37 @@ async function persistConnectionNoteVisibilityDraft() {
   await persistConnectionNoteVisibilityDraftState(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes, (value) => settingsStore.updateEditorSettingsAndPersist({ sidebarShowConnectionNotes: value }));
 }
 
+// 插件也能预填编辑弹窗，只有实际应用的深链更新才需要自动重连。
+const isDeepLinkSave = computed(() => {
+  const update = appliedConnectionUpdate.value;
+  if (createdFromDeepLink.value || props.prefillConfig || (update && update.source !== "plugin")) return true;
+  // 用户可以粘贴链接后直接点击保存，无需先点解析。按钮需提前反映这次操作。
+  if (!hasPendingConnectionUrlInput()) return false;
+  const input = connectionUrlInput.value.trim();
+  try {
+    const pending = parseConnectionDeepLinkUpdate(input);
+    if (pending) return pending.connectionId === editingId.value && !props.editConfig?.one_time;
+    return !!parseConnectionDeepLink(input);
+  } catch {
+    // 输入未完成时由提交逻辑负责提示错误。
+    return false;
+  }
+});
+
+const autoConnectAfterSave = computed(() => {
+  if (isJdbcConnection.value) return false;
+  return shouldAutoConnectAfterCreate(settingsStore.editorSettings.autoConnectAfterCreateMode, {
+    isNew: !editingId.value,
+    fromDeepLink: isDeepLinkSave.value,
+  });
+});
+
 function startSavedConnection(config: ConnectionConfig) {
   emit("connectStarted", config.name);
+  // save() closes this dialog immediately, which unmounts it and makes Vue drop
+  // every later emit (including connectSettled). Drive the connecting toast directly
+  // from the global toast state so it is dismissed the moment the connection settles.
+  showConnectingToast(config.name, t("connection.connecting", { name: config.name }));
   void store
     .connect(config)
     .then(() => {
@@ -7462,11 +7510,16 @@ function startSavedConnection(config: ConnectionConfig) {
       // Keep failed one-time connections available for retry and error inspection.
       // They are still removed by connectionStore.disconnect after a successful session.
       emit("connectFailed", appendConnectionErrorHints(config, mongodbAuthFailureHint(translateBackendError(t, message)), t));
+    })
+    // 无论成功 / 失败 / 被并发尝试取消，都要立刻收起「正在连接」提示。
+    .finally(() => {
+      emit("connectSettled", config.name);
+      dismissConnectingToast(config.name);
     });
 }
 
 function validateConnectionUpdateTarget() {
-  const update = props.updatePrefill ?? appliedConnectionUpdate;
+  const update = props.updatePrefill ?? appliedConnectionUpdate.value;
   if (!update) return;
   const target = store.getConfig(update.connectionId);
   resolveConnectionEditPrefill(update, target ? [target] : [], false);
@@ -7483,7 +7536,9 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
   }
   const wasEditing = !!editingId.value;
   const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
-  const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
+  // 插件的 save / save-and-connect action 显式传值时优先；否则按「新建连接后自动连接」设置。
+  // JDBC 需要单独准备驱动，仍沿用历史行为不自动连接。
+  const connectAfterSave = options.connectAfterSave ?? autoConnectAfterSave.value;
   const closeOnSuccess = options.closeOnSuccess ?? true;
   const databaseInfoForSave = visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value;
   isSaving.value = true;
@@ -7518,6 +7573,9 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await persistConnectionNoteVisibilityDraft();
       draftTestConnectionId.value = uuid();
     }
+    // 深链凭据有时效：保存成功后立刻发起连接，不等弹窗关闭 / nextTick，
+    // 也不受关闭时 resetForm 清空深链标记的影响（connectAfterSave 已在保存前算好）。
+    if (connectAfterSave && savedConfig.db_type !== "jdbc") startSavedConnection(savedConfig);
     if (closeOnSuccess) {
       if (wasEditing) store.stopEditing();
       open.value = false;
@@ -7526,7 +7584,6 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       editingId.value = savedConfig.id;
       store.startEditing(savedConfig.id);
     }
-    if (connectAfterSave && savedConfig.db_type !== "jdbc") startSavedConnection(savedConfig);
     return true;
   } catch (e: any) {
     const cause = mongodbAuthFailureHint(String(e?.message || e));
@@ -12094,7 +12151,7 @@ function openExternalUrl(url: string) {
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
             </Button>
             <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget || !!sqlServerAuthError">
-              {{ isSaving ? t("common.loading") : editingId || isJdbcConnection ? t("connection.save") : t("connection.saveAndConnect") }}
+              {{ isSaving ? t("common.loading") : autoConnectAfterSave ? t("connection.saveAndConnect") : t("connection.save") }}
             </Button>
           </template>
         </DialogFooter>

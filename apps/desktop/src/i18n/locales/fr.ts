@@ -11614,6 +11614,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Système d'exploitation",
     supportInfoArchitecture: "Architecture",
+    supportInfoDesktopEnvironment: "Environnement de bureau",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Types de bases de données",
     supportInfoLocalDriverVersions: "Versions des pilotes locaux",

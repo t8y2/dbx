@@ -11622,6 +11622,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Sistema operativo",
     supportInfoArchitecture: "Arquitectura",
+    supportInfoDesktopEnvironment: "Entorno de escritorio",
     supportInfoUnknown: "Desconocido",
     settingsTransferTitle: "Importar y exportar configuración",
     settingsTransferDescription: "Exporta la configuración de la aplicación a un archivo para hacer una copia de seguridad, o restaura la configuración desde un archivo de respaldo.",

@@ -12978,6 +12978,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Веб",
     supportInfoOperatingSystem: "Операционная система",
     supportInfoArchitecture: "Архитектура",
+    supportInfoDesktopEnvironment: "Окружение рабочего стола",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Типы баз данных",
     supportInfoLocalDriverVersions: "Версии локальных драйверов",

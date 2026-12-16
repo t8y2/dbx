@@ -16,9 +16,24 @@ Support the official Database Tools 100.18.0 formats:
 - Gzip directory: `.bson.gz` and `.metadata.json.gz`.
 - Official `mongodump --archive` format 0.1, optionally gzip compressed.
 
-Archive is the single-file transport for Web downloads. It is not a ZIP file.
-Web restores accept an archive or a selected dump directory; desktop exports and
-restores support both formats. Format and gzip are explicit user options.
+MongoDB archive (BSON) remains the default. It is not a ZIP file. Web downloads
+use MongoDB archive for BSON; desktop also writes BSON directories.
+
+**Extended JSON directory** is DBX's editable backup format, not a `mongorestore`
+input. Each regular collection has an `.ndjson` file (one canonical Extended JSON
+object per line) and a `.metadata.json` sidecar. Empty collections have an empty
+data file; views have only a sidecar. Keep sidecars and their filenames with the
+data. Keep canonical wrappers when editing BSON types such as ObjectId, date,
+Int64 and Decimal128. If a document uses a literal Extended JSON wrapper key
+such as `$numberLong`, DBX rejects the backup rather than changing its type. Use
+BSON for those documents or when you need raw BSON fidelity.
+
+Desktop writes the directory directly. Web downloads it as a ZIP; extract it, then
+select the extracted folder for restore. The browser sends a file manifest and
+metadata for preview, then uploads only the selected collection files at restore.
+On either platform, choose **Extended JSON directory** and match the backup's Gzip
+setting (`.ndjson.gz` and `.metadata.json.gz` if enabled). Restore rejects lines
+larger than 128 MiB and decoded BSON documents larger than 16 MiB.
 
 References:
 
@@ -45,24 +60,24 @@ References:
 
 1. Resolve the native MongoDB connection and list collection specifications.
 2. Collect canonical Extended JSON metadata including options, index key order,
-   index options and collection type. Views have metadata but no BSON data file.
+   index options and collection type. Views have metadata but no data file.
 3. Dump each regular collection, including empty collections, into a private
    temporary directory using the existing BSON exporter.
 4. Publish the directory or stream it into an official archive. Archives include
-   the official header and CRC64 checksums over the original BSON bytes.
+   the official header and CRC64 checksums over the original BSON bytes. For an
+   Extended JSON directory, convert the staged BSON to NDJSON one document at a
+   time while writing the final directory or Web ZIP.
 5. Publish only after success. Cancellation or errors discard temporary output.
 
 ## Restore
 
-1. Explicitly select directory/archive and gzip. Directory preview sends a manifest
+1. Explicitly select the format and gzip. Directory preview sends a manifest
    and metadata only; archive preview reads the prelude of the uploaded archive.
 2. Select one source database and a target database; select all or some collections.
 3. Confirm the selection and policies, then acquire the selected data. Uploads stay within owned staging
-   directories. Reject links, unsafe paths, duplicate namespaces, malformed BSON,
-   corrupt gzip, unsupported archive versions and CRC mismatches.
-   Use the same owned input for validation and restoration. Validate all selected
-   directory BSON files or full archive framing/checksums before any target writes.
-   Exact document counts are unknown during preview and populated during validation.
+   directories. Reject links, unsafe paths and duplicate namespaces. Check malformed
+   BSON/Extended JSON, corrupt gzip and archive framing/checksums as data streams
+   in; a late error does not undo earlier writes. Preview does not count documents.
 4. Default to appending documents. `dropExisting` applies only to selected target
    collections, never to the whole target database. Enforce readonly and existing
    production-execution guards in both transports/UI.

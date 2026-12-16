@@ -1,6 +1,7 @@
 //! Database-scoped MongoDB dump/restore; transport adapters own dialogs and uploads.
 mod archive;
 mod directory;
+mod extended_json;
 mod metadata;
 mod source;
 mod stream;
@@ -40,6 +41,21 @@ type CancelFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
 pub enum MongoDumpFormat {
     Directory,
     Archive,
+    ExtendedJsonDirectory,
+}
+
+impl MongoDumpFormat {
+    pub fn is_directory(self) -> bool {
+        self != Self::Archive
+    }
+
+    fn directory_extension(self) -> &'static str {
+        match self {
+            Self::Directory => ".bson",
+            Self::ExtendedJsonDirectory => ".ndjson",
+            Self::Archive => unreachable!("archive is not a directory format"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -565,6 +581,37 @@ async fn blocking_work<T: Send + 'static>(
 pub async fn dump_mongodb_database<C, F>(
     state: &AppState,
     request: &MongoDatabaseDumpRequest,
+    is_cancelled: C,
+    on_progress: F,
+) -> Result<MongoDatabaseDumpProgress, String>
+where
+    C: FnMut(&str) -> CancelFuture,
+    F: FnMut(MongoDatabaseDumpProgress),
+{
+    dump_mongodb_database_to(state, request, false, is_cancelled, on_progress).await
+}
+
+/// Web transport for the Extended JSON directory. Extract the ZIP before restoring.
+pub async fn dump_mongodb_database_zip<C, F>(
+    state: &AppState,
+    request: &MongoDatabaseDumpRequest,
+    is_cancelled: C,
+    on_progress: F,
+) -> Result<MongoDatabaseDumpProgress, String>
+where
+    C: FnMut(&str) -> CancelFuture,
+    F: FnMut(MongoDatabaseDumpProgress),
+{
+    if request.format != MongoDumpFormat::ExtendedJsonDirectory {
+        return Err("ZIP downloads require the Extended JSON directory format".into());
+    }
+    dump_mongodb_database_to(state, request, true, is_cancelled, on_progress).await
+}
+
+async fn dump_mongodb_database_to<C, F>(
+    state: &AppState,
+    request: &MongoDatabaseDumpRequest,
+    zip: bool,
     mut is_cancelled: C,
     mut on_progress: F,
 ) -> Result<MongoDatabaseDumpProgress, String>
@@ -586,8 +633,10 @@ where
         let target = PathBuf::from(&request.file_path);
         if target.exists() {
             return Err(match request.format {
-                MongoDumpFormat::Directory => "Dump destination already exists; choose a new directory",
-                MongoDumpFormat::Archive => "Dump destination already exists; choose a new archive file",
+                MongoDumpFormat::Directory | MongoDumpFormat::ExtendedJsonDirectory if !zip => {
+                    "Dump destination already exists; choose a new directory"
+                }
+                _ => "Dump destination already exists; choose a new archive file",
             }
             .into());
         }
@@ -638,10 +687,14 @@ where
         }
         progress.phase = "archive".into();
         progress.emit(started, &mut on_progress);
-        let server_version = client.server_version(&request.database).await?;
+        let format = request.format;
+        let server_version = if format == MongoDumpFormat::Archive {
+            Some(client.server_version(&request.database).await?)
+        } else {
+            None
+        };
         let database = request.database.clone();
         let gzip = request.gzip;
-        let format = request.format;
         blocking_work(&request.task_id, &mut is_cancelled, move |flag| {
             let _working = working;
             let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -649,7 +702,7 @@ where
                 MongoDumpFormat::Archive => {
                     let temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
                     directory::write_file(temp.path(), gzip, |writer| {
-                        archive::pack(writer, &entries, &server_version, || cancelled(&flag))
+                        archive::pack(writer, &entries, server_version.as_deref().unwrap(), || cancelled(&flag))
                     })?;
                     cancelled(&flag)?;
                     if target.exists() {
@@ -657,12 +710,18 @@ where
                     }
                     temp.persist(&target).map_err(|e| e.to_string())?;
                 }
-                MongoDumpFormat::Directory => {
+                MongoDumpFormat::ExtendedJsonDirectory if zip => {
+                    let temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+                    directory::publish_zip(temp.path(), &database, &entries, gzip, || cancelled(&flag))?;
+                    cancelled(&flag)?;
+                    temp.persist_noclobber(&target).map_err(|e| e.to_string())?;
+                }
+                MongoDumpFormat::Directory | MongoDumpFormat::ExtendedJsonDirectory => {
                     let output = tempfile::Builder::new()
                         .prefix(".dbx-dump-output-")
                         .tempdir_in(parent)
                         .map_err(|e| e.to_string())?;
-                    directory::publish_files(output.path(), &database, &entries, gzip, || cancelled(&flag))?;
+                    directory::publish_files(output.path(), &database, &entries, format, gzip, || cancelled(&flag))?;
                     cancelled(&flag)?;
                     if target.exists() {
                         return Err("Dump destination already exists".into());

@@ -12169,4 +12169,8 @@ export default withEnglishFallback({
     unavailable: "Bölmə təfərrüatları əlçatan deyil.",
     searchPlaceholder: "Bölmələri axtar…",
   },
+  mongoDump: {
+    extendedJsonDirectory: "Extended JSON qovluğu",
+    extractExtendedJsonZip: "Əvvəlcə ehtiyat nüsxə ZIP faylını açın, sonra açılmış qovluğu seçin.",
+  },
 });

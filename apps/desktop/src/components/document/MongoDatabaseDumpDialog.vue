@@ -23,6 +23,7 @@ const restoring = computed(() => props.mode === "restore");
 const connection = computed(() => store.getConfig(props.connectionId));
 const readonly = computed(() => restoring.value && connectionIsEffectivelyReadOnly(connection.value));
 const format = ref<api.MongoDumpFormat>("archive");
+const isDirectory = computed(() => format.value !== "archive");
 const gzip = ref(false);
 const catalog = ref<api.MongoDumpCatalog | null>(null);
 const sourceRef = ref<string | null>(null);
@@ -111,9 +112,11 @@ watch(
   },
   { immediate: true },
 );
-watch([format, gzip], () => {
+watch([format, gzip], ([nextFormat], [previousFormat]) => {
   if (restoring.value) invalidate();
-  else outputPath.value = desktop ? "" : `${props.database}.archive${gzip.value ? ".gz" : ""}`;
+  else if (nextFormat === "archive" || nextFormat !== previousFormat) {
+    outputPath.value = desktop ? "" : nextFormat === "extendedJsonDirectory" ? `${props.database}-extended-json.zip` : `${props.database}.archive${gzip.value ? ".gz" : ""}`;
+  }
 });
 watch(format, () => {
   if (restoring.value) {
@@ -123,7 +126,7 @@ watch(format, () => {
 });
 
 function setFormat(value: unknown) {
-  if (value === "directory" || value === "archive") format.value = value;
+  if (value === "directory" || value === "archive" || value === "extendedJsonDirectory") format.value = value;
 }
 function setSourceDatabase(value: unknown) {
   if (typeof value !== "string") return;
@@ -143,7 +146,7 @@ async function chooseSource() {
     return;
   }
   const { open: choose } = await import("@tauri-apps/plugin-dialog");
-  const path = await choose({ directory: format.value === "directory", multiple: false });
+  const path = await choose({ directory: isDirectory.value, multiple: false });
   if (typeof path === "string") {
     invalidate();
     source.value = path;
@@ -156,8 +159,8 @@ function chooseFiles(event: Event) {
   input.value = "";
   if (!files.length) return;
   invalidate();
-  source.value = format.value === "directory" ? files : files[0]!;
-  sourceName.value = format.value === "directory" ? `${(files[0]!.webkitRelativePath || files[0]!.name).split("/")[0]} (${files.length})` : files[0]!.name;
+  source.value = isDirectory.value ? files : files[0]!;
+  sourceName.value = isDirectory.value ? `${(files[0]!.webkitRelativePath || files[0]!.name).split("/")[0]} (${files.length})` : files[0]!.name;
 }
 async function readSource() {
   if (!source.value) return;
@@ -191,9 +194,10 @@ async function readSource() {
 }
 async function chooseDestination() {
   const { open: choose, save } = await import("@tauri-apps/plugin-dialog");
-  if (format.value === "directory") {
+  if (isDirectory.value) {
     const parent = await choose({ directory: true, multiple: false });
-    if (typeof parent === "string") outputPath.value = `${parent.replace(/[\\/]$/, "")}/${props.database}-dump`;
+    const suffix = format.value === "extendedJsonDirectory" ? "extended-json" : "dump";
+    if (typeof parent === "string") outputPath.value = `${parent.replace(/[\\/]$/, "")}/${props.database}-${suffix}`;
   } else {
     const path = await save({ defaultPath: `${props.database}.archive${gzip.value ? ".gz" : ""}`, filters: [{ name: "MongoDB archive", extensions: [gzip.value ? "gz" : "archive"] }] });
     if (path) outputPath.value = path;
@@ -238,7 +242,8 @@ async function execute() {
     if (restoring.value) {
       uploadController = new AbortController();
       const selectedPaths = new Set(entries.value.filter((entry) => selected.value.includes(entry.name)).flatMap((entry) => entry.sourceFiles ?? []));
-      const upload = !desktop && format.value === "directory" && Array.isArray(source.value) ? { files: source.value.filter((file) => selectedPaths.has(file.webkitRelativePath || file.name)), gzip: gzip.value, signal: uploadController.signal } : undefined;
+      const restoreFormat = format.value;
+      const upload = !desktop && restoreFormat !== "archive" && Array.isArray(source.value) ? { format: restoreFormat, files: source.value.filter((file) => selectedPaths.has(file.webkitRelativePath || file.name)), gzip: gzip.value, signal: uploadController.signal } : undefined;
       progress.value = await api.restoreMongodbDatabase(
         {
           taskId: taskId.value,
@@ -313,7 +318,8 @@ function close() {
                 ><SelectTrigger class="h-8"><SelectValue /></SelectTrigger
                 ><SelectContent
                   ><SelectItem value="archive">{{ t("mongoDump.archive") }}</SelectItem
-                  ><SelectItem v-if="desktop || restoring" value="directory">{{ t("mongoDump.directory") }}</SelectItem></SelectContent
+                  ><SelectItem v-if="desktop || restoring" value="directory">{{ t("mongoDump.directory") }}</SelectItem
+                  ><SelectItem value="extendedJsonDirectory">{{ t("mongoDump.extendedJsonDirectory") }}</SelectItem></SelectContent
                 ></Select
               >
             </div>
@@ -321,7 +327,8 @@ function close() {
           </div>
           <div v-if="restoring" class="space-y-2">
             <Label>{{ t("mongoDump.source") }}</Label>
-            <input ref="fileInput" type="file" class="hidden" :multiple="format === 'directory'" :webkitdirectory="format === 'directory' ? '' : undefined" @change="chooseFiles" />
+            <p v-if="!desktop && format === 'extendedJsonDirectory'" class="text-muted-foreground text-xs">{{ t("mongoDump.extractExtendedJsonZip") }}</p>
+            <input ref="fileInput" type="file" class="hidden" :multiple="isDirectory" :webkitdirectory="isDirectory ? '' : undefined" @change="chooseFiles" />
             <div class="flex flex-wrap items-center gap-2">
               <div class="min-w-0 flex-1 basis-full break-all text-xs sm:basis-0">{{ sourceName || t("tableImport.noFileSelected") }}</div>
               <Button variant="outline" size="sm" :disabled="loading" @click="chooseSource"><FolderOpen class="mr-1.5 h-4 w-4" />{{ t("tableImport.selectFile") }}</Button

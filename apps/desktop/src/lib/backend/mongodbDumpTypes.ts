@@ -1,4 +1,4 @@
-export type MongoDumpFormat = "directory" | "archive";
+export type MongoDumpFormat = "directory" | "archive" | "extendedJsonDirectory";
 export type MongoDumpSourceInput = string | File | File[];
 
 export interface MongoDumpCollection {
@@ -61,6 +61,7 @@ export interface MongoDatabaseDumpProgress {
 }
 
 export interface MongoRestoreUpload {
+  format: Exclude<MongoDumpFormat, "archive">;
   files: File[];
   gzip: boolean;
   signal?: AbortSignal;

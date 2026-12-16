@@ -959,6 +959,164 @@ async fn legacy_agent_database_round_trip_through_dbx() {
 }
 
 #[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_DUMP_TEST_URI; creates temporary databases"]
+async fn extended_json_database_round_trip() {
+    use dbx_core::{
+        connection::{AppState, PoolKind},
+        mongodb_dump::*,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let uri = std::env::var("DBX_MONGO_DUMP_TEST_URI").expect("DBX_MONGO_DUMP_TEST_URI");
+    let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+    let name = format!("dbx_ejson_{}", uuid::Uuid::new_v4().simple());
+    let db = client.database(&name);
+    let target = client.database(&format!("{name}_target"));
+    let files = tempfile::tempdir().unwrap();
+    let state =
+        AppState::new(dbx_core::persistence::test_storage::open(&files.path().join("storage.db")).await.unwrap());
+    let id = "extended-json-dump-test";
+    let config = serde_json::from_value(serde_json::json!({
+        "id": id, "name": "Extended JSON round trip", "db_type": "mongodb", "host": "127.0.0.1", "port": 27017,
+        "username": "", "password": "", "database": name, "connection_string": uri, "driver_profile": "mongodb-native"
+    }))
+    .unwrap();
+    state.configs.write().await.insert(id.into(), config);
+    state
+        .update_connection_pools(|pools| {
+            pools.insert(id.into(), PoolKind::MongoDb(client.clone()));
+        })
+        .await;
+    let first = doc! {
+        "_id": mongodb::bson::oid::ObjectId::new(),
+        "score": 9_007_199_254_740_993i64,
+        "amount": "1234567890.0123456789".parse::<mongodb::bson::Decimal128>().unwrap(),
+        "date": mongodb::bson::DateTime::from_millis(-100),
+        "data": mongodb::bson::Binary { subtype: mongodb::bson::spec::BinarySubtype::Uuid, bytes: vec![8; 16] },
+        "nested": [doc! { "int32": 1, "int64": 1i64, "double": 1.0, "text": "line one\nline two" }],
+        "timestamp": mongodb::bson::Timestamp { time: 456, increment: 7 },
+        "pattern": mongodb::bson::Regex { pattern: "a+b".into(), options: "im".into() },
+    };
+    db.run_command(doc! { "create": "odd/name", "validator": { "score": { "$gte": 0 } } }).await.unwrap();
+    db.collection("odd/name").insert_one(first.clone()).await.unwrap();
+    db.collection("odd/name").insert_one(doc! { "_id": 2, "score": 2 }).await.unwrap();
+    db.run_command(doc! { "createIndexes": "odd/name", "indexes": [ { "key": { "score": -1, "date": 1 }, "name": "score_date", "unique": true } ] }).await.unwrap();
+    db.create_collection("empty").await.unwrap();
+    db.run_command(
+        doc! { "create": "scores", "viewOn": "odd/name", "pipeline": [{ "$match": { "score": { "$gte": 0 } } }] },
+    )
+    .await
+    .unwrap();
+    let mut dump = MongoDatabaseDumpRequest {
+        task_id: "ejson-dump".into(),
+        connection_id: id.into(),
+        database: name.clone(),
+        file_path: String::new(),
+        format: MongoDumpFormat::ExtendedJsonDirectory,
+        gzip: false,
+        collections: None,
+    };
+    for (zip, gzip) in [(false, false), (false, true), (true, false), (true, true)] {
+        let output = files.path().join(format!("dump-{zip}-{gzip}"));
+        dump.file_path = output.to_str().unwrap().into();
+        dump.gzip = gzip;
+        let directory = if zip {
+            dump_mongodb_database_zip(&state, &dump, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+            let extracted = files.path().join(format!("extracted-{gzip}"));
+            zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap().extract(&extracted).unwrap();
+            extracted
+        } else {
+            dump_mongodb_database(&state, &dump, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+            output
+        };
+        let data = directory.join(&name).join(if gzip { "odd%2Fname.ndjson.gz" } else { "odd%2Fname.ndjson" });
+        if !gzip {
+            let text = std::fs::read_to_string(&data).unwrap();
+            assert_eq!(text.lines().count(), 2);
+            let record: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+            assert_eq!(record["score"]["$numberLong"], "9007199254740993");
+            assert_eq!(std::fs::metadata(directory.join(&name).join("empty.ndjson")).unwrap().len(), 0);
+            assert!(!directory.join(&name).join("scores.ndjson").exists());
+        }
+        let source_request =
+            MongoRestoreSourceRequest { path: directory.to_str().unwrap().into(), format: dump.format, gzip };
+        let source = prepare_mongodb_restore_source(source_request.clone()).await.unwrap();
+        assert!(source.catalog.collections.iter().all(|entry| entry.documents.is_none()));
+        let mut restore: MongoDatabaseRestoreRequest = serde_json::from_value(serde_json::json!({
+            "taskId": "ejson-restore", "connectionId": id, "database": target.name(), "sourceDatabase": name,
+            "sourceRef": source.source_ref, "dropExisting": true, "objcheck": true,
+        }))
+        .unwrap();
+        let result = restore_mongodb_database(&state, &restore, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+        assert_eq!((result.documents_written, result.documents_validated, result.collections_done), (2, 2, 3));
+        assert_eq!(
+            db.collection::<Document>("odd/name")
+                .find_one(doc! { "_id": first.get_object_id("_id").unwrap() })
+                .await
+                .unwrap(),
+            target
+                .collection::<Document>("odd/name")
+                .find_one(doc! { "_id": first.get_object_id("_id").unwrap() })
+                .await
+                .unwrap()
+        );
+        assert_eq!(specs(&client, &name, "odd/name").await, specs(&client, target.name(), "odd/name").await);
+        assert_eq!(specs(&client, &name, "scores").await.0, specs(&client, target.name(), "scores").await.0);
+        assert!(target.list_collection_names().await.unwrap().contains(&"empty".into()));
+        assert_eq!(target.collection::<Document>("scores").count_documents(doc! {}).await.unwrap(), 2);
+        if !zip && !gzip {
+            let stopped = AtomicBool::new(false);
+            let error = restore_mongodb_database(
+                &state,
+                &restore,
+                |_| Box::pin(std::future::ready(stopped.load(Ordering::Relaxed))),
+                |progress| {
+                    if progress.phase == "data" {
+                        stopped.store(true, Ordering::Relaxed);
+                    }
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert_eq!(target.collection::<Document>("odd/name").count_documents(doc! {}).await.unwrap(), 2);
+            let old = std::fs::read_to_string(&data).unwrap();
+            std::fs::write(&data, format!("{}\n[\n", old.lines().next().unwrap())).unwrap();
+            let error =
+                restore_mongodb_database(&state, &restore, |_| Box::pin(async { false }), |_| {}).await.unwrap_err();
+            assert!(error.contains("changed"), "{error}");
+            let changed = prepare_mongodb_restore_source(source_request).await.unwrap();
+            restore.source_ref = changed.source_ref;
+            let error =
+                restore_mongodb_database(&state, &restore, |_| Box::pin(async { false }), |_| {}).await.unwrap_err();
+            assert!(error.contains("Invalid Extended JSON at line 2"), "{error}");
+            assert_eq!(target.collection::<Document>("odd/name").count_documents(doc! {}).await.unwrap(), 1);
+            release_mongodb_restore_source(&restore.source_ref);
+        }
+        release_mongodb_restore_source(&source.source_ref);
+        target.drop().await.unwrap();
+    }
+    let cancelled = files.path().join("cancelled.zip");
+    dump.file_path = cancelled.to_str().unwrap().into();
+    let stopped = AtomicBool::new(false);
+    let error = dump_mongodb_database_zip(
+        &state,
+        &dump,
+        |_| Box::pin(std::future::ready(stopped.load(Ordering::Relaxed))),
+        |progress| {
+            if progress.phase == "archive" {
+                stopped.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+    assert!(!cancelled.exists());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
 async fn database_source_rejects_invalid_metadata_and_view_cycles() {
     use dbx_core::mongodb_dump::*;
     let directory = tempfile::tempdir().unwrap();
@@ -1037,7 +1195,7 @@ async fn directory_catalog_accepts_large_manifest_without_data_and_binds_only_se
         MongoDumpFile { path: "source/selected.bson".into(), size_bytes: 0 },
         MongoDumpFile { path: "source/huge.bson".into(), size_bytes: 5 * 1024 * 1024 * 1024 },
     ];
-    let preview = prepare_mongodb_directory_catalog(owner, manifest, false).await.unwrap();
+    let preview = prepare_mongodb_directory_catalog(owner, manifest, MongoDumpFormat::Directory, false).await.unwrap();
     assert_eq!(preview.catalog.collections.len(), 2);
     assert!(preview.catalog.collections.iter().all(|c| c.documents.is_none()));
     let request: MongoDatabaseRestoreRequest = serde_json::from_value(serde_json::json!({

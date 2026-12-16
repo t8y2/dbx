@@ -12073,4 +12073,8 @@ export default withEnglishFallback({
     unavailable: "Bölüm ayrıntıları kullanılamıyor.",
     searchPlaceholder: "Bölümlerde ara…",
   },
+  mongoDump: {
+    extendedJsonDirectory: "Extended JSON dizini",
+    extractExtendedJsonZip: "Önce yedek ZIP dosyasını çıkarın, ardından çıkarılan klasörü seçin.",
+  },
 });

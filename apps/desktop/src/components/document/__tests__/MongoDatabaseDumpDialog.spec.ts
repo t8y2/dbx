@@ -95,6 +95,47 @@ describe("MongoDatabaseDumpDialog", () => {
     expect(mocks.guard).not.toHaveBeenCalled();
   });
 
+  it("offers an Extended JSON ZIP download without changing which collections are selected", async () => {
+    await mount("dump");
+    document.querySelector<HTMLInputElement>('input[aria-label="records"]')!.click();
+    await formatSelected("mongoDump.extendedJsonDirectory");
+    button("mongoDump.review").click();
+    await flush();
+    button("mongoDump.dump").click();
+    await flush();
+    expect(mocks.api.dumpMongodbDatabase).toHaveBeenCalledWith(expect.objectContaining({ format: "extendedJsonDirectory", gzip: false, collections: ["empty"], filePath: "target-extended-json.zip" }), expect.any(Function));
+  });
+
+  it("uploads only the selected Extended JSON files after reviewing directory metadata", async () => {
+    const records = new File(["{}\n"], "records.ndjson");
+    const metadata = new File(["{}"], "records.metadata.json");
+    const empty = new File([], "empty.ndjson");
+    for (const file of [records, metadata, empty]) Object.defineProperty(file, "webkitRelativePath", { value: `source/${file.name}` });
+    mocks.api.prepareMongodbRestoreSource.mockResolvedValueOnce({
+      sourceRef: "extended-preview",
+      databases: ["source"],
+      collections: [
+        { ...catalog.collections[0], sourceFiles: [records.webkitRelativePath, metadata.webkitRelativePath] },
+        { ...catalog.collections[1], sourceFiles: [empty.webkitRelativePath] },
+      ],
+    });
+    await mount("restore");
+    await formatSelected("mongoDump.extendedJsonDirectory");
+    expect(document.body.textContent).toContain("mongoDump.extractExtendedJsonZip");
+    await filesSelected([records, metadata, empty]);
+    button("mongoDump.readSource").click();
+    await flush();
+    expect(mocks.api.prepareMongodbRestoreSource).toHaveBeenCalledWith([records, metadata, empty], "extendedJsonDirectory", false, expect.any(Object));
+    document.querySelector<HTMLInputElement>('input[aria-label="empty"]')!.click();
+    await flush();
+    button("mongoDump.review").click();
+    await flush();
+    expect(mocks.api.restoreMongodbDatabase).not.toHaveBeenCalled();
+    button("mongoDump.restore").click();
+    await flush();
+    expect(mocks.api.restoreMongodbDatabase).toHaveBeenCalledWith(expect.objectContaining({ sourceRef: "extended-preview", collections: ["records"] }), expect.any(Function), expect.objectContaining({ format: "extendedJsonDirectory", files: [records, metadata] }));
+  });
+
   it("restores a directory into the chosen database only after drop confirmation", async () => {
     await mount("restore");
     await formatSelected("mongoDump.directory");

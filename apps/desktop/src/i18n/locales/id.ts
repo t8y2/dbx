@@ -13071,4 +13071,8 @@ export default withEnglishFallback({
     unavailable: "Detail partisi tidak tersedia.",
     searchPlaceholder: "Cari partisi…",
   },
+  mongoDump: {
+    extendedJsonDirectory: "Direktori Extended JSON",
+    extractExtendedJsonZip: "Ekstrak dulu cadangan ZIP, lalu pilih folder hasil ekstrak.",
+  },
 });

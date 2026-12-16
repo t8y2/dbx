@@ -3787,7 +3787,7 @@ export async function prepareMongodbRestoreSource(source: MongoDumpSourceInput, 
   const form = new FormData();
   form.append("format", format);
   form.append("gzip", String(gzip));
-  if (format === "directory") {
+  if (format !== "archive") {
     form.append("manifest", JSON.stringify(files.map((file) => ({ path: file.webkitRelativePath || file.name, sizeBytes: file.size }))));
     for (const file of files) if (/\.metadata\.json(?:\.gz)?$/.test(file.name)) form.append("file", file, file.webkitRelativePath || file.name);
   } else {
@@ -3837,7 +3837,7 @@ export async function restoreMongodbDatabase(request: MongoDatabaseRestoreReques
     if (upload) {
       await checkMongoUploadSize(upload.files);
       const form = new FormData();
-      form.append("format", "directory");
+      form.append("format", upload.format);
       form.append("gzip", String(upload.gzip));
       form.append("request", JSON.stringify(request));
       for (const file of upload.files) form.append("file", file, file.webkitRelativePath || file.name);

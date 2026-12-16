@@ -44,7 +44,7 @@ async fn doris_show_partitions_returns_bucket_and_state_metadata() {
         .expect("connect bare Doris metadata pool");
 
     let mut conn = pool.get_conn().await.expect("get Doris connection");
-    Queryable::query_drop(&mut conn, format!("CREATE DATABASE `{db}`").as_str()).await.expect("create test database");
+    conn.query_drop(format!("CREATE DATABASE `{db}`").as_str()).await.expect("create test database");
 
     let setup = [
         format!(
@@ -90,9 +90,9 @@ async fn doris_show_partitions_returns_bucket_and_state_metadata() {
         ),
     ];
     for statement in setup {
-        Queryable::query_drop(&mut conn, statement.as_str()).await.expect("create test table");
+        conn.query_drop(statement.as_str()).await.expect("create test table");
     }
-    Queryable::query_drop(&mut conn, format!("INSERT INTO `{db}`.`t_auto` VALUES (1, '2024-01-15')").as_str())
+    conn.query_drop(format!("INSERT INTO `{db}`.`t_auto` VALUES (1, '2024-01-15')").as_str())
         .await
         .expect("create an auto partition");
     drop(conn);
@@ -136,5 +136,5 @@ async fn doris_show_partitions_returns_bucket_and_state_metadata() {
     assert_eq!(core.partitions[0].buckets, Some(3));
 
     let mut conn = pool.get_conn().await.expect("get cleanup connection");
-    Queryable::query_drop(&mut conn, format!("DROP DATABASE `{db}`").as_str()).await.expect("drop test database");
+    conn.query_drop(format!("DROP DATABASE `{db}`").as_str()).await.expect("drop test database");
 }

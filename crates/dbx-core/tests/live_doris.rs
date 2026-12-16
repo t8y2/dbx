@@ -50,11 +50,8 @@ async fn doris_qualified_table_metadata_resolves_schema_database_with_comments()
         .await
         .expect("connect bare Doris metadata pool");
     let mut conn = pool.get_conn().await.expect("get Doris connection");
-    Queryable::query_drop(&mut conn, "CREATE DATABASE IF NOT EXISTS dbx6590_test")
-        .await
-        .expect("create Doris test database");
-    Queryable::query_drop(
-        &mut conn,
+    conn.query_drop("CREATE DATABASE IF NOT EXISTS dbx6590_test").await.expect("create Doris test database");
+    conn.query_drop(
         "CREATE TABLE IF NOT EXISTS dbx6590_test.dbx_comment_test (\
              id BIGINT COMMENT '主键ID', \
              user_name VARCHAR(64) COMMENT '用户名称', \

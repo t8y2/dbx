@@ -55,7 +55,12 @@ vi.mock("@/components/ui/select", () => ({ Select: passthrough("Select"), Select
 vi.mock("@/components/ui/tooltip", () => ({ Tooltip: passthrough("Tooltip"), TooltipContent: passthrough("TooltipContent"), TooltipTrigger: passthrough("TooltipTrigger") }));
 vi.mock("@/components/ui/tabs", () => ({ Tabs: passthrough("Tabs"), TabsContent: passthrough("TabsContent"), TabsList: passthrough("TabsList"), TabsTrigger: passthrough("TabsTrigger") }));
 vi.mock("@/components/config/DriverInstallProgressCircle.vue", () => ({ default: passthrough("DriverInstallProgressCircle") }));
-vi.mock("@/components/config/DriverStoreAgentRow.vue", () => ({ default: passthrough("DriverStoreAgentRow") }));
+vi.mock("@/components/config/DriverStoreAgentRow.vue", () => ({
+  default: defineComponent({
+    props: ["driver"],
+    setup: (props) => () => h("div", { "data-driver-id": props.driver.db_type }),
+  }),
+}));
 vi.mock("@/components/config/AgentOfflineExportDialog.vue", () => ({ default: passthrough("AgentOfflineExportDialog") }));
 
 import DriverStoreDialog from "@/components/config/DriverStoreDialog.vue";
@@ -130,6 +135,20 @@ afterEach(() => {
 });
 
 describe("DriverStoreDialog external component update sync", () => {
+  it("shows the compatibility row after a capable plugin update and hides it when the status becomes unknown", async () => {
+    const row = () => host.querySelector('[data-driver-id="phoenix-5.0-hbase-2.0-compat"]');
+    expect(host.querySelector('[data-driver-id="phoenix"]')).not.toBeNull();
+    expect(row()).toBeNull();
+    mocks.jdbcPluginStatus.mockResolvedValueOnce({ ...jdbcStatus(false), capabilities: ["jdbc.external-classpath-isolation-v1"] });
+    window.dispatchEvent(new Event(COMPONENT_DRIVER_UPDATES_CHANGED_EVENT));
+    await flushUi();
+    expect(row()).not.toBeNull();
+    mocks.jdbcPluginStatus.mockRejectedValueOnce(new Error("status unavailable"));
+    window.dispatchEvent(new Event(COMPONENT_DRIVER_UPDATES_CHANGED_EVENT));
+    await flushUi();
+    expect(row()).toBeNull();
+  });
+
   it("refreshes local agent and JDBC state when the update center changes drivers", async () => {
     updateCountChange.mockClear();
     mocks.listInstalledAgents.mockResolvedValueOnce([driver(false)]);

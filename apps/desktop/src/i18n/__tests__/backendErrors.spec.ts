@@ -11,13 +11,16 @@ import id from "@/i18n/locales/id";
 import it from "@/i18n/locales/it";
 import ja from "@/i18n/locales/ja";
 import ko from "@/i18n/locales/ko";
+import pl from "@/i18n/locales/pl";
 import ptBR from "@/i18n/locales/pt-BR";
 import ru from "@/i18n/locales/ru";
 import tr from "@/i18n/locales/tr";
 import th from "@/i18n/locales/th";
 import zhCN from "@/i18n/locales/zh-CN";
 import zhTW from "@/i18n/locales/zh-TW";
+import { withEnglishFallback } from "@/i18n/locales/fallback";
 import { PHOENIX_DRIVER_NOT_INSTALLED_ERROR, PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR } from "@/lib/database/phoenixConnection";
+import { JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED } from "@/lib/database/jdbcProductProfile";
 
 const LOCALES = {
   az,
@@ -27,6 +30,7 @@ const LOCALES = {
   it,
   ja,
   ko,
+  pl,
   "pt-BR": ptBR,
   fr,
   ru,
@@ -139,6 +143,17 @@ const CASES: { name: string; message: string; key: string; params?: Record<strin
     message: PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR,
     key: "connection.phoenixDriverNotInstalled",
   },
+  { name: "unpublished JDBC compatibility runtime", message: "Could not download the compatibility runtime; its release may not be published yet: HTTP 404", key: "driverStore.compatibilityDownloadFailed" },
+  { name: "interrupted compatibility download", message: "Compatibility download failed: timed out", key: "driverStore.compatibilityDownloadFailed" },
+  { name: "wrong downloaded ZIP size", message: "JDBC compatibility package download size mismatch", key: "driverStore.compatibilitySizeMismatch" },
+  { name: "oversized compatibility download", message: "JDBC compatibility package exceeds its approved size", key: "driverStore.compatibilitySizeMismatch" },
+  { name: "wrong local ZIP size", message: "JDBC compatibility package size mismatch", key: "driverStore.compatibilitySizeMismatch" },
+  { name: "wrong compatibility ZIP checksum", message: "JDBC compatibility package checksum mismatch", key: "driverStore.compatibilityChecksumMismatch" },
+  { name: "wrong compatibility JAR checksum", message: "Offline JDBC artifact checksum mismatch: jdbc/maven/app.dbx.compat_test_1/jars/test.jar", key: "driverStore.compatibilityChecksumMismatch" },
+  { name: "unsafe ZIP entry", message: "Unsafe or duplicate compatibility ZIP entry: ../file", key: "driverStore.compatibilityInvalidZip" },
+  { name: "duplicate ZIP entries", message: "Unsafe or duplicate compatibility ZIP entries", key: "driverStore.compatibilityInvalidZip" },
+  { name: "wrong runtime identity", message: "Compatibility package identity does not match the approved runtime", key: "driverStore.compatibilityIdentityMismatch" },
+  { name: "unapproved runtime artifact", message: "Unapproved compatibility artifact: driver.jar", key: "driverStore.compatibilityIdentityMismatch" },
   {
     name: "SSH TOTP prompt cancelled",
     message: "SSH layer 1 failed: SSH keyboard-interactive authentication was cancelled",
@@ -345,6 +360,19 @@ describe("backend error translation", () => {
   test("unknown backend messages are passed through untouched", () => {
     const t = translatorFor("zh-CN");
     expect(translateBackendError(t, "some driver specific failure")).toBe("some driver specific failure");
+  });
+
+  test("localizes the compatibility plugin update message and falls back when the translation is absent", () => {
+    const key = "connection.jdbcCompatibilityPluginUpdateRequired";
+    for (const locale of ["zh-CN", "zh-TW"] as const) {
+      const t = translatorFor(locale);
+      const translated = translateBackendError(t, JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED);
+      expect(translated).toBe(t(key));
+      expect(translated).not.toBe(JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED);
+    }
+    const messages = withEnglishFallback({});
+    const translateWithFallback: BackendErrorTranslate = (messageKey) => String(lookup(messages, messageKey) ?? messageKey);
+    expect(translateBackendError(translateWithFallback, JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED)).toBe(translatorFor("en")(key));
   });
 
   test("hides internal Agent error data from user-facing messages", () => {

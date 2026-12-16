@@ -276,8 +276,7 @@ impl PluginTrustStore {
 
     pub fn save_base64_key(root_dir: &Path, key_id: &str, public_key: &str) -> Result<(), String> {
         validate_key_id(key_id)?;
-        let lock = open_install_lock(root_dir)?;
-        lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+        let lock = lock_plugin_store(root_dir)?;
         let result = (|| {
             let path = plugin_trust_keys_path(root_dir);
             let mut document = read_trust_document(root_dir)?;
@@ -299,8 +298,7 @@ impl PluginTrustStore {
 
     pub fn remove_key(root_dir: &Path, key_id: &str) -> Result<(), String> {
         validate_key_id(key_id)?;
-        let lock = open_install_lock(root_dir)?;
-        lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+        let lock = lock_plugin_store(root_dir)?;
         let result = (|| {
             let path = plugin_trust_keys_path(root_dir);
             let mut document = read_trust_document(root_dir)?;
@@ -410,9 +408,7 @@ impl PluginPackageInstaller {
         if package.len() > MAX_PLUGIN_PACKAGE_BYTES {
             return Err(format!("Plugin package exceeds {MAX_PLUGIN_PACKAGE_BYTES} bytes"));
         }
-        std::fs::create_dir_all(&self.root_dir).map_err(|error| error.to_string())?;
-        let lock = open_install_lock(&self.root_dir)?;
-        lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+        let lock = lock_plugin_store(&self.root_dir)?;
         let result = self.install_bytes_locked(package, policy, expectation, source, allow_source_change);
         if result.is_ok() {
             // Opportunistic cleanup of tombstones an earlier uninstall could not delete yet.
@@ -424,9 +420,7 @@ impl PluginPackageInstaller {
 
     pub fn rollback(&self, plugin_id: &str) -> Result<PluginRollbackResult, String> {
         validate_plugin_id(plugin_id)?;
-        std::fs::create_dir_all(&self.root_dir).map_err(|error| error.to_string())?;
-        let lock = open_install_lock(&self.root_dir)?;
-        lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+        let lock = lock_plugin_store(&self.root_dir)?;
         let result = self.rollback_locked(plugin_id);
         let _ = FileExt::unlock(&lock);
         result
@@ -456,8 +450,7 @@ impl PluginPackageInstaller {
         mut remove_dir_all: impl FnMut(&Path) -> std::io::Result<()>,
     ) -> Result<(), String> {
         validate_plugin_id(plugin_id)?;
-        let lock = open_install_lock(&self.root_dir)?;
-        lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+        let lock = lock_plugin_store(&self.root_dir)?;
         let result = (|| {
             let plugin_dir = self.root_dir.join(plugin_id);
             if plugin_dir.exists() {
@@ -1145,15 +1138,20 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     sync_directory(parent)
 }
 
-fn open_install_lock(root_dir: &Path) -> Result<File, String> {
+/// Acquire the process-wide and cross-process lock for on-disk plugin store
+/// mutations. Call from blocking code and keep the returned file open until
+/// the operation completes.
+pub fn lock_plugin_store(root_dir: &Path) -> Result<File, String> {
     std::fs::create_dir_all(root_dir).map_err(|error| error.to_string())?;
-    OpenOptions::new()
+    let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(root_dir.join(INSTALL_LOCK_FILE))
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    lock.lock_exclusive().map_err(|error| format!("Failed to lock plugin store: {error}"))?;
+    Ok(lock)
 }
 
 #[allow(clippy::permissions_set_readonly_false)]

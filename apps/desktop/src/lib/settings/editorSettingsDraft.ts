@@ -179,6 +179,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarAllowHorizontalScroll",
   "sidebarShowConnectionEndpoints",
   "sidebarShowGroupConnectionCounts",
+  "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
   "sidebarShowTooltips",

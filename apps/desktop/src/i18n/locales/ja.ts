@@ -10455,6 +10455,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "サイドバーの横スクロールを許可して、長いテーブル、ビュー、コレクション名を完全に表示します。",
     sidebarShowGroupConnectionCounts: "サイドバーのグループに接続数を表示",
     sidebarShowGroupConnectionCountsDescription: "サブグループを含む接続数を表示します。件数はサイドバーの現在のフィルターに従います。",
+    sidebarShowPinnedObjects: "サイドバー上部にピン留め項目を表示",
+    sidebarShowPinnedObjectsDescription: "ピン留めしたデータベースやテーブルの折りたたみ可能な一覧をサイドバー上部に表示します（既定では折りたたみ）。オフにするとこの一覧のみ非表示になり、各接続やデータベース内のピン留めには影響しません。",
     sidebarShowConnectionEndpoints: "接続名の後にサーバーとアカウントを表示",
     sidebarShowConnectionEndpointsDescription: "サイドバーの接続名の後に「サーバー:ポート{'@'}アカウント」を表示し、接続を区別しやすくします。",
     sidebarHoverEnabled: "画面端のホバーでサイドバーを自動展開",

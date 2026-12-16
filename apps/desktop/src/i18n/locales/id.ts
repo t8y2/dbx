@@ -9344,6 +9344,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "Tampilkan nama tabel, tampilan, dan koleksi yang panjang secara lengkap dengan mengizinkan gulir horizontal pada bilah sisi.",
     sidebarShowGroupConnectionCounts: "Tampilkan jumlah koneksi dalam grup",
     sidebarShowGroupConnectionCountsDescription: "Menampilkan jumlah koneksi tiap grup di bilah sisi, termasuk subgrup. Jumlah mengikuti filter yang aktif.",
+    sidebarShowPinnedObjects: "Tampilkan objek yang disematkan di bagian atas bilah sisi",
+    sidebarShowPinnedObjectsDescription: "Menampilkan ringkasan database dan tabel yang disematkan di bagian atas bilah sisi (dilipat secara default). Menonaktifkan ini hanya menyembunyikan ringkasan tanpa memengaruhi penyematan di tiap koneksi atau daftar database.",
     sidebarShowConnectionEndpoints: "Tampilkan server dan akun setelah nama koneksi",
     sidebarShowConnectionEndpointsDescription: "Menambahkan server:port{'@'}akun setelah setiap nama koneksi di bilah sisi untuk membedakan koneksi.",
     sidebarHoverEnabled: "Perluas bilah sisi saat mengarahkan kursor ke tepi",

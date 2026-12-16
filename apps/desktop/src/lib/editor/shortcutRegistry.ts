@@ -813,7 +813,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     id: "goToObjectDefinition",
     labelKey: "settings.shortcutGoToObjectDefinition",
     scope: "editor",
-    defaultShortcut: "F12",
+    // F12 opens DevTools in WebView2 before the editor receives the event.
+    defaultShortcut: "Mod+Alt+O",
   },
   {
     id: "replace",

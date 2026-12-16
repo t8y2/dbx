@@ -6848,6 +6848,7 @@ export default withEnglishFallback({
     partitionsDefault: "Partizione predefinita",
     partitionsRowEstimate: "Righe stimate: {count}",
     partitionsSize: "Dimensione: {size}",
+    partitionsTablespace: "Tablespace: {tablespace}",
     partitionChildCount: "{count} sottopartizioni",
     partitionExpand: "Espandi",
     partitionCollapse: "Comprimi",

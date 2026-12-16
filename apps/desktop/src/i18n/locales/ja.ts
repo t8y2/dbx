@@ -7249,6 +7249,7 @@ export default withEnglishFallback({
     partitionsDefault: "既定のパーティション",
     partitionsRowEstimate: "推定行数: {count}",
     partitionsSize: "サイズ: {size}",
+    partitionsTablespace: "表領域: {tablespace}",
     partitionChildCount: "{count} 個のサブパーティション",
     partitionExpand: "展開",
     partitionCollapse: "折りたたみ",

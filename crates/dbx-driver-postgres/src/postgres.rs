@@ -5457,6 +5457,7 @@ fn gauss_partition_nodes(
             is_leaf: !has_children,
             row_estimate: row.row_estimate,
             total_bytes: None,
+            tablespace: None,
             children: child_nodes,
         });
     }
@@ -5618,6 +5619,7 @@ fn build_partition_nodes(
             is_leaf: children.is_empty(),
             row_estimate,
             total_bytes,
+            tablespace: None,
             children,
         });
     }

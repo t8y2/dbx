@@ -5239,6 +5239,7 @@ export default withEnglishFallback({
     constraintDisabled: "Deaktiv",
     constraintNotValidated: "Yoxlanılmayıb",
     triggers: "Tətikləyicilər",
+    partitionsTablespace: "Cədvəl sahəsi: {tablespace}",
     addColumn: "Sütun əlavə et",
     copyColumns: "Başqa cədvəldən sahələri kopyala",
     copyColumn: "Sütunu kopyala",

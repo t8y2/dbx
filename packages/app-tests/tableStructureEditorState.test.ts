@@ -29,7 +29,7 @@ import {
   supportsTableStructureExtendedProperties,
   toColumnNames,
 } from "../../apps/desktop/src/lib/table/tableStructureEditorState.ts";
-import { firstStructureMetadataTab, isStructureMetadataTabSupported } from "../../apps/desktop/src/lib/table/tableMetadataCapabilities.ts";
+import { firstStructureMetadataTab, getTableMetadataCapabilities, isStructureMetadataTabSupported } from "../../apps/desktop/src/lib/table/tableMetadataCapabilities.ts";
 import type { ColumnInfo, IndexInfo } from "../../apps/desktop/src/types/database.ts";
 
 const columns: ColumnInfo[] = [
@@ -677,4 +677,13 @@ test("does not support DDL tab when capability is disabled", () => {
 test("supports columns tab in both modes", () => {
   assert.equal(isStructureMetadataTabSupported("columns", fullCapabilities, false), true);
   assert.equal(isStructureMetadataTabSupported("columns", fullCapabilities, true), true);
+});
+
+test("exposes read-only partitions capability for OceanBase Oracle and Oracle except exact JDBC", () => {
+  for (const dialect of ["oceanbase-oracle", "oracle"] as const) {
+    const caps = getTableMetadataCapabilities(dialect);
+    assert.equal(caps.partitions, true);
+    assert.equal(isStructureMetadataTabSupported("partitions", caps, false), true);
+    assert.equal(getTableMetadataCapabilities(dialect, { connectionType: "jdbc", exactIdentity: true }).partitions, false);
+  }
 });

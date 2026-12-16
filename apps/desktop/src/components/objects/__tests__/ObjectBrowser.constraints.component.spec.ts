@@ -188,8 +188,6 @@ describe("OceanBase Oracle constraint information", () => {
     expect(consumed).toHaveBeenCalledWith("index-request");
   });
   it.each(["overview", "partitions"])("ends a stalled %s metadata wait through the actual detail tab", async (kind) => {
-    // Partition tabs are currently PostgreSQL-only; keep their shared lifecycle bounded too.
-    if (kind === "partitions") connection.db_type = "postgres";
     const host = await openConstraints();
     vi.useFakeTimers();
     const stalled = kind === "overview" ? mocks.getTableComment : mocks.getTablePartitioning;
@@ -199,6 +197,35 @@ describe("OceanBase Oracle constraint information", () => {
     await vi.advanceTimersByTimeAsync(35_001);
     expect(stalled).toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("Metadata loading timed out"), 5000);
+  });
+
+  it("opens the Partitions tab for an OceanBase Oracle partitioned table and renders partition bounds", async () => {
+    mocks.getTablePartitioning.mockResolvedValueOnce({
+      isPartitioned: true,
+      isPartition: false,
+      strategy: "range",
+      keyDefinition: "RANGE (CREATED_AT)",
+      keyColumns: ["CREATED_AT"],
+      partitions: [
+        {
+          schema: "TESTER",
+          name: "P_2025",
+          boundDefinition: "VALUES LESS THAN (DATE' 2026-01-01')",
+          isLeaf: true,
+          rowEstimate: 300,
+          tablespace: "TBS_2025",
+          children: [],
+        },
+      ],
+    });
+    const host = await openConstraints();
+    await vi.waitFor(() => expect(host.querySelector('button[title="structureEditor.partitions"]')).not.toBeNull());
+    host.querySelector<HTMLButtonElement>('button[title="structureEditor.partitions"]')!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("P_2025"));
+    expect(host.textContent).toContain("RANGE (CREATED_AT)");
+    expect(host.textContent).toContain("VALUES LESS THAN (DATE' 2026-01-01')");
+    expect(host.textContent).toContain("TBS_2025");
+    expect(mocks.getTablePartitioning).toHaveBeenCalledWith(connection.id, "TESTER", "TESTER", "O01_CONSTRAINTS");
   });
   it("opens its read-only Constraints tab and displays ordered metadata from the agent", async () => {
     const host = await openConstraints();

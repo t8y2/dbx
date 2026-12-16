@@ -2462,6 +2462,7 @@ export interface PgPartitionNode {
   isLeaf: boolean;
   rowEstimate?: number;
   totalBytes?: number;
+  tablespace?: string;
   children: PgPartitionNode[];
 }
 

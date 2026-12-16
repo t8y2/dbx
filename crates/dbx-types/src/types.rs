@@ -1173,6 +1173,8 @@ pub struct PgPartitionNode {
     pub row_estimate: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tablespace: Option<String>,
     #[serde(default)]
     pub children: Vec<PgPartitionNode>,
 }

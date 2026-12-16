@@ -22,8 +22,8 @@ const defaultCapabilities: TableMetadataCapabilities = {
   // empty tab.
   constraints: false,
   triggers: true,
-  // Declarative partitioning metadata (pg_partitioned_table / pg_get_partkeydef)
-  // is PostgreSQL-only for now; other dialects leave the tab hidden.
+  // Partition metadata is only enabled for dialects with catalog readers;
+  // other dialects leave the tab hidden.
   partitions: false,
   layout: false,
   ddl: true,
@@ -32,9 +32,11 @@ const defaultCapabilities: TableMetadataCapabilities = {
 const capabilityByType: Partial<Record<DatabaseType, Partial<TableMetadataCapabilities>>> = {
   oracle: {
     constraints: true,
+    partitions: true,
   },
   "oceanbase-oracle": {
     constraints: true,
+    partitions: true,
   },
   // KingbaseES V9 shares PostgreSQL's declarative partition catalog and DDL.
   kingbase: {

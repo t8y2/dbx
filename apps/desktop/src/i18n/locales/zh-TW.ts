@@ -6376,6 +6376,7 @@ export default withEnglishFallback({
     partitionsDefault: "預設分割區",
     partitionsRowEstimate: "估計資料列數：{count}",
     partitionsSize: "大小：{size}",
+    partitionsTablespace: "資料表空間：{tablespace}",
     partitionChildCount: "{count} 個子分割區",
     partitionExpand: "展開",
     partitionCollapse: "摺疊",

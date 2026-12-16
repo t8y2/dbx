@@ -1996,6 +1996,7 @@ function onKeydown(event: KeyboardEvent) {
           class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
           :class="{
             'ml-auto': node.type === 'connection' ? !isConnecting : node.objectCount == null && !formattedObjectStorage() && !showProductionRowMarker,
+            'opacity-100': node.type === 'database' && databaseOpenVisual.showsIndicator,
           }"
           :aria-label="t('contextMenu.openObjectBrowser')"
           :title="t('contextMenu.openObjectBrowser')"

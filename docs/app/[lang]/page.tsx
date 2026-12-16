@@ -453,7 +453,6 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const softwareStructuredData = buildSoftwareApplicationStructuredData(l, initialDownloadVersion);
   const sponsorItems = [
     { name: "APINebula", href: "https://apinebula.ai/ref/8b5a4897ead99fda", logo: "/sponsors/apinebula-tight.png" },
-    { name: "JumpServer", href: "https://www.jumpserver.org/", logo: "/sponsors/jumpserver-tight.png" },
     { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "HuaLongAI", href: "https://dbx.hualong.online/", logo: "/sponsors/hualong-tight.png" },
     { name: "AstraFlow", href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx", logo: "/sponsors/astraflow-tight.png" },
@@ -464,6 +463,7 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
     { name: l === "cn" ? "七牛云" : "Qiniu Cloud", href: "https://www.qiniu.com/", logo: "/sponsors/qiniu-card.png" },
   ];
   const partnerItems = [
+    { name: "JumpServer", href: "https://www.jumpserver.org/", logo: "/sponsors/jumpserver-tight.png" },
     { name: "1Panel", href: "https://1panel.cn/", logo: "/sponsors/1panel-tight.png" },
     { name: "Easysearch", href: "https://easysearch.cn", logo: "/sponsors/easysearch.png" },
   ];

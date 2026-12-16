@@ -2295,7 +2295,7 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
 }
 
 // 行内按钮/键盘 Enter：为指定节点打开浏览入口，不依赖当前激活行。
-// 连接行打开该连接的数据库浏览器；对象分组行（表/视图/存储过程/函数/触发器/事件）直接跳到对应分类。
+// 连接行打开该连接的数据库浏览器；库行与对象分组行（表/视图/存储过程/函数/触发器/事件）直接跳到对应分类。
 function openObjectBrowserForNode(node: TreeNode, focusSearch = false) {
   if (node.type === "connection") {
     if (!canOpenConnectionDatabaseBrowser.value) return;

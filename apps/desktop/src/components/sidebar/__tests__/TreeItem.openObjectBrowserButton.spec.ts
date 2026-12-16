@@ -95,12 +95,16 @@ afterEach(() => {
 });
 
 describe("TreeItem inline open-object-browser button", () => {
-  it("stays hidden on the database row", async () => {
+  it("renders on the database row and forwards that node", async () => {
     const runtime = { openObjectBrowserForNode: vi.fn() };
-    const container = await mountTreeItem(databaseNode(), runtime);
+    const node = databaseNode();
+    const container = await mountTreeItem(node, runtime);
 
-    // 库级行只负责展开/连接，不提供浏览对象入口。
-    expect(objectBrowserButton(container)).toBeNull();
+    const button = objectBrowserButton(container);
+    expect(button).not.toBeNull();
+
+    button!.click();
+    expect(runtime.openObjectBrowserForNode).toHaveBeenCalledWith(node);
   });
 
   it("renders on the schema row and forwards that node", async () => {

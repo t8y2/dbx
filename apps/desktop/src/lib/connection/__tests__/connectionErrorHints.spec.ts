@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -31,12 +31,14 @@ function jdbcConfig(): ConnectionConfig {
   };
 }
 
-const t = (key: string) => {
+const t = (key: string, named?: Record<string, unknown>) => {
+  if (key === "connection.oceanbaseLoginUsernameHint") return `Login username: ${named?.username}`;
   if (key === "connection.mysqlTlsConnectionFailureHint") return "Set TLS Mode to Disabled.";
   if (key === "connection.mysqlUnsupportedTlsVersionHint") return "Use a TLS 1.2/1.3 server or compatible client. REQUIRE SSL rejects plaintext; SSH alone does not satisfy it.";
   if (key === "connection.mysqlDisabledTlsAccessDeniedHint") return "1045 may indicate REQUIRE SSL, invalid credentials, or grants. Check SHOW GRANTS from a working admin session.";
   if (key === "connection.mysqlUnsupportedCertVersionHint") return "Replace the certificate or use Required mode.";
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
+  if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
   return key;
 };
@@ -59,6 +61,19 @@ describe("appendConnectionErrorHints", () => {
 
   const legacyTlsError = "MySQL connection failed: Input/output error: Input/output error: peer is incompatible: ServerDoesNotSupportTls12Or13";
   const accessDenied = "MySQL connection failed: Server error: `ERROR 1045 (28000): Access denied for user 'icc'@'127.0.0.1' (using password: YES)'";
+
+  it("shows the full OceanBase login separately when 1045 reports only the account", () => {
+    const username = "dbx_user9@tenant_2#demo_cluster_v44440005";
+    const config = { ...mysqlConfig(undefined), driver_profile: "oceanbase", username, password: "test-password" };
+    const error = "MySQL connection failed: Server error: ERROR 1045 (42000): Access denied for user 'dbx_user9'@'127.0.0.1' (using password: YES)";
+    const message = appendConnectionErrorHints(config, error, t);
+
+    expect(message).toBe(`${error}\n\nLogin username: ${username}`);
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+    expect(appendConnectionErrorHints({ ...config, driver_profile: undefined }, error, t)).toBe(error);
+    expect(appendConnectionErrorHints(config, error.replace("'dbx_user9'", `'${username}'`), t)).not.toContain("Login username:");
+    expect(appendConnectionErrorHints(config, error.replace("1045", "1044"), t)).not.toContain("Login username:");
+  });
 
   it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
     const message = appendConnectionErrorHints(mysqlConfig(params), legacyTlsError, t);
@@ -115,6 +130,21 @@ describe("appendConnectionErrorHints", () => {
     expect(isSqliteMissingEncryptionPasswordFailure(config, "Selected file is not a valid SQLite database file.")).toBe(true);
     expect(isSqliteMissingEncryptionPasswordFailure({ ...config, password: "wrong" }, "Selected file is not a valid SQLite database file.")).toBe(false);
     expect(isSqliteMissingEncryptionPasswordFailure(config, "SQLite connection failed: unable to open database file")).toBe(false);
+  });
+
+  it("recognizes MySQL expired password errors (1862 / 1820) and appends a helpful hint", () => {
+    const config = { ...mysqlConfig("ssl-mode=disabled"), password: "old" };
+    const err1862 = "MySQL connection failed: Server error: `ERROR 1862 (HY000): Your password has expired. To log in you must change it using a client that supports expired passwords.'";
+    const err1820 = "MySQL connection failed: Server error: `ERROR 1820 (HY000): You must reset your password using ALTER USER statement before executing this statement.'";
+
+    expect(isMysqlPasswordExpiredFailure(config, err1862)).toBe(true);
+    expect(isMysqlPasswordExpiredFailure(config, err1820)).toBe(true);
+    expect(isMysqlPasswordExpiredFailure(config, accessDenied)).toBe(false);
+    expect(isMysqlPasswordExpiredFailure(jdbcConfig(), err1862)).toBe(false);
+
+    const hinted = appendConnectionErrorHints(config, err1862, t);
+    expect(hinted).toContain(err1862);
+    expect(hinted).toContain("This MySQL account's password has expired.");
   });
 
   it("adds a MySQL TLS hint for non-disabled TLS failures", () => {

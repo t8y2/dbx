@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import type { XlsxExportOptions, XlsxExportScope, XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import ExportExecutionMode from "./ExportExecutionMode.vue";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -12,6 +13,7 @@ const { t } = useI18n();
 const props = withDefaults(
   defineProps<{
     showHeaderOptions?: boolean;
+    showBigintAsText?: boolean;
     showExecutionMode?: boolean;
     initialExecutionMode?: ManualExportMode;
     showExportScope?: boolean;
@@ -19,6 +21,7 @@ const props = withDefaults(
   }>(),
   {
     showHeaderOptions: true,
+    showBigintAsText: true,
     initialExecutionMode: "immediate",
     showExportScope: false,
     loadedRowCount: 0,
@@ -27,6 +30,7 @@ const props = withDefaults(
 const open = defineModel<boolean>("open", { default: false });
 const selected = ref<XlsxHeaderMode>("name");
 const autoFilter = ref(false);
+const bigintAsText = ref(false);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 const exportScope = ref<XlsxExportScope>("all");
 
@@ -40,6 +44,7 @@ function onConfirm() {
   emit("confirm", {
     headerMode: selected.value,
     autoFilter: autoFilter.value,
+    ...(props.showBigintAsText && bigintAsText.value ? { bigintAsText: true } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
     ...(props.showExportScope ? { exportScope: exportScope.value } : {}),
   });
@@ -102,11 +107,18 @@ function onOpenChange(value: boolean) {
         </div>
         <div class="space-y-3">
           <p class="text-sm text-muted-foreground">{{ t("grid.xlsxFilterPrompt") }}</p>
-          <label class="flex cursor-pointer items-center gap-2">
-            <input v-model="autoFilter" type="checkbox" class="h-4 w-4" />
-            <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
-          </label>
+          <div class="flex items-center gap-1.5" data-xlsx-include-auto-filter>
+            <label class="flex cursor-pointer items-center gap-2">
+              <input v-model="autoFilter" type="checkbox" class="h-4 w-4" />
+              <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
+            </label>
+            <HelpTooltip :label="t('grid.xlsxIncludeAutoFilterHint')" />
+          </div>
         </div>
+        <label v-if="props.showBigintAsText" class="flex cursor-pointer items-center gap-2">
+          <input v-model="bigintAsText" type="checkbox" class="h-4 w-4" />
+          <span class="text-sm">{{ t("grid.xlsxBigintAsText") }}</span>
+        </label>
         <ExportExecutionMode v-if="props.showExecutionMode" v-model="executionMode" />
       </div>
       <DialogFooter>

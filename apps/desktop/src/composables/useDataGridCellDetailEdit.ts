@@ -25,7 +25,7 @@ export interface UseDataGridCellDetailEditOptions {
   getRowItem: (rowId: number) => DetailEditRowItem | undefined;
   hydrateLargeValueCell: (rowId: number, columnIndex: number) => Promise<boolean>;
   applyCellValue: (rowId: number, columnIndex: number, value: string | null) => void;
-  restoreCellValue: (rowId: number, columnIndex: number) => void;
+  restoreCellValue: (rowId: number, columnIndex: number) => boolean | void;
   syncEditor: (value: string, columnType?: string) => void;
   refreshDetail: () => void;
   warnFormattedJsonEdit: (detail: DataGridCellDetail, force?: boolean) => void;
@@ -97,6 +97,21 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
     detailEditValue.value = "";
     detailEditOriginalValue.value = "";
     lastSyncedDetailCellKey = null;
+  }
+
+  function resyncDetailEdit() {
+    if (!isEditingDetail.value) return;
+    const detail = options.activeDetail.value;
+    if (options.activeTab.value === "valueEditor" && detail?.isEditable) {
+      const value = autoFormattedEditorText(editorText(detail.value, detail.colIndex), detail.type);
+      detailEditValue.value = value;
+      detailEditOriginalValue.value = value;
+      syncEditorFromDetailEdit();
+      lastSyncedDetailCellKey = `${detail.rowId}:${detail.colIndex}`;
+      isEditingDetail.value = true;
+      return;
+    }
+    resetDetailEdit();
   }
 
   function syncEditorFromDetailEdit() {
@@ -261,6 +276,7 @@ export function useDataGridCellDetailEdit(options: UseDataGridCellDetailEditOpti
     canCompareDetailJson,
     activeValueEditorActions,
     resetDetailEdit,
+    resyncDetailEdit,
     syncEditorFromDetailEdit,
     startDetailEdit,
     commitDetailEdit,

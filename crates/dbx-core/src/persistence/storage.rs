@@ -40,7 +40,9 @@ use crate::history::{
     HistoryConnectionFilter, HistoryConnectionOption, HistoryCursor, HistoryDatabaseFilter, HistoryEntry,
     HistorySearchRequest, HistorySearchResult, MAX_HISTORY,
 };
-use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig};
+use crate::models::connection::{
+    ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
+};
 use crate::persistence::secret_codec::{
     key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
 };
@@ -57,6 +59,13 @@ use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
 mod credential_reset;
 pub use credential_reset::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
 
+#[path = "mcp_connection_update.rs"]
+mod mcp_connection_update;
+pub use mcp_connection_update::{
+    McpConnectionCredentialTarget, McpConnectionCredentialUpdate, McpCredentialUpdateAttempt,
+    McpCredentialUpdateOutcome, McpSkippedConnectionSummary, McpUpdateConnectionsResult, McpUpdatedConnectionSummary,
+};
+
 const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
 const URL_PARAMS_SECRET_KEY: &str = "url_params";
@@ -69,6 +78,15 @@ static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
+const MAX_SAVED_SQL_EDITOR_POSITIONS: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum SavedSqlEditorPositionsUpdate {
+    Initialize { positions: Vec<serde_json::Value> },
+    Save { position: serde_json::Value },
+    Remove { saved_sql_id: String },
+}
 const APP_STATE_TRANSFER_TASK_LIBRARY_KEY: &str = "transfer_task_library";
 /// Beta build version the app was told is the promoted stable release. Kept in
 /// app_state (not renderer localStorage) because the native About panel is
@@ -406,6 +424,11 @@ pub struct MigrationPreflight {
     /// signature failures apart.
     #[serde(default)]
     pub error_detail: Option<String>,
+    /// Stage inside the migration that produced the persisted failure code.
+    /// A fixed stage name only, never error text or configuration values, so
+    /// it can join the redacted diagnostic export.
+    #[serde(default)]
+    pub failed_stage: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -2125,6 +2148,13 @@ impl Storage {
         } else {
             stored.state.clone()
         };
+        let failed_stage = if state == MigrationState::Failed {
+            serde_json::from_str::<serde_json::Value>(&stored.counts_json)
+                .ok()
+                .and_then(|counts| counts.get("failedStage").and_then(serde_json::Value::as_str).map(str::to_string))
+        } else {
+            None
+        };
         let needs_migration = matches!(state, MigrationState::Failed | MigrationState::Running)
             || (has_legacy_data && !matches!(state, MigrationState::Succeeded | MigrationState::NotRequired));
         let key_recovery_required =
@@ -2194,6 +2224,7 @@ impl Storage {
             error_message,
             error_code,
             error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
+            failed_stage,
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -2270,6 +2301,7 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
+        let mut stage = "preflight";
         let result = async {
             let preflight = self.inspect_data_migration().await?;
             if preflight.is_ready() {
@@ -2287,6 +2319,7 @@ impl Storage {
             if !preflight.key_provider_available && !preflight.key_creation_allowed {
                 return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
             }
+            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -2295,15 +2328,22 @@ impl Storage {
                 Some(&migration_counts_json(&preflight)),
             )
             .await?;
+            stage = "backup";
             backup_path = Some(self.create_migration_backup().await.map_err(|_| "BACKUP_FAILED".to_string())?);
             let backup_path = backup_path.as_deref().unwrap();
             self.set_migration_state(MigrationState::Running, Some(backup_path), None, None, None).await?;
             data_started = true;
+            stage = "secret-codec";
             let codec = self.secret_codec(preflight.key_creation_allowed)?;
+            stage = "database-legacy-migrations";
             self.run_database_legacy_migrations(&codec).await?;
+            stage = "legacy-json-import";
             self.migrate_from_json_staged(self.data_dir()).await?;
+            stage = "verify";
             let verified = self.verify_migration().await?;
+            stage = "finalize-legacy-json";
             let renamed = self.finalize_legacy_json_files().await?;
+            stage = "mark-succeeded";
             self.set_migration_state(
                 MigrationState::Succeeded,
                 Some(backup_path),
@@ -2321,6 +2361,7 @@ impl Storage {
                         );
                     }
                     counts["legacyBakFiles"] = serde_json::Value::Object(files);
+                    counts["failedStage"] = serde_json::Value::Null;
                     counts.to_string()
                 }),
             )
@@ -2342,6 +2383,9 @@ impl Storage {
             Err(error) => {
                 self.invalidate_secret_codec();
                 let mut code = migration_error_code(&error).to_string();
+                // The status record only keeps a sanitized message, so the raw
+                // failure must reach the log or it cannot be diagnosed later.
+                log::error!("secret-store migration failed at stage '{stage}' (code {code}): {error}");
                 if data_started {
                     if let Some(path) = backup_path.as_deref() {
                         if self.restore_database_backup(path).await.is_err() {
@@ -2349,8 +2393,15 @@ impl Storage {
                         }
                     }
                 }
+                let stage_counts = serde_json::json!({ "failedStage": stage }).to_string();
                 if self
-                    .set_migration_state(MigrationState::Failed, backup_path.as_deref(), Some(&code), Some(&code), None)
+                    .set_migration_state(
+                        MigrationState::Failed,
+                        backup_path.as_deref(),
+                        Some(&code),
+                        Some(&code),
+                        Some(&stage_counts),
+                    )
                     .await
                     .is_err()
                 {
@@ -2650,8 +2701,16 @@ impl Storage {
                 let mut statement = conn.prepare(query).map_err(|e| e.to_string())?;
                 for row in statement.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
                     let json = row.map_err(|e| e.to_string())?;
-                    let config: AiConfig = serde_json::from_str(&json)
-                        .map_err(|e| format!("invalid {table} config after migration: {e}"))?;
+                    // Rows skipped by the migrator (unreadable legacy config)
+                    // keep their stored config_json; only readable rows are
+                    // verified here.
+                    let config: AiConfig = match serde_json::from_str(&json) {
+                        Ok(config) => config,
+                        Err(error) => {
+                            warn!("Skipping unreadable {table} config after migration: {error}");
+                            continue;
+                        }
+                    };
                     let (_sanitized, secrets) = split_ai_config_secrets(&config)?;
                     if secrets.as_object().is_some_and(|value| !value.is_empty()) {
                         return Err(format!("plaintext {table} configuration remains after migration"));
@@ -2661,7 +2720,15 @@ impl Storage {
             let mut statement = conn.prepare("SELECT config_json FROM tunnel_profiles").map_err(|e| e.to_string())?;
             for row in statement.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
                 let json = row.map_err(|e| e.to_string())?;
-                let profile: TransportLayerConfig = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                // Rows skipped by the migrator keep their stored config_json;
+                // only readable profiles are verified here.
+                let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        warn!("Skipping unreadable tunnel profile after migration: {error}");
+                        continue;
+                    }
+                };
                 let mut scrubbed = profile.clone();
                 scrubbed.scrub_secrets();
                 if scrubbed != profile {
@@ -3088,7 +3155,16 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
 
     for (id, json) in legacy_ai {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // load_ai_configs skips unreadable rows at runtime; migration must not
+        // fail on them either. Any secrets inside stay as stored until the
+        // config is repaired or removed.
+        let config: AiConfig = match serde_json::from_str(&json) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!("Skipping unreadable AI config '{id}' during secret migration: {error}");
+                continue;
+            }
+        };
         let (sanitized, secrets) = split_ai_config_secrets(&config)?;
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
         tx.execute("UPDATE ai_configs SET config_json = ?1 WHERE id = ?2", params![sanitized_json, id])
@@ -3096,15 +3172,29 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
         migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}{id}"), &secrets)?;
     }
     if let Some(json) = legacy_ai_single {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
-        let (sanitized, secrets) = split_ai_config_secrets(&config)?;
-        let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
-        tx.execute("UPDATE ai_config SET config_json = ?1 WHERE id = 1", [sanitized_json])
-            .map_err(|error| error.to_string())?;
-        migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}legacy"), &secrets)?;
+        // Same tolerance as the ai_configs loop above; the single-row table is
+        // only ever written by the app, but a row from an older version may
+        // still name an unknown provider.
+        match serde_json::from_str::<AiConfig>(&json) {
+            Ok(config) => {
+                let (sanitized, secrets) = split_ai_config_secrets(&config)?;
+                let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
+                tx.execute("UPDATE ai_config SET config_json = ?1 WHERE id = 1", [sanitized_json])
+                    .map_err(|error| error.to_string())?;
+                migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}legacy"), &secrets)?;
+            }
+            Err(error) => warn!("Skipping unreadable legacy AI config during secret migration: {error}"),
+        }
     }
     for (provider, json) in legacy_ai_providers {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // Same tolerance as the ai_configs loop above.
+        let config: AiConfig = match serde_json::from_str(&json) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!("Skipping unreadable AI provider config '{provider}' during secret migration: {error}");
+                continue;
+            }
+        };
         let (sanitized, secrets) = split_ai_config_secrets(&config)?;
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
         tx.execute(
@@ -3115,7 +3205,15 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
         migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}provider.{provider}"), &secrets)?;
     }
     for (id, json) in legacy_tunnels {
-        let profile: TransportLayerConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // Same tolerance as the AI loops above: an unreadable profile keeps
+        // its stored config_json untouched.
+        let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+            Ok(profile) => profile,
+            Err(error) => {
+                warn!("Skipping unreadable tunnel profile '{id}' during secret migration: {error}");
+                continue;
+            }
+        };
         let mut sanitized = profile.clone();
         sanitized.scrub_secrets();
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
@@ -5362,7 +5460,17 @@ fn count_ai_secret_rows(conn: &Connection) -> Result<i64, String> {
         for row in rows {
             let (id, json) = row.map_err(|e| e.to_string())?;
             let id = format!("{id:?}");
-            let config: AiConfig = serde_json::from_str(&json).map_err(|e| format!("invalid {table} row {id}: {e}"))?;
+            // Legacy rows saved by older app versions may name a provider the
+            // current enum no longer knows (removed or renamed variants). The
+            // runtime loaders skip such rows, so the read-only startup probe
+            // must not brick the app on them either.
+            let config: AiConfig = match serde_json::from_str(&json) {
+                Ok(config) => config,
+                Err(error) => {
+                    warn!("Skipping unreadable {table} row {id} during migration preflight: {error}");
+                    continue;
+                }
+            };
             let (_, secrets) = split_ai_config_secrets(&config)?;
             if secrets.as_object().is_some_and(|value| !value.is_empty()) {
                 count += 1;
@@ -5380,8 +5488,15 @@ fn count_tunnel_secret_rows(conn: &Connection) -> Result<i64, String> {
     let mut count = 0;
     for row in rows {
         let (id, json) = row.map_err(|e| e.to_string())?;
-        let profile: TransportLayerConfig =
-            serde_json::from_str(&json).map_err(|e| format!("invalid tunnel profile {id}: {e}"))?;
+        // Same tolerance as the AI counters: a row saved by an older version
+        // that no longer deserializes must not fail the startup probe.
+        let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+            Ok(profile) => profile,
+            Err(error) => {
+                warn!("Skipping unreadable tunnel profile '{id}' during migration preflight: {error}");
+                continue;
+            }
+        };
         let mut scrubbed = profile.clone();
         scrubbed.scrub_secrets();
         if scrubbed != profile {
@@ -6249,8 +6364,58 @@ impl Storage {
             .filter(|value| !value.is_empty()))
     }
 
-    pub async fn save_saved_sql_editor_positions(&self, positions: &serde_json::Value) -> Result<(), String> {
-        self.save_app_state_value(APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY, positions).await
+    pub async fn save_saved_sql_editor_positions(&self, update: SavedSqlEditorPositionsUpdate) -> Result<(), String> {
+        self.with_conn(move |conn| {
+            // Take the write lock before reading the latest state. An earlier
+            // snapshot from another window must never replace this array.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT value_json FROM app_state WHERE key = ?1",
+                    [APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let mut positions = stored
+                .map(|json| serde_json::from_str::<serde_json::Value>(&json))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .and_then(|value| match value {
+                    serde_json::Value::Array(positions) => Some(positions),
+                    _ => None,
+                });
+            match update {
+                SavedSqlEditorPositionsUpdate::Initialize { positions: initial } => {
+                    if positions.is_some() {
+                        return Ok(());
+                    }
+                    positions = Some(initial);
+                }
+                SavedSqlEditorPositionsUpdate::Save { position } => {
+                    let id = position["savedSqlId"].as_str().ok_or("Missing saved SQL file ID")?;
+                    let positions = positions.get_or_insert_with(Vec::new);
+                    positions.retain(|item| item["savedSqlId"].as_str() != Some(id));
+                    positions.insert(0, position);
+                }
+                SavedSqlEditorPositionsUpdate::Remove { saved_sql_id } => {
+                    positions
+                        .get_or_insert_with(Vec::new)
+                        .retain(|item| item["savedSqlId"].as_str() != Some(saved_sql_id.as_str()));
+                }
+            }
+            let mut positions = positions.unwrap_or_default();
+            positions.sort_by_key(|item| std::cmp::Reverse(item["updatedAt"].as_u64().unwrap_or(0)));
+            positions.truncate(MAX_SAVED_SQL_EDITOR_POSITIONS);
+            let json = serde_json::to_string(&positions).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)",
+                params![APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY, json],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn load_saved_sql_editor_positions(&self) -> Result<Option<serde_json::Value>, String> {
@@ -7359,6 +7524,15 @@ pub fn sanitized_connection_config(config: &ConnectionConfig) -> ConnectionConfi
     sanitized
 }
 
+fn extract_saved_mqtt_topics(config_json: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<ConnectionConfig>(config_json)
+        .ok()
+        .filter(|previous| previous.db_type == DatabaseType::Mqtt)
+        .and_then(|previous| previous.external_config)
+        .and_then(|mut previous| previous.as_object_mut()?.remove("savedTopics"))
+        .filter(serde_json::Value::is_array)
+}
+
 fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfig) -> Result<(), String> {
     if config.db_type != DatabaseType::Mqtt {
         return Ok(());
@@ -7370,12 +7544,7 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
         .query_row("SELECT config_json FROM connections WHERE id = ?1", [&config.id], |row| row.get(0))
         .optional()
         .map_err(|error| error.to_string())?;
-    let saved_topics = persisted
-        .and_then(|json| serde_json::from_str::<ConnectionConfig>(&json).ok())
-        .filter(|previous| previous.db_type == DatabaseType::Mqtt)
-        .and_then(|previous| previous.external_config)
-        .and_then(|mut previous| previous.as_object_mut()?.remove("savedTopics"))
-        .filter(serde_json::Value::is_array);
+    let saved_topics = persisted.as_deref().and_then(extract_saved_mqtt_topics);
     if let Some(saved_topics) = saved_topics {
         external_config.insert("savedTopics".to_string(), saved_topics);
     }
@@ -8304,6 +8473,22 @@ impl Storage {
         .await
     }
 
+    /// Load the persisted MQTT `savedTopics` array for one saved connection, if present.
+    pub async fn load_connection_mqtt_saved_topics(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let connection_id = connection_id.to_string();
+        self.with_conn(move |conn| {
+            let persisted: Option<String> = conn
+                .query_row("SELECT config_json FROM connections WHERE id = ?1", [&connection_id], |row| row.get(0))
+                .optional()
+                .map_err(|error| error.to_string())?;
+            Ok(persisted.as_deref().and_then(extract_saved_mqtt_topics))
+        })
+        .await
+    }
+
     /// Update only the persisted MQTT saved-topic metadata for one connection.
     ///
     /// Unlike `save_connections`, this is an in-place update and must not replace
@@ -8559,6 +8744,69 @@ impl Storage {
             )
             .map(|updated| updated > 0)
             .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub(crate) async fn save_oracle_connect_variant(
+        &self,
+        expected: &ConnectionConfig,
+        variant: OracleConnectVariant,
+    ) -> Result<bool, String> {
+        let expected = expected.clone().canonicalized();
+        let original_variant =
+            OracleConnectVariant::from_config(&expected, expected.effective_database().unwrap_or(""));
+        if expected.one_time || original_variant.is_none() || original_variant == Some(variant) {
+            return Ok(false);
+        }
+        let codec = self.secret_codec_for_write(false).await?;
+        self.with_conn(move |conn| {
+            // A metadata-only comparison cannot see saved passwords, URLs or tunnel secrets.
+            // Read them in the same transaction so a concurrent save cannot slip between the check and update.
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let id = &expected.id;
+            let Some(json) = tx
+                .query_row("SELECT config_json FROM connections WHERE id = ?1", [id], |row| row.get::<_, String>(0))
+                .optional()
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(false);
+            };
+            let current: ConnectionConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            let current_variant =
+                OracleConnectVariant::from_config(&current, current.effective_database().unwrap_or(""));
+            let already_remembered = current_variant == Some(variant);
+            if (!already_remembered && current_variant != original_variant)
+                || connection_secret_in_tx_exists(&tx, id, "connection_string")?
+            {
+                return Ok(false);
+            }
+            let mut current_identity = sanitized_connection_config(&current);
+            if already_remembered {
+                current_identity.oracle_connection_type.clone_from(&expected.oracle_connection_type);
+            }
+            if !crate::connection::oracle_connection_identity_matches(
+                &current_identity,
+                &sanitized_connection_config(&expected),
+            ) || !oracle_saved_secrets_match_in_tx(&tx, &codec, &current, &expected)?
+            {
+                return Ok(false);
+            }
+            if already_remembered {
+                return Ok(true);
+            }
+            let mut updated: serde_json::Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            updated["oracle_connection_type"] = serde_json::json!(variant);
+            let updated = serde_json::to_string(&updated).map_err(|error| error.to_string())?;
+            let changed = tx
+                .execute(
+                    "UPDATE connections SET config_json = ?1 WHERE id = ?2 AND config_json = ?3",
+                    params![updated, id, json],
+                )
+                .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(changed == 1)
         })
         .await
     }
@@ -10789,6 +11037,46 @@ fn get_secret_in_tx(
     Ok((!legacy.is_empty()).then_some(legacy))
 }
 
+fn oracle_saved_secrets_match_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    current: &ConnectionConfig,
+    expected: &ConnectionConfig,
+) -> Result<bool, String> {
+    let mut secrets = vec![
+        ("password".to_string(), if expected.save_password { expected.password.as_str() } else { "" }),
+        (URL_PARAMS_SECRET_KEY.to_string(), expected.url_params.as_deref().unwrap_or_default()),
+        ("init_script".to_string(), expected.init_script.as_deref().unwrap_or_default()),
+    ];
+    for (index, layer) in expected.transport_layers.iter().enumerate() {
+        match layer {
+            TransportLayerConfig::Ssh(ssh) => {
+                secrets.push((transport_layer_ssh_password_key(index, layer), &ssh.password));
+                secrets.push((transport_layer_ssh_key_passphrase_key(index, layer), &ssh.key_passphrase));
+            }
+            TransportLayerConfig::Proxy(proxy) => {
+                secrets.push((transport_layer_proxy_password_key(index, layer), &proxy.password));
+            }
+            TransportLayerConfig::HttpTunnel(http) => {
+                secrets.push((transport_layer_http_tunnel_token_key(index, layer), &http.token));
+            }
+        }
+    }
+    for (key, expected_secret) in secrets {
+        let saved = get_secret_in_tx(tx, codec, &current.id, &key)?;
+        let inlined = match key.as_str() {
+            "password" => current.password.as_str(),
+            URL_PARAMS_SECRET_KEY => current.url_params.as_deref().unwrap_or_default(),
+            "init_script" => current.init_script.as_deref().unwrap_or_default(),
+            _ => "",
+        };
+        if saved.as_deref().unwrap_or(inlined) != expected_secret {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn persist_mq_token_signing_secret_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
@@ -11083,7 +11371,8 @@ mod tests {
     };
     use crate::history::{HistoryConnectionFilter, HistoryDatabaseFilter, HistoryEntry, HistorySearchRequest};
     use crate::models::connection::{
-        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, SshTunnelConfig, TransportLayerConfig,
+        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, OracleConnectVariant,
+        SshTunnelConfig, TransportLayerConfig,
     };
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
     use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
@@ -11410,6 +11699,80 @@ mod tests {
         assert_eq!(stored, "secret-password");
     }
 
+    #[tokio::test]
+    async fn migration_tolerates_unreadable_ai_and_tunnel_rows() {
+        let dir = temp_data_dir("migration-ai-legacy-rows");
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open_unmigrated(&dir.join("dbx.db")).await.unwrap();
+        storage
+            .with_conn(|conn| {
+                // A readable row carrying an API key must keep counting…
+                let readable = serde_json::json!({
+                    "provider": "openai",
+                    "apiKey": "secret-api-key",
+                    "model": "gpt-4o-mini"
+                });
+                conn.execute(
+                    "INSERT INTO ai_configs (id, name, model, models, config_json, is_default) VALUES ('ai-readable', 'Readable', '', '[]', ?1, 0)",
+                    [readable.to_string()],
+                )
+                .unwrap();
+                // …while a row naming a provider the current enum no longer
+                // knows must not brick the scan, the migration, or its
+                // verification — mirroring the connection-row tolerance above.
+                let legacy = serde_json::json!({
+                    "provider": "removed-legacy-provider",
+                    "apiKey": "legacy-key",
+                    "model": ""
+                });
+                conn.execute(
+                    "INSERT INTO ai_configs (id, name, model, models, config_json, is_default) VALUES ('ai-legacy', 'Legacy', '', '[]', ?1, 0)",
+                    [legacy.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tunnel_profiles (id, config_json) VALUES ('tunnel-broken', '{')",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let preflight = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(preflight.ai_secret_count, 1);
+        assert!(preflight.needs_migration);
+
+        storage.start_data_migration().await.unwrap();
+
+        // The unreadable rows are preserved untouched; the readable row had
+        // its API key moved into the encrypted secret store.
+        let (legacy_json, readable_json, tunnel_json) = storage
+            .with_conn(|conn| {
+                let legacy: String = conn
+                    .query_row("SELECT config_json FROM ai_configs WHERE id = 'ai-legacy'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                let readable: String = conn
+                    .query_row("SELECT config_json FROM ai_configs WHERE id = 'ai-readable'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                let tunnel: String = conn
+                    .query_row("SELECT config_json FROM tunnel_profiles WHERE id = 'tunnel-broken'", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok((legacy, readable, tunnel))
+            })
+            .await
+            .unwrap();
+        assert!(
+            legacy_json.contains("removed-legacy-provider"),
+            "legacy row must be preserved verbatim: {legacy_json}"
+        );
+        assert_eq!(tunnel_json, "{");
+        assert!(!readable_json.contains("secret-api-key"), "readable row must be scrubbed: {readable_json}");
+    }
+
     fn temp_db_path(name: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("dbx-storage-{name}-{}-{stamp}.db", std::process::id()))
@@ -11526,6 +11889,7 @@ mod tests {
         let record = storage.load_migration_state().await.unwrap();
         assert_eq!(record.state, super::MigrationState::Failed);
         assert!(std::path::Path::new(record.backup_path.as_ref().unwrap()).join("dbx.db").is_file());
+        assert_eq!(storage.inspect_data_migration().await.unwrap().failed_stage.as_deref(), Some("legacy-json-import"));
         storage
             .with_conn(|conn| {
                 let row: (String, Option<String>) = conn
@@ -11552,7 +11916,9 @@ mod tests {
         assert_eq!(reopened.get_secret("legacy", "password").await.unwrap().as_deref(), Some("old-secret"));
         assert!(!legacy_path.exists());
         assert!(directory.path().join("connections.json.bak").exists());
-        assert!(reopened.inspect_data_migration().await.unwrap().is_ready());
+        let status = reopened.inspect_data_migration().await.unwrap();
+        assert!(status.is_ready());
+        assert_eq!(status.failed_stage, None);
     }
 
     #[tokio::test]
@@ -14255,6 +14621,44 @@ mod tests {
         assert_eq!(storage.load_connections().await.unwrap(), vec![target]);
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn load_connection_mqtt_saved_topics_returns_persisted_array_including_empty() {
+        let path = temp_db_path("mqtt-load-saved-topics");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut mqtt = mq_connection("mqtt-target", "");
+        mqtt.db_type = DatabaseType::Mqtt;
+        mqtt.external_config = Some(serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 1883,
+            "clientId": "dbx-mqtt-1",
+            "savedTopics": [],
+        }));
+        let mut non_mqtt = mq_connection("non-mqtt", "secret");
+        non_mqtt.external_config = Some(serde_json::json!({
+            "savedTopics": [{ "topic": "ignored/topic" }],
+        }));
+        storage.save_connections(&[mqtt.clone(), non_mqtt.clone()]).await.unwrap();
+
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&non_mqtt.id).await.unwrap(), None);
+        assert_eq!(storage.load_connection_mqtt_saved_topics("missing").await.unwrap(), None);
+
+        let saved_topics = serde_json::json!([{
+            "topic": "factory/+/temp",
+            "alias": "温度",
+            "qos": "atleastonce",
+            "noLocal": true,
+            "enabled": true,
+        }]);
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, saved_topics.clone()).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(saved_topics));
+
+        storage.save_connection_mqtt_saved_topics(&mqtt.id, serde_json::json!([])).await.unwrap();
+        assert_eq!(storage.load_connection_mqtt_saved_topics(&mqtt.id).await.unwrap(), Some(serde_json::json!([])));
+
+        let _ = std::fs::remove_file(path);
+    }
     #[tokio::test]
     async fn save_connection_driver_profile_updates_only_the_target_metadata() {
         let path = temp_db_path("connection-driver-profile");
@@ -14291,6 +14695,81 @@ mod tests {
         assert_eq!(mq_token(target), Some("target-secret"));
         assert_eq!(loaded.iter().find(|config| config.id == "untouched"), Some(&untouched));
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn save_oracle_connect_variant_reopens_with_only_the_confirmed_mode_changed() {
+        let path = temp_db_path("oracle-connect-variant");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut other = original.clone();
+        other.id = "other".to_string();
+        storage.save_connections(&[original.clone(), other.clone()]).await.unwrap();
+        let mut normalized_frontend = original.clone();
+        normalized_frontend.driver_profile = Some("oracle".to_string());
+        normalized_frontend.database = Some("ORCL".to_string());
+        normalized_frontend.url_params = Some(String::new());
+        normalized_frontend.connect_timeout_secs = 60;
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        drop(storage);
+
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let loaded = storage.load_connections().await.unwrap();
+        let actual = loaded.iter().find(|config| config.id == original.id).unwrap();
+        let mut expected = original;
+        expected.oracle_connection_type = Some("descriptor_sid".to_string());
+        assert_eq!(*actual, expected);
+        assert_eq!(loaded.iter().find(|config| config.id == other.id), Some(&other));
+        let first_request =
+            crate::agent_connection::agent_connect_params(actual, &actual.host, actual.port, "ORCL").unwrap();
+        assert_eq!(first_request["connection_string"], "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=oracle.example.test)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))");
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn save_oracle_connect_variant_rejects_changed_endpoint_credentials_and_manual_urls() {
+        let path = temp_db_path("oracle-connect-variant-stale");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "database": "ORCL", "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut changed_password = original.clone();
+        changed_password.password = "different-password".to_string();
+        let mut changed_host = original.clone();
+        changed_host.host = "different.example.test".to_string();
+        let mut tns = original.clone();
+        tns.oracle_connection_type = Some("tns".to_string());
+        let mut custom = original.clone();
+        custom.connection_string = Some("jdbc:oracle:thin:@//manual.example.test:1521/ORCL".to_string());
+        for config in [changed_password, changed_host, tns, custom] {
+            storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+            assert!(!storage.save_oracle_connect_variant(&original, OracleConnectVariant::Sid).await.unwrap());
+            assert_eq!(storage.load_connections().await.unwrap(), [config]);
+        }
+        let mut draft = original.clone();
+        draft.id = "not-saved".to_string();
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        draft.id = original.id.clone();
+        draft.one_time = true;
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        drop(storage);
         let _ = std::fs::remove_file(path);
     }
 
@@ -16074,7 +16553,9 @@ mod tests {
             .await
             .unwrap();
         storage
-            .save_saved_sql_editor_positions(&serde_json::json!([{ "savedSqlId": "file-1", "updatedAt": 1 }]))
+            .save_saved_sql_editor_positions(super::SavedSqlEditorPositionsUpdate::Save {
+                position: serde_json::json!({ "savedSqlId": "file-1", "updatedAt": 1 }),
+            })
             .await
             .unwrap();
         let transfer_task_library = serde_json::json!({ "version": 1, "folders": [], "tasks": [] });
@@ -16229,6 +16710,35 @@ mod tests {
         drop(storage);
         let reopened = crate::persistence::test_storage::open(&path).await.unwrap();
         assert_eq!(reopened.load_open_tabs_state().await.unwrap(), Some(state));
+    }
+
+    #[tokio::test]
+    async fn saved_sql_editor_positions_keep_updates_from_independent_windows() {
+        use super::SavedSqlEditorPositionsUpdate::{Initialize, Remove, Save};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let first = crate::persistence::test_storage::open(&path).await.unwrap();
+        let second = crate::persistence::test_storage::open(&path).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), None);
+        assert_eq!(second.load_saved_sql_editor_positions().await.unwrap(), None);
+        let legacy = json!({"savedSqlId": "legacy", "updatedAt": 1});
+        first.save_saved_sql_editor_positions(Initialize { positions: vec![legacy.clone()] }).await.unwrap();
+
+        let a = json!({"savedSqlId": "a", "updatedAt": 2, "folds": {"documentFingerprint": "a", "ranges": [{"from": 6, "to": 9}]}});
+        let b = json!({"savedSqlId": "b", "updatedAt": 3, "selection": {"anchor": 4, "head": 4}});
+        let (saved_a, saved_b) = tokio::join!(
+            first.save_saved_sql_editor_positions(Save { position: a.clone() }),
+            second.save_saved_sql_editor_positions(Save { position: b.clone() })
+        );
+        saved_a.unwrap();
+        saved_b.unwrap();
+        second.save_saved_sql_editor_positions(Initialize { positions: vec![] }).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), Some(json!([b, a, legacy])));
+
+        second.save_saved_sql_editor_positions(Remove { saved_sql_id: "b".to_owned() }).await.unwrap();
+        assert_eq!(first.load_saved_sql_editor_positions().await.unwrap(), Some(json!([a, legacy])));
     }
 
     // Selection JSON written before per-db-type prompt template defaults existed

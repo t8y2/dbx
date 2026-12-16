@@ -3,6 +3,7 @@ import { h2JdbcUrlHasPasswordParam, h2JdbcUrlHasUserParam, parseH2JdbcUrl } from
 import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
+import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
 
 export interface ParsedConnectionUrl {
   name?: string;
@@ -83,7 +84,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   "gbasedbt-sqli": { type: "gbase8s", profile: "gbase8s", label: "南大通用 GBase 8s", defaultPort: 9088 },
   "informix-sqli": { type: "informix", profile: "informix", label: "Informix", defaultPort: 9088 },
   yashandb: { type: "yashandb", profile: "yashandb", label: "YashanDB", defaultPort: 1688 },
-  opengauss: { type: "gaussdb", profile: "opengauss", label: "openGauss", defaultPort: 5432 },
+  opengauss: { type: "opengauss", profile: "opengauss", label: "openGauss", defaultPort: 5432 },
   questdb: { type: "questdb", profile: "questdb", label: "QuestDB", defaultPort: 8812 },
   tdengine: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
   taosws: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
@@ -96,6 +97,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   iris: { type: "iris", profile: "iris", label: "IRIS", defaultPort: 1972 },
   victoriametrics: { type: "victoriametrics", profile: "victoriametrics", label: "VictoriaMetrics", defaultPort: 8428 },
   salesforce: { type: "salesforce", profile: "salesforce", label: "Salesforce", defaultPort: 443 },
+  rqlite: { type: "rqlite", profile: "rqlite", label: "RQLite", defaultPort: 4001 },
 };
 
 const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
@@ -127,6 +129,7 @@ const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   "r-nacos": SCHEME_PROFILES["r-nacos"],
   nacos: SCHEME_PROFILES.nacos,
   rnacos: SCHEME_PROFILES.rnacos,
+  rqlite: SCHEME_PROFILES.rqlite,
 };
 
 function decodeUrlPart(value: string): string {
@@ -245,6 +248,26 @@ function parseRedisUrlPath(rawPath: string): RedisUrlPathParts {
 
 function dynamodbRegionFromHost(hostname: string): string | undefined {
   return hostname.toLowerCase().match(/^dynamodb(?:-fips)?\.([a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|api\.aws)$/)?.[1];
+}
+
+function parseOpenGaussAuthority(source: string): { url: string; host: string; port: number } | undefined {
+  const match = /^(opengauss:\/\/)([^/?#]+)(.*)$/i.exec(source);
+  if (!match) return undefined;
+
+  const [, scheme, authority, suffix] = match;
+  const userInfoEnd = authority.lastIndexOf("@");
+  const endpoints = authority.slice(userInfoEnd + 1).split(",");
+  if (endpoints.length === 1) return undefined;
+
+  const hosts = endpoints.map((endpoint) => {
+    const url = new URL(`${scheme}${endpoint.trim()}`);
+    const port = url.port ? Number(url.port) : SCHEME_PROFILES.opengauss!.defaultPort;
+    if (!url.hostname || url.username || url.password || port === 0) throw new Error("Invalid connection URL");
+    return { host: url.hostname.replace(/^\[(.*)]$/, "$1"), port };
+  });
+  // Keep standard URL handling for credentials, database and query parameters.
+  const url = `${scheme}${authority.slice(0, userInfoEnd + 1)}${endpoints[0].trim()}${suffix}`;
+  return { url, ...serializeGaussdbHosts(hosts) };
 }
 
 function parseZooKeeperUrl(source: string): ParsedConnectionUrl | null {
@@ -367,7 +390,7 @@ function stripConnectionNameParam(params: string): string {
     .join("&");
 }
 
-function extractMysqlCredentialParams(params: string): { username?: string; password?: string; urlParams: string } {
+function extractJdbcCredentialParams(params: string, trimValues = true): { username?: string; password?: string; urlParams: string } {
   let username: string | undefined;
   let password: string | undefined;
   let foundCredentialParam = false;
@@ -378,10 +401,12 @@ function extractMysqlCredentialParams(params: string): { username?: string; pass
     const [rawKey, ...rest] = part.split("=");
     const key = decodeUrlPart(rawKey).trim().toLowerCase();
     if (key === "user") {
-      username = decodeUrlPart(rest.join("=")).trim();
+      const decoded = decodeUrlPart(rest.join("="));
+      username = trimValues ? decoded.trim() : decoded;
       foundCredentialParam = true;
     } else if (key === "password") {
-      password = decodeUrlPart(rest.join("=")).trim();
+      const decoded = decodeUrlPart(rest.join("="));
+      password = trimValues ? decoded.trim() : decoded;
       foundCredentialParam = true;
     } else {
       urlParams.push(part);
@@ -407,6 +432,12 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
     const jdbcVerifyServerCertificate = (queryParamLastValue(params, "verifyServerCertificate") || "").toLowerCase();
     if (["false", "0", "no", "off"].includes(jdbcUseSsl)) return false;
     return ["true", "1", "yes", "on"].includes(jdbcRequireSsl) || ["true", "1", "yes", "on"].includes(jdbcVerifyServerCertificate);
+  }
+
+  if (dbType === "opengauss") {
+    const mode = (queryParamValue(params, "sslmode") || "").toLowerCase();
+    const ssl = (queryParamValue(params, "ssl") || "").toLowerCase();
+    return mode === "require" || mode === "verify-ca" || mode === "verify-full" || (!mode && ssl === "true");
   }
 
   if (dbType === "postgres" || dbType === "redshift" || dbType === "kwdb") {
@@ -591,9 +622,14 @@ function parseJdbcSqlServerUrl(source: string): ParsedConnectionUrl | null {
 }
 
 function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
-  const descriptorMatch = source.match(/^jdbc:oracle:thin:@\s*\((.+)\)\s*$/i);
-  if (descriptorMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+  const prefix = source.match(/^jdbc:oracle:(thin|oci8):@(.*)$/i);
+  if (!prefix) return null;
+  const address = prefix[2];
+  const profile = SCHEME_PROFILES.oracle;
+  const oci = prefix[1].toLowerCase() === "oci8";
+  const driverProfile = oci ? "oci" : profile.profile;
+  const driverLabel = oci ? "Oracle (OCI)" : profile.label;
+  if (/^\s*\(.+\)\s*$/.test(address)) {
     const host = oracleDescriptorValue(source, "HOST");
     const port = oracleDescriptorValue(source, "PORT");
     const serviceName = oracleDescriptorValue(source, "SERVICE_NAME");
@@ -601,8 +637,8 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     if (!host) return null;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host,
       port: port ? Number(port) : profile.defaultPort,
       username: "",
@@ -615,31 +651,31 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     };
   }
 
-  const serviceMatch = source.match(/^jdbc:oracle:thin:@\/\/([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/i);
+  const serviceMatch = address.match(/^(\/\/)?([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/);
   if (serviceMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+    const [, standardService, host, port, database, query] = serviceMatch;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
-      host: serviceMatch[1],
-      port: serviceMatch[2] ? Number(serviceMatch[2]) : profile.defaultPort,
+      driverProfile,
+      driverLabel,
+      host,
+      port: port ? Number(port) : profile.defaultPort,
       username: "",
       password: "",
-      database: decodeUrlPart(serviceMatch[3]),
-      urlParams: serviceMatch[4] || "",
+      database: decodeUrlPart(database),
+      urlParams: query || "",
       ssl: false,
       oracleConnectionType: "service_name",
+      ...(standardService ? {} : { connectionString: source }),
     };
   }
 
-  const sidMatch = source.match(/^jdbc:oracle:thin:@([^:/?#]+)(?::(\d+))?:([^?]+)(?:\?(.*))?$/i);
+  const sidMatch = address.match(/^([^:/?#]+)(?::(\d+))?:([^/?]+)(?:\?(.*))?$/);
   if (sidMatch) {
-    const profile = SCHEME_PROFILES.oracle;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host: sidMatch[1],
       port: sidMatch[2] ? Number(sidMatch[2]) : profile.defaultPort,
       username: "",
@@ -857,8 +893,10 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
 
   const normalizedSource = normalizeConnectionUrlFragment(source);
   let parsed: URL;
+  let openGaussAuthority: ReturnType<typeof parseOpenGaussAuthority>;
   try {
-    parsed = new URL(normalizedSource.source);
+    openGaussAuthority = parseOpenGaussAuthority(normalizedSource.source);
+    parsed = new URL(openGaussAuthority?.url ?? normalizedSource.source);
   } catch {
     throw new Error("Invalid connection URL");
   }
@@ -877,7 +915,7 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   const redisPath = profile.type === "redis" ? parseRedisUrlPath(databaseFromPath(parsed.pathname) || "") : null;
   const redisInsecure = redisPath?.insecure || normalizedSource.redisInsecure;
   const parsedUrlParams = profile.type === "redis" && redisInsecure && !/(^|&)insecure=/i.test(urlParamsWithoutName) ? [urlParamsWithoutName, "insecure=true"].filter(Boolean).join("&") : urlParamsWithoutName;
-  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle") ? extractMysqlCredentialParams(parsedUrlParams) : undefined;
+  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle" || profile.type === "opengauss") ? extractJdbcCredentialParams(parsedUrlParams, profile.type !== "opengauss") : undefined;
   const databendOptions = profile.type === "databend" ? databendUrlOptions(parsedUrlParams, isJdbcUrl) : undefined;
   const effectiveUrlParams = databendOptions?.urlParams ?? jdbcCredentials?.urlParams ?? parsedUrlParams;
   if (profile.type === "mongodb") {
@@ -914,7 +952,8 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : isMeilisearch && scheme === "http" ? 80 : isMeilisearch && scheme === "https" ? 443 : profile.defaultPort);
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
+  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);
   // InfluxDB 3 authenticates with a single token that DBX keeps in the
@@ -927,8 +966,8 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
     dbType: profile.type,
     driverProfile: profile.profile,
     driverLabel: profile.label,
-    host: parsed.hostname,
-    port: parsed.port ? Number(parsed.port) : defaultPort,
+    host: openGaussAuthority?.host ?? parsed.hostname,
+    port: openGaussAuthority?.port ?? (parsed.port ? Number(parsed.port) : defaultPort),
     ...(profile.type === "sqlserver" && parsed.port ? { portExplicit: true } : {}),
     username: influxCredentials?.username ?? jdbcCredentials?.username ?? decodeUrlPart(parsed.username),
     password: influxCredentials?.password ?? jdbcCredentials?.password ?? decodeUrlPart(parsed.password),

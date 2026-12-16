@@ -138,6 +138,10 @@ function applyIdentifierCase(value: string, identifierCase: NonNullable<Database
   return value;
 }
 
+export function foldUnquotedTableIdentifier(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
+  return applyIdentifierCase(name, databaseInfo?.unquotedIdentifierCase ?? defaultTableStructureIdentifierCaseInfo(databaseType).unquotedIdentifierCase);
+}
+
 export function tableStructureIdentifierComparisonKey(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
   const value = name.trim();
   const defaults = defaultTableStructureIdentifierCaseInfo(databaseType);

@@ -82,6 +82,22 @@ vi.mock("@/composables/useToolbarOverflow", () => ({
     tier: ref(0),
   }),
 }));
+// Render every item: happy-dom has no layout for the real scroller to measure.
+vi.mock("vue-virtual-scroller", async () => {
+  const { defineComponent: defineMockComponent, h: mockH } = await import("vue");
+  return {
+    RecycleScroller: defineMockComponent({
+      props: { items: { type: Array, default: () => [] } },
+      setup:
+        (props, { slots }) =>
+        () =>
+          mockH(
+            "div",
+            props.items.map((item) => slots.default?.({ item, active: true })),
+          ),
+    }),
+  };
+});
 
 describe("DatabaseBrowser scroll position preservation (#12432)", () => {
   let app: App | undefined;
@@ -115,16 +131,14 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     document.body.appendChild(host);
     app = createApp(DatabaseBrowser, { connection: testConnection });
     app.mount(host);
-    await vi.waitFor(() => expect(host!.querySelectorAll(".grid.content-start .h-7")).toHaveLength(testDatabases.length));
-    const scroller = host.querySelector<HTMLElement>(".grid.content-start")!;
-    expect(scroller.style.gridTemplateColumns).toBe("repeat(auto-fill, minmax(min(160px, 100%), 1fr))");
+    await vi.waitFor(() => expect(host!.querySelectorAll('[data-database-browser-scroller="grid"] [data-database-card]')).toHaveLength(testDatabases.length));
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="grid"]')!;
     const select = host.querySelector<HTMLSelectElement>("[data-compact-width-select]")!;
     select.value = "200";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
-    expect(scroller.style.gridTemplateColumns).toBe("repeat(auto-fill, minmax(min(200px, 100%), 1fr))");
     expect(mocks.editorSettings.objectBrowserCompactWidth).toBe(200);
-    expect(scroller.querySelectorAll(".h-7")).toHaveLength(testDatabases.length);
+    expect(scroller.querySelectorAll("[data-database-card]")).toHaveLength(testDatabases.length);
   });
 
   it("restores scrollTop from tab UI state when mounting in list view", async () => {
@@ -159,7 +173,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await nextTick();
 
-    const scroller = host.querySelector<HTMLElement>(".overflow-auto");
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]');
     expect(scroller).not.toBeNull();
     expect(scroller?.scrollTop).toBe(350);
   });
@@ -189,7 +203,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
       expect(rows.length).toBe(testDatabases.length);
     });
 
-    const scroller = host.querySelector<HTMLElement>(".overflow-auto");
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]');
     expect(scroller).not.toBeNull();
 
     vi.useFakeTimers();
@@ -240,7 +254,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await nextTick();
 
-    const scroller = host.querySelector<HTMLElement>(".overflow-auto");
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]');
     expect(scroller?.scrollTop).toBe(200);
 
     // Enter search query
@@ -276,14 +290,14 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     app.mount(host);
 
     await vi.waitFor(() => {
-      const cards = host!.querySelectorAll(".flex.min-h-28");
+      const cards = host!.querySelectorAll("[data-database-card]");
       expect(cards.length).toBe(testDatabases.length);
     });
 
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await nextTick();
 
-    const gridScroller = host.querySelector<HTMLElement>(".grid-cols-\\[repeat\\(auto-fill\\,minmax\\(160px\\,1fr\\)\\)\\]");
+    const gridScroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="grid"]');
     expect(gridScroller).not.toBeNull();
     expect(gridScroller?.scrollTop).toBe(180);
   });
@@ -316,7 +330,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await nextTick();
 
-    const scroller = host.querySelector<HTMLElement>(".overflow-auto");
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]');
     expect(scroller?.scrollTop).toBe(240);
 
     // Click sort header button (gap-1 + truncate; the toolbar Copy button also has gap-1)
@@ -358,7 +372,7 @@ describe("DatabaseBrowser scroll position preservation (#12432)", () => {
     await nextTick();
 
     const outer = host.querySelector<HTMLElement>(".overflow-x-auto");
-    const scroller = host.querySelector<HTMLElement>(".overflow-auto");
+    const scroller = host.querySelector<HTMLElement>('[data-database-browser-scroller="list"]');
     expect(scroller?.scrollTop).toBe(100);
     expect(outer?.scrollLeft).toBe(150);
   });

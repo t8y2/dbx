@@ -108,6 +108,53 @@ impl ConnectionTestResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleConnectVariant {
+    ServiceName,
+    Sid,
+    DescriptorServiceName,
+    DescriptorSid,
+    LegacyServiceName,
+}
+
+impl OracleConnectVariant {
+    pub fn from_config(config: &ConnectionConfig, database: &str) -> Option<Self> {
+        if config.db_type != DatabaseType::Oracle
+            || config.oracle_connection_type.as_deref().is_some_and(|mode| mode.eq_ignore_ascii_case("tns"))
+            || config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+            || database.trim().is_empty()
+        {
+            return None;
+        }
+        Some(match config.oracle_connection_type.as_deref() {
+            Some("sid") => Self::Sid,
+            Some("descriptor_service_name") => Self::DescriptorServiceName,
+            Some("descriptor_sid") => Self::DescriptorSid,
+            Some("legacy_service_name") => Self::LegacyServiceName,
+            _ => Self::ServiceName,
+        })
+    }
+
+    pub fn as_config_value(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::Sid => "sid",
+            Self::DescriptorServiceName => "descriptor_service_name",
+            Self::DescriptorSid => "descriptor_sid",
+            Self::LegacyServiceName => "legacy_service_name",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConnectResult {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseInfoEnvelope {
@@ -1446,12 +1493,13 @@ impl ConnectionConfig {
             DatabaseType::Vastbase => format!("vastbase://{host}:{port}{db_part}"),
             DatabaseType::Gbase8c => format!("gbase8c://{host}:{port}{db_part}"),
             DatabaseType::Goldendb => format!("goldendb://{host}:{port}{db_part}"),
-            DatabaseType::Gaussdb => {
+            DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
+                let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };
                 if is_multi_host(raw_host) {
-                    format!("gaussdb://{raw_host}{db_part}")
+                    format!("{scheme}://{raw_host}{db_part}")
                 } else {
                     let (gaussdb_host, gaussdb_port) = gaussdb_single_host_port(raw_host, port);
-                    format!("gaussdb://{gaussdb_host}:{gaussdb_port}{db_part}")
+                    format!("{scheme}://{gaussdb_host}:{gaussdb_port}{db_part}")
                 }
             }
             DatabaseType::Kwdb => format!("kwdb://{host}:{port}{db_part}"),
@@ -1462,7 +1510,6 @@ impl ConnectionConfig {
             DatabaseType::Vertica => format!("vertica://{host}:{port}{db_part}"),
             DatabaseType::Firebird => format!("firebird://{host}:{port}{db_part}"),
             DatabaseType::Exasol => format!("exasol://{host}:{port}{db_part}"),
-            DatabaseType::OpenGauss => format!("opengauss://{host}:{port}{db_part}"),
             DatabaseType::OceanbaseOracle => {
                 let base = format!("oceanbase-oracle://{host}:{port}{db_part}");
                 if params.is_empty() {
@@ -1652,13 +1699,14 @@ impl ConnectionConfig {
             DatabaseType::Goldendb => {
                 format!("goldendb://{}:{}@{host}:{port}{db_part}", username, password)
             }
-            DatabaseType::Gaussdb => {
+            DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
+                let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };
                 if is_multi_host(raw_host) {
                     // Multi-host: host1:port1,host2:port2 — each host already has its port embedded
-                    format!("gaussdb://{}:{}@{raw_host}{db_part}", username, password)
+                    format!("{scheme}://{}:{}@{raw_host}{db_part}", username, password)
                 } else {
                     let (gaussdb_host, gaussdb_port) = gaussdb_single_host_port(raw_host, port);
-                    format!("gaussdb://{}:{}@{gaussdb_host}:{gaussdb_port}{db_part}", username, password)
+                    format!("{scheme}://{}:{}@{gaussdb_host}:{gaussdb_port}{db_part}", username, password)
                 }
             }
             DatabaseType::Kwdb => {
@@ -1684,9 +1732,6 @@ impl ConnectionConfig {
             }
             DatabaseType::Exasol => {
                 format!("exasol://{}:{}@{host}:{port}{db_part}", username, password)
-            }
-            DatabaseType::OpenGauss => {
-                format!("opengauss://{}:{}@{host}:{port}{db_part}", username, password)
             }
             DatabaseType::OceanbaseOracle => {
                 let base = format!("oceanbase-oracle://{}:{}@{host}:{port}{db_part}", username, password);
@@ -5050,6 +5095,21 @@ mod tests {
 
         config.host = "[2001:db8::1]:5433,[2001:db8::2]:5434".to_string();
         assert_eq!(config.connection_url(), "gaussdb://gaussdb:secret@[2001:db8::1]:5433,[2001:db8::2]:5434/postgres");
+    }
+
+    #[test]
+    fn opengauss_urls_support_single_and_multiple_endpoints() {
+        let mut config = mysql_config("tester", "secret", None);
+        config.db_type = DatabaseType::OpenGauss;
+        config.host = "db.example.test:15400".to_string();
+        assert_eq!(config.redacted_connection_url(), "opengauss://db.example.test:15400/postgres");
+
+        config.host = "db.example.test:15400,[2001:db8::1]:15401".to_string();
+        assert_eq!(config.redacted_connection_url(), "opengauss://db.example.test:15400,[2001:db8::1]:15401/postgres");
+        assert_eq!(
+            config.connection_url(),
+            "opengauss://tester:secret@db.example.test:15400,[2001:db8::1]:15401/postgres"
+        );
     }
 
     #[test]

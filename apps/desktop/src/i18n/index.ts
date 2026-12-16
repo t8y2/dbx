@@ -1,5 +1,6 @@
 import { createI18n } from "vue-i18n";
 import en from "./locales/en";
+import { localePreference } from "./localePreference";
 import { safeLocalStorageGet } from "@/lib/backend/safeStorage";
 import { persistAppLocale } from "@/lib/app/appAppearance";
 
@@ -9,6 +10,12 @@ type I18nGlobal = {
   locale: { value: Locale };
   setLocaleMessage: (locale: Locale, messages: LocaleMessages) => void;
 };
+
+function syncDocumentLanguage(locale: Locale) {
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.lang = locale;
+  }
+}
 
 const supportedLocales: Locale[] = ["az", "en", "es", "fr", "id", "it", "ja", "ko", "pt-BR", "pl", "ru", "th", "tr", "zh-CN", "zh-TW"];
 const defaultLocale: Locale = "en";
@@ -84,7 +91,7 @@ function detectUserLocale(): Locale {
 
 const savedLocale = normalizeLocale(safeLocalStorageGet("dbx-locale"));
 const initialLocale = savedLocale ?? detectUserLocale();
-let persistedLocale = initialLocale;
+localePreference.value = initialLocale;
 let localeRequestId = 0;
 
 const i18n = createI18n({
@@ -96,6 +103,7 @@ const i18n = createI18n({
   },
 });
 const i18nGlobal = i18n.global as unknown as I18nGlobal;
+syncDocumentLanguage(initialLocale);
 
 export async function loadLocaleMessages(locale: Locale) {
   if (loadedLocales.has(locale)) return;
@@ -116,6 +124,7 @@ async function applyTransientLocale(locale: Locale) {
   await loadLocaleMessages(locale);
   if (requestId !== localeRequestId) return;
   i18nGlobal.locale.value = locale;
+  syncDocumentLanguage(locale);
 }
 
 // Temporary previews deliberately skip persistence and backend synchronization.
@@ -126,27 +135,28 @@ export async function previewLocale(locale: Locale) {
 }
 
 export async function restoreLocalePreview() {
-  await applyTransientLocale(persistedLocale);
+  await applyTransientLocale(localePreference.value);
 }
 
 export async function setLocale(locale: Locale) {
   // Record a user selection before awaiting a lazy locale import. A following
   // close/restore must use the selected locale rather than an older preview.
-  persistedLocale = locale;
+  localePreference.value = locale;
   ++localeRequestId;
   // An explicit selection is durable immediately; only the visible locale
   // waits for its lazy message bundle. Preview paths never reach this branch.
   persistAppLocale(locale);
   await loadLocaleMessages(locale);
   // A later explicit selection wins; hover/restore requests must not undo it.
-  if (persistedLocale !== locale) return;
+  if (localePreference.value !== locale) return;
   i18nGlobal.locale.value = locale;
+  syncDocumentLanguage(locale);
 }
 
 export async function applySharedLocale(value: string) {
   const locale = normalizeLocale(value);
   if (!locale) return;
-  persistedLocale = locale;
+  localePreference.value = locale;
   await applyTransientLocale(locale);
 }
 

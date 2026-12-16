@@ -426,9 +426,15 @@ pub async fn list_object_statistics(
 ) -> Result<Json<serde_json::Value>, AppError> {
     let database = q.database.as_deref().unwrap_or("");
     let schema = q.schema.as_deref().unwrap_or("");
-    let result = dbx_core::schema::list_object_statistics_core(&state.app, &q.connection_id, database, schema)
-        .await
-        .map_err(AppError::from)?;
+    let result = dbx_core::schema::list_object_statistics_core_with_identity(
+        &state.app,
+        &q.connection_id,
+        database,
+        schema,
+        q.exact_identity.unwrap_or(false),
+    )
+    .await
+    .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 
@@ -952,6 +958,26 @@ pub async fn get_table_partitioning(
         .await
         .map(Json)
         .map_err(AppError::from)
+}
+
+pub async fn list_doris_partitions(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<dbx_core::db::DorisPartitionsResult>, AppError> {
+    let database = q.database.as_deref().unwrap_or("");
+    let schema = q.schema.as_deref().unwrap_or("");
+    let table = q.table.as_deref().unwrap_or("");
+    dbx_core::schema::list_doris_partitions_core(
+        &state.app,
+        &q.connection_id,
+        database,
+        schema,
+        table,
+        q.catalog.as_deref(),
+    )
+    .await
+    .map(Json)
+    .map_err(AppError::from)
 }
 
 pub async fn list_invalid_indexes(

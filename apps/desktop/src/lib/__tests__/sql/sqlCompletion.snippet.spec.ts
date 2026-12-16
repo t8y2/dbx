@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildSnippetItemsForTest, buildSqlCompletionItems } from "@/lib/sql/sqlCompletion";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS } from "@/lib/sql/sqlSnippetTemplates";
-import type { SqlSnippet } from "@/types/database";
+import type { DatabaseType, SqlSnippet } from "@/types/database";
 
 const TEST_SNIPPETS: SqlSnippet[] = [
   { id: "1", label: "select all", prefix: "sel", body: "SELECT *\nFROM my_table;" },
@@ -17,6 +17,47 @@ const BUILTIN_JOIN: SqlSnippet = { id: "builtin-join", label: "join", prefix: "j
 const BUILTIN_CASE: SqlSnippet = { id: "builtin-case", label: "case when", prefix: "case", body: "CASE\n  WHEN condition THEN value\n  ELSE default\nEND" };
 const BUILTIN_ALTER_TABLE: SqlSnippet = { id: "builtin-at", label: "alter table add column", prefix: "at", body: "ALTER TABLE table\nADD COLUMN column type;" };
 const BUILTIN_CREATE_INDEX: SqlSnippet = { id: "builtin-ci", label: "create index", prefix: "ci", body: "CREATE INDEX idx_name\nON table (column);" };
+
+function singleLineCompletion(snippet: SqlSnippet, databaseType: DatabaseType = "mysql") {
+  return buildSqlCompletionItems(snippet.prefix, snippet.prefix.length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType,
+    snippets: [snippet],
+    snippetSingleLine: true,
+  }).find((item) => item.type === "snippet" && item.label === snippet.label);
+}
+
+describe("single-line snippet completion", () => {
+  it.each(DEFAULT_SQL_SNIPPETS)("joins the preview and insertion of $id", (snippet) => {
+    const item = singleLineCompletion(snippet);
+    expect(item?.detail).toEqual(expect.any(String));
+    expect(item?.detail).not.toMatch(/[\r\n]/);
+    expect(item?.apply).not.toMatch(/[\r\n]/);
+  });
+
+  it("preserves placeholder boundaries and keyword case", () => {
+    const items = buildSqlCompletionItems("cte", 3, { tables: [], columnsByTable: new Map(), keywordCase: "lower", snippetSingleLine: true });
+    expect(items.find((item) => item.type === "snippet" && item.filterText === "cte")).toMatchObject({
+      detail: "with name as (select columns from table) select * from name;",
+      apply: "with ${name} as (select ${columns} from ${table}) select * from ${name};",
+    });
+  });
+
+  it("joins the ClickHouse update template after dialect selection", () => {
+    expect(singleLineCompletion(BUILTIN_UPDATE, "clickhouse")?.apply).toBe("ALTER TABLE ${table} UPDATE ${column} = ${value} WHERE ${condition};");
+  });
+
+  it.each(["SELECT * -- keep this comment\nFROM t;", "SELECT 'first\nsecond' AS note\nFROM t;", 'SELECT "first\nsecond"\nFROM t;', "SELECT *\n  FROM table\nLIMIT 100;", "SELECT '(  )'\nFROM t;"])("leaves edits under a built-in id unchanged: %s", (body) => {
+    const snippet = { ...BUILTIN_SELECT, body };
+    expect(singleLineCompletion(snippet)).toMatchObject({ detail: body, apply: buildSnippetItemsForTest("sel", [snippet])[0].apply });
+  });
+
+  it("preserves custom snippets even when their body matches a template", () => {
+    const snippet = { ...BUILTIN_SELECT, id: "custom" };
+    expect(singleLineCompletion(snippet)).toMatchObject({ detail: snippet.body, apply: snippet.body });
+  });
+});
 
 describe("buildSnippetItems", () => {
   it("keeps the global and Manticore-only built-in snippet inventories explicit", () => {
@@ -87,6 +128,7 @@ describe("buildSnippetItems", () => {
     ["jdbc", "SELECT *\nFROM table;", "SELECT *\nFROM ${table};"],
   ] as const)("uses the %s row limit syntax in the built-in select snippet", (databaseType, detail, apply) => {
     const items = buildSnippetItemsForTest("sel", [BUILTIN_SELECT], undefined, databaseType);
+    expect(singleLineCompletion(BUILTIN_SELECT, databaseType)).toMatchObject({ detail: detail.replaceAll("\n", " "), apply: apply.replaceAll("\n", " ") });
 
     expect(items[0].detail).toBe(detail);
     expect(items[0].apply).toBe(apply);
@@ -258,6 +300,7 @@ describe("buildSnippetItems", () => {
     ["teradata", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
   ] as const)("uses the %s ADD COLUMN syntax in the built-in alter-table snippet", (databaseType, detail, apply) => {
     const items = buildSnippetItemsForTest("at", [BUILTIN_ALTER_TABLE], undefined, databaseType);
+    expect(singleLineCompletion(BUILTIN_ALTER_TABLE, databaseType)).toMatchObject({ detail: detail.replaceAll("\n", " "), apply: apply.replaceAll("\n", " ") });
 
     expect(items[0].detail).toBe(detail);
     expect(items[0].apply).toBe(apply);

@@ -113,6 +113,7 @@ pub struct FindStatementAtCursorRequest {
     pub sql: String,
     pub cursor_pos: usize,
     pub database_type: Option<dbx_core::models::connection::DatabaseType>,
+    pub syntax_dialect: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1120,10 +1121,29 @@ pub async fn analyze_sql_references(
     dbx_core::sql_analysis::analyze_sql_references(&req.sql, req.dialect.as_deref()).map(Json).map_err(AppError::from)
 }
 
+pub async fn analyze_sql_syntax(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<Vec<dbx_core::sql_syntax::SqlSyntaxDiagnostic>> {
+    Json(dbx_core::sql_syntax::analyze_sql_syntax(&req.sql, req.dialect.as_deref()))
+}
+
+pub async fn analyze_sql_editor(
+    Json(req): Json<AnalyzeSqlReferencesRequest>,
+) -> Json<dbx_core::sql_syntax::SqlEditorAnalysis> {
+    Json(dbx_core::sql_syntax::analyze_sql_editor(&req.sql, req.dialect.as_deref()))
+}
+
 pub async fn find_statement_at_cursor(Json(req): Json<FindStatementAtCursorRequest>) -> Json<String> {
     Json(
         req.database_type
-            .map(|db_type| dbx_core::sql::find_statement_at_cursor_for_database(&req.sql, req.cursor_pos, db_type))
+            .map(|db_type| {
+                dbx_core::sql::find_statement_at_cursor_for_database_with_syntax_dialect(
+                    &req.sql,
+                    req.cursor_pos,
+                    db_type,
+                    req.syntax_dialect.as_deref(),
+                )
+            })
             .unwrap_or_else(|| dbx_core::sql::find_statement_at_cursor(&req.sql, req.cursor_pos)),
     )
 }
@@ -1143,7 +1163,7 @@ pub async fn build_sorted_query_sql(
 pub async fn build_explain_sql(
     Json(req): Json<BuildExplainSqlRequest>,
 ) -> Json<dbx_core::query_execution_sql::ExplainSqlBuildResult> {
-    Json(dbx_core::query_execution_sql::build_explain_sql(req.options))
+    Json(dbx_core::query_execution_sql::build_editor_explain_sql(req.options))
 }
 
 #[derive(Deserialize)]
@@ -1203,14 +1223,30 @@ pub async fn get_plugin_plan_capabilities(
     Ok(Json(capabilities))
 }
 
-/// Plugin Host API: read-only estimated plan acquisition. The request carries
-/// the original SQL only; the host generates and owns the EXPLAIN.
+/// Plugin Host & MCP API: read-only estimated plan acquisition. The request
+/// carries the original SQL only; the host generates and owns the EXPLAIN.
 pub async fn get_plugin_estimated_plan(
     State(state): State<Arc<WebState>>,
-    Json(request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
+    headers: HeaderMap,
+    Json(mut request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
 ) -> Result<Json<dbx_core::query::plugin_plan::PluginPlanResult>, AppError> {
-    let result =
-        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?;
+    let result = if super::mcp_policy::is_mcp_request(&headers) {
+        let database = super::mcp_policy::ensure_sql(
+            &state,
+            &headers,
+            &request.connection_id,
+            request.database.as_deref().unwrap_or_default(),
+            &request.sql,
+            false,
+        )
+        .await?;
+        request.database = (!database.is_empty()).then_some(database);
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&state.app, request)
+            .await
+            .map_err(AppError::from)?
+    } else {
+        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?
+    };
     Ok(Json(result))
 }
 
@@ -1427,6 +1463,12 @@ pub async fn build_executable_object_source_statements(
     Json(req): Json<BuildExecutableObjectSourceRequest>,
 ) -> Result<Json<Vec<String>>, AppError> {
     dbx_core::object_source_sql::build_executable_object_source_statements(req.input).map(Json).map_err(AppError::from)
+}
+
+pub async fn build_new_object_source_statements(
+    Json(req): Json<BuildExecutableObjectSourceRequest>,
+) -> Result<Json<dbx_core::object_source_sql::NewObjectSourceStatements>, AppError> {
+    dbx_core::object_source_sql::build_new_object_source_statements(req.input).map(Json).map_err(AppError::from)
 }
 
 pub async fn build_oracle_type_management_sql(

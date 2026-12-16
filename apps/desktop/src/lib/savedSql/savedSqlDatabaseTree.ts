@@ -111,7 +111,12 @@ export function withDatabaseSavedSqlRoot(databaseNode: Pick<TreeNode, "id" | "co
   if (existingRoot && sameMetadata && sameFiles) return databaseNode.children ? [...databaseNode.children] : metadataChildren;
 
   const root = buildDatabaseSavedSqlRootNode(databaseNode, source, existingRoot);
-  return root ? [...metadataChildren, root] : metadataChildren;
+  if (!root) return metadataChildren;
+  if (sameMetadata && existingRoot && databaseNode.children) {
+    // Replacing the folder in place keeps its pin position when files are edited.
+    return databaseNode.children.map((node) => (node === existingRoot ? { ...existingRoot, ...root } : node));
+  }
+  return [...metadataChildren, root];
 }
 
 export function decorateDatabaseSavedSqlTreeNodes(nodes: readonly TreeNode[], source: SavedSqlDatabaseSource, existingNodes: readonly TreeNode[] = []): TreeNode[] {

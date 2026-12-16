@@ -11,7 +11,7 @@ use crate::sql_dialect::{
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
-    SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan,
+    SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan, Visit, Visitor,
 };
 use sqlparser::dialect::{ClickHouseDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect};
 use sqlparser::parser::Parser;
@@ -255,8 +255,13 @@ pub fn build_query_pagination_execution_plan(
     }
 
     if let Some(db_type) = options.database_type {
+        let preserve_oracle_query = db_type == DatabaseType::Oracle
+            && options.use_agent_cursor
+            && (oracle_query_uses_wm_concat(&options.sql)
+                || (server_version.is_some_and(|version| version.trim_start().starts_with("11."))
+                    && oracle_query_joins_hierarchical_subquery(&options.sql)));
         if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-            && rownum_wrapper_is_unsupported(&options.sql, db_type)
+            && (preserve_oracle_query || rownum_wrapper_is_unsupported(&options.sql, db_type))
         {
             if options.use_agent_cursor {
                 plan.page_limit = Some(options.pagination.limit.max(1));
@@ -444,7 +449,10 @@ fn build_paginated_query_sql_with_server_info(
             ok(format!("{statement};"))
         }
         TablePaginationStrategy::IrisTop => ok(add_iris_top_limit(&statement, safe_limit)),
-        TablePaginationStrategy::LimitOffset => {
+        // OffsetLimit cannot appear for user queries (`pagination_strategy` only
+        // produces it for table previews and bounded reads, #16800); grouped
+        // with LimitOffset purely for match exhaustiveness.
+        TablePaginationStrategy::LimitOffset | TablePaginationStrategy::OffsetLimit => {
             // Kingbase SQL Server compatibility mode and Xugu accept TOP as a real clause.
             // Appending LIMIT/OFFSET alongside a top-level TOP would be rejected by
             // the server ("multiple TOP/LIMIT clauses not allowed"), so fall back to
@@ -573,7 +581,9 @@ fn build_count_query_sql_with_server_info(
     } else {
         derived_table_alias(options.database_type, "dbx_count")
     };
-    if options.database_type == Some(DatabaseType::Hive) && starts_with_cte(&statement) {
+    if matches!(options.database_type, Some(DatabaseType::Hive | DatabaseType::Transwarp))
+        && starts_with_cte(&statement)
+    {
         if let Some(main_query_start) = top_level_sql_tokens(&statement)
             .into_iter()
             .find(|token| matches!(token.text.as_str(), "SELECT" | "FROM"))
@@ -862,8 +872,10 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         // derived-table path below, which sorts the limited result set.
     }
 
-    let uses_hive_subquery_syntax =
-        matches!(options.database_type, Some(DatabaseType::Argo | DatabaseType::Hive | DatabaseType::Impala));
+    let uses_hive_subquery_syntax = matches!(
+        options.database_type,
+        Some(DatabaseType::Argo | DatabaseType::Hive | DatabaseType::Impala | DatabaseType::Transwarp)
+    );
     if uses_hive_subquery_syntax {
         let mut column_names = HashSet::new();
         if options.result_columns.iter().any(|column| !column_names.insert(column.to_lowercase())) {
@@ -1026,6 +1038,7 @@ fn derived_table_allows_cte(database_type: Option<DatabaseType>) -> bool {
                 | DatabaseType::Hive
                 | DatabaseType::Argo
                 | DatabaseType::Impala
+                | DatabaseType::Transwarp
                 | DatabaseType::Db2
                 | DatabaseType::Teradata
                 | DatabaseType::Firebird
@@ -1304,12 +1317,14 @@ pub fn sqlserver_result_offset(sql: &str) -> usize {
 }
 
 fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset: usize) -> String {
-    // Prefer the user's own trailing ORDER BY so wrapping the query in a
-    // derived table does not silently override their requested ordering.
-    // Fall back to the first projection column when it cannot be mapped to
-    // the derived table's output columns (existing behavior).
-    let row_number_order = sql_server_derived_pagination_order(statement)
-        .unwrap_or_else(|| format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    let Some(row_number_order) = sql_server_derived_pagination_order(statement) else {
+        // Reordering TOP rows by a different column also changes which rows land on each page.
+        // Keep ORDER BY in its original scope and let the driver skip earlier rows.
+        if offset == 0 && top_level_top_row_count(statement).is_some_and(|rows| rows <= limit) {
+            return statement.to_string();
+        }
+        return add_sql_server_rowcount_pagination(statement, limit, offset);
+    };
     if offset == 0 {
         let derived_statement = statement_for_sql_suffix(statement);
         return format!("SELECT TOP ({limit}) * FROM ({derived_statement}) [dbx_page] {row_number_order};");
@@ -1322,11 +1337,8 @@ fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset:
     )
 }
 
-/// Reuses the user's trailing ORDER BY as the pagination sort key when every
-/// expression can be expressed against the derived table's output columns.
-/// Returns None when the statement has no ORDER BY, cannot be parsed, or any
-/// sort expression is not an output column or ordinal, so callers keep their
-/// existing deterministic fallback ordering.
+/// Use a default key only for unordered TOP queries. None means the wrapper
+/// cannot reproduce the requested order against the derived table's columns.
 fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let dialect = MsSqlDialect {};
     let Ok(statements) = Parser::parse_sql(&dialect, statement) else {
@@ -1338,10 +1350,13 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
-    let OrderByKind::Expressions(order_by_exprs) = &query.order_by.as_ref()?.kind else {
+    let Some(order_by) = &query.order_by else {
+        return Some(format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    };
+    let OrderByKind::Expressions(order_by_exprs) = &order_by.kind else {
         return None;
     };
-    if order_by_exprs.is_empty() || !sql_server_derived_table_projection_safe(statement) {
+    if order_by_exprs.is_empty() {
         return None;
     }
 
@@ -1368,7 +1383,7 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
 /// identifiers already unquoted by the parser) or positional ordinals mapped
 /// to their corresponding output column.
 /// Anything else (functions, unprojected columns, ...) cannot be referenced
-/// from the wrapper and makes the caller fall back to its default ordering.
+/// from the wrapper.
 fn sql_server_order_expr_output_column(
     expr: &Expr,
     output_columns: &[&str],
@@ -2814,6 +2829,73 @@ fn has_top_level_lock(sql: &str) -> bool {
     let tokens = top_level_sql_tokens(sql);
     tokens.iter().enumerate().any(|(index, token)| {
         token.text == "FOR" && tokens.get(index + 1).is_some_and(|next| next.text == "UPDATE" || next.text == "SHARE")
+    })
+}
+
+// Avoid re-evaluating WM_CONCAT in separate ROWNUM windows during load-all
+// and export. A TO_CHAR around the aggregate still consumes its LOB result.
+// Export plans may not carry a server version.
+fn oracle_query_uses_wm_concat(sql: &str) -> bool {
+    const NAME: &str = "WM_CONCAT";
+    if !sql.as_bytes().windows(NAME.len()).any(|word| word.eq_ignore_ascii_case(NAME.as_bytes())) {
+        return false;
+    }
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return false;
+    };
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return false;
+    };
+    let matches = |part: &ObjectNamePart, expected: &str| {
+        part.as_ident().is_some_and(|id| {
+            id.value == expected || (id.quote_style.is_none() && id.value.eq_ignore_ascii_case(expected))
+        })
+    };
+    visit_expressions(query, |expr| {
+        let Expr::Function(function) = expr else {
+            return ControlFlow::Continue(());
+        };
+        match function.name.0.as_slice() {
+            [f] if matches(f, NAME) => ControlFlow::Break(()),
+            [schema, f] if matches(schema, "WMSYS") && matches(f, NAME) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .is_break()
+}
+
+// Oracle 11g can choose a much slower join order when an outer ROWNUM is
+// added above a derived hierarchy. Keep the original query plan available
+// while the Agent bounds each page on one retained cursor.
+fn oracle_query_joins_hierarchical_subquery(sql: &str) -> bool {
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return false;
+    };
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return false;
+    };
+    let SetExpr::Select(outer) = query.body.as_ref() else {
+        return false;
+    };
+
+    struct Hierarchy;
+    impl Visitor for Hierarchy {
+        type Break = ();
+
+        fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+            if select.connect_by.is_empty() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+    }
+
+    outer.from.iter().flat_map(|table| &table.joins).any(|join| {
+        let TableFactor::Derived { subquery, .. } = &join.relation else {
+            return false;
+        };
+        subquery.visit(&mut Hierarchy).is_break()
     })
 }
 
@@ -4617,35 +4699,47 @@ mod tests {
     }
 
     #[test]
-    fn paginates_sqlserver_top_clause_falling_back_for_out_of_range_ordinal() {
-        let sql = "SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 100,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY [ID]) AS [__dbx_row_num] FROM (SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC) dbx_page_source) dbx_page WHERE [__dbx_row_num] > 100 AND [__dbx_row_num] <= 200 ORDER BY [__dbx_row_num];"
-        );
+    fn sqlserver_top_keeps_unprojected_order_when_first_page_fits() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP (10) game_id, config, [id] AS [__DBX_PK_0] FROM #game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]",
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                limit: 100,
+                offset: 0,
+            });
+            assert_eq!(result.sql.as_deref(), Some(sql));
+        }
     }
 
     #[test]
-    fn paginates_existing_sqlserver_top_clause_falls_back_when_order_by_not_projected() {
-        let sql = "SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 0,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]) [dbx_page] ORDER BY [ID];"
-        );
+    fn sqlserver_top_bounds_pages_without_replacing_unmappable_order() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 10 game_id FROM #game_configs ORDER BY YEAR(updated_at) DESC, game_id",
+            "SELECT TOP 10 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC",
+            "SELECT TOP (2) WITH TIES game_id FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 2 PERCENT game_id FROM game_configs ORDER BY updated_at DESC",
+        ] {
+            for offset in [0, 4, 8] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.to_string(),
+                    database_type: Some(DatabaseType::SqlServer),
+                    limit: 4,
+                    offset,
+                })
+                .sql
+                .unwrap();
+                assert!(
+                    page.starts_with(&format!("EXEC sys.sp_executesql N'SET ROWCOUNT {}; {sql}'", offset + 4)),
+                    "{page}"
+                );
+                assert_eq!(sqlserver_result_offset(&page), offset);
+            }
+        }
     }
 
     #[test]
@@ -6619,28 +6713,34 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_count_keeps_cte_outside_derived_table() {
-        let result = build_count_query_sql(CountQuerySqlOptions {
-            original_sql: "WITH cte AS (SELECT 1 AS id) SELECT * FROM cte".to_string(),
-            database_type: Some(DatabaseType::Hive),
-        });
+        for database_type in [DatabaseType::Hive, DatabaseType::Transwarp] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: "WITH cte AS (SELECT 1 AS id) SELECT * FROM cte".to_string(),
+                database_type: Some(database_type),
+            });
 
-        assert_eq!(
-            result.sql.unwrap(),
-            "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM cte) `dbx_count`;"
-        );
+            assert_eq!(
+                result.sql.unwrap(),
+                "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (SELECT * FROM cte) `dbx_count`;",
+                "{database_type:?}"
+            );
+        }
     }
 
     #[test]
     fn hive_count_keeps_from_style_query_inside_derived_table() {
-        let result = build_count_query_sql(CountQuerySqlOptions {
-            original_sql: "WITH cte AS (SELECT 1 AS id) FROM cte SELECT *".to_string(),
-            database_type: Some(DatabaseType::Hive),
-        });
+        for database_type in [DatabaseType::Hive, DatabaseType::Transwarp] {
+            let result = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: "WITH cte AS (SELECT 1 AS id) FROM cte SELECT *".to_string(),
+                database_type: Some(database_type),
+            });
 
-        assert_eq!(
-            result.sql.unwrap(),
-            "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (FROM cte SELECT *) `dbx_count`;"
-        );
+            assert_eq!(
+                result.sql.unwrap(),
+                "WITH cte AS (SELECT 1 AS id) SELECT COUNT(*) AS dbx_total_rows FROM (FROM cte SELECT *) `dbx_count`;",
+                "{database_type:?}"
+            );
+        }
     }
 
     #[test]
@@ -7222,6 +7322,98 @@ WHERE u.id = picked.id;
         assert_eq!(plan.page_offset, Some(200));
         assert!(plan.use_agent_result_session);
         assert!(plan.pagination_row_number_column.is_none());
+    }
+
+    #[test]
+    fn oracle_wm_concat_keeps_original_sql_for_grid_and_export() {
+        for sql in [
+            "SELECT DISTINCT a.id, TO_CHAR(wm_concat(d.seq + 1 || d.label)) AS items, x.note
+             FROM accounts a LEFT JOIN details d ON d.id = a.id
+             LEFT JOIN (SELECT id, TO_CHAR(body) AS note FROM notes) x ON x.id = a.id
+             GROUP BY a.id, x.note",
+            "SELECT TO_CHAR(WMSYS.WM_CONCAT(label)) AS items FROM details",
+            "SELECT s.items FROM (SELECT TO_CHAR(Wm_Concat(label)) AS items FROM details) s",
+        ] {
+            // The grid sends the server version. The export planner omits it
+            // and asks to preserve the actual SQL on the first page.
+            for (limit, offset, export) in [(100, 0, false), (100, 100, false), (100_000, 0, false), (10_000, 0, true)]
+            {
+                let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                    sql: sql.into(),
+                    query_base_sql: sql.into(),
+                    database_type: Some(DatabaseType::Oracle),
+                    pagination: QueryPagination { limit, offset, session_id: None },
+                    use_agent_cursor: true,
+                    first_page_uses_actual_sql: export,
+                    execution_hint: None,
+                    server_version: (!export).then(|| "11.2.0.4".into()),
+                    server_comment: None,
+                });
+                assert_eq!(plan.sql_to_execute, sql);
+                assert!(plan.use_agent_result_session);
+                assert!(plan.page_sql.is_none());
+                assert_eq!((plan.page_limit, plan.page_offset), (Some(limit), Some(offset)));
+            }
+            assert!(oracle_plan(sql, 100, 100, false).page_sql.is_some());
+        }
+    }
+
+    #[test]
+    fn oracle_wm_concat_cursor_preference_is_specific_to_function_calls() {
+        for sql in [
+            "SELECT 'wm_concat(x)' AS label FROM details",
+            "SELECT wm_concat FROM details /* wm_concat(x) */",
+            "SELECT custom_wm_concat(label) AS items FROM details",
+            "SELECT app.wm_concat(label) AS items FROM details",
+            r#"SELECT "wm_concat"(label) AS items FROM details"#,
+            "SELECT LISTAGG(label, ',') WITHIN GROUP (ORDER BY seq) AS items FROM details",
+        ] {
+            let plan = oracle_plan(sql, 100, 0, true);
+            assert!(!plan.use_agent_result_session, "{sql}");
+            assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
+        }
+    }
+
+    #[test]
+    fn oracle_11g_cursor_keeps_original_plan_for_joined_hierarchy() {
+        let sql = "SELECT d.id, h.label FROM docs d LEFT JOIN (
+            SELECT label, COUNT(*) AS levels FROM (
+                SELECT label FROM categories CONNECT BY PRIOR id = parent_id
+            ) GROUP BY label
+        ) h ON h.label = d.label";
+        let mut options = QueryPaginationExecutionPlanOptions {
+            sql: sql.into(),
+            query_base_sql: sql.into(),
+            database_type: Some(DatabaseType::Oracle),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: Some("11.2.0.2.0".into()),
+            server_comment: None,
+        };
+        for offset in [0, 100, 200] {
+            options.pagination.offset = offset;
+            let plan = build_query_pagination_execution_plan(options.clone());
+            assert_eq!(plan.sql_to_execute, sql);
+            assert!(plan.use_agent_result_session);
+            assert!(plan.page_sql.is_none());
+            assert_eq!(plan.page_limit, Some(100));
+            assert_eq!(plan.page_offset, Some(offset));
+        }
+
+        options.pagination.offset = 0;
+        for version in [None, Some("19.0.0.0.0")] {
+            options.server_version = version.map(str::to_owned);
+            let plan = build_query_pagination_execution_plan(options.clone());
+            assert!(!plan.use_agent_result_session);
+            assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
+        }
+        options.server_version = Some("11.2.0.2.0".into());
+        options.use_agent_cursor = false;
+        let plan = build_query_pagination_execution_plan(options);
+        assert!(!plan.use_agent_result_session);
+        assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
     }
 
     #[test]
@@ -8221,7 +8413,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_uses_derived_table_alias_without_column_list() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for direction in [QuerySortDirection::Asc, QuerySortDirection::Desc] {
                 let result = build_sorted_query_sql(SortedQuerySqlOptions {
                     original_sql: "SELECT id, name FROM users;".to_string(),
@@ -8245,7 +8437,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_preserves_star_queries_and_existing_ordering() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             let result = build_sorted_query_sql(SortedQuerySqlOptions {
                 original_sql: " SELECT * FROM users WHERE active = 1 ORDER BY name DESC LIMIT 100; ".to_string(),
                 database_type: Some(database_type),
@@ -8267,7 +8459,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_quotes_result_aliases_without_renaming_them() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for (column, quoted_column) in [
                 ("display_name", "`display_name`"),
                 ("order", "`order`"),
@@ -8300,7 +8492,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_falls_back_to_requested_column_for_out_of_range_index() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for result_columns in [vec!["id".to_string(), "display name".to_string()], Vec::new()] {
                 let result = build_sorted_query_sql(SortedQuerySqlOptions {
                     original_sql: "SELECT id, name AS `display name` FROM users".to_string(),
@@ -8325,7 +8517,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_rejects_duplicate_derived_column_names_without_using_ordinals() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for result_columns in [["id", "id", "name"], ["ID", "id", "name"], ["姓名", "姓名", "name"]] {
                 for column_index in [0, 1, 2, usize::MAX] {
                     let result = build_sorted_query_sql(SortedQuerySqlOptions {
@@ -8347,7 +8539,7 @@ WHERE u.id = picked.id;
 
     #[test]
     fn hive_family_sort_preserves_statement_rejection_boundaries() {
-        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala] {
+        for database_type in [DatabaseType::Argo, DatabaseType::Hive, DatabaseType::Impala, DatabaseType::Transwarp] {
             for (original_sql, reason) in [
                 ("", "empty"),
                 (" \n\t", "empty"),
@@ -8371,6 +8563,44 @@ WHERE u.id = picked.id;
                 assert_eq!(result, err(reason), "{database_type:?} {original_sql:?}");
             }
         }
+    }
+
+    #[test]
+    fn transwarp_sort_supports_tie_breakers_and_pagination_plan_without_derived_column_list() {
+        let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+            original_sql: "SELECT id, name FROM analytics.users".to_string(),
+            database_type: Some(DatabaseType::Transwarp),
+            result_columns: vec!["id".to_string(), "name".to_string()],
+            column_index: 1,
+            column: "name".to_string(),
+            direction: QuerySortDirection::Desc,
+            tie_breaker_column_indexes: vec![0],
+            identifier_quote: Some("\"".to_string()),
+        });
+        let sorted_sql = sorted.sql.expect("transwarp sort SQL");
+        assert!(!sorted_sql.contains(") t("), "derived column alias list breaks Inceptor parser: {sorted_sql}");
+        assert_eq!(
+            sorted_sql,
+            "SELECT * FROM (SELECT id, name FROM analytics.users) t ORDER BY `name` DESC, `id` ASC;"
+        );
+
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sorted_sql.clone(),
+            query_base_sql: "SELECT id, name FROM analytics.users".to_string(),
+            database_type: Some(DatabaseType::Transwarp),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert_eq!(plan.sql_to_execute, sorted_sql);
+        assert_eq!(
+            plan.count_sql.as_deref(),
+            Some("SELECT COUNT(*) AS dbx_total_rows FROM (SELECT id, name FROM analytics.users) `dbx_count`;")
+        );
+        assert!(plan.use_agent_result_session);
     }
 
     #[test]
@@ -8950,6 +9180,7 @@ WHERE u.id = picked.id;
             Some(DatabaseType::Sqlite),
             Some(DatabaseType::ClickHouse),
             Some(DatabaseType::Hive),
+            Some(DatabaseType::Transwarp),
         ] {
             let result = sorted_cte_sql(
                 "WITH t AS (SELECT a, b, c FROM src) SELECT a, b, sum(c) AS total FROM t GROUP BY a, b",
@@ -9103,7 +9334,9 @@ WHERE u.id = picked.id;
         // The count path already hoists the CTE out for Hive (#8535) and wraps
         // Db2 specially because both engines reject `WITH` inside a derived
         // table; the sort wrapper must not feed them that shape.
-        for database_type in [DatabaseType::Hive, DatabaseType::Argo, DatabaseType::Impala, DatabaseType::Db2] {
+        for database_type in
+            [DatabaseType::Hive, DatabaseType::Argo, DatabaseType::Impala, DatabaseType::Transwarp, DatabaseType::Db2]
+        {
             assert!(
                 !derived_table_allows_cte(Some(database_type)),
                 "{database_type:?} must stay excluded from CTE-in-derived-table sorting"
@@ -9121,6 +9354,7 @@ WHERE u.id = picked.id;
         // CTE stays unsupported there instead of producing a server error.
         for (original_sql, database_type) in [
             ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte LIMIT 10", DatabaseType::Hive),
+            ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte LIMIT 10", DatabaseType::Transwarp),
             ("WITH cte AS (SELECT 1 AS id) SELECT id FROM cte FETCH FIRST 10 ROWS ONLY", DatabaseType::Db2),
         ] {
             let result =

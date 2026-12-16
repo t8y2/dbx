@@ -24,7 +24,13 @@ const mocks = vi.hoisted(() => ({
   listSchemas: vi.fn(),
   listTables: vi.fn(),
   getColumns: vi.fn(),
-  editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], generateSqlQuoteIdentifiers: true },
+  editorSettings: {
+    structureEditorDensity: "compact",
+    sqlFormatter: {},
+    tableColumnTemplateFields: [],
+    generateSqlQuoteIdentifiers: true,
+    shortcuts: {} as { uppercaseSelection?: string; lowercaseSelection?: string; toggleCaseSelection?: string },
+  },
   toast: vi.fn(),
 }));
 
@@ -317,5 +323,88 @@ describe("TableStructureEditor copy-fields-from-another-table shortcut (#13719)"
     pressModShiftC(outside);
     await nextTick();
     expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+  });
+
+  it("opens the copy-columns dialog when focus is inside a column field input", async () => {
+    const root = await mountEditor();
+    const nameInput = root.querySelector<HTMLInputElement>("[data-column-name-input]");
+    if (!nameInput) throw new Error("Missing column name input");
+
+    nameInput.focus();
+    pressModShiftC(nameInput);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
+  });
+
+  it("does not open the dialog on a repeated shortcut keydown", async () => {
+    const root = await mountEditor();
+    const inner = root.querySelector("[data-structure-density]") ?? root;
+    const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, repeat: true, bubbles: true, cancelable: true });
+    Object.defineProperty(event, "target", { value: inner, enumerable: true });
+    window.dispatchEvent(event);
+    await nextTick();
+    expect(event.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+  });
+
+  it("keeps native Ctrl/Cmd+C inside a column field input", async () => {
+    const root = await mountEditor();
+    const nameInput = root.querySelector<HTMLInputElement>("[data-column-name-input]");
+    if (!nameInput) throw new Error("Missing column name input");
+
+    nameInput.focus();
+    const event = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true });
+    Object.defineProperty(event, "target", { value: nameInput, enumerable: true });
+    window.dispatchEvent(event);
+    await nextTick();
+    expect(event.defaultPrevented).toBe(false);
+    expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+  });
+
+  it.each([
+    { label: "Ctrl+Shift+C", modifier: { ctrlKey: true } },
+    { label: "Meta+Shift+C", modifier: { metaKey: true } },
+  ])("opens the copy-columns dialog from a keydown bubbling out of a column field input ($label)", async ({ modifier }) => {
+    const root = await mountEditor();
+    const nameInput = root.querySelector<HTMLInputElement>("[data-column-name-input]");
+    if (!nameInput) throw new Error("Missing column name input");
+
+    nameInput.focus();
+    const event = new KeyboardEvent("keydown", { key: "C", shiftKey: true, bubbles: true, cancelable: true, ...modifier });
+    nameInput.dispatchEvent(event);
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(root.querySelector('[data-testid="open-dialog"]')).not.toBeNull();
+  });
+
+  it("lets a configured text case shortcut consume Ctrl+Shift+C inside a field input", async () => {
+    const previousShortcuts = mocks.editorSettings.shortcuts;
+    mocks.editorSettings.shortcuts = { uppercaseSelection: "Ctrl+Shift+C" };
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    try {
+      const root = await mountEditor();
+      const nameInput = root.querySelector<HTMLInputElement>("[data-column-name-input]");
+      if (!nameInput) throw new Error("Missing column name input");
+
+      nameInput.value = "abc";
+      nameInput.focus();
+      nameInput.setSelectionRange(0, 3);
+      const event = new KeyboardEvent("keydown", { key: "C", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      nameInput.dispatchEvent(event);
+      await nextTick();
+      expect(execCommand).toHaveBeenCalledWith("insertText", false, "ABC");
+      expect(event.defaultPrevented).toBe(true);
+      expect(root.querySelector('[data-testid="open-dialog"]')).toBeNull();
+    } finally {
+      mocks.editorSettings.shortcuts = previousShortcuts;
+      if (originalExecCommand) Object.defineProperty(document, "execCommand", originalExecCommand);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
   });
 });

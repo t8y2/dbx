@@ -252,12 +252,16 @@ async fn run_database_export_of_partition_tree_has_no_duplicates_and_replays() {
     };
     let plan = plan_database_object_export_core(&state, &selected).await.expect("preview selected table exports");
     let paths: Vec<_> = plan.iter().map(|item| item.path.as_str()).collect();
-    assert_eq!(paths, ["public/TABLE/selected_root-schema.sql", "public/TABLE/selected_root.sql"]);
+    assert_eq!(
+        paths,
+        ["public/TABLE/selected_root-schema.sql", "public/TABLE/selected_root.sql", "public/POST_DATA.sql"]
+    );
     export_database_sql_core(&state, &selected, |_| {}).await.expect("export selected partition parent");
     let ddl = std::fs::read_to_string(destination.join(paths[0])).expect("read selected parent structure");
     let data = std::fs::read_to_string(destination.join(paths[1])).expect("read selected parent rows");
+    let post_data = std::fs::read_to_string(destination.join(paths[2])).expect("read deferred partition objects");
     assert_eq!(ddl.matches(r#"CREATE TABLE "selected_child" PARTITION OF "selected_root""#).count(), 1);
-    assert!(ddl.contains(r#"COMMENT ON INDEX "selected_child_idx" IS 'public.selected_child';"#));
+    assert!(post_data.contains(r#"COMMENT ON INDEX "selected_child_idx" IS 'public.selected_child';"#));
     psql(
         &container,
         &format!(
@@ -265,9 +269,24 @@ async fn run_database_export_of_partition_tree_has_no_duplicates_and_replays() {
              SET search_path TO selected_replay;
              {ddl}
              {data}
+             {post_data}
              DO $$ BEGIN
                IF (SELECT count(*) FROM selected_child WHERE id = 1 AND note = 'partition row') <> 1 THEN
                  RAISE EXCEPTION 'export did not restore the partition row';
+               END IF;
+               IF NOT EXISTS (
+                 SELECT FROM pg_index WHERE indrelid = 'selected_child'::regclass
+                   AND indexrelid = 'selected_child_idx'::regclass AND indisvalid
+                   AND obj_description(indexrelid, 'pg_class') = 'public.selected_child'
+               ) THEN
+                 RAISE EXCEPTION 'export did not restore the partition index and its comment';
+               END IF;
+               IF NOT EXISTS (
+                 SELECT FROM pg_constraint WHERE conrelid = 'selected_child'::regclass
+                   AND conname = 'selected_child_fk' AND contype = 'f' AND convalidated
+                   AND confrelid = 'selected_dependencies.lookup'::regclass
+               ) THEN
+                 RAISE EXCEPTION 'export did not restore the partition foreign key';
                END IF;
              END $$;"
         ),

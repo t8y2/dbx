@@ -151,6 +151,8 @@ const props = defineProps<{
   revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
 }>();
 
+const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
+
 type JsonRecord = Record<string, unknown>;
 type ViewMode = "document" | "table";
 const DYNAMODB_DEFAULT_EXPORT_ROW_LIMIT = 10_000;
@@ -205,10 +207,24 @@ const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridR
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
+const showTableForColumnReveal = ref(false);
 const viewMode = computed<ViewMode>({
-  get: () => settingsStore.editorSettings.mongoViewMode,
-  set: (value) => settingsStore.updateEditorSettings({ mongoViewMode: value }),
+  get: () => (showTableForColumnReveal.value ? "table" : settingsStore.editorSettings.mongoViewMode),
+  set: (value) => {
+    showTableForColumnReveal.value = false;
+    if (value === "document" && props.revealColumnRequest) {
+      emit("dismiss-column-reveal", props.revealColumnRequest.id);
+    }
+    settingsStore.updateEditorSettings({ mongoViewMode: value });
+  },
 });
+watch(
+  () => props.revealColumnRequest?.id,
+  (id) => {
+    if (id !== undefined && viewMode.value === "document") showTableForColumnReveal.value = true;
+  },
+  { immediate: true },
+);
 const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);

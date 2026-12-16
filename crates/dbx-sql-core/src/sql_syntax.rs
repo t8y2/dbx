@@ -106,6 +106,8 @@ fn missing_expression_diagnostic(sql: &str, dialect: &str) -> Option<SqlSyntaxDi
 
 fn database_type_for_dialect(dialect: &str) -> DatabaseType {
     match dialect {
+        "oracle" => DatabaseType::Oracle,
+        "dameng" => DatabaseType::Dameng,
         "postgres" => DatabaseType::Postgres,
         "mysql" => DatabaseType::Mysql,
         "sqlite" => DatabaseType::Sqlite,
@@ -287,6 +289,16 @@ mod tests {
         assert_eq!(diagnostics[0].span.start_line, 1);
         assert_eq!(diagnostics[1].span.start_line, 2);
         assert!(diagnostics[1].span.start_column > 1);
+    }
+
+    #[test]
+    fn oracle_add_columns_keeps_diagnostics_for_later_errors() {
+        let sql = "ALTER TABLE t ADD (TYPE_SOURCE VARCHAR2 (1));\nSELECT * FROM t WHERE );";
+        for dialect in ["oracle", "dameng"] {
+            let diagnostics = analyze_sql_syntax(sql, Some(dialect));
+            assert_eq!(diagnostics.len(), 1, "{dialect}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].span.start_line, 2);
+        }
     }
 
     #[test]

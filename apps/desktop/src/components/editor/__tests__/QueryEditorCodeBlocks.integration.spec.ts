@@ -134,7 +134,10 @@ describe("QueryEditor SQL code blocks", () => {
       const codeBlockButtons = hostEl.querySelectorAll(".cm-run-statement-marker--code-block");
       const statementButtons = hostEl.querySelectorAll(".cm-run-statement-marker--active");
       expect(codeBlockButtons).toHaveLength(1);
+      expect(codeBlockButtons[0]!.tagName).toBe("BUTTON");
+      expect(codeBlockButtons[0]!.getAttribute("data-code-block-marker")).toBe("true");
       expect(codeBlockButtons[0]!.getAttribute("aria-label")).toBe("Execute code block: Block 1");
+      expect(codeBlockButtons[0]!.getAttribute("title")).toBe("Execute code block: Block 1");
       // Inner statements keep their individual run buttons
       expect(statementButtons).toHaveLength(3);
     });

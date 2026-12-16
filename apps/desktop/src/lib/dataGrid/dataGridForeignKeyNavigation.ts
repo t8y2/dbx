@@ -51,6 +51,38 @@ export function foreignKeySourceColumnName(options: { context?: "results" | "tab
   return options.resultColumns[options.columnIndex] || undefined;
 }
 
+export interface ForeignKeyDisplaySourceColumn {
+  sourceColumn?: string;
+  schema?: string;
+  tableName?: string;
+}
+
+/**
+ * Physical source-column names used by FK navigation in query results.
+ * Editable queries already carry `sourceColumns`; display-only results (keyless,
+ * aliased or otherwise non-editable single-table queries) only have the
+ * metadata patch's display mapping. Use that mapping when every entry belongs to
+ * the current table, and keep multi-source/aliased columns safely unattributed.
+ */
+export function foreignKeyNavigationSourceColumns(options: {
+  sourceColumns?: readonly (string | undefined)[];
+  displaySourceColumns?: readonly (ForeignKeyDisplaySourceColumn | undefined)[];
+  resultColumnCount: number;
+  tableMeta?: { tableName?: string; schema?: string };
+}): readonly (string | undefined)[] | undefined {
+  if (options.sourceColumns?.length === options.resultColumnCount && options.sourceColumns.some((column) => !!column)) return options.sourceColumns;
+  const tableName = options.tableMeta?.tableName?.trim().toLowerCase();
+  if (!tableName) return undefined;
+  const tableSchema = options.tableMeta?.schema?.trim().toLowerCase();
+  const mapped = Array.from({ length: options.resultColumnCount }, (_, columnIndex) => {
+    const source = options.displaySourceColumns?.[columnIndex];
+    if (!source?.sourceColumn || !source.tableName || source.tableName.trim().toLowerCase() !== tableName) return undefined;
+    if (tableSchema && source.schema?.trim() && source.schema.trim().toLowerCase() !== tableSchema) return undefined;
+    return source.sourceColumn;
+  });
+  return mapped.some((column) => !!column) ? mapped : undefined;
+}
+
 export function foreignKeyAssociationCells(options: { association: ForeignKeyAssociation; context?: "results" | "table-data"; resultColumns: readonly string[]; sourceColumns?: readonly (string | undefined)[]; row: readonly (CellValue | undefined)[] }): ForeignKeyAssociationCell[] | undefined {
   const sourceColumnIndexes = new Map<string, number>();
   for (let columnIndex = 0; columnIndex < options.resultColumns.length; columnIndex += 1) {

@@ -223,7 +223,7 @@ import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/
 import * as api from "@/lib/backend/api";
 import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { promptExportSavePath } from "@/lib/export/exportPath";
+import { joinExportPath, multiQueryExportFileNames, promptExportDirectory, promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
 import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
@@ -1083,6 +1083,7 @@ const { tier: resultToolbarTier } = useToolbarOverflow(resultToolbarRef, [
   () => !!dataGridRef.value?.goToColumnToolbarCapability?.visible,
   () => !!dataGridRef.value?.tableInfoToolbarCapability?.visible,
   () => hideToolbarLabels.value,
+  () => settingsStore.editorSettings.showQueryResultDdlButton,
   () => dataGridRef.value?.defaultCopyPreferenceLabel,
 ]);
 const canShowResultOutput = computed(() => hasTabularResult.value || props.activeTab.isExecuting);
@@ -2347,9 +2348,21 @@ function unfoldAll(): boolean {
   return queryEditorRef.value?.unfoldAll?.() ?? false;
 }
 
-async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }) {
+async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }) {
   const tab = props.activeTab;
   if (!tab || tab.mode !== "query") return;
+  if (payload.statements && payload.statements.length > 1) {
+    // One file per selected statement; every export goes through the same tracker as a single-query export.
+    let directory = "";
+    if (isTauriRuntime()) {
+      const picked = await promptExportDirectory({ title: t("contextMenu.exportDataSelectDirectory"), preferredPath: settingsStore.editorSettings.preferredExportPath });
+      if (!picked) return;
+      directory = picked;
+    }
+    const fileNames = multiQueryExportFileNames(payload.statements.length, payload.format);
+    for (const [index, statement] of payload.statements.entries()) await queryStore.exportQuerySqlDirect(tab.id, statement, payload.format, joinExportPath(directory, fileNames[index]!));
+    return;
+  }
   let filePath = `query-result.${payload.format}`;
   if (isTauriRuntime()) {
     const filterName = payload.format === "csv" ? "CSV" : payload.format === "xlsx" ? "Excel" : "Text";
@@ -2885,7 +2898,7 @@ defineExpose({
                       <span v-if="resultToolbarTier < 3 && !hideToolbarLabels">{{ dataGridRef.goToColumnToolbarCapability.label }}</span>
                     </Button>
                   </LightTooltip>
-                  <LightTooltip v-if="dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
+                  <LightTooltip v-if="settingsStore.editorSettings.showQueryResultDdlButton !== false && dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
                     <Button
                       data-query-result-ddl
                       variant="ghost"
@@ -2916,6 +2929,13 @@ defineExpose({
                   >
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
+                    </div>
+                    <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
+                      <div class="min-w-0 flex items-center gap-2 font-medium">
+                        <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{{ t("grid.showQueryResultDdlButton") }}</span>
+                      </div>
+                      <Switch size="sm" :model-value="settingsStore.editorSettings.showQueryResultDdlButton !== false" :aria-label="t('grid.showQueryResultDdlButton')" @update:model-value="settingsStore.updateEditorSettings({ showQueryResultDdlButton: $event })" />
                     </div>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">

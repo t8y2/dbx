@@ -91,6 +91,7 @@ function createMongoExportState(options: {
   mongoUpdateTarget?: false;
   contextColumn?: number;
   syntheticContext?: boolean;
+  hasColumnSelection?: boolean;
   fullExportResult?: UseDataGridExportOptions["fullExportResult"];
   hasCompleteLocalResult?: UseDataGridExportOptions["hasCompleteLocalResult"];
   completeLocalResult?: UseDataGridExportOptions["completeLocalResult"];
@@ -99,6 +100,7 @@ function createMongoExportState(options: {
 }) {
   const items = options.items ?? [options.item];
   const selectedRowIds = options.selectedRowIds ?? new Set<number>();
+  const contextCell = ref({ rowId: options.item.id, rowIndex: 0, col: options.contextColumn ?? -1 });
   const state: UseDataGridExportOptions = {
     columns: computed(() => options.columns),
     displayItems: computed(() => items),
@@ -120,18 +122,19 @@ function createMongoExportState(options: {
     selectedCells: computed(() => options.selectedCellMatrix ?? { columns: [], rows: [] }),
     selectedCellMatrix: computed(() => options.selectedCellMatrix ?? null),
     selectedRange: computed(() => null),
-    contextCell: ref({ rowId: options.item.id, rowIndex: 0, col: options.contextColumn ?? -1 }),
+    contextCell,
     contextSelectionIsSynthetic: ref(options.syntheticContext ?? false),
     getRowItem: (rowId) => items.find((item) => item.id === rowId),
     selectedRowIds: ref(selectedRowIds),
     hasRowSelection: computed(() => selectedRowIds.size > 0),
+    hasColumnSelection: computed(() => options.hasColumnSelection ?? false),
     fullExportResult: options.fullExportResult,
     hasCompleteLocalResult: options.hasCompleteLocalResult,
     completeLocalResult: options.completeLocalResult,
     externalCellValue: options.externalCellValue,
     visibleColumnIndexes: options.visibleColumnIndexes ? computed(() => options.visibleColumnIndexes) : undefined,
   };
-  return useDataGridExport(state);
+  return Object.assign(useDataGridExport(state), { contextCell });
 }
 
 function createExportState(
@@ -2436,6 +2439,69 @@ describe("useDataGridExport prepared row statements", () => {
     expect(copied).toContain('"_id": ObjectId("507f1f77bcf86cd799439011")');
     expect(copied).toContain('"name": "Alice"');
     expect(copied).not.toContain('"status"');
+  });
+
+  it("uses the Mongo UPDATE selection captured before the context menu clears", async () => {
+    const item = { ...row(['ObjectId("507f1f77bcf86cd799439011")', "Alice"]), sourceIndex: 0 };
+    const state = createMongoExportState({
+      columns: ["_id", "name"],
+      item,
+      mongoDocuments: [{ _id: { $oid: "507f1f77bcf86cd799439011" }, name: "Alice" }],
+      selectedCellMatrix: {
+        rowIndexes: [0],
+        columnIndexes: [1],
+        columns: ["name"],
+        rows: [[item.data[1]]],
+      },
+      contextColumn: 1,
+      syntheticContext: false,
+    });
+    vi.mocked(copyToClipboard).mockClear();
+
+    const copying = state.copyWithExtractor("sql-updates");
+    // CustomContextMenu closes before its action's async work continues.
+    state.contextCell!.value = null;
+    await expect(copying).resolves.toBe(true);
+
+    const copied = vi.mocked(copyToClipboard).mock.calls[0]?.[0] ?? "";
+    expect(copied).toContain('db.getCollection("documents")');
+    expect(copied).toContain('"name": "Alice"');
+    const setSection = copied.slice(copied.indexOf("$set"));
+    expect(setSection).toContain('"name": "Alice"');
+    expect(setSection).not.toContain('"_id"');
+  });
+
+  it("generates Mongo UPDATE statements for every row in a selected column before context cleanup", async () => {
+    const first = { ...row(['ObjectId("507f1f77bcf86cd799439011")', "Alice"]), id: 1, sourceIndex: 0 };
+    const second = { ...row(['ObjectId("507f1f77bcf86cd799439012")', "Bob"]), id: 2, sourceIndex: 1 };
+    const state = createMongoExportState({
+      columns: ["_id", "name"],
+      item: first,
+      items: [first, second],
+      mongoDocuments: [
+        { _id: { $oid: "507f1f77bcf86cd799439011" }, name: "Alice" },
+        { _id: { $oid: "507f1f77bcf86cd799439012" }, name: "Bob" },
+      ],
+      selectedCellMatrix: {
+        rowIndexes: [0, 1],
+        columnIndexes: [1],
+        columns: ["name"],
+        rows: [[first.data[1]], [second.data[1]]],
+      },
+      hasColumnSelection: true,
+      contextColumn: 1,
+      syntheticContext: false,
+    });
+    vi.mocked(copyToClipboard).mockClear();
+
+    const copying = state.copyWithExtractor("sql-updates");
+    state.contextCell!.value = null;
+    await expect(copying).resolves.toBe(true);
+
+    const copied = vi.mocked(copyToClipboard).mock.calls[0]?.[0] ?? "";
+    expect(copied.match(/\.updateOne\(/g)).toHaveLength(2);
+    expect(copied).toContain('"name": "Alice"');
+    expect(copied).toContain('"name": "Bob"');
   });
 
   it("does not expose Mongo SQL Updates for an _id-only selection", async () => {

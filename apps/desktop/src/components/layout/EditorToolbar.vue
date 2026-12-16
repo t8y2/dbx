@@ -8,7 +8,6 @@ import {
   CirclePlay,
   Loader2,
   Square,
-  Database,
   Check,
   Table2,
   AlignLeft,
@@ -25,7 +24,6 @@ import {
   FoldVertical,
   UnfoldVertical,
   SpellCheck2,
-  Layers,
   MoreHorizontal,
   BetweenVerticalStart,
   Eye,
@@ -42,7 +40,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
 import ConnectionDetailContent from "@/components/connection/ConnectionDetailContent.vue";
 import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue";
@@ -53,7 +51,6 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { catalogDatabaseOptionsKey, databaseAfterCatalogChange, normalizedQueryTabCatalog, queryCatalogSelectorVisible, selectedQueryCatalogName, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
-import { connectionIconType } from "@/lib/connection/connectionPresentation";
 import { canClearDefaultDatabase, formatDatabaseLabel, isDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { isSingleDatabase, supportsClearableQuerySchema, supportsSqlInListPaste, supportsTransaction as supportsTransactionFeature } from "@/lib/database/databaseCapabilities";
 import { supportsQueryExecution } from "@/lib/database/databaseFeatureSupport";
@@ -233,10 +230,12 @@ watch(toolbarTier, () => {
   void nextTick(scheduleToolbarMeasurement);
 });
 
-// The visible control set also changes with connection type and transaction
-// state; re-measure when those do.
+// The visible control set also changes with the active tab (query/data/object
+// pages, renamed/titled tabs and different transaction contexts), connection
+// type and transaction state; re-measure when those do. Switching tabs with the
+// same connection previously left the expanded tier in place until a resize.
 watch(
-  () => [props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
+  () => [props.activeTab.id, props.activeTab.mode, props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
   () => {
     void nextTick(scheduleToolbarMeasurement);
   },
@@ -1136,7 +1135,7 @@ defineExpose({
           >
             <template #trigger-label="{ label }">
               <div v-if="activeConnection" class="flex min-w-0 items-center gap-0.5">
-                <DatabaseIcon :db-type="connectionIconType(activeConnection)" class="h-3.5 w-3.5 shrink-0" />
+                <ConnectionPickerIcon :connection="activeConnection" class="h-3.5 w-3.5 shrink-0" />
                 <ConnectionGroupPath v-if="visibleConnectionGroupPath" :segments="activeConnectionGroupPath" :connection-name="label" />
                 <span v-else class="min-w-0 flex-1 truncate">{{ label }}</span>
                 <ProductionContextBadge v-if="showConnectionProductionBadge" compact />
@@ -1158,6 +1157,7 @@ defineExpose({
       </div>
       <div v-if="showCatalogSelector" class="flex shrink-0 items-center gap-1">
         <SearchableSelect
+          object-kind="CATALOG"
           :model-value="activeCatalogValue"
           :options="activeCatalogNames"
           :placeholder="t('editor.selectCatalog')"
@@ -1176,7 +1176,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Layers class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
           </template>
         </SearchableSelect>
@@ -1200,6 +1199,7 @@ defineExpose({
         :class="{ 'database-required-prompt': databaseRequiredVisible }"
       >
         <SearchableSelect
+          object-kind="DATABASE"
           ref="databasePickerRef"
           :model-value="activeDatabaseValue"
           :options="activeDatabaseOptions.length ? activeDatabaseOptions : activeDatabaseValue ? [activeDatabaseValue] : []"
@@ -1222,7 +1222,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Database class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
             <ProductionContextBadge v-if="showDatabaseProductionBadge" compact />
           </template>
@@ -1262,6 +1261,7 @@ defineExpose({
       </div>
       <div v-if="showSchemaSelector" class="flex shrink-0 items-center gap-1">
         <SearchableSelect
+          object-kind="SCHEMA"
           ref="schemaPickerRef"
           :model-value="activeSchemaValue"
           :options="activeSchemaOptions.length ? activeSchemaOptions : activeSchemaValue ? [activeSchemaValue] : []"
@@ -1283,7 +1283,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Layers class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
           </template>
           <template #option-label="{ label }">

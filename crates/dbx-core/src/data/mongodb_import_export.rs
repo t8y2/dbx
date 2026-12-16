@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -2252,7 +2252,7 @@ fn format_csv_document_line(fields: &[String], document: &serde_json::Value) -> 
 }
 
 fn push_csv_field_name(name: &str, fields: &mut Vec<String>, seen: &mut HashSet<String>) -> Result<(), String> {
-    if !seen.insert(name.to_string()) {
+    if seen.contains(name) {
         return Ok(());
     }
     if fields.len() >= MAX_CSV_FIELDS {
@@ -2260,6 +2260,7 @@ fn push_csv_field_name(name: &str, fields: &mut Vec<String>, seen: &mut HashSet<
             "CSV export found more than {MAX_CSV_FIELDS} unique fields; use NDJSON for this collection"
         ));
     }
+    seen.insert(name.to_string());
     fields.push(name.to_string());
     Ok(())
 }
@@ -2315,35 +2316,16 @@ fn move_id_first(fields: &mut Vec<String>) {
     }
 }
 
-fn write_csv_header_and_buffer(
-    include_header: bool,
-    fields: &mut Vec<String>,
-    buffered: &mut Vec<serde_json::Value>,
-    writer: &mut BufWriter<File>,
-    bytes_written: &mut u64,
-    documents_read: &mut u64,
-) -> Result<(), String> {
-    if fields.is_empty() {
-        fields.push("_id".to_string());
-    }
-    move_id_first(fields);
-    if include_header {
-        let mut line = String::new();
-        for (index, field) in fields.iter().enumerate() {
-            if index > 0 {
-                line.push(',');
-            }
-            push_csv_field(&mut line, field, CsvQuoteMode::Necessary);
+fn write_csv_header(fields: &[String], writer: &mut BufWriter<File>) -> Result<u64, String> {
+    let mut line = String::new();
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            line.push(',');
         }
-        line.push('\n');
-        *bytes_written += write_export_line(writer, &line)?;
+        push_csv_field(&mut line, field, CsvQuoteMode::Necessary);
     }
-    for json in buffered.drain(..) {
-        let line = format_csv_document_line(fields, &json);
-        *bytes_written += write_export_line(writer, &line)?;
-        *documents_read += 1;
-    }
-    Ok(())
+    line.push('\n');
+    write_export_line(writer, &line)
 }
 
 fn export_progress(
@@ -3200,8 +3182,6 @@ where
     Ok((documents_read, bytes_written))
 }
 
-const CSV_FIELD_DISCOVERY_DOCS: usize = 10_000;
-
 async fn export_csv<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
@@ -3222,54 +3202,29 @@ where
         }
         return Err("Export cancelled".to_string());
     }
-    let file = File::create(temp).map_err(|error| error.to_string())?;
-    let mut writer = BufWriter::new(file);
+    // A CSV header needs the full field set. Spool the same documents we inspect
+    // so we don't retain the collection in memory or query it a second time.
+    let directory = temp.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut spool_file = tempfile::tempfile_in(directory).map_err(|error| error.to_string())?;
+    let mut spool = BufWriter::new(&mut spool_file);
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
-    let mut buffered = Vec::new();
-    let mut header_ready = false;
     let mut documents_read = 0u64;
-    let mut bytes_written = 0u64;
-
     for_each_export_json_document(
         state,
         request,
         is_cancelled,
         |json| {
-            if !header_ready {
-                collect_csv_fields(&json, &mut fields, &mut seen)?;
-                buffered.push(json);
-                if buffered.len() >= CSV_FIELD_DISCOVERY_DOCS {
-                    write_csv_header_and_buffer(
-                        request.include_header,
-                        &mut fields,
-                        &mut buffered,
-                        &mut writer,
-                        &mut bytes_written,
-                        &mut documents_read,
-                    )?;
-                    header_ready = true;
-                    on_progress(export_progress(
-                        &request.export_id,
-                        MongoExportStatus::Running,
-                        documents_read,
-                        bytes_written,
-                        total_documents,
-                        None,
-                        started_at,
-                    ));
-                }
-                return Ok(());
-            }
-            let line = format_csv_document_line(&fields, &json);
-            bytes_written += write_export_line(&mut writer, &line)?;
+            collect_csv_fields(&json, &mut fields, &mut seen)?;
+            serde_json::to_writer(&mut spool, &json).map_err(|error| error.to_string())?;
+            spool.write_all(b"\n").map_err(|error| error.to_string())?;
             documents_read += 1;
-            if documents_read.is_multiple_of(500) {
+            if documents_read == 1 || documents_read.is_multiple_of(500) {
                 on_progress(export_progress(
                     &request.export_id,
                     MongoExportStatus::Running,
                     documents_read,
-                    bytes_written,
+                    0,
                     total_documents,
                     None,
                     started_at,
@@ -3280,23 +3235,41 @@ where
         evidence,
     )
     .await?;
-    if !header_ready {
-        write_csv_header_and_buffer(
-            request.include_header,
-            &mut fields,
-            &mut buffered,
-            &mut writer,
-            &mut bytes_written,
-            &mut documents_read,
-        )?;
+    spool.into_inner().map_err(|error| error.to_string())?;
+    spool_file.rewind().map_err(|error| error.to_string())?;
+
+    if fields.is_empty() {
+        fields.push("_id".to_string());
+    }
+    move_id_first(&mut fields);
+    let mut writer = BufWriter::new(File::create(temp).map_err(|error| error.to_string())?);
+    let mut bytes_written = if request.include_header { write_csv_header(&fields, &mut writer)? } else { 0 };
+    let mut spool = BufReader::new(spool_file);
+    let mut line = String::new();
+    for index in 0..documents_read {
+        if index.is_multiple_of(500) && is_cancelled(&request.export_id).await {
+            if let Some(evidence) = evidence {
+                evidence.cancelled();
+            }
+            return Err("Export cancelled".to_string());
+        }
+        line.clear();
+        spool.read_line(&mut line).map_err(|error| error.to_string())?;
+        let json = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+        bytes_written += write_export_line(&mut writer, &format_csv_document_line(&fields, &json))?;
+        if (index + 1).is_multiple_of(500) {
+            on_progress(export_progress(
+                &request.export_id,
+                MongoExportStatus::Running,
+                documents_read,
+                bytes_written,
+                total_documents,
+                None,
+                started_at,
+            ));
+        }
     }
     writer.flush().map_err(|error| error.to_string())?;
-    if is_cancelled(&request.export_id).await {
-        if let Some(evidence) = evidence {
-            evidence.cancelled();
-        }
-        return Err("Export cancelled".to_string());
-    }
     Ok((documents_read, bytes_written))
 }
 

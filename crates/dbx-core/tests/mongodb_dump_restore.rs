@@ -217,6 +217,60 @@ async fn javascript_export_round_trips_through_mongosh() {
 }
 
 #[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_DUMP_TEST_URI; creates a temporary database"]
+async fn csv_export_preserves_fields_after_10_000_documents() {
+    use dbx_core::connection::{AppState, PoolKind};
+    use dbx_core::mongodb_import_export::{export_mongodb_query_core, MongoExportRequest};
+
+    let uri = std::env::var("DBX_MONGO_DUMP_TEST_URI").expect("DBX_MONGO_DUMP_TEST_URI");
+    let directory = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+    let database = format!("dbx_csv_test_{}", uuid::Uuid::new_v4().simple());
+    let connection_id = "mongo-csv-test";
+    let config = serde_json::from_value(serde_json::json!({
+        "id": connection_id, "name": "CSV test", "db_type": "mongodb", "host": "127.0.0.1",
+        "port": 27017, "username": "", "password": "", "database": database, "connection_string": uri
+    }))
+    .unwrap();
+    state.configs.write().await.insert(connection_id.into(), config);
+    state
+        .update_connection_pools(|pools| {
+            pools.insert(connection_id.into(), PoolKind::MongoDb(client.clone()));
+        })
+        .await;
+
+    let db = client.database(&database);
+    let collection = db.collection::<Document>("docs");
+    collection.insert_many((1..=10_000).map(|id| doc! { "_id": id, "name": "early" })).await.unwrap();
+    collection.insert_one(doc! { "_id": 10_001, "name": "late", "nested": { "tags": ["a", "b"] } }).await.unwrap();
+    let file = directory.path().join("docs.csv");
+    let request: MongoExportRequest = serde_json::from_value(serde_json::json!({
+        "exportId": "csv-test", "connectionId": connection_id, "database": database,
+        "collection": "docs", "sort": "{\"_id\":1}", "format": "csv", "filePath": file
+    }))
+    .unwrap();
+    let summary = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(summary.documents_exported, 10_001);
+    let csv = std::fs::read_to_string(&file).unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some("_id,name,nested.tags[0],nested.tags[1]"));
+    assert_eq!(lines.next(), Some("1,early,,"));
+    assert_eq!(lines.last(), Some("10001,late,a,b"));
+
+    let mut wide = doc! { "_id": 10_002 };
+    for index in 0..256 {
+        wide.insert(format!("extra_{index}"), index);
+    }
+    collection.insert_one(wide).await.unwrap();
+    let error = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap_err();
+    assert!(error.contains("256 unique fields"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "opt-in: DBX_MONGO_DUMP_TEST_URI and DBX_MONGO_TOOLS_DIR; creates a temporary database"]
 async fn official_tools_round_trip_through_dbx_core() {
     use dbx_core::connection::{AppState, PoolKind};

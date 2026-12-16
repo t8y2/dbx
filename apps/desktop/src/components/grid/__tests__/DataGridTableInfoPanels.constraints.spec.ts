@@ -137,4 +137,38 @@ describe("structured constraint information", () => {
     expect(container.textContent).toContain("ORA-01031: insufficient privileges");
     expect(container.textContent).not.toContain(en.grid.tableInfoEmpty);
   });
+
+  it("displays SQL Server identity seed, increment, and current value in overview and columns tabs", async () => {
+    const columns = [
+      {
+        name: "id",
+        data_type: "bigint",
+        is_nullable: false,
+        column_default: null,
+        is_primary_key: true,
+        extra: "identity(10,2)",
+        identity_seed: "10",
+        identity_increment: "2",
+        identity_current: "42",
+      },
+    ];
+
+    const overviewContainer = await renderPanels({ activeTab: "info", columns });
+    expect(overviewContainer.textContent).toContain(en.structureEditor.identitySeed);
+    expect(overviewContainer.textContent).toContain("10");
+    expect(overviewContainer.textContent).toContain(en.structureEditor.identityIncrement);
+    expect(overviewContainer.textContent).toContain("2");
+    expect(overviewContainer.textContent).toContain(en.structureEditor.identityCurrentValue);
+    expect(overviewContainer.textContent).toContain("42");
+
+    const columnsContainer = await renderPanels({ activeTab: "columns", columns });
+    expect(columnsContainer.querySelector("[data-table-info-column-identity]")?.textContent).toContain("IDENTITY(10, 2)");
+    expect(columnsContainer.querySelector("[data-table-info-column-identity]")?.textContent).toContain("Current: 42");
+
+    const freshOverview = await renderPanels({
+      activeTab: "info",
+      columns: [{ ...columns[0], identity_current: null }],
+    });
+    expect(freshOverview.textContent).toContain(en.structureEditor.identityCurrentUnset);
+  });
 });

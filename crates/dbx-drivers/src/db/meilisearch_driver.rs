@@ -398,6 +398,7 @@ pub async fn get_columns(client: &MeilisearchClient, index: &str) -> Result<Vec<
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         })
         .collect())
 }

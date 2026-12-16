@@ -915,10 +915,32 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType): ColumnExtra {
+export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType, metadata?: Pick<ColumnInfo, "identity_seed" | "identity_increment" | "identity_current">): ColumnExtra {
   const result: ColumnExtra = {};
-  if (!extra) return result;
-  const lower = extra.toLowerCase().trim();
+  const lower = (extra ?? "").toLowerCase().trim();
+
+  if (databaseType === "sqlserver") {
+    const structuredSeed = metadata?.identity_seed?.trim() || undefined;
+    const structuredIncrement = metadata?.identity_increment?.trim() || undefined;
+    const structuredCurrent = metadata?.identity_current?.trim() || undefined;
+    const hasStructuredIdentity = structuredSeed !== undefined || structuredIncrement !== undefined || structuredCurrent !== undefined;
+    if (!hasStructuredIdentity && !lower.includes("identity")) return result;
+    result.autoIncrement = true;
+    const identityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
+    const seedSource = structuredSeed ?? identityMatch?.[1];
+    const incrementSource = structuredIncrement ?? identityMatch?.[2];
+    const parsedSeed = seedSource !== undefined && /^-?\d+$/.test(seedSource) && Number.isSafeInteger(Number(seedSource)) ? Number(seedSource) : undefined;
+    const parsedIncrement = incrementSource !== undefined && /^-?\d+$/.test(incrementSource) && Number.isSafeInteger(Number(incrementSource)) ? Number(incrementSource) : undefined;
+    if (parsedSeed !== undefined || parsedIncrement !== undefined || structuredCurrent !== undefined) {
+      result.identity = {
+        ...(parsedSeed !== undefined ? { seed: parsedSeed } : {}),
+        ...(parsedIncrement !== undefined ? { increment: parsedIncrement } : {}),
+        ...(structuredCurrent !== undefined ? { currentValue: structuredCurrent } : {}),
+      };
+    }
+    return result;
+  }
+
   if (!lower) return result;
 
   if (databaseType === "mysql" || databaseType === "sqlite") {
@@ -929,7 +951,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
       result.onUpdateCurrentTimestamp = true;
     }
     if (databaseType === "mysql") {
-      const generated = parseMysqlGeneratedColumnExtra(extra);
+      const generated = parseMysqlGeneratedColumnExtra(extra ?? "");
       if (generated) result.generated = generated;
     }
   } else if (databaseType === "postgres" || databaseType === "gaussdb" || databaseType === "kwdb" || databaseType === "questdb" || databaseType === "highgo" || databaseType === "uxdb" || databaseType === "vastbase" || databaseType === "kingbase") {
@@ -951,17 +973,6 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity = {
           seed: Number(sqlServerIdentityMatch[1]),
           increment: Number(sqlServerIdentityMatch[2]),
-        };
-      }
-    }
-  } else if (databaseType === "sqlserver") {
-    if (lower.includes("identity")) {
-      result.autoIncrement = true;
-      const identityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
-      if (identityMatch) {
-        result.identity = {
-          seed: Number(identityMatch[1]),
-          increment: Number(identityMatch[2]),
         };
       }
     }
@@ -1170,7 +1181,7 @@ export function createColumnDrafts(columns: ColumnInfo[], databaseType?: Databas
       isPrimaryKey: column.is_primary_key,
       characterSet: column.character_set ?? "",
       collation: column.collation ?? "",
-      extra: parseExtraToColumnExtra(column.extra, databaseType),
+      extra: parseExtraToColumnExtra(column.extra, databaseType, column),
       original: { ...column, data_type: dataType, column_default: column.column_default === null ? null : defaultValue },
       originalPosition: index,
       markedForDrop: false,

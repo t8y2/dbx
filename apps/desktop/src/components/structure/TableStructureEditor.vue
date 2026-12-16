@@ -158,6 +158,7 @@ import {
   type TablePartitionSqlOptions,
 } from "@/lib/table/tableStructureEditorSql";
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
+import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
@@ -822,7 +823,7 @@ const pendingStatements = ref<string[]>([]);
 const warnings = ref<string[]>([]);
 function structureWarningText(warning: string): string {
   if (warning === "Table name is required.") return t("diagram.tableNameRequired");
-  return translateMysqlAutoIncrementWarning(t, warning);
+  return translateSqlServerIdentityWarning(t, translateMysqlAutoIncrementWarning(t, warning));
 }
 const sqliteSchemaRevision = ref<string>();
 const foreignKeys = ref<EditableStructureForeignKey[]>([]);
@@ -1369,7 +1370,7 @@ function columnChanged(column: EditableStructureColumn, index: number): boolean 
     column.isPrimaryKey !== original.is_primary_key ||
     !sameText(column.characterSet, original.character_set) ||
     !sameText(column.collation, original.collation) ||
-    (showExtendedProperties.value && JSON.stringify(column.extra) !== JSON.stringify(parseExtraToColumnExtra(original.extra, databaseType.value)))
+    (showExtendedProperties.value && JSON.stringify(column.extra) !== JSON.stringify(parseExtraToColumnExtra(original.extra, databaseType.value, original)))
   );
 }
 
@@ -5644,7 +5645,80 @@ function isSqlServerIdentityChecked(column: EditableStructureColumn): boolean {
 }
 
 function canEditSqlServerIdentity(column: EditableStructureColumn): boolean {
-  return !column.original && !column.markedForDrop && isSqlServerIdentityCompatibleDataType(column.dataType);
+  if (column.original || column.markedForDrop || !isSqlServerIdentityCompatibleDataType(column.dataType)) return false;
+  return isSqlServerIdentityChecked(column) || !columns.value.some((candidate) => candidate !== column && !candidate.markedForDrop && isSqlServerIdentityChecked(candidate));
+}
+
+function sqlServerIdentityCheckboxTitle(column: EditableStructureColumn): string {
+  if (column.original) return t("structureEditor.sqlServerIdentityExistingReadonlyHint");
+  if (!isSqlServerIdentityCompatibleDataType(column.dataType)) return t("structureEditor.sqlServerIdentityTypeHint");
+  if (!canEditSqlServerIdentity(column)) return t("structureEditor.sqlServerIdentitySingleColumn");
+  return t("structureEditor.identity");
+}
+
+function sqlServerIdentitySeedDisplay(column: EditableStructureColumn): string {
+  if (column.original) {
+    return column.original.identity_seed?.trim() || column.extra.identity?.seed?.toString() || "1";
+  }
+  return column.extra.identity?.seed?.toString() ?? "1";
+}
+
+function sqlServerIdentityIncrementDisplay(column: EditableStructureColumn): string {
+  if (column.original) {
+    return column.original.identity_increment?.trim() || column.extra.identity?.increment?.toString() || "1";
+  }
+  return column.extra.identity?.increment?.toString() ?? "1";
+}
+
+function sqlServerIdentityOriginalCurrent(column: EditableStructureColumn): string | null {
+  return column.original?.identity_current?.trim() || null;
+}
+
+function sqlServerIdentityDraftCurrent(column: EditableStructureColumn): string {
+  if (column.extra.identity && column.extra.identity.currentValue !== undefined) {
+    return column.extra.identity.currentValue;
+  }
+  return sqlServerIdentityOriginalCurrent(column) ?? "";
+}
+
+function isSqlServerIdentityCurrentModified(column: EditableStructureColumn): boolean {
+  return isSqlServerIdentityReseedModified(sqlServerIdentityOriginalCurrent(column), column.extra.identity?.currentValue);
+}
+
+function isSqlServerIdentityCurrentValid(column: EditableStructureColumn): boolean {
+  return isSqlServerIdentityReseedInputValid(sqlServerIdentityOriginalCurrent(column), column.extra.identity?.currentValue);
+}
+
+function updateSqlServerIdentityCurrentValue(column: EditableStructureColumn, value: string) {
+  if (!column.original || column.markedForDrop || !isSqlServerIdentityChecked(column)) return;
+  const originalCurrent = sqlServerIdentityOriginalCurrent(column);
+  if (!column.extra.identity) {
+    column.extra.identity = {};
+  }
+  if (value === "" && originalCurrent === null) {
+    delete column.extra.identity.currentValue;
+  } else {
+    column.extra.identity.currentValue = value;
+  }
+}
+
+function onSqlServerIdentityCurrentInput(column: EditableStructureColumn, event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (/^-?\d*$/.test(input.value)) {
+    updateSqlServerIdentityCurrentValue(column, input.value);
+    return;
+  }
+  input.value = sqlServerIdentityDraftCurrent(column);
+}
+
+function resetSqlServerIdentityCurrentValue(column: EditableStructureColumn) {
+  if (!column.extra.identity) return;
+  const originalCurrent = sqlServerIdentityOriginalCurrent(column);
+  if (originalCurrent === null) {
+    delete column.extra.identity.currentValue;
+  } else {
+    column.extra.identity.currentValue = originalCurrent;
+  }
 }
 
 function clearSqlServerIdentity(column: EditableStructureColumn) {
@@ -10133,27 +10207,89 @@ watch(
                               </template>
                               <!-- SQL Server: IDENTITY -->
                               <template v-else-if="structureDialect === 'sqlserver'">
-                                <label :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
+                                <label :class="[structurePropertyLabelClass, 'shrink-0']" :title="sqlServerIdentityCheckboxTitle(column)">
                                   <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
                                 <template v-if="isSqlServerIdentityChecked(column)">
                                   <Input
-                                    :model-value="column.extra.identity?.seed?.toString() ?? '1'"
-                                    type="number"
-                                    :class="[structureControlClass, 'w-14']"
+                                    :model-value="sqlServerIdentitySeedDisplay(column)"
+                                    :type="column.original ? 'text' : 'number'"
+                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
                                     :placeholder="t('structureEditor.identitySeed')"
+                                    :aria-label="t('structureEditor.identitySeed')"
+                                    :title="column.original ? `${t('structureEditor.identitySeed')}: ${sqlServerIdentitySeedDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identitySeed')"
                                     :disabled="!canEditSqlServerIdentity(column)"
+                                    data-sqlserver-identity-seed
                                     @update:model-value="(v) => updateSqlServerIdentitySeed(column, v)"
                                   />
                                   <Input
-                                    :model-value="column.extra.identity?.increment?.toString() ?? '1'"
-                                    type="number"
-                                    :class="[structureControlClass, 'w-14']"
+                                    :model-value="sqlServerIdentityIncrementDisplay(column)"
+                                    :type="column.original ? 'text' : 'number'"
+                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
                                     :placeholder="t('structureEditor.identityIncrement')"
+                                    :aria-label="t('structureEditor.identityIncrement')"
+                                    :title="column.original ? `${t('structureEditor.identityIncrement')}: ${sqlServerIdentityIncrementDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identityIncrement')"
                                     :disabled="!canEditSqlServerIdentity(column)"
+                                    data-sqlserver-identity-increment
                                     @update:model-value="(v) => updateSqlServerIdentityIncrement(column, v)"
                                   />
+                                  <Popover v-if="column.original">
+                                    <PopoverTrigger as-child>
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        :disabled="column.markedForDrop || saving"
+                                        :class="[
+                                          'h-[var(--structure-control-height)] shrink-0 gap-1 rounded-[6px] px-1.5 font-mono text-[length:var(--structure-font-size)] font-normal',
+                                          !isSqlServerIdentityCurrentValid(column) ? 'border-destructive text-destructive' : isSqlServerIdentityCurrentModified(column) ? 'border-primary/60 bg-primary/5 text-primary' : 'text-muted-foreground',
+                                        ]"
+                                        :title="t('structureEditor.editSqlServerIdentityValue', { value: sqlServerIdentityDraftCurrent(column) || '—' })"
+                                        :aria-label="t('structureEditor.editSqlServerIdentityValue', { value: sqlServerIdentityDraftCurrent(column) || '—' })"
+                                        data-sqlserver-identity-editor-trigger
+                                      >
+                                        <span class="max-w-28 truncate">{{ t("structureEditor.identityCurrentBadge", { value: sqlServerIdentityDraftCurrent(column) || "—" }) }}</span>
+                                        <Pencil :class="structureIconClass" />
+                                      </Button>
+                                    </PopoverTrigger>
+                                    <PopoverContent align="start" class="w-80 space-y-2.5 p-3">
+                                      <div class="grid grid-cols-2 gap-2 rounded-md border bg-muted/30 p-2 text-xs">
+                                        <div>
+                                          <div class="text-[11px] text-muted-foreground">{{ t("structureEditor.identitySeed") }}</div>
+                                          <div class="mt-0.5 font-mono font-medium text-foreground" data-sqlserver-identity-popover-seed>{{ sqlServerIdentitySeedDisplay(column) }}</div>
+                                        </div>
+                                        <div>
+                                          <div class="text-[11px] text-muted-foreground">{{ t("structureEditor.identityIncrement") }}</div>
+                                          <div class="mt-0.5 font-mono font-medium text-foreground" data-sqlserver-identity-popover-increment>{{ sqlServerIdentityIncrementDisplay(column) }}</div>
+                                        </div>
+                                      </div>
+                                      <p class="text-[11px] leading-4 text-muted-foreground">{{ t("structureEditor.sqlServerIdentityExistingReadonlyHint") }}</p>
+                                      <div class="space-y-1.5">
+                                        <div class="flex items-center justify-between gap-2">
+                                          <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.identityCurrentValue") }}</label>
+                                          <button v-if="isSqlServerIdentityCurrentModified(column)" type="button" class="text-[11px] text-primary hover:underline" data-sqlserver-identity-reset @click="resetSqlServerIdentityCurrentValue(column)">
+                                            {{ t("structureEditor.resetIdentityCurrentValue") }}
+                                          </button>
+                                        </div>
+                                        <Input
+                                          :model-value="sqlServerIdentityDraftCurrent(column)"
+                                          inputmode="numeric"
+                                          autocomplete="off"
+                                          data-sqlserver-identity-current-input
+                                          :aria-label="t('structureEditor.identityCurrentValue')"
+                                          :placeholder="sqlServerIdentityOriginalCurrent(column) ?? t('structureEditor.identityCurrentUnset')"
+                                          class="w-full font-mono"
+                                          :class="!isSqlServerIdentityCurrentValid(column) ? 'border-destructive focus-visible:ring-destructive/30' : ''"
+                                          :disabled="column.markedForDrop || saving"
+                                          @input.capture="(event: Event) => onSqlServerIdentityCurrentInput(column, event)"
+                                        />
+                                        <p v-if="!isSqlServerIdentityCurrentValid(column)" class="text-xs text-destructive">
+                                          {{ t("structureEditor.sqlServerIdentityReseedIntegerHint", { column: column.name }) }}
+                                        </p>
+                                        <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.sqlServerIdentityReseedHint") }}</p>
+                                      </div>
+                                    </PopoverContent>
+                                  </Popover>
                                 </template>
                               </template>
                             </div>

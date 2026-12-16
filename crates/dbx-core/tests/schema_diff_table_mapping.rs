@@ -35,6 +35,7 @@ fn column(name: &str, data_type: &str) -> ColumnInfo {
         enum_values: None,
         character_set: None,
         collation: None,
+        ..Default::default()
     }
 }
 

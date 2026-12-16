@@ -1080,6 +1080,48 @@ describe("tableStructureEditorState", () => {
     expect(isSqlServerIdentityCompatibleDataType("numeric(18, 2)")).toBe(false);
   });
 
+  it("hydrates SQL Server identity seed, increment, and current value cleanly without dirty drift", () => {
+    const [populated, fresh] = createColumnDrafts(
+      [
+        {
+          name: "id",
+          data_type: "bigint",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: true,
+          extra: "identity(10,2)",
+          identity_seed: "10",
+          identity_increment: "2",
+          identity_current: "42",
+        },
+        {
+          name: "seq_id",
+          data_type: "int",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: false,
+          extra: "identity(1,1)",
+          identity_seed: "1",
+          identity_increment: "1",
+          identity_current: null,
+        },
+      ],
+      "sqlserver",
+    );
+
+    expect(populated!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 10, increment: 2, currentValue: "42" },
+    });
+    expect(JSON.stringify(populated!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(populated!.original!.extra, "sqlserver", populated!.original)));
+
+    expect(fresh!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 1, increment: 1 },
+    });
+    expect(JSON.stringify(fresh!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(fresh!.original!.extra, "sqlserver", fresh!.original)));
+  });
+
   it("limits Dameng identity columns to supported data types", () => {
     expect(isDamengIdentityCompatibleDataType("int")).toBe(true);
     expect(isDamengIdentityCompatibleDataType("integer")).toBe(true);

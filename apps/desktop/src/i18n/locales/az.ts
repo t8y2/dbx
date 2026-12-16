@@ -6925,6 +6925,8 @@ export default withEnglishFallback({
     targetTableNameCase: "Hədəf cədvəl adının hərf registri",
     targetColumnNameCase: "Hədəf sütun adının hərf registri",
     quoteTargetColumnNames: "Hədəf sütun adlarını dırnağa al",
+    transactionPerTable: "Hər cədvəl üçün ayrıca tranzaksiya",
+    transactionPerTableHint: "Yalnız xarici açar yoxlamalı MySQL InnoDB əlavə rejimi. Xəta və ya ləğv zamanı cari cədvəlin yazıları geri alınır. Təsdiqlənmiş cədvəllər və yeni strukturlar qalır.",
     stripNotNull: "NOT NULL məhdudiyyətlərini sil",
     stripNotNullHint: "Yalnız fərqli dialektlər arası cədvəl yaradarkən tətbiq olunur: əsas açar olmayan sütunlardan NOT NULL məhdudiyyətini çıxarır (boş sətirləri NULL kimi qəbul edən Oracle və oxşar sistemlər üçün). Eyni dialektdə köçürmələr doğma DDL-i dəyişməz saxlayır.",
     tableNameCasePreserve: "Qoru",

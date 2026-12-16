@@ -10107,6 +10107,8 @@ export default withEnglishFallback({
     targetTableNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อ Table เป้าหมาย",
     targetColumnNameCase: "ตัวพิมพ์เล็กใหญ่ของชื่อคอลัมน์เป้าหมาย",
     quoteTargetColumnNames: "ใส่ Quote ชื่อ Column เป้าหมาย",
+    transactionPerTable: "หนึ่งธุรกรรมต่อตาราง",
+    transactionPerTableHint: "เฉพาะโหมดเพิ่มข้อมูล MySQL InnoDB ที่เปิดตรวจสอบคีย์นอก หากล้มเหลวหรือยกเลิกจะย้อนการเขียนตารางปัจจุบัน โดยเก็บตารางที่ยืนยันแล้วและโครงสร้างใหม่ไว้",
     stripNotNull: "ลบข้อจำกัด NOT NULL",
     stripNotNullHint: "ใช้เฉพาะการสร้างตารางข้ามประเภทฐานข้อมูล: ละเว้นข้อจำกัด NOT NULL บนคอลัมน์ที่ไม่ใช่ Primary Key (เช่น รองรับ Oracle ที่ถือว่าสตริงว่างเป็น NULL) การโอนย้ายในประเภทฐานข้อมูลเดียวกันจะคง DDL ดั้งเดิมไว้ตามเดิม",
     tableNameCasePreserve: "คงเดิม",

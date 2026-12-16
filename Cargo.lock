@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.81"
+version = "0.6.82"
 dependencies = [
  "anyhow",
  "axum",
@@ -2232,6 +2232,7 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "winreg",
  "wl-clipboard-rs",
  "wry",
  "x11rb",
@@ -2258,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.153"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2612,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.153"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "axum",
@@ -2799,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.81"
+version = "0.6.82"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",

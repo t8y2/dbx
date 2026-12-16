@@ -85,6 +85,7 @@ const structureSearchAvailable = computed(() => supportsDatabaseStructureSearchF
 const effectiveSearchScope = computed(() => effectiveDatabaseSearchScope(searchScope.value, connection.value?.db_type, connection.value?.driver_profile));
 const isStructureMode = computed(() => effectiveSearchScope.value === "structure");
 const scopeObjectKeys = computed(() => scopeObjects.value.map(searchObjectKey));
+const scopeObjectKinds = computed(() => new Map(scopeObjects.value.map((task) => [searchObjectKey(task), isViewTableType(task.table.table_type) ? ("VIEW" as const) : ("TABLE" as const)])));
 const scopeObjectLabels = computed(() => Object.fromEntries(scopeObjects.value.map((task) => [searchObjectKey(task), `${task.schema ? `${task.schema}.` : ""}${task.table.name}`])));
 const progressLabel = computed(() => t("databaseSearch.progress", { done: progressDone.value, total: progressTotal.value }));
 const remainingTableCount = computed(() => Math.max(0, tableTasks.value.length - nextTableIndex.value));
@@ -698,7 +699,7 @@ defineExpose({
           <PopoverContent align="start" class="w-[min(24rem,calc(100vw-2rem))] p-2">
             <p v-if="loadingScopeObjects" class="p-2 text-xs text-muted-foreground">{{ t("databaseSearch.loadingTables") }}</p>
             <p v-else-if="scopeLoadError" role="alert" class="p-2 text-xs text-destructive">{{ scopeLoadError }}</p>
-            <TableMultiSelect v-else v-model="selectedObjects" :tables="scopeObjectKeys" :labels="scopeObjectLabels" :title="t('databaseSearch.chooseObjects')" :disabled="running" />
+            <TableMultiSelect v-else v-model="selectedObjects" :tables="scopeObjectKeys" :kind-for-item="(key) => scopeObjectKinds.get(key) ?? 'TABLE'" :labels="scopeObjectLabels" :title="t('databaseSearch.chooseObjects')" :disabled="running" />
           </PopoverContent>
         </Popover>
         <Button v-if="selectedObjects.length" variant="ghost" size="sm" :disabled="running" @click="selectedObjects = []">{{ t("databaseSearch.resetObjectScope") }}</Button>

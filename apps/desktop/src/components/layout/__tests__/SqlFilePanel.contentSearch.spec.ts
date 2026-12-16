@@ -5,12 +5,15 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { SqlFileContentSearchResult } from "@/lib/backend/api";
+import { rememberExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
+import { useConnectionStore } from "@/stores/connectionStore";
+import type { ConnectionConfig } from "@/types/database";
 import { useQueryStore } from "@/stores/queryStore";
 
 const mocks = vi.hoisted(() => ({
   isTauri: true,
   search: vi.fn(async (..._args: unknown[]): Promise<SqlFileContentSearchResult> => ({ files: [], skippedFiles: [], truncated: false })),
-  readSnapshot: vi.fn(async () => ({ content: "SELECT 1;", version: { mtimeMs: 1, size: 9 } })),
+  readSnapshot: vi.fn(async () => ({ content: "SELECT 1;", version: { modifiedNs: "1", sizeBytes: 9, contentHash: "initial" } })),
 }));
 
 vi.mock("@/lib/sqlFile/sqlFileFolders", () => ({
@@ -106,6 +109,7 @@ beforeEach(() => {
   mocks.search.mockReset();
   mocks.search.mockResolvedValue({ files: [], skippedFiles: [], truncated: false });
   mocks.readSnapshot.mockClear();
+  mocks.readSnapshot.mockResolvedValue({ content: "SELECT 1;", version: { modifiedNs: "1", sizeBytes: 9, contentHash: "initial" } });
 });
 
 afterEach(() => {
@@ -114,6 +118,50 @@ afterEach(() => {
     host.remove();
   }
   vi.restoreAllMocks();
+});
+
+it("filters TODO candidates to actual comments and opens the verified location", async () => {
+  const todoPath = "/sql/queries/02_orders.sql";
+  const literalPath = "/sql/alpha.sql";
+  const { host, queryStore } = await mountPanel();
+  const open = vi.spyOn(queryStore, "openExternalSqlFile");
+  mocks.search.mockResolvedValue({ files: [...result(todoPath).files, ...result(literalPath).files], skippedFiles: [], truncated: false });
+  mocks.readSnapshot.mockResolvedValueOnce({ content: "SELECT 1;\n-- TODO: check orders", version: { modifiedNs: "1", sizeBytes: 30, contentHash: "todo" } });
+  mocks.readSnapshot.mockResolvedValueOnce({ content: "SELECT 'TODO';", version: { modifiedNs: "1", sizeBytes: 14, contentHash: "literal" } });
+  mocks.readSnapshot.mockResolvedValue({ content: "SELECT 1;\n-- TODO: check orders", version: { modifiedNs: "1", sizeBytes: 30, contentHash: "todo" } });
+  await changeSearchMode(host, "todo");
+  await vi.waitFor(() => expect(host.querySelector("mark")?.textContent).toBe("TODO"));
+  expect(host.textContent).not.toContain("alpha.sql");
+  expect(mocks.search).toHaveBeenCalledWith(["/sql"], "todo", "*.sql", true);
+  host.querySelector("mark")!.click();
+  await vi.waitFor(() => expect(open.mock.calls[0]?.[7]).toEqual({ line: 2, column: 4 }));
+});
+
+it("uses remembered connection dialects and updates TODO results after rebinding", async () => {
+  const path = "/sql/alpha.sql";
+  const { host } = await mountPanel();
+  const connectionStore = useConnectionStore();
+  connectionStore.connections = [{ id: "pg", name: "PostgreSQL", db_type: "postgres" } as ConnectionConfig, { id: "my", name: "MySQL", db_type: "mysql" } as ConnectionConfig];
+  rememberExternalSqlFileTarget(path, { connectionId: "pg", database: "" });
+  mocks.search.mockResolvedValue({ files: [{ ...result(path).files[0]!, contentHash: "hash-comment" }], skippedFiles: [], truncated: false });
+  mocks.readSnapshot.mockResolvedValue({ content: "# TODO", version: { modifiedNs: "1", sizeBytes: 6, contentHash: "hash-comment" } });
+  await changeSearchMode(host, "todo");
+  await vi.waitFor(() => expect(host.querySelector("[data-sql-file-empty-search]")).not.toBeNull());
+
+  rememberExternalSqlFileTarget(path, { connectionId: "my", database: "" });
+  await vi.waitFor(() => expect(host.querySelector("mark")?.textContent).toBe("TODO"));
+});
+
+it("locates a nested active file excluded by TODO mode with an empty input", async () => {
+  const path = "/sql/queries/01_find_user.sql";
+  const { host, queryStore } = await mountPanel();
+  queryStore.openExternalSqlFile("", "", path, "SELECT 1");
+  await changeSearchMode(host, "todo");
+  await vi.waitFor(() => expect(host.querySelector("[data-sql-file-empty-search]")).not.toBeNull());
+  expect(host.querySelector(`[data-sql-file-path="${path}"]`)).toBeNull();
+  host.querySelector<HTMLButtonElement>("[data-sidebar-locate-button]")!.click();
+  await vi.waitFor(() => expect(host.querySelector(`[data-sql-file-path="${path}"]`)?.getAttribute("aria-current")).toBe("true"));
+  expect(localStorage.getItem("dbx-sql-file-search-mode")).toBe("name");
 });
 
 describe("SqlFilePanel content search", () => {

@@ -40,7 +40,17 @@ async function mountViewer(type: "oracle" | "oceanbase-oracle" = "oracle", separ
   settings.editorSettings.separateDdlIndexes = separateIndexes;
   const id = store.createTab(connection.id, "service", "DDL", "query", "Owner", "", undefined, { forceNew: true, sourceView: true });
   const tab = store.tabs.find((tab) => tab.id === id)!;
-  tab.ddlViewer = { schema, explicitOwner, tableName: "First", formatDialect: "plsql" };
+  tab.ddlViewer = {
+    schema,
+    explicitOwner,
+    tableName: "First",
+    formatDialect: "plsql",
+    preferences: {
+      includeDdlStorage: settings.editorSettings.includeDdlStorage,
+      compactDdlSql: settings.editorSettings.compactDdlSql,
+      separateDdlIndexes: separateIndexes,
+    },
+  };
   const activeTab = shallowRef(tab);
   const container = document.createElement("div");
   document.body.append(container);
@@ -76,6 +86,20 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+it("loads a restored viewer from its own switches, not the editor defaults (#16698)", async () => {
+  const pending = deferred<{ ddl: string }>();
+  mocks.load.mockReturnValueOnce(pending.promise);
+  const { tab } = await mountViewer("oracle", false);
+  tab.ddlViewer!.preferences = { compactDdlSql: true, includeDdlStorage: false, separateDdlIndexes: true };
+  tab.ddlViewer!.displaySource = undefined;
+  tab.ddlLoad = undefined;
+  await nextTick();
+  await vi.waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));
+  expect(mocks.load.mock.calls[1][0]).toMatchObject({ tableName: "First", separateIndexes: true });
+  pending.resolve({ ddl });
+  await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
+});
 
 it.each(["oracle", "oceanbase-oracle"] as const)("re-renders %s read-only DDL from its baseline without re-querying", async (type) => {
   const { tab, container } = await mountViewer(type);
@@ -143,15 +167,15 @@ it.each([
   { type: "oracle", initial: true, fail: true },
   { type: "oceanbase-oracle", initial: true, fail: false },
   { type: "oceanbase-oracle", initial: false, fail: true },
-] as const)("reconciles a pending $type viewer (initial=$initial, failure=$fail) after preferences change on another tab", async ({ type, initial, fail }) => {
+] as const)("reconciles a pending $type viewer (initial=$initial, failure=$fail) after its own switches change while the tab is inactive", async ({ type, initial, fail }) => {
   const pending = deferred<{ ddl: string }>();
   const corrected = deferred<{ ddl: string }>();
   mocks.load.mockReturnValueOnce(pending.promise).mockReturnValueOnce(corrected.promise);
-  const { tab, store, settings, activeTab } = await mountViewer(type, initial);
+  const { tab, store, activeTab } = await mountViewer(type, initial);
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = !initial;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: !initial };
   await nextTick();
   activeTab.value = tab;
   await nextTick();
@@ -172,12 +196,12 @@ it.each([
 it("rechecks preferences after asynchronous formatting before publishing", async () => {
   const formatting = deferred<string>();
   mocks.format.mockReturnValueOnce(formatting.promise);
-  const { tab, store, settings, activeTab } = await mountViewer();
+  const { tab, store, activeTab } = await mountViewer();
   await vi.waitFor(() => expect(mocks.format).toHaveBeenCalledOnce());
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = true;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: true };
   await nextTick();
   formatting.resolve("STALE FORMATTED DDL");
   await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
@@ -191,11 +215,11 @@ it.each(["close", "replace"] as const)("does not publish a corrected request aft
   const corrected = deferred<{ ddl: string }>();
   const replacement = deferred<{ ddl: string }>();
   mocks.load.mockReturnValueOnce(first.promise).mockReturnValueOnce(corrected.promise).mockReturnValueOnce(replacement.promise);
-  const { tab, store, settings, activeTab } = await mountViewer();
+  const { tab, store, activeTab } = await mountViewer();
   const otherId = store.createTab(tab.connectionId!, "service", "Other", "query", "Owner", "", undefined, { forceNew: true });
   activeTab.value = store.tabs.find((candidate) => candidate.id === otherId)!;
   await nextTick();
-  settings.editorSettings.separateDdlIndexes = true;
+  tab.ddlViewer!.preferences = { ...tab.ddlViewer!.preferences!, separateDdlIndexes: true };
   await nextTick();
   first.resolve({ ddl: "STALE FIRST" });
   await vi.waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(2));
@@ -218,4 +242,170 @@ it.each(["close", "replace"] as const)("does not publish a corrected request aft
     await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
     expect(tab.sql).toContain("REPLACEMENT");
   }
+});
+
+async function mountMysqlViewer(defaultDisplayMode: "formatted" | "original") {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const connection = { id: "mysql-viewer", name: "MySQL", db_type: "mysql", host: "localhost", port: 3306, username: "root", password: "" } as ConnectionConfig;
+  useConnectionStore().connections = [connection];
+  const store = useQueryStore();
+  const settings = useSettingsStore();
+  settings.updateEditorSettings({ ddlDisplayMode: defaultDisplayMode });
+  const id = store.createTab(connection.id, "app", "DDL - users", "query", undefined, "", undefined, { forceNew: true, sourceView: true });
+  const tab = store.tabs.find((candidate) => candidate.id === id)!;
+  tab.ddlViewer = {
+    schema: "app",
+    tableName: "users",
+    formatDialect: "mysql",
+    displayMode: defaultDisplayMode,
+    preferences: {
+      includeDdlStorage: settings.editorSettings.includeDdlStorage,
+      compactDdlSql: settings.editorSettings.compactDdlSql,
+      separateDdlIndexes: settings.editorSettings.separateDdlIndexes,
+    },
+  };
+  tab.ddlLoad = { startedAt: Date.now() };
+  void store.loadDdlViewerTab(tab.id);
+  const activeTab = shallowRef(tab);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const app = createApp({
+    render: () =>
+      h(ContentArea, {
+        activeTab: activeTab.value,
+        activeConnection: connection,
+        activeOutputView: "result",
+        executableSql: "",
+        hasExecutableSql: false,
+        formatSqlRequest: null,
+        compressSqlRequest: null,
+        keywordCaseRequest: null,
+        selectedSql: "",
+        cursorPos: 0,
+        blockDangerousRedisCommands: false,
+      }),
+  });
+  app.use(pinia);
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} }, missingWarn: false, fallbackWarn: false }));
+  app.mount(container);
+  apps.push(app);
+  await vi.waitFor(() => expect(tab.ddlLoad).toBeUndefined());
+  return { tab, store, settings, container, activeTab, connection };
+}
+
+it("toggles raw and formatted DDL in new tab mode with lazy formatting and zero extra DB queries (#16751)", async () => {
+  const rawDdl = "CREATE TABLE `users` (`id` int NOT NULL, `name` varchar(64));";
+  const formattedDdl = "CREATE TABLE `users` (\n  `id` INT NOT NULL,\n  `name` VARCHAR(64)\n);";
+  mocks.load.mockResolvedValue({ ddl: rawDdl });
+  mocks.format.mockResolvedValue(formattedDdl);
+
+  const { tab, settings, container } = await mountMysqlViewer("original");
+  expect(tab.sql).toBe(rawDdl);
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.format).not.toHaveBeenCalled();
+
+  const formattedBtn = container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]');
+  const originalBtn = container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="original"]');
+  expect(formattedBtn).not.toBeNull();
+  expect(originalBtn).not.toBeNull();
+  expect(originalBtn!.getAttribute("aria-pressed")).toBe("true");
+  expect(formattedBtn!.getAttribute("aria-pressed")).toBe("false");
+
+  formattedBtn!.click();
+  await vi.waitFor(() => expect(tab.sql).toBe(formattedDdl));
+  expect(tab.ddlViewer?.displayMode).toBe("formatted");
+  expect(tab.originalSql).toBe(formattedDdl);
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.format).toHaveBeenCalledTimes(1);
+  // Toggling inside a DDL tab stays strictly local and never writes back to global settings.
+  expect(settings.editorSettings.ddlDisplayMode).toBe("original");
+
+  originalBtn!.click();
+  await nextTick();
+  expect(tab.sql).toBe(rawDdl);
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.format).toHaveBeenCalledTimes(1);
+
+  formattedBtn!.click();
+  await nextTick();
+  expect(tab.sql).toBe(formattedDdl);
+  expect(tab.ddlViewer?.displayMode).toBe("formatted");
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.format).toHaveBeenCalledTimes(1);
+  expect(settings.editorSettings.ddlDisplayMode).toBe("original");
+});
+
+it("keeps raw/formatted toggle isolated across multiple DDL tabs (#16751)", async () => {
+  const rawDdl = "CREATE TABLE `orders` (`id` int);";
+  const formattedDdl = "CREATE TABLE `orders` (\n  `id` INT\n);";
+  mocks.load.mockResolvedValue({ ddl: rawDdl });
+  mocks.format.mockResolvedValue(formattedDdl);
+
+  const { tab: firstTab, store, settings, container, activeTab, connection } = await mountMysqlViewer("formatted");
+  expect(firstTab.sql).toBe(formattedDdl);
+
+  const secondId = store.createTab(connection.id, "app", "DDL - items", "query", undefined, "", undefined, { forceNew: true, sourceView: true });
+  const secondTab = store.tabs.find((candidate) => candidate.id === secondId)!;
+  secondTab.ddlViewer = { schema: "app", tableName: "items", formatDialect: "mysql", displayMode: "formatted" };
+  secondTab.ddlLoad = { startedAt: Date.now() };
+  await store.loadDdlViewerTab(secondId);
+
+  container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="original"]')!.click();
+  await nextTick();
+
+  expect(firstTab.ddlViewer?.displayMode).toBe("original");
+  expect(firstTab.sql).toBe(rawDdl);
+  expect(secondTab.ddlViewer?.displayMode).toBe("formatted");
+  expect(secondTab.sql).toBe(formattedDdl);
+  expect(settings.editorSettings.ddlDisplayMode).toBe("formatted");
+
+  activeTab.value = secondTab;
+  await nextTick();
+  expect(container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]')?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("ignores a stale lazy format result when the tab refreshes before formatting finishes (#16751)", async () => {
+  const rawV1 = "CREATE TABLE `t` (`id` int);";
+  const rawV2 = "CREATE TABLE `t` (`id` bigint);";
+  const staleFormat = deferred<string>();
+  mocks.load.mockResolvedValueOnce({ ddl: rawV1 }).mockResolvedValueOnce({ ddl: rawV2 });
+  mocks.format.mockReturnValueOnce(staleFormat.promise);
+
+  const { tab, store, container } = await mountMysqlViewer("original");
+  expect(tab.sql).toBe(rawV1);
+
+  container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]')!.click();
+  await vi.waitFor(() => expect(mocks.format).toHaveBeenCalledTimes(1));
+
+  tab.ddlLoad = { startedAt: Date.now() };
+  await store.loadDdlViewerTab(tab.id, true);
+  expect(tab.sql).toBe(rawV2);
+
+  staleFormat.resolve("STALE FORMATTED V1");
+  await nextTick();
+  await nextTick();
+  expect(tab.sql).toBe(rawV2);
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(tab.ddlViewer?.formattedSource).toBeUndefined();
+});
+
+it("hydrates a restored DDL tab cache-first when toggling display mode without cached sources (#16751)", async () => {
+  const rawDdl = "CREATE TABLE `restored` (`id` int);";
+  const formattedDdl = "CREATE TABLE `restored` (\n  `id` INT\n);";
+  mocks.load.mockResolvedValue({ ddl: rawDdl });
+  mocks.format.mockResolvedValue(formattedDdl);
+
+  const { tab, container } = await mountMysqlViewer("formatted");
+  tab.ddlViewer!.originalSource = undefined;
+  tab.ddlViewer!.formattedSource = undefined;
+  mocks.load.mockClear();
+
+  container.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="original"]')!.click();
+  await vi.waitFor(() => expect(tab.sql).toBe(rawDdl));
+  expect(tab.ddlViewer?.displayMode).toBe("original");
+  expect(mocks.load).toHaveBeenCalledTimes(1);
+  expect(mocks.load.mock.calls[0][1]).toEqual({ force: false });
 });

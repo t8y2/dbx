@@ -1,6 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DdlDisplayMode, DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -206,7 +207,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: "service_name" | "sid" | "tns";
+  oracle_connection_type?: "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name" | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -285,6 +286,11 @@ export interface DatabaseConnectionInfo {
   driverName?: string;
   driverVersion?: string;
   jdbcVersion?: string;
+}
+
+export interface ConnectionConnectResult {
+  id: string;
+  oracleConnectVariant?: Exclude<ConnectionConfig["oracle_connection_type"], "tns">;
 }
 
 export interface ConnectionTestResult {
@@ -1998,6 +2004,8 @@ export interface BatchStatementExecutionItem {
   from: number;
   to: number;
   status: BatchStatementExecutionStatus;
+  /** Wall-clock time the statement started running; drives the live elapsed display while it is `running`. */
+  startedAt?: number;
   executionTimeMs?: number;
   affectedRows?: number;
   error?: string;
@@ -2014,6 +2022,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];
@@ -2090,6 +2100,7 @@ export interface QueryResultRun {
   resultPageOffset?: number;
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -2143,6 +2154,20 @@ export interface SqlTextSpan {
   start_column: number;
   end_line: number;
   end_column: number;
+}
+
+export interface SqlSyntaxDiagnostic {
+  message: string;
+  severity: "error" | "warning";
+  span: SqlTextSpan;
+  expected?: string[];
+  found?: string;
+}
+
+export interface SqlEditorAnalysis {
+  references?: SqlReferenceAnalysis;
+  parserError?: string;
+  syntax: SqlSyntaxDiagnostic[];
 }
 
 export interface SqlTableReference {
@@ -2419,7 +2444,7 @@ export interface TableNameFilter {
   excludePatterns: string[];
 }
 
-export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "ddl" | "relations";
+export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "layout" | "ddl" | "relations";
 
 /** PostgreSQL declarative partitioning strategy (`pg_partitioned_table.partstrat`). */
 export type PgPartitionKind = "range" | "list" | "hash";
@@ -2455,6 +2480,69 @@ export interface PgTablePartitioning {
   partitions: PgPartitionNode[];
   /** `server_version_num`, used to gate `DETACH PARTITION CONCURRENTLY` (14+). */
   serverVersionNum?: number;
+}
+
+/** Doris table data model. Doris has no MySQL-style PRIMARY KEY constraint. */
+export type DorisTableModel = "duplicate" | "unique" | "aggregate";
+
+/** One row of `SHOW PARTITIONS FROM db.table`. Column presence varies by Doris version. */
+export interface DorisPartitionInfo {
+  partitionId?: number | null;
+  name: string;
+  visibleVersion?: number | null;
+  visibleVersionTime?: string | null;
+  state?: string | null;
+  partitionKey?: string | null;
+  range?: string | null;
+  distributionKey?: string | null;
+  buckets?: number | null;
+  /** Raw `Buckets` text; keeps `AUTO` / `1/3` forms that do not parse as a plain integer. */
+  bucketsRaw?: string | null;
+  replicationNum?: number | null;
+  storageMedium?: string | null;
+  dataSize?: string | null;
+  dataSizeBytes?: number | null;
+  isMutable?: boolean | null;
+  isInMemory?: boolean | null;
+  replicaAllocation?: string | null;
+  lastConsistencyCheckTime?: string | null;
+}
+
+export type DorisLayoutUnavailableReason = "externalCatalog" | "permissionDenied" | "notOlap" | "unsupported";
+
+/** Read-only Doris partition/bucket layout. Table-level fields come from DDL; `partitions` from SHOW PARTITIONS. */
+export interface DorisTableLayout {
+  kind: "olap" | "nonOlap" | "unknown";
+  model: DorisTableModel | null;
+  keyColumns: string[];
+  partition: {
+    enabled: boolean;
+    mode: "range" | "list" | null;
+    auto: boolean;
+    columns: string[];
+    expression: string | null;
+    /** Raw `PARTITION BY ...` clause, kept for troubleshooting. */
+    clause: string | null;
+  };
+  distribution: {
+    method: "hash" | "random" | null;
+    columns: string[];
+    buckets: number | null;
+    autoBuckets: boolean;
+  };
+  properties: Record<string, string>;
+  colocateWith: string | null;
+  dynamicPartition: boolean;
+  partitions: DorisPartitionInfo[];
+  unavailableReason?: DorisLayoutUnavailableReason;
+  warnings: string[];
+}
+
+/** Backend response for the Doris partition listing. `supported=false` is not "no partitions". */
+export interface DorisPartitionsResult {
+  supported: boolean;
+  reason?: string | null;
+  partitions: DorisPartitionInfo[];
 }
 
 export interface TableStructureEditorTarget {
@@ -2743,6 +2831,7 @@ export interface QueryTab {
    */
   resultExecutedPageLimit?: number;
   resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
   resultCountSql?: string;
   resultTotalRowCount?: number;
   resultTotalRowCountLoading?: boolean;
@@ -2927,6 +3016,8 @@ export interface QueryTab {
     filter?: ObjectBrowserFilter;
     searchQuery?: string;
     viewport?: ObjectBrowserViewport;
+    /** Per-tab DDL switches for the structure preview; the editor settings only seed them. */
+    ddlPreferences?: DdlTextPreferences;
   };
   /** Opened to view object source, including objects without editable source metadata. */
   sourceView?: boolean;
@@ -2947,7 +3038,15 @@ export interface QueryTab {
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
+    /** Per-tab DDL display mode (#16751); the editor settings only seed it when the tab opens. */
+    displayMode?: DdlDisplayMode;
+    /** Runtime cache of the raw DDL returned by the backend so toggling display mode never re-queries the DB. */
+    originalSource?: string;
+    /** Runtime cache of the lazily formatted DDL for this tab. */
+    formattedSource?: string;
     separateIndexes?: boolean;
+    /** Per-tab DDL switches (#16698); the editor settings only seed them when the tab opens. */
+    preferences?: DdlTextPreferences;
   };
   /**
    * 「先出 tab 再加载」的中间态：DDL 新标签已经可见，但 DDL 还在路上
@@ -2967,6 +3066,13 @@ export interface QueryTab {
     name: string;
     objectType: ObjectSourceKind;
     signature?: string;
+    /**
+     * 对象草稿：标签页来自侧边栏的「新建」模板，数据库里还没有这个对象。此时 `name`
+     * 只是模板的占位名（`new_procedure`），不代表任何已有对象——用户从没选中过它。
+     * 草稿只创建、不替换：保存只发 CREATE，运行前也不做替换准备；保存成功后
+     * `saveObjectSourceTab` 把标签页改绑到刚创建的对象并去掉本标记。
+     */
+    draft?: boolean;
   };
   /**
    * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
@@ -3091,6 +3197,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
     groupByColumns?: {
@@ -3100,6 +3207,7 @@ export interface QueryTab {
       sourceKey?: string;
       star?: boolean;
       resultName: string;
+      resultNameQuoted?: boolean;
       expression: string;
     }[];
   };
@@ -3232,6 +3340,7 @@ export interface SavedSqlLibrary {
 export type TransferPackageDraft = Pick<OracleRoutinePlanDraft, "identity" | "sourceName" | "sql" | "packageBodySource" | "packageContract" | "confirmPackagePair"> & { reviewedTargetDraft?: boolean };
 
 export interface TransferTaskConfig {
+  createTargetDatabase?: boolean;
   sourceConnectionId: string;
   /** Undefined means the connection's built-in/default catalog. */
   sourceCatalog?: string;
@@ -3249,6 +3358,10 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
+  stripNotNull?: boolean;
+  transactionPerTable?: boolean;
+  /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;

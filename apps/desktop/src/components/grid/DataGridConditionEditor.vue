@@ -446,8 +446,7 @@ function scheduleCollapse() {
   }, 0);
 }
 
-function onInput(event: Event) {
-  syncSelection(event.currentTarget as HTMLTextAreaElement);
+function onInput() {
   resizeEditor(true);
   updateSuggestionPosition();
   scheduleCaretIntoView();
@@ -599,6 +598,12 @@ function hideHistoryPreview() {
 }
 
 watch(modelValue, (value) => {
+  // Read the native caret after v-model accepts the edit but before resize can
+  // swap textareas. Updating reactive selection during input capture can render
+  // the old value over the keystroke when the suggestions close.
+  const target = activeEditor.value;
+  if (target && target === document.activeElement && target.value === value) syncSelection(target);
+
   if (value !== conditionLastValue) {
     const now = Date.now();
     const continuesTypingRun = conditionUndoGroupOpen && now - conditionUndoGroupAt <= CONDITION_TYPING_UNDO_GROUP_MS;

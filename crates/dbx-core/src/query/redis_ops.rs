@@ -90,11 +90,10 @@ pub async fn redis_scan_keys_batch_core(
     let mut limit = redis_scan_count_limit(state, connection_id).await;
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
-            RedisConnection::Direct(con) => {
-                let mut con = con.lock().await;
-                redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::scan_keys_batch_with_limit(
-                    &mut *con,
+            RedisConnection::Direct(direct) => {
+                redis_driver::scan_direct_keys_batch_with_limit(
+                    direct,
+                    db,
                     cursor,
                     pattern,
                     count,
@@ -206,11 +205,9 @@ async fn redis_scan_values_controlled(
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
             RedisConnection::Direct(direct) => {
-                let Some(con) = control.wait(direct.value_scan_connection(*db)).await else {
-                    return Ok(RedisValueScanPage::cancelled(*cursor, 0));
-                };
-                redis_driver::scan_values_page_controlled(
-                    &mut con?,
+                redis_driver::scan_direct_values_page_controlled(
+                    direct,
+                    *db,
                     *cursor,
                     pattern,
                     query,

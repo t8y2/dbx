@@ -274,9 +274,9 @@ let loadMoreOperationId = 0;
 // backend calls, without changing its return type.
 interface ScanIterationBudget {
   remaining: number;
-  // Current chain allowance. A fuzzy key search raises both fields together
+  // Current chain allowance. An active key search raises both fields together
   // once DBSIZE is known (see `fetchScanPage`), so later pages observe an
-  // already-expanded budget instead of re-inflating it from scratch (#12412).
+  // already-expanded budget instead of re-inflating it from scratch (#12412, #16818).
   total: number;
 }
 // Automatic continuation (see `maybeAutoLoadMoreRedisKeys`) has no natural stop
@@ -294,7 +294,7 @@ interface ScanIterationBudget {
 // same retained operation. An explicit "Load more" click or a real scroll
 // event is a single user-triggered request and keeps its own uncapped
 // per-call budget (see `fetchScanPage`); only the automatic follow-up check
-// they hand off to afterward is constrained by this shared budget. A fuzzy
+// they hand off to afterward is constrained by this shared budget. An active
 // key search raises this allowance to its keyspace-aware budget once DBSIZE
 // is observed (see `fetchScanPage`); ordinary loads keep the conservative
 // default below.
@@ -1507,16 +1507,18 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
   // complete. Bound every user-triggered page to a cumulative COUNT budget,
   // preserve the returned cursor, and let the existing "Load more" action
   // continue sparse searches without turning one request into a full scan.
-  const isFuzzyKeySearch = searchMode.value === "key" && fuzzyKeySearch.value;
+  const isKeySearch = searchMode.value === "key" && isSearchMode.value;
   const type = keyTypeFilter.value;
   const keys: RedisKeyInfo[] = [];
+  const seenKeyRaws = new Set<string>();
+  let matchedNewKeys = 0;
   // DBSIZE only travels with the cursor==0 batch; carry the last observed
   // keyspace across continuation pages so their COUNT budget stays
-  // keyspace-aware instead of collapsing back to the 50k floor (#12412).
-  let totalKeys = isFuzzyKeySearch ? lastTotalKeys.value : 0;
+  // keyspace-aware instead of collapsing back to the 50k floor (#12412, #16818).
+  let totalKeys = isKeySearch ? lastTotalKeys.value : 0;
   let scanCountBudget = redisFuzzySearchScanBudget(totalKeys);
   const iterationsPerCall = 8;
-  const perCallMaxIterations = type !== "all" && !isFuzzyKeySearch ? iterationsPerCall : Math.max(1, Math.ceil(scanCountBudget / Math.max(1, pageSize)));
+  const perCallMaxIterations = type !== "all" && !isKeySearch ? iterationsPerCall : Math.max(1, Math.ceil(scanCountBudget / Math.max(1, pageSize)));
   // When part of the automatic-fill chain, also cap this call to whatever is
   // left of the shared iteration budget — this is what actually bounds the
   // total backend work across every page that chain triggers, not just this
@@ -1527,34 +1529,50 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
 
   while (completedIterations < maxIterations) {
     if (!isCurrentScanOperation(requestId, operationId)) break;
-    // A typed page needs to find a matching key. Request one bounded SCAN
-    // iteration at a time because the backend stops as soon as it fills an
-    // unfiltered page, even if that entire page is of the wrong type.
-    const iterations = Math.min(type === "all" ? iterationsPerCall : 1, maxIterations - completedIterations);
+    // A typed browse page needs to find a matching key. Request one bounded
+    // SCAN iteration at a time because the backend stops as soon as it fills an
+    // unfiltered page, even if that entire page is of the wrong type. An active
+    // key search already accumulates across chunks until a page fills or budget
+    // ends, so it can batch iterations safely.
+    const iterations = Math.min(type === "all" || isKeySearch ? iterationsPerCall : 1, maxIterations - completedIterations);
     if (iterationBudget) iterationBudget.remaining -= iterations;
     const result = filterScanResultToScope(await api.redisScanKeysBatch(props.connectionId, props.db, cursor, scanKeyPattern.value, pageSize, iterations, true));
     completedIterations += iterations;
     if (totalKeys === 0) totalKeys = result.total_keys;
-    if (isFuzzyKeySearch && totalKeys > 0) {
+    if (isKeySearch && totalKeys > 0) {
       scanCountBudget = redisFuzzySearchScanBudget(totalKeys);
-      const fuzzyMaxIterations = Math.ceil(scanCountBudget / Math.max(1, pageSize));
+      const keySearchMaxIterations = Math.ceil(scanCountBudget / Math.max(1, pageSize));
       if (iterationBudget) {
         // The shared automatic-fill budget starts at the conservative
         // AUTO_LOAD_TOTAL_SCAN_ITERATIONS default, which suits ordinary loads
-        // but clamps a fuzzy search to a handful of SCAN pages no matter how
-        // large the keyspace is (#12412). Raise the chain allowance to the
-        // keyspace-aware total (never shrink it) so the `availableIterations`
-        // below can hand the grown budget to this page; iterations already
-        // spent still count against the raised total.
-        const expandedTotal = Math.max(iterationBudget.total, fuzzyMaxIterations);
+        // but clamps a key search to a handful of SCAN pages no matter how
+        // large the keyspace is (#12412, #16818). Raise the chain allowance to
+        // the keyspace-aware total (never shrink it) so the
+        // `availableIterations` below can hand the grown budget to this page;
+        // iterations already spent still count against the raised total.
+        const expandedTotal = Math.max(iterationBudget.total, keySearchMaxIterations);
         iterationBudget.remaining += expandedTotal - iterationBudget.total;
         iterationBudget.total = expandedTotal;
       }
-      const availableIterations = iterationBudget ? completedIterations + iterationBudget.remaining : fuzzyMaxIterations;
-      maxIterations = Math.min(fuzzyMaxIterations, Math.max(maxIterations, availableIterations));
+      const availableIterations = iterationBudget ? completedIterations + iterationBudget.remaining : keySearchMaxIterations;
+      maxIterations = Math.min(keySearchMaxIterations, Math.max(maxIterations, availableIterations));
     }
     cursor = result.cursor;
-    if (type === "all") {
+    if (isKeySearch) {
+      // Sparse MATCH scans often yield only a few keys per 8-iteration chunk.
+      // Accumulate unique matches until a full page is gathered, the keyspace
+      // finishes (cursor === 0), or the bounded iteration budget is spent so
+      // key searches do not stop after the first partial batch (#16818).
+      for (const key of result.keys) {
+        if (seenKeyRaws.has(key.key_raw)) continue;
+        seenKeyRaws.add(key.key_raw);
+        keys.push(key);
+        if (!loadedKeyRaws.has(key.key_raw) && (type === "all" || redisKeyMatchesType(key.key_type, type))) {
+          matchedNewKeys++;
+        }
+      }
+      if (cursor === 0 || matchedNewKeys >= pageSize) break;
+    } else if (type === "all") {
       if (result.keys.length > 0 || cursor === 0) return { ...result, total_keys: totalKeys };
     } else {
       keys.push(...result.keys);
@@ -1709,7 +1727,8 @@ async function loadKeys({ refillExpandedGroups = false } = {}) {
       hasMore.value = false;
       return;
     }
-    const initialScanBudget = isKeyHierarchySearch.value ? autoLoadBudget : undefined;
+    const isActiveKeySearch = searchMode.value === "key" && isSearchMode.value;
+    const initialScanBudget = isActiveKeySearch || isKeyHierarchySearch.value ? autoLoadBudget : undefined;
     const applied = await scanNextPage(requestId, undefined, initialScanBudget);
     succeeded = applied;
   } finally {
@@ -4484,8 +4503,8 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                       <component :is="expandedGroupIds.has(row.node.id) ? ChevronDown : ChevronRight" class="w-3 h-3 shrink-0 text-muted-foreground" />
                       <component :is="expandedGroupIds.has(row.node.id) ? FolderOpen : FolderClosed" class="h-3.5 w-3.5 shrink-0 text-amber-500" />
                       <span class="dbx-editor-font-family truncate">{{ row.displayLabel ?? row.node.label }}</span>
-                      <span class="text-muted-foreground ml-1" :title="isFilteredHierarchyView ? t('redis.loadedMatchingKeys', { count: row.node.loadedLeafCount }) : hasMore ? t('redis.loadedGroupKeysPartial', { count: row.node.loadedLeafCount }) : undefined"
-                        >({{ row.node.loadedLeafCount }}{{ !isFilteredHierarchyView && hasMore ? "+" : "" }})</span
+                      <span class="text-muted-foreground ml-1" :title="hasMore ? t('redis.loadedGroupKeysPartial', { count: row.node.loadedLeafCount }) : isFilteredHierarchyView ? t('redis.loadedMatchingKeys', { count: row.node.loadedLeafCount }) : undefined"
+                        >({{ row.node.loadedLeafCount }}{{ hasMore ? "+" : "" }})</span
                       >
                     </template>
                     <template v-else>

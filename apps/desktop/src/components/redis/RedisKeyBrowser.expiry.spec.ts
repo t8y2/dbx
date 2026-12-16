@@ -1677,16 +1677,17 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
       return Promise.resolve({ cursor: batch * 100, keys: [], total_keys: batch === 1 ? 200_000 : 0 });
     });
 
-    // DBSIZE 200k → 200 SCAN iterations of keyspace-aware budget: the
-    // automatic first page keeps scanning (8 backend calls) until the sparse
-    // match at iteration 64 instead of stopping after the old 50-iteration
-    // shared-budget slice (7 calls), so the match surfaces without a manual
-    // load-more click (#12412).
+    // DBSIZE 200k → 200 SCAN iterations of keyspace-aware budget (25 calls of 8):
+    // the search finds the sparse match at batch 8 and keeps scanning through
+    // the 200-iteration budget so later matches in the same keyspace are not
+    // dropped (#12412, #16818), then stops with the cursor saved.
     await submitKeySearch("issue5012:target");
     await vi.waitFor(() => expect(groupRowOrUndefined("issue5012")).toBeDefined());
     await settle();
-    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(8);
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(25);
     expect(document.body.textContent).not.toContain("target");
+    // Unfinished search truthfully marks the group count as partial.
+    expect(groupRow("issue5012").textContent).toContain("(1+)");
 
     groupRow("issue5012").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await settle();
@@ -1695,14 +1696,14 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
       expect(labels).toContain("target");
     });
 
-    // The cursor handed back with the matching page is preserved: the manual
-    // continuation resumes from cursor 801 and scans its own keyspace-aware
+    // The cursor handed back at the end of the page is preserved: the manual
+    // continuation resumes from cursor 2500 and scans its own keyspace-aware
     // page (200 iterations = 25 backend calls) past the end of the mock.
     clickButtonWithText("redis.fetchMoreKeys");
-    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(33));
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(50));
     await settle();
-    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(33);
-    expect(mocks.redisScanKeysBatch.mock.calls[8]?.[2]).toBe(801);
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(50);
+    expect(mocks.redisScanKeysBatch.mock.calls[25]?.[2]).toBe(2500);
     expect(mocks.redisScanKeysBatch.mock.calls.every((call) => call[3] === "*issue5012:target*")).toBe(true);
   });
 
@@ -1753,13 +1754,15 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
 
     const first = { key_display: "issue5012:first", key_raw: "aXNzdWU1MDEyOmZpcnN0", key_type: "string", ttl: -1 };
     const next = { key_display: "issue5012:next", key_raw: "aXNzdWU1MDEyOm5leHQ=", key_type: "string", ttl: -1 };
-    let continuationBatch = 0;
+    let call = 0;
     mocks.redisScanKeysBatch.mockReset();
     mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
-      if (cursor === 0) return Promise.resolve({ cursor: 1, keys: [first], total_keys: 200_000 });
-      continuationBatch += 1;
-      if (continuationBatch === 8) return Promise.resolve({ cursor: 0, keys: [next], total_keys: 0 });
-      return Promise.resolve({ cursor: continuationBatch + 1, keys: [], total_keys: 0 });
+      call += 1;
+      if (cursor === 0) return Promise.resolve({ cursor: 1, keys: [first], total_keys: 5_000_000 });
+      // Past the 1M-key per-page cap (125 calls of 8 iterations), the next
+      // sparse match lives in the second page and completes the scan.
+      if (call === 133) return Promise.resolve({ cursor: 0, keys: [next], total_keys: 0 });
+      return Promise.resolve({ cursor: call, keys: [], total_keys: 0 });
     });
 
     await submitKeySearch("issue5012");
@@ -1770,14 +1773,12 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("first"));
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1+ keys");
 
-    // One continuation click now scans the keyspace-aware budget (200k keys →
-    // 200 iterations) and reaches the next sparse match while keeping the
-    // already found key; previously the same click was cut off at the old
-    // 50-iteration slice just short of the match and needed a second click (#12412).
+    // One continuation click scans the next keyspace-aware budget (1M keys)
+    // and reaches the next sparse match while keeping the already found key.
     clickButtonWithText("redis.fetchMoreKeys");
     await vi.waitFor(() => expect(document.body.textContent).toContain("next"));
 
-    expect(continuationBatch).toBe(8);
+    expect(call).toBe(133);
     expect(document.body.textContent).toContain("first");
     expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2 keys");
   });
@@ -1827,7 +1828,7 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
   });
 
   it("keeps a current continuation locked when an older load-more request finishes", async () => {
-    mocks.redisScanPageSize = 1_000;
+    mocks.redisScanPageSize = 1;
     mountBrowser();
     await settle();
     clickButtonWithText("redis.fuzzyMatch");
@@ -1930,6 +1931,7 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
     ];
     // The first page is intentionally incomplete: branch selection must only
     // submit the currently loaded raw keys, never widen into a new SCAN.
+    mocks.redisScanPageSize = keys.length;
     mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 7, keys, total_keys: 20 });
     mocks.redisDeleteKeys.mockResolvedValue(keys.length);
     mountBrowser();
@@ -2046,6 +2048,7 @@ describe("RedisKeyBrowser fuzzy key hierarchy", () => {
   });
 
   it("keeps a selected fuzzy group partial when a later SCAN page adds matching keys", async () => {
+    mocks.redisScanPageSize = 1;
     const firstPageKeys = [{ key_display: "user:one", key_raw: "dXNlci1vbmU=", key_type: "string", ttl: -1 }];
     const laterPageKeys = [{ key_display: "user:two", key_raw: "dXNlci10d28=", key_type: "string", ttl: -1 }];
     mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => Promise.resolve(cursor === 0 ? { cursor: 7, keys: firstPageKeys, total_keys: 2 } : { cursor: 0, keys: laterPageKeys, total_keys: 0 }));
@@ -2906,14 +2909,15 @@ describe("RedisKeyBrowser connection default key scope", () => {
     mocks.redisScanKeysBatch.mockReset();
     mocks.redisScanKeysBatch.mockImplementation(() => {
       batch += 1;
-      return Promise.resolve(batch === 8 ? { cursor: 0, keys: [first], total_keys: 0 } : { cursor: batch, keys: [outside], total_keys: 5_000_000 });
+      // DBSIZE 5M → 1M COUNT per-page cap = 1000 SCAN iterations = 125 calls of 8.
+      return Promise.resolve(batch === 126 ? { cursor: 0, keys: [first], total_keys: 0 } : { cursor: batch, keys: [outside], total_keys: 5_000_000 });
     });
     await submitKeySearch("*pending*");
-    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(7));
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(125));
     await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("0+ keys"));
     clickButtonWithText("redis.fetchMoreKeys");
     await vi.waitFor(() => expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1 keys"));
-    expect(mocks.redisScanKeysBatch.mock.calls[7]?.[2]).toBe(7);
+    expect(mocks.redisScanKeysBatch.mock.calls[125]?.[2]).toBe(125);
     expect(document.querySelector(`[data-redis-leaf="${outside.key_raw}"]`)).toBeNull();
   });
 
@@ -2938,6 +2942,7 @@ describe("RedisKeyBrowser connection default key scope", () => {
   });
 
   it("does not treat a completed user-filtered Fetch All as the complete scope", async () => {
+    mocks.redisScanPageSize = 1;
     mountBrowser();
     await settle();
     mocks.redisScanKeysBatch.mockImplementation((_id, _db, cursor, pattern) => Promise.resolve(pattern === "order:region01:*" ? { cursor: cursor === 0 ? 1 : 0, keys: [first], total_keys: 1305 } : { cursor: 0, keys: [first, second], total_keys: 1305 }));
@@ -3196,5 +3201,178 @@ describe("RedisKeyBrowser connection default key scope", () => {
     expect(mocks.redisScanKeysBatch.mock.calls[0]?.[3]).toBe("*");
     expect(groupRowOrUndefined("session")).toBeDefined();
     expect(groupRow("order").querySelector('button[title="redis.deleteGroup"]')).not.toBeNull();
+  });
+});
+
+describe("RedisKeyBrowser complete key search pagination (#16818)", () => {
+  const key = (name: string, keyType = "string"): RedisKeyInfo => ({
+    key_display: name,
+    key_raw: btoa(name),
+    key_type: keyType,
+    ttl: -1,
+  });
+
+  it("accumulates sparse non-fuzzy pattern matches past the old 50k floor on a 200k DB with infiniteScroll disabled", async () => {
+    mocks.redisScanPageSize = 1_000;
+    mocks.infiniteScroll = false;
+    mountBrowser();
+    await settle();
+
+    const first = key("user:a");
+    const middle = key("user:b");
+    const last = key("user:c");
+    let call = 0;
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ cursor: 100, keys: [first], total_keys: 200_000 });
+      if (call === 15) return Promise.resolve({ cursor: 1500, keys: [middle], total_keys: 0 });
+      if (call === 20) return Promise.resolve({ cursor: 0, keys: [last], total_keys: 0 });
+      return Promise.resolve({ cursor: call * 100, keys: [], total_keys: 0 });
+    });
+
+    await submitKeySearch("user:*");
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(20));
+    await settle();
+
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("3 keys");
+    expect(document.querySelector(`[data-redis-leaf="${first.key_raw}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-redis-leaf="${middle.key_raw}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-redis-leaf="${last.key_raw}"]`)).not.toBeNull();
+    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("redis.fetchMoreKeys"))).toBe(false);
+  });
+
+  it("accumulates sparse fuzzy matches and marks group counts partial only while hasMore is true", async () => {
+    mocks.redisScanPageSize = 1_000;
+    mocks.infiniteScroll = false;
+    mountBrowser();
+    await settle();
+    clickButtonWithText("redis.fuzzyMatch");
+    await settle();
+
+    const first = key("user:first");
+    const second = key("user:second");
+    let call = 0;
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ cursor: 10, keys: [first], total_keys: 200_000 });
+      if (call === 12) return Promise.resolve({ cursor: 0, keys: [second], total_keys: 0 });
+      return Promise.resolve({ cursor: call * 10, keys: [], total_keys: 0 });
+    });
+
+    await submitKeySearch("user");
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(12));
+    await settle();
+
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2 keys");
+    expect(groupRow("user").textContent).toContain("(2)");
+    expect(groupRow("user").textContent).not.toContain("(2+)");
+    expect(groupRow("user").querySelector('[title="redis.loadedGroupKeysPartial"]')).toBeNull();
+
+    // When a 5M DB hits the bounded 1M per-page cap before cursor==0, the group
+    // badge truthfully reports partial counts and exposes Load More.
+    call = 0;
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ cursor: 1, keys: [first], total_keys: 5_000_000 });
+      return Promise.resolve({ cursor: call, keys: [], total_keys: 0 });
+    });
+
+    await submitKeySearch("user-huge");
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(125));
+    await settle();
+
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("1+ keys");
+    expect(groupRow("user").textContent).toContain("(1+)");
+    expect(groupRow("user").querySelector('[title="redis.loadedGroupKeysPartial"]')).not.toBeNull();
+    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("redis.fetchMoreKeys"))).toBe(true);
+  });
+
+  it("stops a dense key search immediately once a full page of unique matches is collected", async () => {
+    mocks.redisScanPageSize = 2;
+    mocks.infiniteScroll = false;
+    mountBrowser();
+    await settle();
+
+    const first = key("dense:1");
+    const second = key("dense:2");
+    const third = key("dense:3");
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => Promise.resolve(cursor === 0 ? { cursor: 99, keys: [first, second], total_keys: 200_000 } : { cursor: 0, keys: [third], total_keys: 0 }));
+
+    await submitKeySearch("dense:*");
+    await settle();
+
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(1);
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2+ keys");
+
+    clickButtonWithText("redis.fetchMoreKeys");
+    await settle();
+
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(2);
+    expect(mocks.redisScanKeysBatch.mock.calls[1]?.[2]).toBe(99);
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("3 keys");
+  });
+
+  it("deduplicates repeated keys across SCAN batches before counting toward pageSize", async () => {
+    mocks.redisScanPageSize = 2;
+    mocks.infiniteScroll = false;
+    mountBrowser();
+    await settle();
+
+    const first = key("dup:1");
+    const second = key("dup:2");
+    let call = 0;
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ cursor: 10, keys: [first], total_keys: 10_000 });
+      if (call === 2) return Promise.resolve({ cursor: 20, keys: [first], total_keys: 0 });
+      return Promise.resolve({ cursor: 30, keys: [second], total_keys: 0 });
+    });
+
+    await submitKeySearch("dup:*");
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(3));
+    await settle();
+
+    expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(3);
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2+ keys");
+    expect(document.querySelector(`[data-redis-leaf="${first.key_raw}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-redis-leaf="${second.key_raw}"]`)).not.toBeNull();
+  });
+
+  it("uses keyspace-aware batched scanning for typed key searches across sparse batches", async () => {
+    mocks.redisScanPageSize = 1_000;
+    mocks.infiniteScroll = false;
+    mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [], total_keys: 0 });
+    mountBrowser();
+    await settle();
+
+    await select("filter-hash");
+
+    const wrongType = key("user:str", "string");
+    const firstHash = key("user:hash:1", "hash");
+    const secondHash = key("user:hash:2", "hash");
+    let call = 0;
+    mocks.redisScanKeysBatch.mockReset();
+    mocks.redisScanKeysBatch.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ cursor: 10, keys: [wrongType], total_keys: 200_000 });
+      if (call === 10) return Promise.resolve({ cursor: 100, keys: [firstHash], total_keys: 0 });
+      if (call === 14) return Promise.resolve({ cursor: 0, keys: [secondHash], total_keys: 0 });
+      return Promise.resolve({ cursor: call * 10, keys: [wrongType], total_keys: 0 });
+    });
+
+    await submitKeySearch("user:*");
+    await vi.waitFor(() => expect(mocks.redisScanKeysBatch).toHaveBeenCalledTimes(14));
+    await settle();
+
+    expect(requiredElement<HTMLElement>(".redis-key-count").textContent).toBe("2 keys");
+    expect(document.querySelector(`[data-redis-leaf="${firstHash.key_raw}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-redis-leaf="${secondHash.key_raw}"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-redis-leaf="${wrongType.key_raw}"]`)).toBeNull();
+    expect(mocks.redisScanKeysBatch.mock.calls.every((args) => args[5] === 8)).toBe(true);
   });
 });

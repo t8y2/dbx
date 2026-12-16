@@ -16,7 +16,7 @@ const markedInstance = new Marked({
   gfm: true,
   renderer: {
     codespan({ text }: Tokens.Codespan) {
-      return `<code class="rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono">${escapeHtml(text)}</code>`;
+      return `<code class="rounded bg-muted px-1.5 py-0.5 text-px-11 font-mono">${escapeHtml(text)}</code>`;
     },
     html({ text }: Tokens.HTML | Tokens.Tag) {
       return escapeHtml(text);

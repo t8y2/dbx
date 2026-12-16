@@ -20,8 +20,6 @@ describe("AI conversation typography", () => {
     });
     expect(aiConversationTypographyCssVariables(undefined)).toEqual({
       "--dbx-ai-content-font-size": "12px",
-      "--dbx-ai-code-font-size": "12px",
-      "--dbx-ai-inline-code-font-size": "11px",
     });
   });
 
@@ -42,8 +40,6 @@ describe("AI conversation typography", () => {
     expect(aiConversationTypographyCssVariables({ fontFamily: "Georgia, serif", fontSize: 18 })).toEqual({
       "--dbx-ai-content-font-family": "Georgia, serif",
       "--dbx-ai-content-font-size": "18px",
-      "--dbx-ai-code-font-size": "18px",
-      "--dbx-ai-inline-code-font-size": "17px",
     });
   });
 
@@ -53,13 +49,9 @@ describe("AI conversation typography", () => {
     expect(aiConversationTypographyCssVariables({ fontFamily: customStack, fontSize: 15 })).toEqual({
       "--dbx-ai-content-font-family": customStack,
       "--dbx-ai-content-font-size": "15px",
-      "--dbx-ai-code-font-size": "15px",
-      "--dbx-ai-inline-code-font-size": "14px",
     });
     expect(aiConversationTypographyCssVariables({ fontFamily: "   ", fontSize: 15 })).toEqual({
       "--dbx-ai-content-font-size": "15px",
-      "--dbx-ai-code-font-size": "15px",
-      "--dbx-ai-inline-code-font-size": "14px",
     });
   });
 });

@@ -11,6 +11,7 @@ import { useI18n } from "vue-i18n";
 import type { AiChartSpec } from "@/lib/ai/richContent/aiChartSpec";
 import { buildAiChartOption } from "@/lib/ai/richContent/aiChartOption";
 import { AI_CHART_ECHARTS_MODULES } from "@/lib/ai/richContent/aiChartEchartsModules";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 // Module-level `use([...])` is idempotent, so re-importing this component
 // alongside QueryChart.vue is safe. The module list lives in
@@ -27,7 +28,9 @@ const props = defineProps<{
 const { isDark } = useTheme();
 const { t } = useI18n();
 const { toast } = useToast();
+const settingsStore = useSettingsStore();
 const chartRef = ref<{ $el?: HTMLElement } | null>(null);
+const chartOption = computed(() => buildAiChartOption(props.spec, { isDark: isDark.value, fontFamily: settingsStore.editorSettings.tableFontFamily, fontSize: settingsStore.editorSettings.tableFontSize }));
 const copied = ref(false);
 const formattedData = computed(() => {
   try {
@@ -133,11 +136,11 @@ async function downloadPng() {
       </button>
     </div>
     <div class="min-h-0 flex-1">
-      <VChart ref="chartRef" :option="buildAiChartOption(props.spec, { isDark })" autoresize class="h-full w-full p-2" />
+      <VChart ref="chartRef" :option="chartOption" autoresize class="h-full w-full p-2" />
     </div>
   </section>
   <details class="mb-2 rounded-md border border-zinc-200 text-xs dark:border-zinc-700/50">
     <summary class="cursor-pointer px-3 py-1.5 text-zinc-600 dark:text-zinc-300">{{ t("ai.chartData") }}</summary>
-    <pre class="max-h-48 overflow-auto border-t border-zinc-200 p-3 text-[11px] dark:border-zinc-700/50">{{ formattedData }}</pre>
+    <pre class="max-h-48 overflow-auto border-t border-zinc-200 p-3 text-px-11 dark:border-zinc-700/50">{{ formattedData }}</pre>
   </details>
 </template>

@@ -9,7 +9,7 @@ defineProps<{ row: Pick<ObjectBrowserRow, "name" | "displayName" | "nameSpaces">
 
 <template>
   <span class="min-w-0" :title="objectBrowserNameTooltip(row)">
-    <span v-if="row.nameSpaces?.leading" data-object-name-leading-space class="mr-0.5 inline-flex h-3.5 shrink-0 items-center rounded-sm bg-muted px-0.5 align-middle text-[10px] leading-none text-muted-foreground" aria-hidden="true">␣</span>{{ row.displayName
-    }}<span v-if="row.nameSpaces?.trailing" data-object-name-trailing-space class="ml-0.5 inline-flex h-3.5 shrink-0 items-center rounded-sm bg-muted px-0.5 align-middle text-[10px] leading-none text-muted-foreground" aria-hidden="true">␣</span>
+    <span v-if="row.nameSpaces?.leading" data-object-name-leading-space class="mr-0.5 inline-flex h-3.5 shrink-0 items-center rounded-sm bg-muted px-0.5 align-middle text-px-10 leading-none text-muted-foreground" aria-hidden="true">␣</span>{{ row.displayName
+    }}<span v-if="row.nameSpaces?.trailing" data-object-name-trailing-space class="ml-0.5 inline-flex h-3.5 shrink-0 items-center rounded-sm bg-muted px-0.5 align-middle text-px-10 leading-none text-muted-foreground" aria-hidden="true">␣</span>
   </span>
 </template>

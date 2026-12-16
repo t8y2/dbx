@@ -204,7 +204,7 @@ function openResourceHistory(row: McpTreeRow) {
       <div class="min-w-0">
         <p class="text-sm font-semibold">{{ t("settings.mcpAccessTreeTitle") }}</p>
         <p class="text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeDescription") }}</p>
-        <p class="mt-1 text-[11px] text-muted-foreground" data-mcp-access-tree-summary>
+        <p class="mt-1 text-px-11 text-muted-foreground" data-mcp-access-tree-summary>
           {{ t("settings.mcpAccessTreeSummary", { visible: visibleConnectionCount, total: connections.length, groups: exceptionCounts.groups, connections: exceptionCounts.connections, databases: exceptionCounts.databases }) }}
         </p>
       </div>
@@ -280,9 +280,9 @@ function openResourceHistory(row: McpTreeRow) {
                   <span v-else class="min-w-0 truncate" :class="row.type === 'database' ? 'font-mono' : 'font-medium'">
                     {{ row.type === "group" ? row.name : row.type === "connection" ? row.connection.name : row.database }}
                   </span>
-                  <span v-if="row.type === 'group'" class="shrink-0 text-[11px] text-muted-foreground">{{ t("settings.mcpAccessTreeGroupCount", { count: row.connectionCount }) }}</span>
-                  <span v-if="row.type === 'connection'" class="shrink-0 font-mono text-[10px] text-muted-foreground">{{ row.connection.db_type }}</span>
-                  <span v-if="row.type === 'connection' && row.legacy" class="shrink-0 rounded border px-1 text-[10px] text-muted-foreground" :title="t('settings.mcpAccessTreeLegacyHint')">{{ t("settings.mcpAccessTreeLegacy") }}</span>
+                  <span v-if="row.type === 'group'" class="shrink-0 text-px-11 text-muted-foreground">{{ t("settings.mcpAccessTreeGroupCount", { count: row.connectionCount }) }}</span>
+                  <span v-if="row.type === 'connection'" class="shrink-0 font-mono text-px-10 text-muted-foreground">{{ row.connection.db_type }}</span>
+                  <span v-if="row.type === 'connection' && row.legacy" class="shrink-0 rounded border px-1 text-px-10 text-muted-foreground" :title="t('settings.mcpAccessTreeLegacyHint')">{{ t("settings.mcpAccessTreeLegacy") }}</span>
                   <Button v-if="row.type === 'connection' || row.type === 'database'" variant="ghost" size="icon" class="ml-auto size-6 shrink-0" :title="t('history.title')" :aria-label="t('history.title')" :data-mcp-access-history="row.key" @click.stop="openResourceHistory(row)">
                     <History class="size-3.5" />
                   </Button>
@@ -320,14 +320,14 @@ function openResourceHistory(row: McpTreeRow) {
                 <span v-else-if="!row.visible" class="text-muted-foreground">{{ t("settings.mcpAccessTreeHidden") }}</span>
                 <span v-else class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                   <span class="font-medium" :class="levelClass[row.effective]">{{ levelLabel(row.effective) }}</span>
-                  <span class="break-words text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{{ sourceLabel(row) }}</span>
+                  <span class="break-words text-px-11 text-muted-foreground [overflow-wrap:anywhere]">{{ sourceLabel(row) }}</span>
                 </span>
               </td>
             </tr>
             <!-- Connection extras: database scope and Salesforce writes. -->
             <tr v-if="row.type === 'connection' && row.visible" class="bg-muted/20" :data-mcp-access-connection-extras="row.id">
               <td colspan="4" class="px-3 py-1">
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground" :style="{ paddingLeft: `${row.depth * 16 + 22}px` }">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-px-11 text-muted-foreground" :style="{ paddingLeft: `${row.depth * 16 + 22}px` }">
                   <template v-if="showsDatabaseScope(row)">
                     <span>{{ t("settings.mcpAccessTreeDatabases") }}</span>
                     <span :data-mcp-access-database-scope="row.id">{{
@@ -363,7 +363,7 @@ function openResourceHistory(row: McpTreeRow) {
         </tbody>
       </table>
     </div>
-    <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpAccessTreeFootnote") }}</p>
+    <p class="text-px-11 leading-relaxed text-muted-foreground">{{ t("settings.mcpAccessTreeFootnote") }}</p>
     <McpDatabaseAccessDialog
       v-if="pickerRow"
       :open="pickerConnectionId !== null"

@@ -182,11 +182,11 @@ const previewVisible = computed(() => open.value && !!props.source);
           <div class="grid gap-1.5">
             <Label class="text-xs">{{ t("codeSnapshot.theme") }}</Label>
             <div class="flex gap-1.5">
-              <Button size="sm" variant="outline" class="h-7 flex-1 gap-1 text-[11px]" :class="{ 'border-primary text-primary': appearance === 'light' }" @click="appearance = 'light'">
+              <Button size="sm" variant="outline" class="h-7 flex-1 gap-1 text-px-11" :class="{ 'border-primary text-primary': appearance === 'light' }" @click="appearance = 'light'">
                 <Sun class="h-3 w-3" />
                 {{ t("codeSnapshot.themeLight") }}
               </Button>
-              <Button size="sm" variant="outline" class="h-7 flex-1 gap-1 text-[11px]" :class="{ 'border-primary text-primary': appearance === 'dark' }" @click="appearance = 'dark'">
+              <Button size="sm" variant="outline" class="h-7 flex-1 gap-1 text-px-11" :class="{ 'border-primary text-primary': appearance === 'dark' }" @click="appearance = 'dark'">
                 <Moon class="h-3 w-3" />
                 {{ t("codeSnapshot.themeDark") }}
               </Button>

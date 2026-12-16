@@ -29,6 +29,53 @@ export const LEGACY_PROPORTIONAL_FONT_MAP: Record<string, string> = {
   [`"Geist Variable Tabular", "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`]: DEFAULT_DATA_GRID_FONT_FAMILY,
 };
 
+export const TYPOGRAPHY_VERSION = 1;
+
+export const TYPOGRAPHY_CATEGORIES = {
+  operation: { familyKey: "uiFontFamily", sizeKey: "sidebarFontSize", family: DEFAULT_UI_FONT_FAMILY, size: 14, min: 9, max: 24 },
+  reading: { familyKey: "aiFontFamily", sizeKey: "aiFontSize", family: DEFAULT_UI_FONT_FAMILY, size: 12, min: 10, max: 24 },
+  code: { familyKey: "fontFamily", sizeKey: "fontSize", family: DEFAULT_MONO_FONT_FAMILY, size: 13, min: 10, max: 24 },
+  data: { familyKey: "tableFontFamily", sizeKey: "tableFontSize", family: DEFAULT_DATA_GRID_FONT_FAMILY, size: 13, min: 8, max: undefined },
+} as const;
+
+export type TypographyCategory = keyof typeof TYPOGRAPHY_CATEGORIES;
+type CategoryDefinition = (typeof TYPOGRAPHY_CATEGORIES)[TypographyCategory];
+export type TypographySettings = Record<CategoryDefinition["familyKey"], string> & Record<CategoryDefinition["sizeKey"], number>;
+
+export function normalizeTypographySize(category: TypographyCategory, value: unknown): number {
+  const { min, max, size } = TYPOGRAPHY_CATEGORIES[category];
+  if (typeof value !== "number" || !Number.isFinite(value)) return size;
+  const clamped = Math.min(max ?? Infinity, Math.max(min, value));
+  return category === "code" ? clamped : Math.round(clamped);
+}
+
+export function typographyDefaults(): TypographySettings {
+  const { operation, reading, code, data } = TYPOGRAPHY_CATEGORIES;
+  return {
+    ...typographyDefaultSizes(),
+    uiFontFamily: operation.family,
+    aiFontFamily: reading.family,
+    fontFamily: code.family,
+    tableFontFamily: data.family,
+  };
+}
+
+export function typographyDefaultSizes(): Pick<TypographySettings, CategoryDefinition["sizeKey"]> {
+  const { operation, reading, code, data } = TYPOGRAPHY_CATEGORIES;
+  return { sidebarFontSize: operation.size, aiFontSize: reading.size, fontSize: code.size, tableFontSize: data.size };
+}
+
+export function typographyTokens(settings: Partial<TypographySettings>, operationPreview?: string): Record<string, string> {
+  const tokens: Record<string, string> = {};
+  for (const [category, { familyKey, sizeKey, family, size }] of Object.entries(TYPOGRAPHY_CATEGORIES)) {
+    const value = normalizeTypographySize(category as TypographyCategory, settings[sizeKey]);
+    tokens[`--dbx-${category}-font-family`] = (category === "operation" ? operationPreview : undefined) || settings[familyKey] || family;
+    tokens[`--dbx-${category}-font-size`] = `${value}px`;
+    tokens[`--dbx-${category}-text-scale`] = String(value / size);
+  }
+  return tokens;
+}
+
 // Native-feeling UI option without DBX's bundled/brand font at the front of the stack.
 export const SYSTEM_UI_FONT_FAMILY = `system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
 
@@ -61,8 +108,12 @@ export const LEGACY_PRESET_FONT_MAP: Record<string, string> = {
   [LEGACY_MONO_CJK_FALLBACK_FONTS]: DEFAULT_MONO_FALLBACK_FONTS,
 };
 
+function fontFamilyWithFallback(name: string, fallback: string): string {
+  return `'${name.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', ${fallback}`;
+}
+
 export function cssFontFamilyForName(name: string): string {
-  return `'${name.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', ${DEFAULT_MONO_FALLBACK_FONTS}`;
+  return fontFamilyWithFallback(name, DEFAULT_MONO_FALLBACK_FONTS);
 }
 
 export function readableFontFamily(value: string): string {
@@ -70,9 +121,28 @@ export function readableFontFamily(value: string): string {
   return firstFamily.replace(/^['"]|['"]$/g, "").replace(/\\'/g, "'");
 }
 
-export function normalizeCustomFontFamilyInput(value: string): string {
+function normalizeFontFamilyInput(value: string, fallback: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
   if (trimmed.includes(",") || trimmed.includes("'") || trimmed.includes('"')) return trimmed;
-  return cssFontFamilyForName(trimmed);
+  return fontFamilyWithFallback(trimmed, fallback);
+}
+
+export function normalizeCustomFontFamilyInput(value: string): string {
+  return normalizeFontFamilyInput(value, DEFAULT_MONO_FALLBACK_FONTS);
+}
+
+export function normalizeCustomUiFontFamilyInput(value: string): string {
+  return normalizeFontFamilyInput(value, DEFAULT_UI_FONT_FAMILY);
+}
+
+export function normalizeTypographyFamilyInput(category: TypographyCategory, value: string): string {
+  if (category === "code") return normalizeCustomFontFamilyInput(value);
+  if (category === "data") return normalizeFontFamilyInput(value, DEFAULT_DATA_GRID_FONT_FAMILY);
+  return normalizeCustomUiFontFamilyInput(value);
+}
+
+export function typographyFontFamilyForName(category: TypographyCategory, name: string): string {
+  const fallback = category === "code" ? DEFAULT_MONO_FALLBACK_FONTS : TYPOGRAPHY_CATEGORIES[category].family;
+  return fontFamilyWithFallback(name, fallback);
 }

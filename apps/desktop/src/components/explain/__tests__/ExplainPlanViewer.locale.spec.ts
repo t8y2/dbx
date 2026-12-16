@@ -16,6 +16,22 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+it("shows localized guidance for rejected SQL without assuming a write statement", async () => {
+  const i18n = createI18n({ legacy: false, locale: "en", messages: { en, "zh-CN": zhCN } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  app = createApp(ExplainPlanViewer, { error: "unsafe" });
+  app.use(i18n);
+  app.mount(container);
+  expect(container.textContent).toContain("database and plan mode");
+  expect(container.textContent).not.toContain("For writes");
+
+  i18n.global.locale.value = "zh-CN";
+  await nextTick();
+  expect(container.textContent).toContain("数据库和执行计划模式");
+  expect(container.textContent).not.toContain("写入语句");
+});
+
 describe("OceanBase estimated time localization", () => {
   it.each(["canvas", "tree", "summary"] as const)("updates the existing %s view when the locale changes", async (view) => {
     const plan = parseExplainResult("oceanbase-oracle", {

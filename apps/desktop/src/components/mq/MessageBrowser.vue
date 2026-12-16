@@ -11,7 +11,7 @@ import { formatError } from "@/lib/backend/errorUtils";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildKafkaMessageSearchText, kafkaMessageSearchTextMatches, normalizeKafkaMessageSearchQuery } from "@/lib/mq/kafkaMessageSearch";
 import { sortKafkaMessagesByPublishTime, type KafkaMessageDisplayOrder } from "@/lib/mq/kafkaMessageSort";
-import { parseNonNegativeSafeInteger } from "@/lib/mq/mqPeekFilters";
+import { normalizePeekKeyword, parseNonNegativeSafeInteger } from "@/lib/mq/mqPeekFilters";
 import { formatMqMessagePayload } from "@/lib/mq/thriftBinary";
 import { useToast } from "@/composables/useToast";
 import { Button } from "@/components/ui/button";
@@ -45,11 +45,14 @@ const loadAriaShortcut = isMacShortcutPlatform(globalThis.navigator?.platform ??
 const error = ref<string>();
 const messages = ref<PeekedMessage[]>([]);
 const incomplete = ref(false);
+const scannedCount = ref<number>();
 const partition = ref<string | number>("");
 const offset = ref<string | number>("");
 const count = ref(20);
 const decodePayload = ref(false);
 const advancedExpanded = ref(false);
+const kafkaKeyword = ref("");
+const appliedKeyword = ref("");
 const messageSearchQuery = ref("");
 type KafkaPeekStartPosition = NonNullable<PeekMessagesOptions["startPosition"]>;
 const kafkaStartPosition = ref<KafkaPeekStartPosition>("latest");
@@ -97,6 +100,10 @@ async function loadMessages() {
 
     if (isKafka.value) {
       options.startPosition = kafkaStartPosition.value;
+      const normalizedKeyword = normalizePeekKeyword(kafkaKeyword.value);
+      if (normalizedKeyword !== undefined) {
+        options.keyword = normalizedKeyword;
+      }
       if (partitionText !== "") {
         const parsedPartition = parseNonNegativeSafeInteger(partitionText);
         if (parsedPartition == null) throw new Error(t("mqMessages.partitionMustBeNonNegativeInt"));
@@ -140,10 +147,12 @@ async function loadMessages() {
     }
     const result = await mqPeekMessages(props.connectionId, topic, peekGroupName(), resultLimit, options);
     if (requestVersion === messageRequestVersion) {
-      const browseResult = Array.isArray(result) ? { messages: result, incomplete: false } : result;
+      const browseResult = Array.isArray(result) ? { messages: result, incomplete: false, scannedCount: undefined } : result;
       loaded.value = true;
       messages.value = browseResult.messages;
       incomplete.value = browseResult.incomplete;
+      scannedCount.value = browseResult.scannedCount;
+      appliedKeyword.value = isKafka.value ? (options.keyword ?? "") : "";
     }
   } catch (cause: unknown) {
     if (requestVersion === messageRequestVersion) {
@@ -163,6 +172,8 @@ function invalidateMessageRequest() {
   loaded.value = false;
   messages.value = [];
   incomplete.value = false;
+  scannedCount.value = undefined;
+  appliedKeyword.value = "";
 }
 
 useEventListener(
@@ -220,6 +231,7 @@ function formatMessageTimestamp(value?: string): string {
 }
 
 watch([() => props.connectionId, () => props.mqSystemKind], () => {
+  kafkaKeyword.value = "";
   messageSearchQuery.value = "";
   invalidateMessageRequest();
 });
@@ -233,6 +245,7 @@ watch(
   () => {
     partition.value = "";
     offset.value = "";
+    kafkaKeyword.value = "";
     messageSearchQuery.value = "";
     invalidateMessageRequest();
   },
@@ -324,6 +337,10 @@ watch(kafkaStartPosition, () => {
           <span>{{ t("mqMessages.offset") }}</span>
           <input v-model="offset" data-testid="kafka-peek-offset" type="number" min="0" :placeholder="t('mqMessages.offsetPlaceholderRequired')" :disabled="loading" />
         </label>
+        <label v-if="isKafka" class="peek-keyword-control">
+          <span>{{ t("mqMessages.keyword") }}</span>
+          <input v-model="kafkaKeyword" data-testid="kafka-peek-keyword" type="search" :placeholder="t('mqMessages.keywordPlaceholder')" :disabled="loading" @keydown.enter.prevent="loadMessages" />
+        </label>
       </div>
       <Button
         v-if="kafkaTable"
@@ -358,6 +375,10 @@ watch(kafkaStartPosition, () => {
       </div>
     </template>
 
+    <p v-if="isKafka && loaded && appliedKeyword" class="peek-keyword-summary" role="status" data-testid="kafka-keyword-summary">
+      {{ scannedCount != null ? t("mqMessages.keywordFilterSummary", { keyword: appliedKeyword, scanned: scannedCount, matched: messages.length }) : t("mqMessages.keywordFilterSummaryWithoutScanned", { keyword: appliedKeyword, matched: messages.length }) }}
+    </p>
+
     <div v-if="isKafka && messages.length" class="message-filter-row" data-testid="kafka-message-filter">
       <MqSearchInput v-model="messageSearchQuery" :placeholder="t('mqMessages.filterLoadedPlaceholder')" :aria-label="t('mqMessages.filterLoadedPlaceholder')" :disabled="loading" data-testid="kafka-message-filter-input" />
       <span class="mq-result-count" data-testid="kafka-message-filter-count" aria-live="polite">
@@ -368,11 +389,11 @@ watch(kafkaStartPosition, () => {
     <div v-if="error" class="panel-error">{{ error }}</div>
     <div v-else-if="loading" class="message-empty" role="status">{{ t("mqMessages.messagesLoading") }}</div>
     <button v-else-if="kafkaTable && !messages.length" type="button" class="message-empty kafka-load-empty" :aria-keyshortcuts="isMonitoring ? undefined : loadAriaShortcut" data-testid="kafka-load-empty" @click="loadMessages">
-      <span v-if="loaded" class="kafka-load-empty-status">{{ t("mqMessages.noMessages") }}</span>
+      <span v-if="loaded" class="kafka-load-empty-status">{{ appliedKeyword ? t("mqMessages.noKeywordMatchingMessages", { keyword: appliedKeyword }) : t("mqMessages.noMessages") }}</span>
       <span class="kafka-load-empty-label">{{ t("mqMessages.loadMessages") }}</span>
       <kbd v-if="!isMonitoring" aria-hidden="true">{{ loadShortcutDisplay }}</kbd>
     </button>
-    <div v-else-if="!messages.length" class="message-empty">{{ t("mqMessages.noMessages") }}</div>
+    <div v-else-if="!messages.length" class="message-empty">{{ appliedKeyword ? t("mqMessages.noKeywordMatchingMessages", { keyword: appliedKeyword }) : t("mqMessages.noMessages") }}</div>
     <div v-else-if="!filteredMessages.length" class="message-empty" data-testid="kafka-message-filter-empty">{{ t("mqMessages.noMatchingMessages") }}</div>
     <KafkaMessageResults v-else-if="kafkaTable" :messages="displayedMessages" :format-payload="messagePayload" :format-timestamp="formatMessageTimestamp" @copy="copyMessageText" />
     <div v-else class="message-list">
@@ -570,6 +591,17 @@ watch(kafkaStartPosition, () => {
   background: var(--color-warning-background, #fff6df);
   color: var(--color-warning-text, #7a4a00);
   font-size: 12px;
+}
+
+.peek-keyword-summary {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--dbx-radius-fixed-6);
+  background: color-mix(in srgb, var(--color-primary) 6%, var(--color-background));
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .peek-controls {
@@ -774,6 +806,12 @@ watch(kafkaStartPosition, () => {
   color: var(--color-text-secondary);
   background: var(--color-background-secondary);
   font-size: 12px;
+}
+
+@media (min-width: 721px) {
+  .peek-controls label.peek-keyword-control {
+    grid-column: span 2;
+  }
 }
 
 @media (max-width: 720px) {

@@ -19,7 +19,7 @@ import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
-import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
+import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import {
@@ -208,6 +208,9 @@ import {
 } from "@/lib/table/tableClipboard";
 import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
@@ -5810,6 +5813,8 @@ async function copyName(row: ObjectBrowserRow) {
   }
 }
 
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
+
 async function copySource() {
   if (!sourceContent.value) return;
   try {
@@ -5818,6 +5823,54 @@ async function copySource() {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+function buildSourcePanelExportPayload(): ObjectSourceSavePayload | undefined {
+  const row = sourceRow.value;
+  const sql = sourceEditing.value ? sourceDraft.value : sourceContent.value;
+  if (!row || !sql.trim()) return undefined;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    catalog: props.catalog,
+    schema: row.schema || selectedSchema.value || props.database,
+    name: row.name,
+    objectType: row.type as ObjectSourceKind,
+    signature: row.signature ?? undefined,
+    sql,
+    databaseType: effectiveDatabaseType.value,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  };
+}
+
+async function saveSourcePanelToLocal() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName: objectSourceExportFileName(payload.name, payload.objectType),
+      sql: replayableSql,
+    });
+    if (result === "saved") toast(t("savedSql.saved"), 2000);
+  } catch (e: any) {
+    toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+function saveSourcePanelToLibrary() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  toolbarActions?.saveObjectSourcePayloadToLibrary?.(payload);
 }
 
 function editSource() {
@@ -7409,6 +7462,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span v-else-if="singleKindFilter && showInlineObjectFilter" data-object-filter-count class="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">{{ filterLabel(singleKindFilter) }}</span>
       </div>
       <SearchableSelect
+        object-kind="SCHEMA"
         v-if="needsSchema"
         :model-value="selectedSchema || ''"
         :options="schemas"
@@ -8463,6 +8517,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <Button v-if="!sourceEditing && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="copySource">
               <Copy class="h-3 w-3" />
             </Button>
+            <ObjectSourceSaveMenu
+              v-if="sourceSection === 'source'"
+              variant="ghost"
+              size="sm"
+              align="end"
+              trigger-class="h-5 gap-0.5 px-1 text-xs"
+              icon-class="h-3 w-3"
+              icon-only
+              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
+              :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary"
+              @save-local="saveSourcePanelToLocal"
+              @save-library="saveSourcePanelToLibrary"
+            />
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />
             </Button>
@@ -8651,6 +8718,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <label class="grid gap-2 text-sm">
         {{ t("structureEditor.tableName") }}
         <SearchableSelect
+          object-kind="TABLE"
           data-index-parent-table
           v-model="indexParentTable"
           :options="indexParentTables"

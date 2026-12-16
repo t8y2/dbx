@@ -1373,3 +1373,17 @@ test("normalizes tabMenuPreferences allowing closeAll promotion and reordering w
     order: ["close", "closeAfter", "closeAll"],
   });
 });
+
+test("normalizes and updates the default DDL display mode (#16751)", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode, "original");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "invalid" as any }).ddlDisplayMode, "formatted");
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ ddlDisplayMode: "original" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "original");
+  store.updateEditorSettings({ ddlDisplayMode: "formatted" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
+});

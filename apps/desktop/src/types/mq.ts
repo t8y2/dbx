@@ -374,6 +374,8 @@ export interface PeekMessagesResult {
   messages: PeekedMessage[];
   /** True when the broker could not finish the requested snapshot before its limit. */
   incomplete: boolean;
+  /** Number of broker records scanned to produce this result, when reported by the adapter. */
+  scannedCount?: number;
 }
 
 export interface PeekMessagesOptions {
@@ -385,6 +387,8 @@ export interface PeekMessagesOptions {
   endTimestamp?: number;
   /** 仅 timestamp 窗口模式生效：newest 让 agent 从截止时间一侧倒序回扫读取。 */
   sortOrder?: string;
+  /** Kafka only. Case-insensitive substring filter applied server-side across key, payload, and headers. */
+  keyword?: string;
   partition?: number;
   offset?: number;
 }

@@ -1806,7 +1806,7 @@ jobs:
       - name: Build managed JDBC offline payload
         shell: bash
         run: |
-          ./plugins/jdbc/package.sh
+          python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh
           JDBC_VERSION="$(sed -nE "s/^version[[:space:]]*=[[:space:]]*'([^']+)'.*/\1/p" plugins/jdbc/build.gradle | head -n 1)"
           node agents/scripts/build_offline_jdbc_payload.mjs \
             release \
@@ -2099,6 +2099,14 @@ jobs:
             --include "dbx-jre-*.tar.zst" \
             --endpoint-url "$R2_ENDPOINT"
           echo "Uploaded JRE packages"
+
+      - name: Purge cached agent registry
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+        run: |
+          bash .github/scripts/purge-cloudflare-cache.sh \
+            https://dl.dbxio.com/agents/agent-registry.json
 
   sync-release-to-cnb:
     name: Sync agents releases to CNB

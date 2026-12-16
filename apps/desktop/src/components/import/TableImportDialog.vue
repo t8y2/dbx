@@ -974,12 +974,27 @@ async function loadPreview(fileOrPath = selectedSource.value) {
   try {
     const nextPreview = await previewSelectedImportFile(fileOrPath);
     if (requestId !== previewRequestId) return;
+    // A delayed preview (e.g. the first Excel sheet) can finish after
+    // the user has already edited the mappings. Keep those edits when
+    // the same source still exposes the same ordered set of columns.
+    // Selecting the implicit first sheet by name changes its fingerprint.
+    const previous = preview.value;
+    const keepMapping =
+      (wizardStep.value === "mapping" || wizardStep.value === "review") &&
+      previous &&
+      fileOrPath === selectedSource.value &&
+      previous.filePath === nextPreview.filePath &&
+      previous.fileType === nextPreview.fileType &&
+      previous.columns.length === nextPreview.columns.length &&
+      previous.columns.every((name, index) => name === nextPreview.columns[index]);
     preview.value = nextPreview;
     if (sourceFormat.value === "excel" && !selectedSheet.value && nextPreview.sheets?.length) {
       selectedSheet.value = nextPreview.sheets[0];
     }
-    applyAutoMapping();
-    applySuggestedColumnDataTypes(nextPreview);
+    if (!keepMapping) {
+      applyAutoMapping();
+      applySuggestedColumnDataTypes(nextPreview);
+    }
   } catch (e: any) {
     if (requestId !== previewRequestId) return;
     preview.value = null;

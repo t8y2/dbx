@@ -3936,13 +3936,17 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
         .map(|row| {
             let cols_str = row.get::<&str, _>(1).unwrap_or("");
             let inc_str = row.get::<&str, _>(5).unwrap_or("");
+            let dir_str = row.get::<&str, _>(8).unwrap_or("");
+            let columns: Vec<String> = cols_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+            let key_directions: Vec<String> =
+                dir_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
             IndexInfo {
                 owner: None,
-                key_directions: Vec::new(),
+                key_directions: if key_directions.len() == columns.len() { key_directions } else { Vec::new() },
                 visibility: None,
                 key_metadata_complete: false,
                 name: row.get::<&str, _>(0).unwrap_or("").to_string(),
-                columns: cols_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(),
+                columns,
                 is_unique: row.get::<bool, _>(2).unwrap_or(false),
                 is_primary: row.get::<bool, _>(3).unwrap_or(false),
                 filter: row.get::<&str, _>(6).map(|s| s.to_string()),
@@ -4013,7 +4017,12 @@ fn sqlserver_indexes_sql_with_filter_definition(schema: &str, table: &str, inclu
                 ORDER BY ic3.index_column_id \
                 FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS included_cols, \
          {filter_definition}, \
-         ep.value AS index_comment \
+         ep.value AS index_comment, \
+         STUFF((SELECT ',' + CASE WHEN ic4.is_descending_key = 1 THEN 'DESC' ELSE 'ASC' END \
+                FROM sys.index_columns ic4 \
+                WHERE ic4.object_id = i.object_id AND ic4.index_id = i.index_id AND ic4.is_included_column = 0 \
+                ORDER BY ic4.key_ordinal \
+                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS key_directions \
          FROM sys.indexes i \
          OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = N'MS_Description' AND ep.class = 7) ep \
          WHERE i.object_id = {object_id} AND i.name IS NOT NULL \
@@ -6873,6 +6882,15 @@ mod tests {
             assert!(sql.contains("i.is_unique = 1"));
             assert!(sql.contains("i.is_disabled = 0"));
             assert!(sql.contains("i.is_hypothetical = 0"));
+        }
+    }
+
+    #[test]
+    fn sqlserver_indexes_sql_reads_key_sort_directions() {
+        for sql in [sqlserver_indexes_sql("dbo", "orders"), sqlserver_legacy_indexes_sql("dbo", "orders")] {
+            assert!(sql.contains("ic4.is_descending_key = 1"), "sql: {sql}");
+            assert!(sql.contains("THEN 'DESC' ELSE 'ASC'"), "sql: {sql}");
+            assert!(sql.contains("AS key_directions"), "sql: {sql}");
         }
     }
 

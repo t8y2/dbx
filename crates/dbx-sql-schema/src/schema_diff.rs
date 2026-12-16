@@ -3048,7 +3048,12 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             options.ignore_column_name_case,
             compare_mysql_column_charset(options),
         );
-        let index_diffs = diff_indexes_with_options(&source.indexes, &target.indexes, options.ignore_column_name_case);
+        let index_diffs = diff_indexes_with_options(
+            &source.indexes,
+            &target.indexes,
+            options.ignore_column_name_case,
+            options.database_type == DatabaseType::SqlServer,
+        );
         let normalized_source_fks: Vec<ForeignKeyInfo> = source
             .foreign_keys
             .iter()
@@ -4030,7 +4035,7 @@ fn column_add_position(columns: &[ColumnInfo], index: usize) -> ColumnAddPositio
 }
 
 pub fn diff_indexes(source: &[IndexInfo], target: &[IndexInfo]) -> Vec<IndexDiff> {
-    diff_indexes_with_options(source, target, false)
+    diff_indexes_with_options(source, target, false, false)
 }
 
 fn index_columns_equal(source: &IndexInfo, target: &IndexInfo, ignore_column_name_case: bool) -> bool {
@@ -4065,14 +4070,39 @@ fn index_name_is_server_generated(name: &str) -> bool {
     upper.starts_with("SQLITE_AUTOINDEX_")
 }
 
+fn normalized_index_key_directions(index: &IndexInfo) -> Option<Vec<String>> {
+    if index.key_directions.is_empty() || index.key_directions.len() != index.columns.len() {
+        return None;
+    }
+    let directions: Vec<String> =
+        index.key_directions.iter().map(|direction| direction.trim().to_ascii_uppercase()).collect();
+    directions.iter().all(|direction| matches!(direction.as_str(), "ASC" | "DESC")).then_some(directions)
+}
+
+/// Sort directions are compared only when both sides expose aligned metadata;
+/// sources that do not report directions (legacy JDBC, older agents) keep the
+/// previous "equal" result instead of flagging a phantom index change.
+fn index_key_directions_equal(source: &IndexInfo, target: &IndexInfo) -> bool {
+    match (normalized_index_key_directions(source), normalized_index_key_directions(target)) {
+        (Some(source), Some(target)) => source == target,
+        _ => true,
+    }
+}
+
 /// Everything that identifies an index apart from its name. Used to pair up two indexes
 /// whose names differ only because the server generated them.
-fn index_signatures_equal(source: &IndexInfo, target: &IndexInfo, ignore_column_name_case: bool) -> bool {
+fn index_signatures_equal(
+    source: &IndexInfo,
+    target: &IndexInfo,
+    ignore_column_name_case: bool,
+    compare_key_directions: bool,
+) -> bool {
     source.is_unique == target.is_unique
         && source.index_type == target.index_type
         && source.filter == target.filter
         && source.column_opclasses == target.column_opclasses
         && source.key_options == target.key_options
+        && (!compare_key_directions || index_key_directions_equal(source, target))
         && index_columns_equal(source, target, ignore_column_name_case)
         && identifier_lists_equal(
             &source.included_columns.clone().unwrap_or_default(),
@@ -4089,6 +4119,7 @@ fn match_server_generated_indexes(
     source: &[IndexInfo],
     target: &[IndexInfo],
     ignore_column_name_case: bool,
+    compare_key_directions: bool,
 ) -> Vec<Option<usize>> {
     let source_names: HashSet<&str> = source.iter().map(|index| index.name.as_str()).collect();
     let target_names: HashSet<&str> = target.iter().map(|index| index.name.as_str()).collect();
@@ -4113,7 +4144,8 @@ fn match_server_generated_indexes(
             {
                 return None;
             }
-            index_signatures_equal(source_index, target_index, ignore_column_name_case).then_some(position)
+            index_signatures_equal(source_index, target_index, ignore_column_name_case, compare_key_directions)
+                .then_some(position)
         }) else {
             continue;
         };
@@ -4128,11 +4160,13 @@ fn diff_indexes_with_options(
     source: &[IndexInfo],
     target: &[IndexInfo],
     ignore_column_name_case: bool,
+    compare_key_directions: bool,
 ) -> Vec<IndexDiff> {
     let mut diffs = Vec::new();
     let target_map: HashMap<&str, &IndexInfo> = target.iter().map(|index| (index.name.as_str(), index)).collect();
     let source_map: HashMap<&str, &IndexInfo> = source.iter().map(|index| (index.name.as_str(), index)).collect();
-    let server_generated_pairs = match_server_generated_indexes(source, target, ignore_column_name_case);
+    let server_generated_pairs =
+        match_server_generated_indexes(source, target, ignore_column_name_case, compare_key_directions);
     let paired_targets: HashSet<usize> = server_generated_pairs.iter().flatten().copied().collect();
 
     for (source_position, source_index) in source.iter().enumerate() {
@@ -4196,6 +4230,14 @@ fn diff_indexes_with_options(
             let src_str = source_index.column_opclasses.iter().map(fmt_opclass).collect::<Vec<_>>().join(", ");
             let tgt_str = target_index.column_opclasses.iter().map(fmt_opclass).collect::<Vec<_>>().join(", ");
             changes.push(format!("opclass: {} → {}", tgt_str, src_str));
+        }
+        if compare_key_directions
+            && index_columns_equal(source_index, target_index, ignore_column_name_case)
+            && !index_key_directions_equal(source_index, target_index)
+        {
+            let fmt_directions =
+                |index: &IndexInfo| normalized_index_key_directions(index).unwrap_or_default().join(", ");
+            changes.push(format!("directions: {} → {}", fmt_directions(target_index), fmt_directions(source_index)));
         }
         if !changes.is_empty() {
             diffs.push(IndexDiff {
@@ -5167,6 +5209,11 @@ pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseTy
             index.name
         );
     }
+    let sqlserver_directions = if db_type == DatabaseType::SqlServer {
+        normalized_index_key_directions(index).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut columns = index
         .columns
         .iter()
@@ -5189,7 +5236,12 @@ pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseTy
                     db_type,
                 )
             } else {
-                quote_id(column, db_type)
+                let key = quote_id(column, db_type);
+                if sqlserver_directions.get(i).is_some_and(|direction| direction == "DESC") {
+                    format!("{key} DESC")
+                } else {
+                    key
+                }
             }
         })
         .collect::<Vec<_>>()
@@ -9722,6 +9774,89 @@ mod tests {
         let fk_sql = add_foreign_key_sql("events", &fk.into(), DatabaseType::SqlServer, Some("dbo"));
         assert!(fk_sql.contains("ON DELETE SET NULL ON UPDATE NO ACTION"), "FK actions: {fk_sql}");
         assert!(!fk_sql.contains("RESTRICT"), "SQL Server does not accept RESTRICT: {fk_sql}");
+    }
+
+    #[test]
+    fn sqlserver_create_index_sql_preserves_descending_key_direction() {
+        let index = IndexInfo {
+            owner: None,
+            key_directions: vec!["ASC".into(), "DESC".into()],
+            visibility: None,
+            key_metadata_complete: false,
+            name: "ix_events_tenant_created".into(),
+            columns: vec!["tenant_id".into(), "created_at".into()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".into()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        assert_eq!(
+            create_index_sql("events", &index, DatabaseType::SqlServer, Some("dbo")),
+            "CREATE NONCLUSTERED INDEX [ix_events_tenant_created] ON [dbo].[events] ([tenant_id], [created_at] DESC);"
+        );
+    }
+
+    #[test]
+    fn sqlserver_index_comparison_detects_direction_only_change() {
+        let mut source = IndexInfo {
+            owner: None,
+            key_directions: vec!["ASC".into(), "ASC".into()],
+            visibility: None,
+            key_metadata_complete: false,
+            name: "ix_events_tenant_created".into(),
+            columns: vec!["tenant_id".into(), "created_at".into()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".into()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+        let mut target = source.clone();
+        target.key_directions = vec!["ASC".into(), "DESC".into()];
+
+        let diffs = diff_indexes_with_options(&[source.clone()], &[target.clone()], false, true);
+
+        assert_eq!(diffs.len(), 1, "direction-only change should be reported: {diffs:?}");
+        assert_eq!(diffs[0].diff_type, "modified");
+        assert!(
+            diffs[0].changes.iter().any(|change| change.contains("directions")),
+            "changes should mention directions: {:?}",
+            diffs[0].changes
+        );
+        assert!(
+            diff_indexes_with_options(&[source.clone()], &[target], false, false).is_empty(),
+            "non-SQL-Server comparisons stay direction-agnostic"
+        );
+
+        let mut key_changed = source.clone();
+        key_changed.columns = vec!["tenant_id".into()];
+        key_changed.key_directions = vec!["ASC".into()];
+        let mut key_added = key_changed.clone();
+        key_added.columns = vec!["tenant_id".into(), "created_at".into()];
+        key_added.key_directions = vec!["ASC".into(), "ASC".into()];
+        let key_diffs = diff_indexes_with_options(&[key_changed], &[key_added], false, true);
+        assert_eq!(key_diffs.len(), 1);
+        assert!(
+            !key_diffs[0].changes.iter().any(|change| change.contains("directions")),
+            "key-list differences should not also report positional direction changes: {:?}",
+            key_diffs[0].changes
+        );
+
+        // Missing direction metadata on either side keeps the legacy equal result.
+        source.key_directions.clear();
+        assert!(diff_indexes_with_options(&[source], &[diffs[0].target.clone().unwrap()], false, true).is_empty());
     }
 
     #[test]

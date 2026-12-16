@@ -203,6 +203,10 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
         to: ranges[ranges.length - 1]!.to,
       }),
       ...(ranges.length > 1 ? { disjointSelection: true } : {}),
+      // Only an explicit user selection owns its comment preamble: cursor
+      // targets and picker candidates still read the comment above the
+      // statement from the full document (#17237).
+      ...(hasManualExecutionSelection(currentView) ? { manualSelection: true } : {}),
     };
   }
 

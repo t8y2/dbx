@@ -680,6 +680,7 @@ function createBatchSqlExecution(
   executionTarget: MultiDbExecutionTarget,
   parameterOptions?: SqlParameterOptions,
   timeoutSecsOverride?: number,
+  manualSelection?: boolean,
 ): BatchSqlExecution | undefined {
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const statements = databaseType === "mongodb" ? splitMongoCommandRanges(submittedSql).map(({ from, to, text }) => ({ from, to, sql: text })) : splitSqlStatementRanges(submittedSql, databaseType, parameterOptions, mysqlDelimiterCommands);
@@ -692,6 +693,7 @@ function createBatchSqlExecution(
     ...(mysqlDelimiterCommands.length > 0 ? { mysqlDelimiterCommands } : {}),
     editorFingerprint: sqlTextFingerprint(editorSql),
     sourceOffset: offset,
+    ...(manualSelection ? { manualSelection: true } : {}),
     completed: 0,
     total: statements.length,
     startedAt: Date.now(),
@@ -7825,7 +7827,10 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  async function executeCurrentSql(sql: string, options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number }) {
+  async function executeCurrentSql(
+    sql: string,
+    options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number },
+  ) {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
@@ -9169,6 +9174,8 @@ export const useQueryStore = defineStore("query", () => {
       retainDisplayedResult?: boolean;
       skipRedisSafetyCheck?: boolean;
       sourceOffset?: number;
+      /** The executed SQL was an explicit editor selection: only comments inside it name the result (#17237). */
+      manualSelection?: boolean;
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
@@ -9475,6 +9482,7 @@ export const useQueryStore = defineStore("query", () => {
                 },
                 sqlStatementParameterOptions,
                 options?.timeoutSecsOverride,
+                options?.manualSelection,
               )
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;
@@ -10659,7 +10667,19 @@ export const useQueryStore = defineStore("query", () => {
         responseResults[0]!.timing_page_count ??= 1;
       }
       const resultProcessingStartedAt = performance.now();
-      const annotatedResults = annotateQueryResultSources(markQueryResultsRowsRaw(responseResults), queryBaseSql, sourceLabelDatabase, effectiveDbType, options?.sourceOffset, sqlStatementParameterOptions, sqlToExecute, options?.sourceOffset === undefined ? undefined : tab.sql);
+      // A manual selection owns its comment preamble: the document line above
+      // the selection is not part of what the user ran, so it must not name the
+      // result (#17237). Target-based executions still read the document preamble.
+      const annotatedResults = annotateQueryResultSources(
+        markQueryResultsRowsRaw(responseResults),
+        queryBaseSql,
+        sourceLabelDatabase,
+        effectiveDbType,
+        options?.sourceOffset,
+        sqlStatementParameterOptions,
+        sqlToExecute,
+        options?.sourceOffset === undefined || options?.manualSelection ? undefined : tab.sql,
+      );
       if (previousResultComments.size > 0) {
         annotatedResults.results.forEach((result, index) => {
           const previous = previousResultComments.get(result.statement_index ?? index);
@@ -11257,6 +11277,7 @@ export const useQueryStore = defineStore("query", () => {
     const previousResults = tab.results?.slice() ?? (tab.result ? [tab.result] : []);
     return await executeTabSql(id, resumed.sql, {
       sourceOffset: resumed.sourceOffset,
+      ...(batch.manualSelection ? { manualSelection: true } : {}),
       ...(batch.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: batch.timeoutSecsOverride } : {}),
       preserveResultDuringExecution: true,
       batchResume: {

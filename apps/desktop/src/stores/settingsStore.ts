@@ -1,3 +1,4 @@
+import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { DEFAULT_OBJECT_BROWSER_COMPACT_WIDTH, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
@@ -1840,7 +1841,9 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
   queryExportKeysetOptimizationEnabled: true,
-  updateDownloadSource: "official",
+  get updateDownloadSource() {
+    return normalizeUpdateDownloadSource(undefined);
+  },
   updateChannel: "stable",
   ignoredUpdateVersion: "",
   pluginShortcuts: normalizePluginShortcutSettings(undefined),
@@ -2086,12 +2089,6 @@ function normalizeSidebarDensity(value: unknown): SidebarDensity {
 
 function normalizeSidebarConnectionIconStyle(value: unknown): SidebarConnectionIconStyle {
   return isSidebarConnectionIconStyle(value) ? value : DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
-}
-
-function normalizeUpdateDownloadSource(value: unknown): UpdateDownloadSource {
-  // Preserve the intent of users who previously selected the mainland-China mirror.
-  if (value === "atomgit") return "cnb";
-  return value === "cnb" ? "cnb" : DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
 }
 
 function normalizeUpdateChannel(value: unknown): UpdateChannel {

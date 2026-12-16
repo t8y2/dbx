@@ -2193,6 +2193,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "object",
  "percent-encoding",
  "portpicker",
  "redis",
@@ -2226,10 +2227,12 @@ dependencies = [
  "tokio-postgres",
  "tokio-util",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "winreg",
  "wl-clipboard-rs",
  "wry",
  "x11rb",
@@ -2256,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.152"
+version = "0.4.153"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2610,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.152"
+version = "0.4.153"
 dependencies = [
  "async-trait",
  "axum",

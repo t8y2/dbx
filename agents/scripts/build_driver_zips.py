@@ -58,13 +58,17 @@ def packaged_artifact(artifact: dict, source: Path) -> dict:
     return packaged
 
 
-def update_release_artifact(artifact: dict, output: Path, previous: dict | None) -> None:
+def update_release_artifact(artifact: dict, output: Path, source: Path, previous: dict | None) -> None:
     stat = output.stat()
     artifact["url"] = release_url_with_filename(artifact["url"], output.name)
     artifact["size"] = stat.st_size
     artifact["sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
-    # Unchanged archives can be copied into a new release with a fresh mtime.
-    if previous and previous.get("sha256") == artifact["sha256"] and previous.get("updated_at"):
+    artifact["driver_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    # Packaging metadata may change even when the driver contents stay the same.
+    if previous and previous.get("updated_at") and (
+        previous.get("driver_sha256") == artifact["driver_sha256"]
+        or previous.get("sha256") == artifact["sha256"]
+    ):
         artifact["updated_at"] = previous["updated_at"]
     else:
         artifact["updated_at"] = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds")
@@ -230,7 +234,7 @@ def build_driver_zips(
             elif not output.is_file():
                 raise FileExistsError(f"Reusable Java agent package is not a file: {output}")
             previous_jar = (previous_driver or {}).get("jar")
-            update_release_artifact(jar_artifact, output, previous_jar)
+            update_release_artifact(jar_artifact, output, source, previous_jar)
             delta_generator.maybe_generate(
                 driver_name, version, jar_artifact, previous_jar, output, "",
             )
@@ -252,7 +256,7 @@ def build_driver_zips(
             elif not output.is_file():
                 raise FileExistsError(f"Reusable native agent package is not a file: {output}")
             previous_native = (previous_driver or {}).get("native", {}).get(platform)
-            update_release_artifact(artifact, output, previous_native)
+            update_release_artifact(artifact, output, source, previous_native)
             delta_generator.maybe_generate(
                 driver_name, version, artifact, previous_native, output, f"-{platform}",
             )

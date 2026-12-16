@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::BufReader;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -9,7 +10,7 @@ use mongodb::bson::{Document, RawDocumentBuf};
 use tokio::sync::mpsc;
 
 use super::{
-    archive, cancelled, source::CatalogSource, CancelFuture, DumpClient, MongoDatabaseDumpProgress,
+    archive, cancelled, extended_json, source::CatalogSource, CancelFuture, DumpClient, MongoDatabaseDumpProgress,
     MongoDatabaseRestoreRequest, MongoDumpFormat, PreparedCollection,
 };
 use crate::connection::AppState;
@@ -117,8 +118,20 @@ fn produce(
         } else {
             for (index, entry) in entries.iter().enumerate().filter(|(_, e)| !e.metadata.is_view()) {
                 cancelled(&flag)?;
-                let path = entry.path.as_deref().ok_or("Missing collection BSON file")?;
+                let path = entry.path.as_deref().ok_or("Missing collection data file")?;
                 let mut reader = source.reader(Some(path))?;
+                if source.format() == MongoDumpFormat::ExtendedJsonDirectory {
+                    extended_json::stream(
+                        &mut BufReader::with_capacity(64 * 1024, reader),
+                        || cancelled(&flag),
+                        |bytes, line_bytes| {
+                            bytes_read.fetch_add(line_bytes as u64, Ordering::Relaxed);
+                            batcher.push(index, bytes)
+                        },
+                    )?;
+                    batcher.end(index)?;
+                    continue;
+                }
                 loop {
                     cancelled(&flag)?;
                     match archive::read_raw_frame(&mut *reader)? {

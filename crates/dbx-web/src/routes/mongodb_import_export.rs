@@ -558,6 +558,7 @@ pub(crate) async fn export_file_response(export_file: WebExportFile) -> Result<R
         "js" => "text/javascript; charset=utf-8",
         "bson.gz" | "archive.gz" => "application/gzip",
         "bson" => "application/bson",
+        "zip" => "application/zip",
         _ => "application/octet-stream",
     };
     let download = ExportDownloadStream {
@@ -578,9 +579,12 @@ mod tests {
 
     #[tokio::test]
     async fn download_keeps_file_until_body_is_consumed_or_abandoned() {
-        for (extension, content_type) in
-            [("bson", "application/bson"), ("bson.gz", "application/gzip"), ("js", "text/javascript; charset=utf-8")]
-        {
+        for (extension, content_type) in [
+            ("bson", "application/bson"),
+            ("bson.gz", "application/gzip"),
+            ("js", "text/javascript; charset=utf-8"),
+            ("zip", "application/zip"),
+        ] {
             for consume in [true, false] {
                 let directory = tempfile::tempdir().unwrap();
                 let path = directory.path().join(format!("records.{extension}"));

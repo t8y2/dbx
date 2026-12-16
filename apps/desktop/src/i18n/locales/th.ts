@@ -9414,6 +9414,8 @@ export default withEnglishFallback({
     format: "รูปแบบ",
     archive: "Archive ของ MongoDB",
     directory: "Directory Dump ของ MongoDB",
+    extendedJsonDirectory: "ไดเรกทอรี Extended JSON",
+    extractExtendedJsonZip: "แตกไฟล์ ZIP ของข้อมูลสำรอง แล้วเลือกโฟลเดอร์ที่แตกไฟล์แล้ว",
     gzip: "Gzip",
     source: "Source ของ Backup",
     readSource: "อ่าน Backup",

@@ -45,8 +45,19 @@ impl CollectionMetadata {
     }
 
     pub fn to_json(&self) -> Result<String, String> {
+        self.to_json_with(|document| Ok(Bson::Document(document).into_canonical_extjson()))
+    }
+
+    pub(super) fn to_extended_json(&self) -> Result<String, String> {
+        self.to_json_with(super::extended_json::canonical_document)
+    }
+
+    fn to_json_with(
+        &self,
+        canonical: impl FnOnce(Document) -> Result<serde_json::Value, String>,
+    ) -> Result<String, String> {
         let document = mongodb::bson::to_document(self).map_err(|e| e.to_string())?;
-        let json = crate::db::mongo_driver::document_to_canonical_extended_json(&document).to_string();
+        let json = canonical(document)?.to_string();
         if json.len() > super::archive::MAX_DOCUMENT {
             return Err("Collection metadata exceeds 16 MiB".into());
         }

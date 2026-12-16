@@ -113,6 +113,74 @@ async fn database_dump_upload_and_progress_http_contract() {
         .send()
         .await
         .unwrap();
+    let metadata = r#"{"collectionName":"typed","options":{},"indexes":[],"type":"collection"}"#;
+    let ndjson = "{\"number\":{\"$numberLong\":\"2\"}}\n";
+    let preview_form = || {
+        Form::new()
+            .text("format", "extendedJsonDirectory")
+            .text("gzip", "false")
+            .text(
+                "manifest",
+                serde_json::json!([
+                    {"path":"zip-extracted/source/typed.ndjson","sizeBytes":ndjson.len()},
+                    {"path":"zip-extracted/source/typed.metadata.json","sizeBytes":metadata.len()},
+                ])
+                .to_string(),
+            )
+            .part("file", Part::text(metadata).file_name("zip-extracted/source/typed.metadata.json"))
+    };
+    let premature = preview_form().part("file", Part::text(ndjson).file_name("zip-extracted/source/typed.ndjson"));
+    let response = client.post(format!("{base}/source")).multipart(premature).send().await.unwrap();
+    assert!(!response.status().is_success());
+    assert!(response.text().await.unwrap().contains("preview accepts metadata only"));
+    let preview: serde_json::Value = client
+        .post(format!("{base}/source"))
+        .multipart(preview_form())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["collections"][0]["sourceFiles"],
+        serde_json::json!(["zip-extracted/source/typed.ndjson", "zip-extracted/source/typed.metadata.json"])
+    );
+    let upload = |ndjson: &'static str| {
+        Form::new()
+            .text("format", "extendedJsonDirectory")
+            .text("gzip", "false")
+            .text("request", serde_json::json!({ "taskId":"acquire-extended-json", "connectionId":"missing", "database":"target", "sourceDatabase":"source", "sourceRef":preview["sourceRef"], "collections":["typed"] }).to_string())
+            .part("file", Part::text(ndjson).file_name("zip-extracted/source/typed.ndjson"))
+            .part("file", Part::text(metadata).file_name("zip-extracted/source/typed.metadata.json"))
+    };
+    let response = client.post(format!("{base}/source/upload")).multipart(upload("{}\n")).send().await.unwrap();
+    assert!(!response.status().is_success());
+    assert!(response.text().await.unwrap().contains("File size changed after preview"));
+    let acquired: serde_json::Value = client
+        .post(format!("{base}/source/upload"))
+        .multipart(upload(ndjson))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(acquired["collections"], preview["collections"]);
+    for source in [preview, acquired] {
+        client
+            .post(format!("{base}/source/release"))
+            .json(&serde_json::json!({"sourceRef":source["sourceRef"]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
     server.kill().await.unwrap();
     server.wait().await.unwrap();
 }

@@ -51,7 +51,7 @@ pub(super) fn release(reference: &str) -> bool {
 
 pub(super) fn relative_path(value: &str) -> Result<&Path, String> {
     let path = Path::new(value);
-    if value.is_empty()
+    if value.split('/').any(|part| part.is_empty() || matches!(part, "." | ".."))
         || value.contains(['\\', ':', '\0'])
         || path.components().count() > 4
         || path.components().any(|c| !matches!(c, Component::Normal(_)))
@@ -77,9 +77,10 @@ pub(super) async fn prepare(
             return Err("Too many dump files".into());
         }
         let path = Path::new(&request.path);
-        let entries = match request.format {
-            MongoDumpFormat::Directory => directory::inspect(path, request.gzip, manifest.as_deref())?,
-            MongoDumpFormat::Archive => archive::inspect(&mut *directory::reader(path, request.gzip)?, || Ok(()))?,
+        let entries = if request.format.is_directory() {
+            directory::inspect(path, request.format, request.gzip, manifest.as_deref())?
+        } else {
+            archive::inspect(&mut *directory::reader(path, request.gzip)?, || Ok(()))?
         };
         ordered_entries(&entries)?;
         let mut catalog = catalog(&entries, false);
@@ -122,13 +123,13 @@ pub async fn prepare_owned_mongodb_restore_source(
 pub async fn prepare_mongodb_directory_catalog(
     owner: tempfile::TempDir,
     manifest: Vec<MongoDumpFile>,
+    format: MongoDumpFormat,
     gzip: bool,
 ) -> Result<MongoRestoreSourcePreview, String> {
-    let request = MongoRestoreSourceRequest {
-        path: owner.path().to_string_lossy().into_owned(),
-        format: MongoDumpFormat::Directory,
-        gzip,
-    };
+    if !format.is_directory() {
+        return Err("A directory format is required".into());
+    }
+    let request = MongoRestoreSourceRequest { path: owner.path().to_string_lossy().into_owned(), format, gzip };
     prepare(request, Some(owner), Some(manifest)).await
 }
 
@@ -160,7 +161,7 @@ pub async fn attach_mongodb_restore_upload(
     let next = prepare_owned_mongodb_restore_source(
         MongoRestoreSourceRequest {
             path: owner.path().to_string_lossy().into_owned(),
-            format: MongoDumpFormat::Directory,
+            format: original.request.format,
             gzip: original.request.gzip,
         },
         owner,
@@ -212,6 +213,9 @@ fn selected(source: &CatalogSource, request: &MongoDatabaseRestoreRequest) -> Re
 }
 
 fn unchanged(source: &CatalogSource, path: &Path) -> Result<(), String> {
+    if source.request.format == MongoDumpFormat::ExtendedJsonDirectory {
+        directory::check_parents(Path::new(&source.request.path), path)?;
+    }
     if source.identities.get(path) != Some(&identity(path)?) {
         return Err("Backup source changed; read the backup again".into());
     }

@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 
 use super::{
     archive::MAX_DOCUMENT,
+    extended_json,
     metadata::{self, CollectionMetadata},
-    PreparedCollection,
+    MongoDumpFormat, PreparedCollection,
 };
 
 pub(super) fn reader(path: &Path, gzip: bool) -> Result<Box<dyn Read>, String> {
@@ -42,6 +43,20 @@ pub(super) fn regular_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn check_parents(root: &Path, file: &Path) -> Result<(), String> {
+    let mut parent = file.parent().ok_or("Invalid dump file path")?;
+    while parent.starts_with(root) {
+        if !reject_link(parent)?.is_dir() {
+            return Err("Invalid dump directory layout".into());
+        }
+        if parent == root {
+            return Ok(());
+        }
+        parent = parent.parent().ok_or("Invalid dump file path")?;
+    }
+    Err("Dump file is outside the selected directory".into())
+}
+
 pub(super) fn copy_stream(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
@@ -64,27 +79,64 @@ pub(super) fn write_file(
     gzip: bool,
     write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
 ) -> Result<(), String> {
-    let file = std::io::BufWriter::new(File::create(path).map_err(|e| e.to_string())?);
+    let mut file = BufWriter::new(File::create(path).map_err(|e| e.to_string())?);
+    write_payload(&mut file, gzip, write)?;
+    file.flush().map_err(|e| e.to_string())
+}
+
+fn write_payload(
+    output: &mut dyn Write,
+    gzip: bool,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
     if gzip {
-        let mut writer = GzEncoder::new(file, Compression::default());
+        let mut writer = GzEncoder::new(output, Compression::default());
         write(&mut writer)?;
-        writer.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
+        writer.try_finish().map_err(|e| e.to_string())
     } else {
-        let mut writer = file;
-        write(&mut writer)?;
-        writer.flush().map_err(|e| e.to_string())
+        write(output)
     }
 }
 
 #[derive(Default)]
 struct Files {
-    data: Option<PathBuf>,
+    data: Option<(PathBuf, u64)>,
     metadata: Option<PathBuf>,
+}
+
+fn classify(filename: &str, format: MongoDumpFormat) -> Option<(&str, bool, bool)> {
+    let plain = filename.strip_suffix(".gz").unwrap_or(filename);
+    let (base, metadata) = if let Some(base) = plain.strip_suffix(".metadata.json") {
+        (base, true)
+    } else {
+        (plain.strip_suffix(format.directory_extension())?, false)
+    };
+    Some((base, metadata, plain.len() != filename.len()))
+}
+
+fn database_name(name: &str, format: MongoDumpFormat) -> Result<String, String> {
+    let database = if format == MongoDumpFormat::ExtendedJsonDirectory {
+        metadata::unescape_collection(name)?
+    } else {
+        name.to_owned()
+    };
+    metadata::validate_database(&database)?;
+    Ok(database)
+}
+
+fn insert_file(files: &mut Files, path: PathBuf, size: u64, is_metadata: bool) -> Result<(), String> {
+    let duplicate =
+        if is_metadata { files.metadata.replace(path).is_some() } else { files.data.replace((path, size)).is_some() };
+    if duplicate {
+        return Err("Duplicate dump filename".into());
+    }
+    Ok(())
 }
 
 fn collect(
     path: &Path,
     depth: usize,
+    format: MongoDumpFormat,
     gzip: bool,
     groups: &mut BTreeMap<(String, String), Files>,
 ) -> Result<(), String> {
@@ -107,27 +159,13 @@ fn collect(
             return Err("Unsupported dump directory entry".into());
         }
         let filename = entry.file_name().to_str().ok_or_else(|| "Invalid dump filename".to_string())?.to_string();
-        let (base, metadata_file, compressed) = if let Some(base) = filename.strip_suffix(".metadata.json.gz") {
-            (base, true, true)
-        } else if let Some(base) = filename.strip_suffix(".bson.gz") {
-            (base, false, true)
-        } else if let Some(base) = filename.strip_suffix(".metadata.json") {
-            (base, true, false)
-        } else if let Some(base) = filename.strip_suffix(".bson") {
-            (base, false, false)
-        } else {
-            continue;
-        };
+        let Some((base, metadata_file, compressed)) = classify(&filename, format) else { continue };
         if compressed != gzip {
             return Err(format!("Gzip option does not match dump file {filename}"));
         }
-        metadata::validate_database(database)?;
         has_data = true;
-        let group = groups.entry((database.into(), base.into())).or_default();
-        let slot = if metadata_file { &mut group.metadata } else { &mut group.data };
-        if slot.replace(path).is_some() {
-            return Err("Duplicate dump filename".into());
-        }
+        let group = groups.entry((database_name(database, format)?, base.into())).or_default();
+        insert_file(group, path, info.len(), metadata_file)?;
         if groups.len() > 100_000 {
             return Err("Too many dump collections".into());
         }
@@ -139,13 +177,14 @@ fn collect(
         );
     }
     for directory in subdirectories {
-        collect(&directory, depth + 1, gzip, groups)?;
+        collect(&directory, depth + 1, format, gzip, groups)?;
     }
     Ok(())
 }
 
 pub(super) fn inspect(
     path: &Path,
+    format: MongoDumpFormat,
     gzip: bool,
     manifest: Option<&[super::MongoDumpFile]>,
 ) -> Result<Vec<PreparedCollection>, String> {
@@ -162,35 +201,25 @@ pub(super) fn inspect(
                 .and_then(Path::file_name)
                 .and_then(|s| s.to_str())
                 .ok_or("Directory uploads require database-relative paths")?;
-            metadata::validate_database(database)?;
             let filename = relative.file_name().unwrap().to_str().ok_or("Invalid dump filename")?;
-            let plain = filename.strip_suffix(".gz").unwrap_or(filename);
-            let (base, is_metadata) = if let Some(base) = plain.strip_suffix(".metadata.json") {
-                (base, true)
-            } else if let Some(base) = plain.strip_suffix(".bson") {
-                (base, false)
-            } else {
-                continue;
-            };
-            if filename.ends_with(".gz") != gzip {
+            let Some((base, is_metadata, compressed)) = classify(filename, format) else { continue };
+            if compressed != gzip {
                 return Err(format!("Gzip option does not match dump file {filename}"));
             }
-            let group = groups.entry((database.to_string(), base.to_string())).or_insert_with(Files::default);
-            let slot = if is_metadata { &mut group.metadata } else { &mut group.data };
-            if slot.replace(path.join(relative)).is_some() {
-                return Err("Duplicate dump namespace".into());
-            }
+            let group = groups.entry((database_name(database, format)?, base.to_string())).or_default();
+            insert_file(group, path.join(relative), file.size_bytes, is_metadata)?;
         }
     } else {
-        collect(path, 0, gzip, &mut groups)?;
+        collect(path, 0, format, gzip, &mut groups)?;
     }
+    let extended_json = format == MongoDumpFormat::ExtendedJsonDirectory;
     let mut entries = Vec::new();
-    let root = path;
     let mut namespaces = std::collections::HashSet::new();
     let mut metadata_bytes = 0usize;
     for ((database, basename), files) in groups {
         // Truncated official filenames may end mid-escape; collectionName is authoritative.
-        let fallback = metadata::unescape_collection(&basename).unwrap_or_default();
+        let fallback =
+            if extended_json { String::new() } else { metadata::unescape_collection(&basename).unwrap_or_default() };
         let metadata = if let Some(path) = &files.metadata {
             let mut json = String::new();
             reader(path, gzip)?.take(MAX_DOCUMENT as u64 + 1).read_to_string(&mut json).map_err(|e| e.to_string())?;
@@ -201,11 +230,13 @@ pub(super) fn inspect(
             if metadata_bytes > 128 * 1024 * 1024 {
                 return Err("Dump metadata exceeds 128 MiB".into());
             }
-            if json.trim().is_empty() {
+            if json.trim().is_empty() && !extended_json {
                 CollectionMetadata::empty(&fallback)
             } else {
                 CollectionMetadata::from_json(&json, &fallback)?
             }
+        } else if extended_json {
+            return Err(format!("Missing collection metadata for {basename}"));
         } else {
             CollectionMetadata::empty(&fallback)
         };
@@ -222,20 +253,19 @@ pub(super) fn inspect(
             metadata_path: files.metadata,
         };
         match files.data {
-            Some(path) => {
+            Some((path, size)) => {
                 if entry.metadata.is_view() {
-                    return Err("View dump unexpectedly contains BSON data".into());
+                    return Err("View dump unexpectedly contains collection data".into());
                 }
-                entry.size_bytes = if let Some(manifest) = manifest {
-                    manifest.iter().find(|f| path == root.join(&f.path)).map(|f| f.size_bytes).unwrap_or(0)
-                } else {
-                    regular_file(&path)?;
-                    std::fs::metadata(&path).map_err(|e| e.to_string())?.len()
-                };
+                entry.size_bytes = size;
                 entry.path = Some(path);
             }
             None if !entry.metadata.is_view() => {
-                return Err(format!("Missing BSON file for {}", entry.metadata.collection_name))
+                return Err(format!(
+                    "Missing {} file for {}",
+                    format.directory_extension(),
+                    entry.metadata.collection_name
+                ))
             }
             None => {}
         }
@@ -248,26 +278,94 @@ pub(super) fn publish_files(
     root: &Path,
     database: &str,
     entries: &[PreparedCollection],
+    format: MongoDumpFormat,
+    gzip: bool,
+    check: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let database_dir = if format == MongoDumpFormat::ExtendedJsonDirectory {
+        root.join(metadata::escaped_collection(database))
+    } else {
+        root.join(database)
+    };
+    std::fs::create_dir_all(&database_dir).map_err(|e| e.to_string())?;
+    publish(Output::Directory(&database_dir), entries, format, gzip, check)
+}
+
+pub(super) fn publish_zip(
+    path: &Path,
+    database: &str,
+    entries: &[PreparedCollection],
+    gzip: bool,
+    check: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(path).map_err(|e| e.to_string())?));
+    let prefix = format!("{}/", metadata::escaped_collection(database));
+    zip.add_directory(&prefix, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+    publish(Output::Zip(&mut zip, &prefix), entries, MongoDumpFormat::ExtendedJsonDirectory, gzip, check)?;
+    zip.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())
+}
+
+enum Output<'a> {
+    Directory(&'a Path),
+    Zip(&'a mut zip::ZipWriter<BufWriter<File>>, &'a str),
+}
+
+impl Output<'_> {
+    fn put(
+        &mut self,
+        filename: &str,
+        gzip: bool,
+        large_file: bool,
+        write: impl FnOnce(&mut dyn Write) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Directory(dir) => write_file(&dir.join(filename), gzip, write),
+            Self::Zip(zip, prefix) => {
+                let method = if gzip { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+                let options =
+                    zip::write::SimpleFileOptions::default().compression_method(method).large_file(large_file);
+                zip.start_file(format!("{prefix}{filename}"), options).map_err(|e| e.to_string())?;
+                write_payload(zip, gzip, write)
+            }
+        }
+    }
+}
+
+fn publish(
+    mut output: Output<'_>,
+    entries: &[PreparedCollection],
+    format: MongoDumpFormat,
     gzip: bool,
     mut check: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    let database_dir = root.join(database);
-    std::fs::create_dir_all(&database_dir).map_err(|e| e.to_string())?;
+    let extended_json = format == MongoDumpFormat::ExtendedJsonDirectory;
     let mut names = std::collections::HashSet::new();
-    for entry in entries {
+    let suffix = if gzip { ".gz" } else { "" };
+    for (index, entry) in entries.iter().enumerate() {
         check()?;
-        let basename = metadata::escaped_collection(&entry.metadata.collection_name);
-        let filesystem_key = if cfg!(windows) { basename.to_lowercase() } else { basename.clone() };
+        let mut basename = metadata::escaped_collection(&entry.metadata.collection_name);
+        let filesystem_key =
+            if extended_json || cfg!(windows) { basename.to_ascii_lowercase() } else { basename.clone() };
         if !names.insert(filesystem_key) {
-            return Err("Collection names collide on this filesystem; use archive format".into());
+            if !extended_json {
+                return Err("Collection names collide on this filesystem; use archive format".into());
+            }
+            // A valid escaped name never contains %24 (collection names cannot contain '$').
+            // Truncated names can contain it after a 208-byte prefix, not at the beginning.
+            basename = format!("%24{index}");
         }
-        let suffix = if gzip { ".gz" } else { "" };
-        write_file(&database_dir.join(format!("{basename}.metadata.json{suffix}")), gzip, |writer| {
-            writer.write_all(entry.metadata.to_json()?.as_bytes()).map_err(|e| e.to_string())
+        output.put(&format!("{basename}.metadata.json{suffix}"), gzip, false, |writer| {
+            let json = if extended_json { entry.metadata.to_extended_json()? } else { entry.metadata.to_json()? };
+            writer.write_all(json.as_bytes()).map_err(|e| e.to_string())
         })?;
         if let Some(path) = &entry.path {
-            write_file(&database_dir.join(format!("{basename}.bson{suffix}")), gzip, |writer| {
-                copy_stream(&mut *reader(path, false)?, writer, &mut check)
+            output.put(&format!("{basename}{}{suffix}", format.directory_extension()), gzip, true, |writer| {
+                let mut input = reader(path, false)?;
+                if extended_json {
+                    extended_json::encode(&mut *input, writer, &mut check)
+                } else {
+                    copy_stream(&mut *input, writer, &mut check)
+                }
             })?;
         }
     }

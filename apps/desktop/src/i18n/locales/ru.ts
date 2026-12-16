@@ -9157,6 +9157,8 @@ export default withEnglishFallback({
     format: "Формат",
     archive: "Архив MongoDB",
     directory: "Каталог дампа MongoDB",
+    extendedJsonDirectory: "Каталог Extended JSON",
+    extractExtendedJsonZip: "Распакуйте ZIP с резервной копией и выберите распакованную папку.",
     gzip: "Gzip",
     source: "Источник резервной копии",
     readSource: "Прочитать резервную копию",

@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::path::{Component, Path as FilePath, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +45,7 @@ pub async fn catalog(
 
 fn upload_path(root: &FilePath, filename: &str) -> Result<PathBuf, AppError> {
     let path = FilePath::new(filename);
-    if filename.is_empty()
+    if filename.split('/').any(|part| part.is_empty() || matches!(part, "." | ".."))
         || filename.contains(['\\', ':', '\0'])
         || path.components().any(|c| !matches!(c, Component::Normal(_)))
     {
@@ -108,16 +110,15 @@ async fn receive_source(
                 }
                 let filename =
                     field.file_name().ok_or_else(|| AppError::from("Missing dump filename".to_string()))?.to_string();
-                if format.is_none() {
-                    return Err(AppError::bad_request("Dump format must precede files"));
-                }
+                let current_format: MongoDumpFormat =
+                    format.ok_or_else(|| AppError::bad_request("Dump format must precede files"))?;
                 if !acquiring
-                    && format == Some(MongoDumpFormat::Directory)
+                    && current_format.is_directory()
                     && !filename.ends_with(".metadata.json")
                     && !filename.ends_with(".metadata.json.gz")
                 {
                     return Err(AppError::bad_request(
-                        "Directory preview accepts metadata only; upload BSON after confirmation",
+                        "Directory preview accepts metadata only; upload collection data after confirmation",
                     ));
                 }
                 if acquiring && request.is_none() {
@@ -152,7 +153,7 @@ async fn receive_source(
                     if expected_size.is_some_and(|size| file_bytes > size) {
                         return Err(AppError::bad_request("File size changed after preview"));
                     }
-                    let limit = if !acquiring && format == Some(MongoDumpFormat::Directory) {
+                    let limit = if !acquiring && current_format.is_directory() {
                         32 * 1024 * 1024
                     } else {
                         crate::web_body_limit_bytes()
@@ -216,34 +217,27 @@ async fn receive_source(
         let preview = mongodb_dump::attach_mongodb_restore_upload(&request, upload).await.map_err(AppError::from)?;
         return Ok(Json(serde_json::to_value(preview).map_err(|e| AppError::from(e.to_string()))?));
     }
-    if format == MongoDumpFormat::Directory {
+    if format.is_directory() {
         let manifest = manifest.ok_or_else(|| AppError::bad_request("Directory preview requires a file manifest"))?;
         let expected = manifest
             .iter()
             .filter(|f| f.path.ends_with(".metadata.json") || f.path.ends_with(".metadata.json.gz"))
-            .collect::<Vec<_>>();
+            .map(|f| (f.path.as_str(), f.size_bytes))
+            .collect::<std::collections::HashMap<_, _>>();
         if expected.len() != paths.len()
             || paths.iter().any(|(name, path)| {
-                !expected
-                    .iter()
-                    .any(|f| f.path == *name && std::fs::metadata(path).is_ok_and(|m| m.len() == f.size_bytes))
+                std::fs::metadata(path).ok().map(|m| m.len()).as_ref() != expected.get(name.as_str())
             })
         {
             return Err(AppError::bad_request("Uploaded metadata does not match the file manifest"));
         }
-        let preview =
-            mongodb_dump::prepare_mongodb_directory_catalog(upload, manifest, gzip).await.map_err(AppError::from)?;
+        let preview = mongodb_dump::prepare_mongodb_directory_catalog(upload, manifest, format, gzip)
+            .await
+            .map_err(AppError::from)?;
         return Ok(Json(serde_json::to_value(preview).map_err(|e| AppError::from(e.to_string()))?));
     }
-    let path = match format {
-        MongoDumpFormat::Archive if paths.len() == 1 => paths[0].1.clone(),
-        MongoDumpFormat::Archive => return Err(AppError::from("Archive restore accepts one file".to_string())),
-        MongoDumpFormat::Directory => {
-            if paths.iter().any(|(name, _)| FilePath::new(name).components().count() < 2) {
-                return Err(AppError::from("Directory uploads require database-relative paths".to_string()));
-            }
-            upload.path().to_owned()
-        }
+    let [(_, path)] = paths.as_slice() else {
+        return Err(AppError::bad_request("Archive restore accepts one file"));
     };
     let preview = mongodb_dump::prepare_owned_mongodb_restore_source(
         MongoRestoreSourceRequest { path: path.to_string_lossy().into_owned(), format, gzip },
@@ -277,6 +271,11 @@ enum Task {
     Restore(MongoDatabaseRestoreRequest),
 }
 
+fn task_cancelled(id: &str) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    let id = id.to_owned();
+    Box::pin(async move { transfer::is_cancelled(&id).await })
+}
+
 async fn start_task(state: Arc<WebState>, task: Task) -> Result<Json<serde_json::Value>, AppError> {
     let id = match &task {
         Task::Dump(request, _) => &request.task_id,
@@ -305,32 +304,18 @@ async fn start_task(state: Arc<WebState>, task: Task) -> Result<Json<serde_json:
         };
         let result = match task {
             Task::Dump(request, file) => {
-                let result = mongodb_dump::dump_mongodb_database(
-                    &state.app,
-                    &request,
-                    |id| {
-                        let id = id.to_string();
-                        Box::pin(async move { transfer::is_cancelled(&id).await })
-                    },
-                    &mut callback,
-                )
-                .await;
+                let result = if request.format == MongoDumpFormat::ExtendedJsonDirectory {
+                    mongodb_dump::dump_mongodb_database_zip(&state.app, &request, task_cancelled, &mut callback).await
+                } else {
+                    mongodb_dump::dump_mongodb_database(&state.app, &request, task_cancelled, &mut callback).await
+                };
                 if result.is_ok() {
                     state.export_files.write().await.insert(task_id.clone(), file);
                 }
                 result
             }
             Task::Restore(request) => {
-                mongodb_dump::restore_mongodb_database(
-                    &state.app,
-                    &request,
-                    |id| {
-                        let id = id.to_string();
-                        Box::pin(async move { transfer::is_cancelled(&id).await })
-                    },
-                    &mut callback,
-                )
-                .await
+                mongodb_dump::restore_mongodb_database(&state.app, &request, task_cancelled, &mut callback).await
             }
         };
         if let Err(error) = result {
@@ -357,12 +342,14 @@ pub async fn start_dump(
     Json(body): Json<DumpWrapper>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let mut request = body.request;
-    if request.format != MongoDumpFormat::Archive {
-        return Err(AppError::from("Web database exports use MongoDB archive format".to_string()));
-    }
+    let ext = match request.format {
+        MongoDumpFormat::Archive if request.gzip => "archive.gz",
+        MongoDumpFormat::Archive => "archive",
+        MongoDumpFormat::ExtendedJsonDirectory => "zip",
+        MongoDumpFormat::Directory => return Err(AppError::bad_request("Web BSON backups use MongoDB archive format")),
+    };
     let tmp = state.data_dir.join("tmp");
     tokio::fs::create_dir_all(&tmp).await.map_err(|e| AppError::from(e.to_string()))?;
-    let ext = if request.gzip { "archive.gz" } else { "archive" };
     let filename = export_download_filename(&request.file_path, &request.database, ext);
     request.file_path =
         tmp.join(format!("mongo_database_{}.{ext}", uuid::Uuid::new_v4())).to_string_lossy().into_owned();

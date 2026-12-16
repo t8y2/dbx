@@ -6,6 +6,18 @@ import type { DataGridSaveGuard } from "@/lib/backend/tauri";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { coerceDataGridCellValue, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { focusDataGridEditorWithoutScrolling, preserveDataGridScrollPosition } from "@/lib/dataGrid/dataGridEditorFocus";
+import {
+  canRevertDataGridSavedBatch,
+  clearDataGridSavedRevertHistoryForTab,
+  dataGridSavedRevertReasonKey,
+  dataGridSavedRevertScopeKey,
+  getDataGridSavedBatchesForTab,
+  pushDataGridSavedBatch,
+  removeDataGridSavedBatch,
+  resolveSavedRevertUnavailableReason,
+  type DataGridSavedBatchRecord,
+  type DataGridSavedRevertUnavailableReason,
+} from "@/lib/dataGrid/dataGridSavedRevertHistory";
 import { normalizeDataGridSaveError } from "@/lib/dataGrid/dataGridSql";
 import { isOpaqueAggregateStateColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { findColumnIndexByName, findColumnMetadata } from "@/lib/dataGrid/columnNameMatch";
@@ -117,6 +129,14 @@ export interface DataGridSaveConfirmationRequest {
   statements: string[];
 }
 
+export interface DataGridRevertConfirmationRequest {
+  batch: DataGridSavedBatchRecord;
+}
+
+export type DataGridRevertSavedChangeResult = { status: "reverted"; batch: DataGridSavedBatchRecord; affectedRows?: number } | { status: "cancelled" } | { status: "blocked"; reason: string } | { status: "conflict"; message: string } | { status: "error"; message: string };
+
+export { clearDataGridSavedRevertHistoryForTab, getDataGridSavedBatchesForTab, type DataGridSavedBatchRecord, type DataGridSavedRevertUnavailableReason };
+
 export interface UseDataGridEditorOptions {
   result: ComputedRef<{ columns: string[]; rows: CellValue[][]; column_types?: string[] }>;
   editable: ComputedRef<boolean | undefined>;
@@ -152,6 +172,8 @@ export interface UseDataGridEditorOptions {
   confirmDangerousRowDeletion?: ComputedRef<boolean>;
   /** Optional operator review before a save is executed. Auto-save never bypasses it. */
   confirmSaveRequest?: ComputedRef<((request: DataGridSaveConfirmationRequest) => Promise<boolean>) | undefined>;
+  /** Optional operator review before reverting an already-saved batch. */
+  confirmRevertSavedChange?: ComputedRef<((request: DataGridRevertConfirmationRequest) => Promise<boolean>) | undefined>;
   /** `生成 SQL 时包含数据库名` — qualify saved tables with their database. */
   includeDatabaseNameInSaveSql?: ComputedRef<boolean>;
   initialEditColumn?: ComputedRef<number>;
@@ -311,9 +333,14 @@ let saveInstanceSeq = 0;
 let saveRecordSeq = 0;
 /** Bumped on every registry change: grids read the non-reactive map through it. */
 const pendingSavesVersion = ref(0);
+const savedRevertHistoryVersion = ref(0);
 
 function touchPendingSaves() {
   pendingSavesVersion.value++;
+}
+
+function touchSavedRevertHistory() {
+  savedRevertHistoryVersion.value++;
 }
 
 /** Removes one record, keeping the other saves of the same grid alive. */
@@ -397,6 +424,8 @@ export function clearDataGridPendingSnapshotsForTab(tabId: string) {
   }
   staleSaveKeys.forEach((key) => pendingSaves.delete(key));
   touchPendingSaves();
+  clearDataGridSavedRevertHistoryForTab(tabId);
+  touchSavedRevertHistory();
 }
 
 /** Exposed for tests: how many in-flight save records the registry holds. */
@@ -624,10 +653,38 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isSaving.value = busy || isAdoptedRunning();
   };
   const adoptedSave = computed(() => isAdoptedRunning());
+  const isRevertingSavedChange = ref(false);
   const saveError = ref("");
   const previewValidationMessage = ref("");
   const conditionalUpdateExecution = shallowRef<ConditionalUpdateExecution>();
   const isConditionalUpdateActive = computed(() => conditionalUpdateExecution.value !== undefined);
+
+  const currentSavedHistoryKey = () => tabId?.value ?? cacheKey?.value ?? instanceSaveKey;
+  const currentSavedRevertScopeKey = computed(() =>
+    dataGridSavedRevertScopeKey({
+      connectionId: connectionId.value,
+      database: database.value,
+      schema: tableMeta.value?.schema,
+      tableName: tableMeta.value?.tableName,
+      joinedTargetLabels: joinedWriteTargets.value?.map(({ tableMeta: target }) => [target.database, target.schema, target.tableName].filter(Boolean).join(".")),
+    }),
+  );
+  const savedRevertHistory = computed<readonly DataGridSavedBatchRecord[]>(() => {
+    void savedRevertHistoryVersion.value;
+    return getDataGridSavedBatchesForTab(currentSavedHistoryKey(), currentSavedRevertScopeKey.value);
+  });
+  const latestSavedBatch = computed<DataGridSavedBatchRecord | undefined>(() => savedRevertHistory.value[savedRevertHistory.value.length - 1]);
+  const revertSavedDisabledReason = computed<string | undefined>(() => {
+    const latest = latestSavedBatch.value;
+    if (!latest) return undefined;
+    if (latest.unavailableReason) return i18n.global.t(dataGridSavedRevertReasonKey(latest.unavailableReason));
+    if (latest.rollbackStatements.length === 0) return i18n.global.t(dataGridSavedRevertReasonKey("no_rollback_sql"));
+    if (hasPendingChanges.value || editingCell.value) return i18n.global.t("grid.revertSavedPendingChangesFirst");
+    return undefined;
+  });
+  const canRevertSavedChange = computed(() => {
+    return !!editable.value && canRevertDataGridSavedBatch(latestSavedBatch.value) && !hasPendingChanges.value && !editingCell.value && !isSaving.value && !isRevertingSavedChange.value;
+  });
 
   const hasBackendSaveTarget = computed(() => !!connectionId.value && !!tableMeta.value);
   // External JDBC drivers have no batch-transaction path even when their dialect
@@ -2176,8 +2233,15 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       dirtyRows: new Map(stmtOptions.dirtyRows.map(([index, changes]) => [index, new Map(changes)])),
       deletedRows: new Set(stmtOptions.deletedRows),
     });
-    const prepared: Awaited<ReturnType<typeof api.prepareDataGridSave>> = { statements: [], rollbackStatements: [], keylessGuards: [] };
+    const prepared: Awaited<ReturnType<typeof api.prepareDataGridSave>> = {
+      statements: [],
+      rollbackStatements: [],
+      keylessGuards: [],
+      rollbackGuards: [],
+      rollbackExpectedAffectedRows: 0,
+    };
     let rollbackUnavailable = false;
+    let expectedRowsKnown = true;
     for (const group of groups) {
       const part = await api.prepareDataGridSave(group, saveDriverProfile());
       if (part.validationError) return part;
@@ -2187,13 +2251,33 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       }
       prepared.statements.push(...part.statements);
       // A joined save must not advertise a rollback that only restores some tables.
-      if (part.statements.length && !part.rollbackStatements.length) rollbackUnavailable = true;
+      if (part.rollbackUnavailableReason || (part.statements.length && !part.rollbackStatements.length)) {
+        rollbackUnavailable = true;
+        prepared.rollbackUnavailableReason ??= part.rollbackUnavailableReason;
+      }
+      if (part.rollbackBoundStatements?.length || prepared.rollbackBoundStatements) {
+        prepared.rollbackBoundStatements ??= prepared.rollbackStatements.map((sql) => ({ previewSql: sql, sql, blobParameters: [] }));
+        prepared.rollbackBoundStatements.unshift(...(part.rollbackBoundStatements ?? part.rollbackStatements.map((sql) => ({ previewSql: sql, sql, blobParameters: [] }))));
+      }
       prepared.rollbackStatements.unshift(...part.rollbackStatements);
+      prepared.rollbackGuards!.unshift(...(part.rollbackGuards ?? []));
+      if (part.rollbackExpectedAffectedRows === undefined) {
+        expectedRowsKnown = false;
+      } else {
+        prepared.rollbackExpectedAffectedRows = (prepared.rollbackExpectedAffectedRows ?? 0) + part.rollbackExpectedAffectedRows;
+      }
       prepared.keylessGuards!.push(...(part.keylessGuards ?? []));
       if (prepared.executionSchema && part.executionSchema && prepared.executionSchema !== part.executionSchema) throw new Error("Joined source tables require incompatible execution schemas.");
       prepared.executionSchema ??= part.executionSchema;
     }
-    if (rollbackUnavailable) prepared.rollbackStatements = [];
+    if (rollbackUnavailable) {
+      prepared.rollbackStatements = [];
+      prepared.rollbackGuards = [];
+      prepared.rollbackBoundStatements = undefined;
+      prepared.rollbackExpectedAffectedRows = undefined;
+    } else if (!expectedRowsKnown || !prepared.rollbackExpectedAffectedRows) {
+      prepared.rollbackExpectedAffectedRows = undefined;
+    }
     return prepared;
   }
 
@@ -2984,6 +3068,34 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     } catch (e) {
       console.warn("[DBX] failed to record data grid history", e);
     }
+    if (!deleteConflict && preparedSave) {
+      const effectivePrimaryKeys = joinedWriteTargets.value?.length ? (joinedWriteTargets.value.some((target) => target.tableMeta.primaryKeys.length === 0) ? [] : joinedWriteTargets.value.flatMap((target) => target.tableMeta.primaryKeys)) : (stmtOptions?.tableMeta.primaryKeys ?? []);
+      const unavailableReason = resolveSavedRevertUnavailableReason({
+        databaseType: resolvedDatabaseType.value,
+        primaryKeys: effectivePrimaryKeys,
+        rollbackStatements: rollbackStmts,
+        preparedReason: preparedSave.rollbackUnavailableReason,
+      });
+      pushDataGridSavedBatch(currentSavedHistoryKey(), {
+        id: uuid(),
+        savedAt: Date.now(),
+        scopeKey: currentSavedRevertScopeKey.value,
+        tableLabel: tableHistoryTarget(),
+        connectionId: connectionId.value,
+        database: database.value,
+        executionSchema: preparedSave.executionSchema,
+        updates: snapshot.dirtyRows.size,
+        inserts: snapshot.newRows.length,
+        deletes: snapshot.deletedRows.size,
+        statements: stmts,
+        rollbackStatements: unavailableReason ? [] : rollbackStmts,
+        rollbackGuards: unavailableReason ? [] : (preparedSave.rollbackGuards ?? []),
+        rollbackBoundStatements: unavailableReason ? undefined : preparedSave.rollbackBoundStatements?.length ? preparedSave.rollbackBoundStatements : undefined,
+        expectedAffectedRows: unavailableReason ? undefined : preparedSave.rollbackExpectedAffectedRows,
+        unavailableReason,
+      });
+      touchSavedRevertHistory();
+    }
     applyDirtyRowsToResult(snapshot);
     options.onResultPayloadMutated?.();
     let savedRowsRefreshed = false;
@@ -3014,6 +3126,173 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     // These deletes reached a terminal result. Refresh and report the mismatch
     // instead of leaving a missing ROWID queued for an impossible retry.
     if (deleteConflict) saveError.value = deleteConflict;
+  }
+
+  async function recordSavedRevertHistory(batch: DataGridSavedBatchRecord, elapsed: number, historyResult: { affectedRows?: number; success?: boolean; error?: string } = {}) {
+    if (!connectionId.value || !tableMeta.value) return;
+    const connName = connectionStore.getConfig(connectionId.value)?.name || "";
+    const success = historyResult.success ?? true;
+    await historyStore.add({
+      connection_id: connectionId.value,
+      connection_name: connName,
+      database: database.value ?? "",
+      sql: batch.rollbackStatements.join("\n"),
+      execution_time_ms: elapsed,
+      success,
+      error: success ? undefined : historyResult.error,
+      activity_kind: "data_change",
+      operation: "ROLLBACK",
+      target: batch.tableLabel || tableHistoryTarget(),
+      affected_rows: success ? (historyResult.affectedRows ?? batch.expectedAffectedRows ?? batch.rollbackStatements.length) : undefined,
+      details_json: JSON.stringify({
+        reverted_saved_batch_id: batch.id,
+        updates: batch.updates,
+        inserts: batch.inserts,
+        deletes: batch.deletes,
+        statement_count: batch.rollbackStatements.length,
+        error: success ? undefined : historyResult.error,
+      }),
+    });
+  }
+
+  async function revertSavedChange(batchId?: string): Promise<DataGridRevertSavedChangeResult> {
+    if (!editable.value || isSaving.value || isRevertingSavedChange.value) {
+      return { status: "blocked", reason: "" };
+    }
+    if (hasPendingChanges.value || editingCell.value) {
+      const reason = i18n.global.t("grid.revertSavedPendingChangesFirst");
+      saveError.value = reason;
+      return { status: "blocked", reason };
+    }
+    const batch = batchId ? savedRevertHistory.value.find((candidate) => candidate.id === batchId) : latestSavedBatch.value;
+    if (!batch) {
+      return { status: "blocked", reason: "" };
+    }
+    if (!canRevertDataGridSavedBatch(batch)) {
+      const reason = i18n.global.t(dataGridSavedRevertReasonKey(batch.unavailableReason ?? "no_rollback_sql"));
+      saveError.value = reason;
+      return { status: "blocked", reason };
+    }
+    const connection = connectionStore.getConfig(connectionId.value ?? "");
+    if (mysqlDataCharsetEnabled(connection)) {
+      return { status: "blocked", reason: "" };
+    }
+
+    const rollbackSql = batch.rollbackStatements.join("\n");
+    const confirmRevert = options.confirmRevertSavedChange?.value;
+    if (confirmRevert) {
+      const confirmed = await confirmRevert({ batch });
+      if (!confirmed) return { status: "cancelled" };
+    }
+
+    if (connection?.read_only) {
+      if (!(await ensureReadOnlyWriteAccess({ connection, sql: rollbackSql, source: i18n.global.t("readOnlyUnlock.sourceDataEditor"), treatAsMutation: true }))) {
+        return { status: "cancelled" };
+      }
+    }
+
+    const productionAssessment = assessProductionSql(batch.rollbackStatements.join(";\n"), connection, database.value);
+    if (productionAssessment.active && productionAssessment.isMutation) {
+      const confirmed = await productionSafetyStore.requestConfirmation({
+        sql: rollbackSql,
+        connectionName: connection?.name,
+        database: database.value,
+        productionDatabases: productionAssessment.databases,
+        source: i18n.global.t("readOnlyUnlock.sourceDataEditor"),
+      });
+      if (!confirmed) return { status: "cancelled" };
+    }
+
+    if (!editable.value || batch.scopeKey !== currentSavedRevertScopeKey.value) {
+      return { status: "cancelled" };
+    }
+
+    saveError.value = "";
+    isRevertingSavedChange.value = true;
+    const startedAt = Date.now();
+    try {
+      let txnSessionId = manualTransactionSessionId.value;
+      if (options.ensureManualTransactionSession?.value && hasBackendSaveTarget.value) {
+        txnSessionId = await options.ensureManualTransactionSession.value();
+        if (!txnSessionId) throw new Error("Manual transaction session was not initialized");
+      }
+
+      if (batch.rollbackGuards.length > 0 && hasBackendSaveTarget.value) {
+        const guardError = await verifyKeylessGuards(batch.rollbackGuards, batch.executionSchema, txnSessionId);
+        if (guardError) {
+          saveError.value = guardError;
+          options.onSaveConflict?.(guardError);
+          try {
+            await recordSavedRevertHistory(batch, Date.now() - startedAt, { success: false, error: guardError });
+          } catch (historyError) {
+            console.warn("[DBX] failed to record data grid revert history", historyError);
+          }
+          return { status: "conflict", message: guardError };
+        }
+      }
+
+      let apiResult: { affected_rows?: number } | undefined;
+      if (txnSessionId && hasBackendSaveTarget.value) {
+        options.onManualTransactionMutation?.();
+        const results = batch.rollbackBoundStatements?.length
+          ? await api.executeInManualTransaction(txnSessionId, batch.rollbackStatements.join(";\n"), database.value ?? "", batch.executionSchema, undefined, undefined, undefined, undefined, undefined, undefined, undefined, batch.rollbackBoundStatements)
+          : await api.executeInManualTransaction(txnSessionId, batch.rollbackStatements.join(";\n"), database.value ?? "", batch.executionSchema);
+        apiResult = {
+          affected_rows: results.reduce((total, item) => total + (item.affected_rows ?? 0), 0),
+        };
+      } else if (useTransaction.value && batch.rollbackStatements.length > 1 && hasBackendSaveTarget.value) {
+        apiResult = batch.rollbackBoundStatements?.length
+          ? await api.executeInTransaction(connectionId.value!, database.value ?? "", batch.rollbackStatements, batch.executionSchema, undefined, batch.rollbackBoundStatements)
+          : await api.executeInTransaction(connectionId.value!, database.value ?? "", batch.rollbackStatements, batch.executionSchema);
+      } else if (hasBackendSaveTarget.value) {
+        apiResult = batch.rollbackBoundStatements?.length
+          ? await api.executeBatch(connectionId.value!, database.value ?? "", batch.rollbackStatements, batch.executionSchema, undefined, undefined, batch.rollbackBoundStatements)
+          : await api.executeBatch(connectionId.value!, database.value ?? "", batch.rollbackStatements, batch.executionSchema);
+      } else if (onExecuteSql.value) {
+        for (const sqlStmt of batch.rollbackStatements) {
+          await onExecuteSql.value(sqlStmt);
+        }
+      }
+
+      const actualAffectedRows = apiResult?.affected_rows;
+      if (hasBackendSaveTarget.value && batch.expectedAffectedRows !== undefined && typeof actualAffectedRows === "number" && Number.isInteger(actualAffectedRows) && actualAffectedRows !== batch.expectedAffectedRows) {
+        const conflictMessage = i18n.global.t("grid.revertSavedConflictAffectedRows", {
+          actual: actualAffectedRows,
+          expected: batch.expectedAffectedRows,
+        });
+        saveError.value = conflictMessage;
+        options.onSaveConflict?.(conflictMessage);
+        try {
+          await recordSavedRevertHistory(batch, Date.now() - startedAt, { success: false, error: conflictMessage });
+        } catch (historyError) {
+          console.warn("[DBX] failed to record data grid revert history", historyError);
+        }
+        reloadCurrentData();
+        return { status: "conflict", message: conflictMessage };
+      }
+
+      try {
+        await recordSavedRevertHistory(batch, Date.now() - startedAt, { affectedRows: actualAffectedRows });
+      } catch (historyError) {
+        console.warn("[DBX] failed to record data grid revert history", historyError);
+      }
+
+      removeDataGridSavedBatch(currentSavedHistoryKey(), batch.id);
+      touchSavedRevertHistory();
+      reloadCurrentData();
+      return { status: "reverted", batch, affectedRows: actualAffectedRows };
+    } catch (error: unknown) {
+      const message = normalizeDataGridSaveError(databaseType.value, error);
+      saveError.value = message;
+      try {
+        await recordSavedRevertHistory(batch, Date.now() - startedAt, { success: false, error: message });
+      } catch (historyError) {
+        console.warn("[DBX] failed to record data grid revert history", historyError);
+      }
+      return { status: "error", message };
+    } finally {
+      isRevertingSavedChange.value = false;
+    }
   }
 
   function discardChanges() {
@@ -3256,6 +3535,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     restoreRows,
     deleteSelectedRow,
     saveChanges,
+    revertSavedChange,
+    isRevertingSavedChange,
+    savedRevertHistory,
+    latestSavedBatch,
+    canRevertSavedChange,
+    revertSavedDisabledReason,
     executeConditionalUpdate,
     cancelConditionalUpdate,
     discardChanges,

@@ -60,6 +60,12 @@ const POSTGRES_CTID_STALE_ROW_ERROR: &str = "Cannot safely update or delete this
 /// BLOB-backed and behave the same, so a keyless row predicate — which matches
 /// every result column value — cannot carry one of them.
 const DAMENG_KEYLESS_BINARY_LOB_ERROR: &str = "Cannot safely update or delete this row: the table has no primary key, and Dameng cannot compare binary LOB values, so Dbx cannot build a condition that targets it. Add a primary key or unique index, or exclude the binary LOB column from the query, before editing.";
+const ROLLBACK_CONFLICT_ERROR: &str = "Cannot revert saved change: the target row was concurrently modified or deleted by another session. Refresh the table data to inspect the latest values.";
+const ROLLBACK_AMBIGUOUS_ERROR: &str = "Cannot revert saved change: more than one row matches the revert condition. Refresh the table data before trying again.";
+const ROLLBACK_DELETED_ROW_CONFLICT_ERROR: &str =
+    "Cannot revert saved deletion: a row with the same primary key already exists in the table.";
+const ROLLBACK_PK_CONFLICT_ERROR: &str =
+    "Cannot revert primary key edit: another row already occupies the original primary key.";
 
 /// Row budget for one statement. It binds only the predicate shapes that cannot
 /// merge into an `IN` run (a compound key stays one OR-ed part per row) and the
@@ -457,6 +463,18 @@ pub struct DataGridSavePreparation {
     pub keyless_guards: Vec<DataGridSaveGuard>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bound_statements: Vec<dbx_types::types::BlobBoundStatement>,
+    /// Optimistic-concurrency checks that must pass before executing `rollback_statements`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rollback_guards: Vec<DataGridSaveGuard>,
+    /// Expected total affected rows when `rollback_statements` executes cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_expected_affected_rows: Option<u32>,
+    /// Machine-readable reason when saved-change revert in DataGrid is disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_unavailable_reason: Option<String>,
+    /// Bound BLOB statements for `rollback_statements` when the dialect requires BLOB binding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rollback_bound_statements: Vec<dbx_types::types::BlobBoundStatement>,
 }
 
 pub fn prepare_data_grid_save(options: DataGridSaveStatementOptions) -> DataGridSavePreparation {
@@ -481,6 +499,10 @@ pub fn prepare_data_grid_save_for_driver_profile(
             ),
             keyless_guards: Vec::new(),
             bound_statements: Vec::new(),
+            rollback_guards: Vec::new(),
+            rollback_expected_affected_rows: None,
+            rollback_unavailable_reason: None,
+            rollback_bound_statements: Vec::new(),
         };
     }
 
@@ -493,6 +515,7 @@ pub fn prepare_data_grid_save_for_driver_profile(
             Ok((statements, rollback)) => (None, statements, rollback),
             Err(error) => (Some(error), Vec::new(), Vec::new()),
         };
+        let rollback_unavailable_reason = (!statements.is_empty()).then(|| "unsupported_engine".to_string());
         return DataGridSavePreparation {
             validation_error,
             statements,
@@ -500,6 +523,10 @@ pub fn prepare_data_grid_save_for_driver_profile(
             execution_schema: None,
             keyless_guards,
             bound_statements: Vec::new(),
+            rollback_guards: Vec::new(),
+            rollback_expected_affected_rows: None,
+            rollback_unavailable_reason,
+            rollback_bound_statements: Vec::new(),
         };
     }
     let mut bound_statements = Vec::new();
@@ -508,13 +535,18 @@ pub fn prepare_data_grid_save_for_driver_profile(
     if !bound_statements.iter().any(|statement| !statement.blob_parameters.is_empty()) {
         bound_statements.clear();
     }
+    let rollback_plan = build_data_grid_rollback_plan(&options, driver_profile, !statements.is_empty());
     DataGridSavePreparation {
         validation_error: None,
         statements,
-        rollback_statements: build_data_grid_rollback_statements(&options, driver_profile),
+        rollback_statements: rollback_plan.statements,
         execution_schema: data_grid_save_execution_schema(options.database_type, driver_profile, &options.table_meta),
         keyless_guards,
         bound_statements,
+        rollback_guards: rollback_plan.guards,
+        rollback_expected_affected_rows: rollback_plan.expected_affected_rows,
+        rollback_unavailable_reason: rollback_plan.unavailable_reason,
+        rollback_bound_statements: rollback_plan.bound_statements,
     }
 }
 
@@ -2255,32 +2287,245 @@ fn build_data_grid_save_statements(
     statements
 }
 
-fn build_data_grid_rollback_statements(
+struct DataGridRollbackPlan {
+    statements: Vec<String>,
+    guards: Vec<DataGridSaveGuard>,
+    expected_affected_rows: Option<u32>,
+    unavailable_reason: Option<String>,
+    bound_statements: Vec<dbx_types::types::BlobBoundStatement>,
+}
+
+fn has_reliable_primary_key_for_rollback(
     options: &DataGridSaveStatementOptions,
-    driver_profile: Option<&str>,
-) -> Vec<String> {
-    if options.database_type == Some(DatabaseType::Tdengine) {
-        return build_tdengine_data_grid_rollback_statements(options);
-    }
-    if options.database_type == Some(DatabaseType::Salesforce) {
-        return build_salesforce_data_grid_rollback_statements(options);
-    }
-    if uses_iotdb_table_model_save(options) {
-        return build_iotdb_data_grid_rollback_statements(options);
+    save_columns: &[Option<String>],
+) -> bool {
+    if options.table_meta.primary_keys.is_empty() {
+        return false;
     }
     if options.database_type == Some(DatabaseType::ClickHouse) {
+        return false;
+    }
+    if is_postgres_ctid_primary_keys(options.database_type, &options.table_meta.primary_keys) {
+        return false;
+    }
+    if options.table_meta.primary_keys.iter().any(|pk| is_synthetic_row_id(options.database_type, Some(pk))) {
+        return false;
+    }
+    options
+        .table_meta
+        .primary_keys
+        .iter()
+        .all(|pk| find_column_index(options.database_type, save_columns, pk).is_some())
+}
+
+fn has_missing_writable_columns_for_deleted_row(
+    options: &DataGridSaveStatementOptions,
+    save_columns: &[Option<String>],
+) -> bool {
+    let Some(table_columns) = options.table_meta.columns.as_deref() else {
+        return false;
+    };
+    if table_columns.is_empty() {
+        return false;
+    }
+    table_columns.iter().any(|col| {
+        !is_synthetic_row_id(options.database_type, Some(&col.name))
+            && !is_grid_insert_omitted_column(options.database_type, Some(col), Some(&col.name), false)
+            && find_column_index(options.database_type, save_columns, &col.name).is_none()
+    })
+}
+
+fn build_insert_rollback_guard_predicate(
+    options: &DataGridSaveStatementOptions,
+    save_columns: &[Option<String>],
+    row: &[Value],
+    column_info: &[DataGridColumnInfo],
+) -> String {
+    let pk_set: HashSet<String> = options.table_meta.primary_keys.iter().map(|pk| normalize_column_name(pk)).collect();
+    let mut parts = vec![build_primary_key_where(
+        options.database_type,
+        &options.table_meta.primary_keys,
+        save_columns,
+        row,
+        column_info,
+        options.identifier_quote.as_deref(),
+    )];
+    for (index, column) in save_columns.iter().enumerate() {
+        let Some(column) = column.as_deref() else {
+            continue;
+        };
+        if pk_set.contains(&normalize_column_name(column)) || is_synthetic_row_id(options.database_type, Some(column)) {
+            continue;
+        }
+        let info = column_info_for(column_info, column);
+        if is_grid_insert_omitted_column(options.database_type, info, Some(column), false) {
+            continue;
+        }
+        let value = row.get(index).unwrap_or(&Value::Null);
+        if value.is_null() || empty_string_saves_as_null(value, info) {
+            continue;
+        }
+        parts.push(build_save_column_predicate(
+            options.database_type,
+            column,
+            value,
+            info,
+            true,
+            options.identifier_quote.as_deref(),
+        ));
+    }
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" AND ")
+}
+
+fn build_insert_rollback_row_where(
+    options: &DataGridSaveStatementOptions,
+    save_columns: &[Option<String>],
+    row: &[Value],
+    column_info: &[DataGridColumnInfo],
+    has_reliable_pk: bool,
+) -> Option<String> {
+    if matches!(options.database_type, Some(DatabaseType::Mysql | DatabaseType::StarRocks | DatabaseType::Firebird)) {
+        return build_mysql_insert_rollback_where(options, save_columns, row, column_info);
+    }
+    if has_reliable_pk {
+        for primary_key in &options.table_meta.primary_keys {
+            let index = find_column_index(options.database_type, save_columns, primary_key)?;
+            let value = row.get(index).unwrap_or(&Value::Null);
+            let info = column_info_for(column_info, primary_key);
+            if value.is_null()
+                || empty_string_saves_as_null(value, info)
+                || info.is_some_and(|column| is_non_identity_generated_column(Some(column)))
+            {
+                return None;
+            }
+        }
+        let predicates = save_columns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, column)| {
+                let column = column.as_deref()?;
+                if is_synthetic_row_id(options.database_type, Some(column)) {
+                    return None;
+                }
+                let info = column_info_for(column_info, column);
+                if is_grid_insert_omitted_column(options.database_type, info, Some(column), false) {
+                    return None;
+                }
+                let value = row.get(index).unwrap_or(&Value::Null);
+                // Omitted NULL columns with server defaults/generators are populated on INSERT.
+                if value.is_null()
+                    && info.is_some_and(|col| col.column_default.is_some() || is_auto_generated_column(col))
+                {
+                    return None;
+                }
+                Some(build_save_column_predicate(
+                    options.database_type,
+                    column,
+                    value,
+                    info,
+                    true,
+                    options.identifier_quote.as_deref(),
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        return (!predicates.is_empty()).then_some(predicates);
+    }
+    let where_clause = build_save_row_where(
+        options.database_type,
+        save_columns,
+        row,
+        column_info,
+        options.identifier_quote.as_deref(),
+    );
+    (!where_clause.is_empty()).then_some(where_clause)
+}
+
+fn build_rollback_bound_statements(
+    database_type: Option<DatabaseType>,
+    statements: &[String],
+) -> Vec<dbx_types::types::BlobBoundStatement> {
+    if database_type != Some(DatabaseType::OceanbaseOracle) {
         return Vec::new();
+    }
+    let bound: Vec<dbx_types::types::BlobBoundStatement> = statements
+        .iter()
+        .map(|preview| {
+            let (rewritten, blobs) = oceanbase_blob_literals(preview, true);
+            dbx_types::types::BlobBoundStatement {
+                preview_sql: preview.clone(),
+                sql: if blobs.is_empty() { preview.clone() } else { rewritten },
+                blob_parameters: blobs.into_iter().map(str::to_string).collect(),
+            }
+        })
+        .collect();
+    if bound.iter().any(|statement| !statement.blob_parameters.is_empty()) {
+        bound
+    } else {
+        Vec::new()
+    }
+}
+
+fn build_data_grid_rollback_plan(
+    options: &DataGridSaveStatementOptions,
+    driver_profile: Option<&str>,
+    has_forward_statements: bool,
+) -> DataGridRollbackPlan {
+    if options.database_type == Some(DatabaseType::Tdengine) {
+        return DataGridRollbackPlan {
+            statements: build_tdengine_data_grid_rollback_statements(options),
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: has_forward_statements.then(|| "unsupported_engine".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if options.database_type == Some(DatabaseType::Salesforce) {
+        return DataGridRollbackPlan {
+            statements: build_salesforce_data_grid_rollback_statements(options),
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: has_forward_statements.then(|| "unsupported_engine".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if uses_iotdb_table_model_save(options) {
+        return DataGridRollbackPlan {
+            statements: build_iotdb_data_grid_rollback_statements(options),
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: has_forward_statements.then(|| "unsupported_engine".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if options.database_type == Some(DatabaseType::ClickHouse) {
+        return DataGridRollbackPlan {
+            statements: Vec::new(),
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: has_forward_statements.then(|| "missing_primary_key".to_string()),
+            bound_statements: Vec::new(),
+        };
     }
 
     let save_columns = effective_columns(options);
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    let has_reliable_pk = has_reliable_primary_key_for_rollback(options, &save_columns);
     // Partial undo would misrepresent a deleted row whose identity cannot be restored.
     if !options.deleted_rows.is_empty()
         && !supports_overriding_system_value(options.database_type)
         && column_info.iter().any(|column| is_generated_always_identity_column(Some(column)))
     {
-        return Vec::new();
+        return DataGridRollbackPlan {
+            statements: Vec::new(),
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: has_forward_statements
+                .then(|| if has_reliable_pk { "unrestorable_deleted_row" } else { "missing_primary_key" }.to_string()),
+            bound_statements: Vec::new(),
+        };
     }
+
     let schema = crate::sql_dialect::table_data_schema(
         options.database_type,
         driver_profile,
@@ -2288,31 +2533,52 @@ fn build_data_grid_rollback_statements(
     );
     let table = data_grid_save_table_name(options, schema);
     let mut statements = Vec::new();
+    let mut guards = Vec::new();
+    let mut expected_rows = 0u32;
+    let mut inserted_pk_predicates = HashSet::new();
+    let mut deleted_pk_predicates = HashSet::new();
     let postgres_ctid_identity = is_postgres_ctid_primary_keys(options.database_type, &options.table_meta.primary_keys)
         && find_column_index(options.database_type, &save_columns, DBX_ROWID_COLUMN).is_some();
 
     for row in &options.new_rows {
-        // Server-generated keys are unknown; never invent an undo predicate from
-        // the unset draft values. Reuse the existing key-based rollback guard.
-        let where_clause = if matches!(
-            options.database_type,
-            Some(DatabaseType::Mysql | DatabaseType::StarRocks | DatabaseType::Firebird)
-        ) {
-            build_mysql_insert_rollback_where(options, &save_columns, row, column_info)
-        } else {
-            let where_clause = build_save_row_where(
+        let where_clause = build_insert_rollback_row_where(options, &save_columns, row, column_info, has_reliable_pk);
+        // Returning only the other undo statements would present a partial rollback as complete.
+        let Some(where_clause) = where_clause else {
+            return DataGridRollbackPlan {
+                statements: Vec::new(),
+                guards: Vec::new(),
+                expected_affected_rows: None,
+                unavailable_reason: has_forward_statements
+                    .then(|| if has_reliable_pk { "generated_insert_key" } else { "missing_primary_key" }.to_string()),
+                bound_statements: Vec::new(),
+            };
+        };
+        statements
+            .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
+        if has_reliable_pk {
+            let pk_where = build_primary_key_where(
                 options.database_type,
+                &options.table_meta.primary_keys,
                 &save_columns,
                 row,
                 column_info,
                 options.identifier_quote.as_deref(),
             );
-            (!where_clause.is_empty()).then_some(where_clause)
-        };
-        // Returning only the other undo statements would present a partial rollback as complete.
-        let Some(where_clause) = where_clause else { return Vec::new() };
-        statements
-            .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
+            inserted_pk_predicates.insert(pk_where);
+            let guard_predicate = build_insert_rollback_guard_predicate(options, &save_columns, row, column_info);
+            if !guard_predicate.is_empty() {
+                guards.push(DataGridSaveGuard {
+                    sql: format!(
+                        "SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({guard_predicate})"
+                    ),
+                    max_matched_rows: 1,
+                    min_matched_rows: 1,
+                    message: ROLLBACK_AMBIGUOUS_ERROR.to_string(),
+                    min_message: Some(ROLLBACK_CONFLICT_ERROR.to_string()),
+                });
+            }
+            expected_rows = expected_rows.saturating_add(1);
+        }
     }
 
     let batch_mysql_writes = supports_mysql_data_grid_batch(options);
@@ -2322,6 +2588,29 @@ fn build_data_grid_rollback_statements(
         let Some(row) = options.rows.get(*row_index) else {
             continue;
         };
+        if has_reliable_pk {
+            let pk_where = build_primary_key_where(
+                options.database_type,
+                &options.table_meta.primary_keys,
+                &save_columns,
+                row,
+                column_info,
+                options.identifier_quote.as_deref(),
+            );
+            if !pk_where.is_empty() {
+                deleted_pk_predicates.insert(pk_where.clone());
+                if !inserted_pk_predicates.contains(&pk_where) {
+                    guards.push(DataGridSaveGuard {
+                        sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({pk_where})"),
+                        max_matched_rows: 0,
+                        min_matched_rows: 0,
+                        message: ROLLBACK_DELETED_ROW_CONFLICT_ERROR.to_string(),
+                        min_message: None,
+                    });
+                }
+            }
+            expected_rows = expected_rows.saturating_add(1);
+        }
         if options.database_type == Some(DatabaseType::Hive) {
             if let Some(statement) = build_hive_values_insert(options, &table, &save_columns, row, false, false) {
                 statements.push(data_grid_statement(options.database_type, statement));
@@ -2456,7 +2745,7 @@ fn build_data_grid_rollback_statements(
                 options.identifier_quote.as_deref(),
             )
         };
-        let mut predicates = vec![rollback_identity];
+        let mut predicates = vec![rollback_identity.clone()];
         if !postgres_ctid_identity {
             predicates.extend(writable_changes.iter().map(|((_, value), column)| {
                 build_save_column_predicate(
@@ -2469,16 +2758,102 @@ fn build_data_grid_rollback_statements(
                 )
             }));
         }
+        let where_clause = predicates.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" AND ");
         statements.push(data_grid_statement(
             options.database_type,
-            format!(
-                "UPDATE {table} SET {sets} WHERE {}",
-                predicates.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" AND ")
-            ),
+            format!("UPDATE {table} SET {sets} WHERE {where_clause}"),
         ));
+        if has_reliable_pk {
+            if !where_clause.is_empty() {
+                guards.push(DataGridSaveGuard {
+                    sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({where_clause})"),
+                    max_matched_rows: 1,
+                    min_matched_rows: 1,
+                    message: ROLLBACK_AMBIGUOUS_ERROR.to_string(),
+                    min_message: Some(ROLLBACK_CONFLICT_ERROR.to_string()),
+                });
+            }
+            let before_pk_where = build_primary_key_where(
+                options.database_type,
+                &options.table_meta.primary_keys,
+                &save_columns,
+                row,
+                column_info,
+                options.identifier_quote.as_deref(),
+            );
+            if !before_pk_where.is_empty()
+                && before_pk_where != rollback_identity
+                && !inserted_pk_predicates.contains(&before_pk_where)
+                && !deleted_pk_predicates.contains(&before_pk_where)
+            {
+                guards.push(DataGridSaveGuard {
+                    sql: format!(
+                        "SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({before_pk_where})"
+                    ),
+                    max_matched_rows: 0,
+                    min_matched_rows: 0,
+                    message: ROLLBACK_PK_CONFLICT_ERROR.to_string(),
+                    min_message: None,
+                });
+            }
+            expected_rows = expected_rows.saturating_add(1);
+        }
     }
 
-    statements
+    if !has_forward_statements {
+        return DataGridRollbackPlan {
+            statements,
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: None,
+            bound_statements: Vec::new(),
+        };
+    }
+    if options.database_type == Some(DatabaseType::Hive) {
+        return DataGridRollbackPlan {
+            statements,
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: Some("unsupported_engine".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if !has_reliable_pk {
+        return DataGridRollbackPlan {
+            statements,
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: Some("missing_primary_key".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if !options.deleted_rows.is_empty() && has_missing_writable_columns_for_deleted_row(options, &save_columns) {
+        return DataGridRollbackPlan {
+            statements,
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: Some("unrestorable_deleted_row".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+    if statements.is_empty() {
+        return DataGridRollbackPlan {
+            statements,
+            guards: Vec::new(),
+            expected_affected_rows: None,
+            unavailable_reason: Some("unsupported_engine".to_string()),
+            bound_statements: Vec::new(),
+        };
+    }
+
+    let bound_statements = build_rollback_bound_statements(options.database_type, &statements);
+    DataGridRollbackPlan {
+        statements,
+        guards,
+        expected_affected_rows: (expected_rows > 0).then_some(expected_rows),
+        unavailable_reason: None,
+        bound_statements,
+    }
 }
 
 fn supports_mysql_data_grid_batch(options: &DataGridSaveStatementOptions) -> bool {
@@ -3157,6 +3532,11 @@ pub fn format_grid_sql_literal_with_spatial(
             return literal;
         }
     }
+    if is_sqlite_binary_literal_column(database_type, column_info) {
+        if let Some(literal) = format_sqlite_binary_literal_text(&text) {
+            return literal;
+        }
+    }
     if is_oracle_raw_literal_column(database_type, column_info) {
         if let Some(literal) = format_oracle_raw_literal_text(&text) {
             return literal;
@@ -3737,6 +4117,28 @@ fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
     }
 }
 
+fn is_sqlite_binary_literal_column(
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+) -> bool {
+    is_sqlite_literal_database(database_type)
+        && column_info.is_some_and(|column| {
+            let normalized = column.data_type.trim().trim_matches('"').to_ascii_lowercase();
+            let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
+            matches!(base, "blob" | "binary" | "varbinary")
+        })
+}
+
+fn format_sqlite_binary_literal_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
+    if hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("X'{hex}'"))
+    } else {
+        None
+    }
+}
+
 fn is_oracle_raw_literal_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
     is_oracle_temporal_literal_database(database_type)
         && column_info.map(|column| is_oracle_raw_column_type(&column.data_type)).unwrap_or(false)
@@ -4284,6 +4686,9 @@ fn build_save_column_predicate(
         format!("{ident} IS NULL")
     } else if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
         predicate
+    } else if is_oracle_temporal_literal_database(database_type) && value.as_str() == Some("") {
+        // Oracle stores empty VARCHAR2/CHAR strings as NULL; `col = ''` never matches.
+        format!("{ident} IS NULL")
     } else if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
         format!(
             "BINARY {ident} = {}",
@@ -15952,5 +16357,328 @@ mod tests {
             copy_updates,
             vec!["ALTER TABLE `metrics` UPDATE `label` = 'after' WHERE `code` = toFloat32(0.000001);"]
         );
+    }
+
+    #[test]
+    fn saved_revert_preserves_exact_null_whitespace_decimal_bigint_temporal_and_binary_values() {
+        // MySQL: NULL <-> '', leading/trailing spaces, DECIMAL(18,6), BIGINT > 2^53, DATETIME(6), BLOB
+        let mysql = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("app".to_string()),
+                table_name: "ledger".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "BIGINT", false, None),
+                    column("note_null", "VARCHAR(64)", true, None),
+                    column("note_space", "VARCHAR(64)", true, None),
+                    column("amount", "DECIMAL(18,6)", true, None),
+                    column("created_at", "DATETIME(6)", true, None),
+                    column("payload", "BLOB", true, None),
+                ]),
+            },
+            columns: vec![
+                "id".to_string(),
+                "note_null".to_string(),
+                "note_space".to_string(),
+                "amount".to_string(),
+                "created_at".to_string(),
+                "payload".to_string(),
+            ],
+            source_columns: None,
+            rows: vec![vec![
+                json!("9007199254740993"),
+                Value::Null,
+                json!("  keep  "),
+                json!("123456789012.345678"),
+                json!("2026-05-01 12:34:56.123456"),
+                json!("0x00ff0102"),
+            ]],
+            dirty_rows: vec![(
+                0,
+                vec![
+                    (1, json!("")),
+                    (2, json!(" ")),
+                    (3, json!("0.000001")),
+                    (4, json!("2026-05-02 00:00:00.000000")),
+                    (5, json!("0x")),
+                ],
+            )],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: true,
+        });
+
+        assert_eq!(mysql.validation_error, None);
+        assert_eq!(mysql.rollback_unavailable_reason, None);
+        assert_eq!(mysql.rollback_expected_affected_rows, Some(1));
+        assert_eq!(
+            mysql.rollback_statements,
+            vec![
+                "UPDATE `app`.`ledger` SET `note_null` = NULL, `note_space` = '  keep  ', `amount` = 123456789012.345678, `created_at` = '2026-05-01 12:34:56.123456', `payload` = 0x00ff0102 WHERE `id` = 9007199254740993 AND BINARY `note_null` = '' AND BINARY `note_space` = ' ' AND `amount` = 0.000001 AND `created_at` = '2026-05-02 00:00:00.000000' AND `payload` = X'';"
+            ]
+        );
+        assert_eq!(mysql.rollback_guards.len(), 1);
+        assert_eq!(mysql.rollback_guards[0].min_matched_rows, 1);
+        assert_eq!(mysql.rollback_guards[0].max_matched_rows, 1);
+        assert!(mysql.rollback_guards[0].sql.contains("BINARY `note_null` = ''"));
+        assert!(mysql.rollback_guards[0].sql.contains("BINARY `note_space` = ' '"));
+        assert!(mysql.rollback_guards[0].sql.contains("`id` = 9007199254740993"));
+        assert!(mysql.rollback_guards[0].min_message.is_some());
+
+        // PostgreSQL: TIMESTAMPTZ, BYTEA, '' -> NULL exact rollback
+        let postgres = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("public".to_string()),
+                table_name: "events".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "bigint", false, None),
+                    column("tag", "text", true, None),
+                    column("at", "timestamptz", true, None),
+                    column("raw", "bytea", true, None),
+                ]),
+            },
+            columns: vec!["id".to_string(), "tag".to_string(), "at".to_string(), "raw".to_string()],
+            source_columns: None,
+            rows: vec![vec![
+                json!("9007199254740995"),
+                json!(""),
+                json!("2026-05-01 12:34:56.123456+08:00"),
+                json!("0xdeadbeef"),
+            ]],
+            dirty_rows: vec![(0, vec![(1, Value::Null), (3, json!("0x00"))])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+        assert_eq!(postgres.rollback_unavailable_reason, None);
+        assert_eq!(postgres.rollback_expected_affected_rows, Some(1));
+        assert_eq!(
+            postgres.rollback_statements,
+            vec![
+                r#"UPDATE "public"."events" SET "tag" = '', "raw" = decode('deadbeef', 'hex') WHERE "id" = 9007199254740995 AND "tag" IS NULL AND "raw" = decode('00', 'hex');"#
+            ]
+        );
+        assert_eq!(postgres.rollback_guards.len(), 1);
+        assert_eq!(postgres.rollback_guards[0].min_matched_rows, 1);
+        assert_eq!(postgres.rollback_guards[0].max_matched_rows, 1);
+
+        // SQLite: BLOB hex round-trips as X'...' / X'' instead of UTF-8 string
+        let sqlite = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Sqlite),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "blobs".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![pk_column("id", "INTEGER", false, None), column("data", "BLOB", true, None)]),
+            },
+            columns: vec!["id".to_string(), "data".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("0x00ff0102")], vec![json!(2), json!("0x")]],
+            dirty_rows: vec![(0, vec![(1, json!("0xabcd"))])],
+            deleted_rows: vec![1],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+        assert_eq!(sqlite.rollback_unavailable_reason, None);
+        assert_eq!(sqlite.rollback_expected_affected_rows, Some(2));
+        assert_eq!(
+            sqlite.statements,
+            vec![r#"UPDATE "blobs" SET "data" = X'abcd' WHERE "id" = 1;"#, r#"DELETE FROM "blobs" WHERE "id" = 2;"#,]
+        );
+        assert_eq!(
+            sqlite.rollback_statements,
+            vec![
+                r#"INSERT INTO "blobs" ("id", "data") VALUES (2, X'');"#,
+                r#"UPDATE "blobs" SET "data" = X'00ff0102' WHERE "id" = 1 AND "data" = X'abcd';"#,
+            ]
+        );
+        assert_eq!(sqlite.rollback_guards.len(), 2);
+        assert_eq!(sqlite.rollback_guards[0].max_matched_rows, 0);
+        assert_eq!(sqlite.rollback_guards[1].min_matched_rows, 1);
+        assert_eq!(sqlite.rollback_guards[1].max_matched_rows, 1);
+    }
+
+    #[test]
+    fn saved_revert_covers_insert_delete_computed_columns_and_pk_change_guards() {
+        let mut generated_col = column("full_name", "VARCHAR(128)", true, Some("STORED GENERATED"));
+        generated_col.column_default = None;
+        let mut defaulted_col = column("status", "VARCHAR(32)", true, None);
+        defaulted_col.column_default = Some("'pending'".to_string());
+
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("public".to_string()),
+                table_name: "members".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "INTEGER", false, None),
+                    column("name", "VARCHAR(64)", true, None),
+                    defaulted_col,
+                    generated_col,
+                ]),
+            },
+            columns: vec!["id".to_string(), "name".to_string(), "status".to_string(), "full_name".to_string()],
+            source_columns: None,
+            rows: vec![
+                vec![json!(1), json!("Alice"), json!("active"), json!("Alice (computed)")],
+                vec![json!(2), json!("Bob"), json!("archived"), json!("Bob (computed)")],
+            ],
+            dirty_rows: vec![(0, vec![(0, json!(10)), (1, json!("Alicia"))])],
+            deleted_rows: vec![1],
+            new_rows: vec![vec![json!(3), json!("Carol"), Value::Null, Value::Null]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.rollback_unavailable_reason, None);
+        assert_eq!(result.rollback_expected_affected_rows, Some(3));
+        // Insert rollback omits defaulted NULL `status` and generated `full_name`
+        assert_eq!(
+            result.rollback_statements[0],
+            r#"DELETE FROM "public"."members" WHERE "id" = 3 AND "name" = 'Carol';"#
+        );
+        // Delete rollback restores writable columns and excludes generated `full_name`
+        assert_eq!(
+            result.rollback_statements[1],
+            r#"INSERT INTO "public"."members" ("id", "name", "status") VALUES (2, 'Bob', 'archived');"#
+        );
+        assert!(!result.rollback_statements[1].contains("full_name"));
+        // Update rollback restores both PK and name with optimistic WHERE on after-values
+        assert!(result.rollback_statements[2].contains(r#"SET "id" = 1, "name" = 'Alice'"#));
+        assert!(result.rollback_statements[2].contains(r#"WHERE "id" = 10"#));
+        // Guards: 1 for inserted row, 1 for deleted row PK absence, 1 for updated row after-state, 1 for original PK absence
+        assert_eq!(result.rollback_guards.len(), 4);
+        assert_eq!(result.rollback_guards[0].min_matched_rows, 1);
+        assert_eq!(result.rollback_guards[1].max_matched_rows, 0);
+        assert_eq!(result.rollback_guards[2].min_matched_rows, 1);
+        assert_eq!(result.rollback_guards[3].max_matched_rows, 0);
+        assert!(result.rollback_guards[3].sql.contains(r#""id" = 1"#));
+    }
+
+    #[test]
+    fn saved_revert_disables_keyless_generated_insert_key_and_partial_deleted_rows_with_reasons() {
+        // 1. Keyless table -> missing_primary_key
+        let keyless = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "logs".to_string(),
+                primary_keys: vec![],
+                columns: Some(vec![column("msg", "VARCHAR(64)", true, None)]),
+            },
+            columns: vec!["msg".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!("before")]],
+            dirty_rows: vec![(0, vec![(0, json!("after"))])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+        assert_eq!(keyless.rollback_unavailable_reason.as_deref(), Some("missing_primary_key"));
+        assert!(keyless.rollback_guards.is_empty());
+        assert_eq!(keyless.rollback_expected_affected_rows, None);
+
+        // 2. ClickHouse non-unique sorting key -> missing_primary_key
+        let clickhouse = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::ClickHouse),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("default".to_string()),
+                table_name: "metrics".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![pk_column("id", "Int64", false, None), column("val", "String", true, None)]),
+            },
+            columns: vec!["id".to_string(), "val".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("a")]],
+            dirty_rows: vec![(0, vec![(1, json!("b"))])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+        assert_eq!(clickhouse.rollback_unavailable_reason.as_deref(), Some("missing_primary_key"));
+
+        // 3. Auto-generated NULL primary key on PostgreSQL insert -> generated_insert_key
+        let generated_pk = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("public".to_string()),
+                table_name: "orders".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "integer", false, Some("generated by default as identity")),
+                    column("title", "text", true, None),
+                ]),
+            },
+            columns: vec!["id".to_string(), "title".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![Value::Null, json!("new order")]],
+            include_database_name: false,
+        });
+        assert_eq!(generated_pk.validation_error, None);
+        assert!(generated_pk.rollback_statements.is_empty());
+        assert_eq!(generated_pk.rollback_unavailable_reason.as_deref(), Some("generated_insert_key"));
+
+        // 4. Partial-column SELECT deleting a row when writable columns were not fetched -> unrestorable_deleted_row
+        let partial_delete = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "users".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    pk_column("id", "INT", false, None),
+                    column("name", "VARCHAR(64)", true, None),
+                    column("secret_bio", "TEXT", true, None),
+                ]),
+            },
+            columns: vec!["id".to_string(), "name".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("Alice")]],
+            dirty_rows: vec![],
+            deleted_rows: vec![0],
+            new_rows: vec![],
+            include_database_name: false,
+        });
+        assert_eq!(partial_delete.rollback_unavailable_reason.as_deref(), Some("unrestorable_deleted_row"));
+        assert!(partial_delete.rollback_guards.is_empty());
     }
 }

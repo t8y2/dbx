@@ -1,0 +1,293 @@
+// @vitest-environment happy-dom
+
+import { createApp, defineComponent, h, markRaw, nextTick, ref, type App, type PropType } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import type { ColumnInfo, ConnectionConfig, QueryResult } from "@/types/database";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+const apiMocks = vi.hoisted(() => ({
+  prepareDataGridSave: vi.fn(),
+  executeBatch: vi.fn(),
+  executeInTransaction: vi.fn(),
+  executeInManualTransaction: vi.fn(),
+  executeQuery: vi.fn(),
+  toast: vi.fn(),
+}));
+
+vi.mock("@/lib/backend/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/backend/api")>();
+  return {
+    ...actual,
+    prepareDataGridSave: apiMocks.prepareDataGridSave,
+    executeBatch: apiMocks.executeBatch,
+    executeInTransaction: apiMocks.executeInTransaction,
+    executeInManualTransaction: apiMocks.executeInManualTransaction,
+    executeQuery: apiMocks.executeQuery,
+    saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+    saveOpenTabsState: vi.fn().mockResolvedValue(undefined),
+    saveHistory: vi.fn().mockResolvedValue(undefined),
+    getTablePartitionStatus: vi.fn().mockResolvedValue(null),
+    listObjectStatistics: vi.fn().mockResolvedValue([]),
+    getTableComment: vi.fn().mockResolvedValue(null),
+    buildDataGridContextFilterCondition: vi.fn().mockResolvedValue(null),
+    buildTableSelectSql: vi.fn().mockResolvedValue("SELECT id, name FROM users"),
+    unlockConnectionWrites: vi.fn(),
+    lockConnectionWrites: vi.fn(),
+    connectionWriteUnlockState: vi.fn().mockResolvedValue(0),
+  };
+});
+
+vi.mock("@/composables/useToast", () => ({
+  useToast: () => ({ toast: apiMocks.toast }),
+}));
+
+vi.mock("vue-virtual-scroller", async () => {
+  const { defineComponent, h } = await import("vue");
+  return {
+    RecycleScroller: defineComponent({
+      props: { items: { type: Array as PropType<unknown[]>, default: () => [] } },
+      setup(props, { attrs, slots }) {
+        return () =>
+          h(
+            "div",
+            attrs,
+            props.items.map((item) => slots.default?.({ item })),
+          );
+      },
+    }),
+  };
+});
+
+vi.mock("@/composables/useDataGridColumnResize", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/composables/useDataGridColumnResize")>();
+  const { ref } = await import("vue");
+  return {
+    ...actual,
+    useDataGridColumnResize: () => ({
+      initColumnWidths: vi.fn(),
+      onResizeStart: vi.fn(),
+      autoFitColumn: vi.fn(),
+      hasUserSizedColumns: ref(false),
+      renderedColumnWidths: ref([100, 160]),
+      totalWidth: ref(260),
+      columnVars: ref({ "--total-w": "260px" }),
+      getIsResizing: () => false,
+    }),
+  };
+});
+
+import DataGrid from "../DataGrid.vue";
+import { clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
+import { clearAllDataGridSavedRevertHistory } from "@/lib/dataGrid/dataGridSavedRevertHistory";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useHistoryStore } from "@/stores/historyStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+
+const mountedApps: Array<{ app: App; host: HTMLElement; tabId: string }> = [];
+
+async function flushUi() {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+    await nextTick();
+  }
+}
+
+function mountGrid(options: { primaryKeys?: string[]; tabId?: string } = {}) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const settingsStore = useSettingsStore();
+  settingsStore.updateEditorSettings({
+    dataGridRenderMode: "dom",
+    dataGridQuickEntry: false,
+    dataGridHideToolbarLabels: false,
+  });
+  const connectionStore = useConnectionStore();
+  connectionStore.connections = [
+    {
+      id: "conn-1",
+      name: "Local MySQL",
+      db_type: "mysql",
+      host: "127.0.0.1",
+      port: 3306,
+      database: "app",
+      read_only: false,
+      is_production: false,
+    } as ConnectionConfig,
+  ];
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+
+  const tabId = options.tabId ?? "tab-grid-revert";
+  const columns: ColumnInfo[] = [
+    { name: "id", data_type: "bigint", is_nullable: false, is_primary_key: (options.primaryKeys ?? ["id"]).includes("id") },
+    { name: "name", data_type: "varchar(64)", is_nullable: true, is_primary_key: false },
+  ];
+  const result = ref<QueryResult>(
+    markRaw({
+      columns: ["id", "name"],
+      rows: [["1", null]],
+      affected_rows: 1,
+      execution_time_ms: 1,
+    }),
+  );
+  const onReload = vi.fn();
+  const gridRef = ref<InstanceType<typeof DataGrid> | null>(null);
+
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const app = createApp(
+    defineComponent({
+      setup() {
+        return () =>
+          h(TooltipProvider, null, {
+            default: () =>
+              h(DataGrid, {
+                ref: gridRef,
+                result: result.value,
+                editable: true,
+                databaseType: "mysql",
+                connectionId: "conn-1",
+                database: "app",
+                tabId,
+                cacheKey: `${tabId}-result-0`,
+                tableMeta: {
+                  schema: "app",
+                  tableName: "users",
+                  columns,
+                  primaryKeys: options.primaryKeys ?? ["id"],
+                },
+                sql: "SELECT id, name FROM users",
+                onReload,
+              }),
+          });
+      },
+    }),
+  );
+  app.use(pinia);
+  app.use(i18n);
+  app.mount(host);
+  mountedApps.push({ app, host, tabId });
+  return { host, gridRef, result, onReload, tabId };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearAllDataGridSavedRevertHistory();
+  apiMocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+  apiMocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
+});
+
+afterEach(() => {
+  while (mountedApps.length) {
+    const mounted = mountedApps.pop()!;
+    mounted.app.unmount();
+    mounted.host.remove();
+    clearDataGridPendingSnapshotsForTab(mounted.tabId);
+  }
+  clearAllDataGridSavedRevertHistory();
+});
+
+async function openAndEditCell(host: HTMLElement, rowIndex: number, visibleColIndex: number, value: string) {
+  const cell = host.querySelector<HTMLElement>(`[data-row-index="${rowIndex}"] [data-visible-col-index="${visibleColIndex}"]`);
+  expect(cell).not.toBeNull();
+  cell!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+  await flushUi();
+  const root = host.querySelector<HTMLElement>("[data-grid-root]");
+  expect(root).not.toBeNull();
+  root!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
+  await flushUi();
+  const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(".cell-edit-input");
+  expect(input).not.toBeNull();
+  input!.value = value;
+  input!.dispatchEvent(new Event("input", { bubbles: true }));
+  input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await flushUi();
+}
+
+describe("DataGrid saved-change revert UI (#15818)", () => {
+  it("shows revert button after save, cancels cleanly with zero execution/toast, and reverts on confirm", async () => {
+    const rollbackSql = "UPDATE `app`.`users` SET `name` = NULL WHERE `id` = 1 AND BINARY `name` = 'edited';";
+    const guardSql = "SELECT COUNT(*) AS dbx_keyless_row_matches FROM `app`.`users` WHERE (`id` = 1 AND BINARY `name` = 'edited')";
+    apiMocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`users` SET `name` = 'edited' WHERE `id` = 1;"],
+      rollbackStatements: [rollbackSql],
+      rollbackGuards: [{ sql: guardSql, minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "conflict" }],
+      rollbackExpectedAffectedRows: 1,
+    });
+
+    const { host, gridRef, onReload } = mountGrid();
+    await flushUi();
+
+    // Before saving, revert button is hidden
+    expect(host.querySelector('[data-toolbar-action="revertSaved"]')).toBeNull();
+
+    // Edit cell (0, 1) from NULL to "edited" and commit
+    await openAndEditCell(host, 0, 1, "edited");
+    const exposed = gridRef.value as unknown as { onToolbarCommit: () => Promise<void> };
+    await exposed.onToolbarCommit();
+    await flushUi();
+
+    const revertButton = host.querySelector<HTMLButtonElement>('[data-toolbar-action="revertSaved"]');
+    expect(revertButton).not.toBeNull();
+    expect(revertButton!.disabled).toBe(false);
+
+    apiMocks.executeBatch.mockClear();
+    apiMocks.executeQuery.mockClear();
+    apiMocks.toast.mockClear();
+    onReload.mockClear();
+
+    // 1. Click revert -> opens DangerConfirmDialog with inverse SQL -> click Cancel
+    revertButton!.click();
+    await flushUi();
+    const dialogPreview = document.body.querySelector('[data-testid="danger-code-preview"]');
+    expect(dialogPreview?.textContent).toContain("UPDATE `app`.`users` SET `name` = NULL");
+
+    const cancelBtn = [...document.body.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === i18n.global.t("common.cancel"));
+    expect(cancelBtn).toBeDefined();
+    cancelBtn!.click();
+    await flushUi();
+
+    expect(apiMocks.executeQuery).not.toHaveBeenCalled();
+    expect(apiMocks.executeBatch).not.toHaveBeenCalled();
+    expect(apiMocks.toast).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+
+    // 2. Click revert again -> click Confirm -> executes guard + rollback SQL + reloads + shows success toast
+    revertButton!.click();
+    await flushUi();
+    const confirmBtn = [...document.body.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === i18n.global.t("grid.revertSavedChangeConfirm"));
+    expect(confirmBtn).toBeDefined();
+    confirmBtn!.click();
+    await flushUi();
+
+    expect(apiMocks.executeQuery).toHaveBeenCalledWith("conn-1", "app", guardSql, undefined);
+    expect(apiMocks.executeBatch).toHaveBeenCalledWith("conn-1", "app", [rollbackSql], undefined);
+    expect(onReload).toHaveBeenCalled();
+    expect(apiMocks.toast).toHaveBeenCalledWith(i18n.global.t("grid.revertSavedChangeSuccess"), 3000);
+    expect(host.querySelector('[data-toolbar-action="revertSaved"]')).toBeNull();
+  });
+
+  it("renders disabled revert button with explicit missing-primary-key reason on keyless tables", async () => {
+    apiMocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `app`.`users` SET `name` = 'edited' WHERE `id` = 1 AND `name` IS NULL;"],
+      rollbackStatements: ["UPDATE `app`.`users` SET `name` = NULL WHERE `id` = 1 AND BINARY `name` = 'edited';"],
+      rollbackGuards: [],
+      rollbackUnavailableReason: "missing_primary_key",
+    });
+
+    const { host, gridRef } = mountGrid({ primaryKeys: [], tabId: "tab-grid-keyless" });
+    await flushUi();
+
+    await openAndEditCell(host, 0, 1, "edited");
+    const exposed = gridRef.value as unknown as { onToolbarCommit: () => Promise<void> };
+    await exposed.onToolbarCommit();
+    await flushUi();
+
+    const revertButton = host.querySelector<HTMLButtonElement>('[data-toolbar-action="revertSaved"]');
+    expect(revertButton).not.toBeNull();
+    expect(revertButton!.disabled).toBe(true);
+    expect(revertButton!.parentElement?.getAttribute("title")).toBe(i18n.global.t("grid.revertSavedUnavailableMissingPrimaryKey"));
+  });
+});

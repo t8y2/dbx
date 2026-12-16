@@ -581,9 +581,12 @@ where
                 |progress| {
                     last_rows_transferred = progress.rows_transferred;
                     last_total_rows = progress.total_rows;
-                    moved_row_count = Some(progress.rows_transferred);
-                    if let Some(journal) = history_for_progress {
-                        journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                    // A batch is progress, not a durable write, until COMMIT is acknowledged.
+                    if !request.transaction_per_table {
+                        moved_row_count = Some(progress.rows_transferred);
+                        if let Some(journal) = history_for_progress {
+                            journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                        }
                     }
                     emit_progress(&app, progress);
                 },
@@ -626,6 +629,12 @@ where
                     );
                 }
                 Err(e) => {
+                    if request.transaction_per_table {
+                        last_rows_transferred = 0;
+                        if e == "Cancelled" {
+                            moved_row_count = Some(0);
+                        }
+                    }
                     if e == "Cancelled" {
                         let (rows_transferred, total_rows) =
                             cancelled_table_counts(&source_db_type, &target_db_type, moved_row_count, source_row_count);

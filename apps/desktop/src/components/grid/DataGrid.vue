@@ -378,7 +378,7 @@ import {
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
 import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
-import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationSourceColumns, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
   createForeignKeyDisplayRequestCoordinator,
@@ -569,6 +569,9 @@ const columnHeaderLabels = computed(() => ({
   primaryIndex: t("grid.columnPrimaryIndex"),
   uniqueIndex: t("grid.columnUniqueIndex"),
   regularIndex: t("grid.columnRegularIndex"),
+  primaryIndexHint: t("grid.columnPrimaryIndexHint"),
+  uniqueIndexHint: t("grid.columnUniqueIndexHint"),
+  regularIndexHint: t("grid.columnRegularIndexHint"),
   formatterActive: t("grid.columnFormatterActive"),
   highlightActive: t("grid.highlightActive"),
   filterActive: t("grid.filterActive"),
@@ -14132,11 +14135,21 @@ function transposeColumnIndexKind(column: string): ColumnIndexKind | undefined {
   return kind && kind !== "none" ? kind : undefined;
 }
 
-function transposeColumnIndexText(kind: ColumnIndexKind): string {
-  if (kind === "primary") return t("grid.columnPrimaryIndex");
-  if (kind === "unique") return t("grid.columnUniqueIndex");
-  if (kind === "index") return t("grid.columnRegularIndex");
+function transposeColumnIndexHint(kind: ColumnIndexKind): string {
+  if (kind === "primary") return t("grid.columnPrimaryIndexHint");
+  if (kind === "unique") return t("grid.columnUniqueIndexHint");
+  if (kind === "index") return t("grid.columnRegularIndexHint");
   return "";
+}
+
+const transposeIndexIconHoveredColumn = ref<number | null>(null);
+
+function onTransposeIndexIconEnter(columnIndex: number) {
+  transposeIndexIconHoveredColumn.value = columnIndex;
+}
+
+function onTransposeIndexIconLeave(columnIndex: number) {
+  if (transposeIndexIconHoveredColumn.value === columnIndex) transposeIndexIconHoveredColumn.value = null;
 }
 
 function updateTransposeViewport() {
@@ -15684,13 +15697,21 @@ watch(
 // ---- 外键单元格跳转 ----
 const columnForeignKeyMap = computed(() => buildColumnForeignKeyMap(foreignKeys.value));
 const foreignKeyNavigationEnabled = computed(() => !!props.connectionId && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.foreignKeys);
+const resolvedForeignKeySourceColumns = computed(() =>
+  foreignKeyNavigationSourceColumns({
+    sourceColumns: props.sourceColumns,
+    displaySourceColumns: props.queryDisplaySourceColumns,
+    resultColumnCount: props.result.columns.length,
+    tableMeta: props.tableMeta,
+  }),
+);
 
 function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation | null {
   if (!foreignKeyNavigationEnabled.value) return null;
   const columnName = foreignKeySourceColumnName({
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     columnIndex: actualColIdx,
   });
   if (!columnName) return null;
@@ -15843,7 +15864,7 @@ function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKe
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   return cells ? association.foreignKey : null;
@@ -15868,7 +15889,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   if (!cells) return null;
@@ -17842,7 +17863,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         width: `${transposeTotalWidth}px`,
                       }"
                     >
-                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover">
+                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover" :disabled="transposeIndexIconHoveredColumn === item.columnIndex">
                         <div
                           data-native-clipboard
                           :data-grid-transpose-column-index="item.columnIndex"
@@ -17855,8 +17876,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :style="{ width: `${transposePinnedWidth}px` }"
                         >
                           <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden pr-5">
-                            <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :title="transposeColumnIndexText('primary')" />
-                            <Hash v-else-if="transposeColumnIndexKind(item.column)" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)" :title="transposeColumnIndexText(transposeColumnIndexKind(item.column)!)" />
+                            <LightTooltip v-if="transposeColumnIndexKind(item.column)" :text="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)" side="bottom" :side-offset="4" :delay="150" :disabled="columnHeaderTooltipsDisabled || !showColumnHeaderTooltips">
+                              <span class="inline-flex shrink-0 cursor-help items-center justify-center" @mouseenter="onTransposeIndexIconEnter(item.columnIndex)" @mouseleave="onTransposeIndexIconLeave(item.columnIndex)">
+                                <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator data-index-kind="primary" class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :aria-label="transposeColumnIndexHint('primary')" />
+                                <Hash
+                                  v-else
+                                  data-grid-transpose-index-indicator
+                                  :data-index-kind="transposeColumnIndexKind(item.column)"
+                                  class="h-3 w-3 shrink-0"
+                                  :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)"
+                                  :aria-label="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)"
+                                />
+                              </span>
+                            </LightTooltip>
                             <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
@@ -18110,6 +18142,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :column-primary-index-label="columnHeaderLabels.primaryIndex"
                     :column-unique-index-label="columnHeaderLabels.uniqueIndex"
                     :column-regular-index-label="columnHeaderLabels.regularIndex"
+                    :column-primary-index-hint="columnHeaderLabels.primaryIndexHint"
+                    :column-unique-index-hint="columnHeaderLabels.uniqueIndexHint"
+                    :column-regular-index-hint="columnHeaderLabels.regularIndexHint"
                     :column-index-kind="showIndexIndicatorsInHeader ? columnIndexMap.get(columnIndexNameKey(col.name)) : undefined"
                     :formatter-active="columnHasFormatter(col.actualColIdx)"
                     :formatter-label="columnHeaderLabels.formatterActive"

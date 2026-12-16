@@ -82,17 +82,6 @@
 <table>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="https://www.jumpserver.org/" target="_blank">
-        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
-      </a>
-    </td>
-    <td>
-      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
-      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="middle" width="200">
       <a href="https://www.rainyun.com/MTE5Mjc4Ng==_" target="_blank">
         <img src="docs/public/sponsors/rainyun-card.png" alt="雨云" width="175" />
       </a>
@@ -187,6 +176,17 @@
 ## 🤝 合作伙伴
 
 <table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.jumpserver.org/" target="_blank">
+        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
+      </a>
+    </td>
+    <td>
+      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
+      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
+    </td>
+  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://1panel.cn/" target="_blank">

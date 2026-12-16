@@ -205,6 +205,8 @@ import {
   saveBackgroundImage,
   loadMaxAgentTurns,
   saveMaxAgentTurns,
+  loadWebSearchConfig,
+  saveWebSearchConfig,
   setShortcutRecording,
   loadMaxRetries,
   saveMaxRetries,
@@ -314,7 +316,8 @@ import { buildQueryEditorLineNumbersExtension } from "@/lib/editor/queryEditorLi
 import { normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { prepareImportedAiConfigs, validateConfigName, generateId, type AiConfigItem, type ConfigNameValidationResult } from "@/lib/ai/aiConfigList";
 import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSourceConfigs, selectedAiImportConfigs, type AiImportDraft } from "@/lib/ai/aiImportSelection";
-import type { CcSwitchImportSkipped } from "@/types/ai";
+import type { CcSwitchImportSkipped, TavilyAuthMode, WebSearchConfig, WebSearchLimits, WebSearchProviderKind } from "@/types/ai";
+import { DEFAULT_TAVILY_ENDPOINT, defaultWebSearchConfig, isValidWebSearchEndpoint, WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
@@ -7161,6 +7164,7 @@ watch(activeSettingsTab, async (tab) => {
   if (tab === "ai") {
     void loadMaxAgentTurnsSetting();
     void loadMaxRetriesSetting();
+    void loadWebSearchSetting();
     // Await completion so we don't snapshot an empty default when the store
     // is still loading its first payload (init via App.vue is fire-and-forget).
     await promptTemplateStore.ensureLoaded();
@@ -7454,6 +7458,75 @@ async function saveMaxAgentTurnsSetting() {
     toast(e?.message || String(e), 5000);
   } finally {
     maxAgentTurnsSaving.value = false;
+  }
+}
+
+// Web Search (global, independent from AI provider configs). The API key is
+// stored encrypted by the backend; this form only round-trips it.
+const editWebSearchEnabled = ref(false);
+const editWebSearchProvider = ref<WebSearchProviderKind>("tavily");
+const editWebSearchEndpoint = ref(DEFAULT_TAVILY_ENDPOINT);
+const editWebSearchAuthMode = ref<TavilyAuthMode>("keyless");
+const editWebSearchApiKey = ref("");
+const loadedWebSearchLimits = ref<WebSearchLimits>(defaultWebSearchConfig().limits);
+const webSearchLoaded = ref(false);
+const webSearchLoading = ref(false);
+const webSearchSaving = ref(false);
+const webSearchLoadError = ref("");
+
+async function loadWebSearchSetting() {
+  if (webSearchLoaded.value || webSearchLoading.value) return;
+  webSearchLoading.value = true;
+  webSearchLoadError.value = "";
+  try {
+    const config: WebSearchConfig = await loadWebSearchConfig();
+    editWebSearchEnabled.value = config.enabled;
+    editWebSearchProvider.value = config.activeProvider;
+    editWebSearchEndpoint.value = config.providers.tavily.endpoint || DEFAULT_TAVILY_ENDPOINT;
+    editWebSearchAuthMode.value = config.providers.tavily.authMode;
+    editWebSearchApiKey.value = config.providers.tavily.apiKey ?? "";
+    // Limits have no UI here yet; preserve whatever is stored instead of
+    // overwriting it with defaults on save.
+    loadedWebSearchLimits.value = config.limits ?? defaultWebSearchConfig().limits;
+    webSearchLoaded.value = true;
+  } catch (e: any) {
+    webSearchLoadError.value = e?.message || String(e);
+    toast(webSearchLoadError.value, 5000);
+  } finally {
+    webSearchLoading.value = false;
+  }
+}
+
+async function saveWebSearchSetting() {
+  if (!webSearchLoaded.value) return;
+  const endpoint = editWebSearchEndpoint.value.trim();
+  if (!isValidWebSearchEndpoint(endpoint)) {
+    toast(t("ai.webSearchInvalidEndpoint"), 5000);
+    return;
+  }
+  webSearchSaving.value = true;
+  try {
+    await saveWebSearchConfig({
+      version: 1,
+      enabled: editWebSearchEnabled.value,
+      activeProvider: editWebSearchProvider.value,
+      providers: {
+        tavily: {
+          authMode: editWebSearchAuthMode.value,
+          endpoint,
+          // Keyless never carries a key; the backend also clears it there.
+          apiKey: editWebSearchAuthMode.value === "api_key" ? editWebSearchApiKey.value.trim() : "",
+        },
+      },
+      limits: loadedWebSearchLimits.value,
+    });
+    if (editWebSearchAuthMode.value !== "api_key") editWebSearchApiKey.value = "";
+    toast(t("ai.webSearchSaved"));
+    window.dispatchEvent(new Event(WEB_SEARCH_CONFIG_CHANGED_EVENT));
+  } catch (e: any) {
+    toast(e?.message || String(e), 5000);
+  } finally {
+    webSearchSaving.value = false;
   }
 }
 
@@ -13559,6 +13632,73 @@ LIMIT 100;</pre>
                   </Button>
                   <Button type="button" size="sm" :disabled="!maxAgentTurnsLoaded || maxAgentTurnsSaving || maxAgentTurnsOutOfRange(editMaxAgentTurns)" @click="saveMaxAgentTurnsSetting">
                     {{ maxAgentTurnsSaving ? t("common.processing") : t("common.save") }}
+                  </Button>
+                </div>
+              </div>
+
+              <!-- Web Search (list mode, global) -->
+              <div v-if="aiConfigListMode === 'list'" class="space-y-3" data-settings-search-id="ai-web-search">
+                <Separator />
+                <div>
+                  <h3 class="text-sm font-medium">
+                    {{ t("ai.webSearchTitle") }}
+                  </h3>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("ai.webSearchDescription") }}
+                  </p>
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="ai-web-search-enabled">
+                      {{ t("ai.webSearchEnabled") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("ai.webSearchEnabledDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="ai-web-search-enabled" :model-value="editWebSearchEnabled" :disabled="!webSearchLoaded || webSearchLoading || webSearchSaving" @update:model-value="(value) => (editWebSearchEnabled = Boolean(value))" />
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <div class="space-y-1.5">
+                    <Label for="ai-web-search-provider">{{ t("ai.webSearchProvider") }}</Label>
+                    <Select :model-value="editWebSearchProvider" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchProvider = value as WebSearchProviderKind)">
+                      <SelectTrigger id="ai-web-search-provider" class="h-8 w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="tavily">{{ t("ai.webSearchProviderTavily") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p class="text-[11px] text-muted-foreground">{{ t("ai.webSearchProviderTavilyDescription") }}</p>
+                  </div>
+                  <div class="space-y-1.5">
+                    <Label for="ai-web-search-auth">{{ t("ai.webSearchAuthMode") }}</Label>
+                    <Select :model-value="editWebSearchAuthMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchAuthMode = value as TavilyAuthMode)">
+                      <SelectTrigger id="ai-web-search-auth" class="h-8 w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="keyless">{{ t("ai.webSearchAuthKeyless") }}</SelectItem>
+                        <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-1.5 sm:col-span-2">
+                    <Label for="ai-web-search-endpoint">{{ t("ai.webSearchEndpoint") }}</Label>
+                    <Input id="ai-web-search-endpoint" v-model="editWebSearchEndpoint" class="h-8 text-xs" :placeholder="DEFAULT_TAVILY_ENDPOINT" :disabled="!webSearchLoaded || webSearchSaving" />
+                  </div>
+                  <div v-if="editWebSearchAuthMode === 'api_key'" class="space-y-1.5 sm:col-span-2">
+                    <Label for="ai-web-search-api-key">{{ t("ai.webSearchApiKey") }}</Label>
+                    <Input id="ai-web-search-api-key" v-model="editWebSearchApiKey" type="password" autocomplete="off" class="h-8 text-xs" :placeholder="t('ai.webSearchApiKeyPlaceholder')" :disabled="!webSearchLoaded || webSearchSaving" />
+                  </div>
+                </div>
+                <p class="text-[11px] text-muted-foreground">{{ t("ai.webSearchPrivacyNote") }}</p>
+                <div class="flex items-center justify-end gap-2">
+                  <Button v-if="webSearchLoadError" type="button" size="sm" variant="outline" :disabled="webSearchLoading" @click="loadWebSearchSetting">
+                    {{ t("common.retry") }}
+                  </Button>
+                  <Button type="button" size="sm" :disabled="!webSearchLoaded || webSearchSaving" @click="saveWebSearchSetting">
+                    {{ webSearchSaving ? t("common.processing") : t("common.save") }}
                   </Button>
                 </div>
               </div>

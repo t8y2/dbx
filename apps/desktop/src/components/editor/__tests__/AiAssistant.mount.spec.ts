@@ -99,6 +99,13 @@ const aiAssistantMountApi = vi.hoisted(() => ({
   runs: [] as unknown[],
   loadAiRuns: vi.fn(async () => aiAssistantMountApi.runs as never),
   aiCancelStream: vi.fn(async () => true),
+  disabledWebSearchStatus: () => ({
+    enabled: false,
+    configured: false,
+    usable: false,
+    activeProvider: "tavily",
+  }),
+  webSearchStatus: undefined as unknown,
 }));
 
 // `onMounted` imports the syntax highlighter lazily; this module-level delay stands in for the
@@ -214,6 +221,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     loadAiConversations: () => (aiAssistantMountApi.loadConversations ?? (() => Promise.resolve(aiAssistantMountApi.conversations)))(),
     loadAiRuns: aiAssistantMountApi.loadAiRuns,
     aiCancelStream: aiAssistantMountApi.aiCancelStream,
+    loadWebSearchStatus: () => Promise.resolve(aiAssistantMountApi.webSearchStatus ?? aiAssistantMountApi.disabledWebSearchStatus()),
     updateAiConversationPluginConnections: (conversationId: string, pluginConnectionIds: string[]) => {
       aiAssistantMountApi.pluginConnectionUpdates.push({ conversationId, pluginConnectionIds: [...pluginConnectionIds] });
       if (aiAssistantMountApi.failNextPluginConnectionUpdate) {
@@ -356,6 +364,7 @@ afterEach(() => {
   aiAssistantMountApi.listUserSkills.mockImplementation(() => Promise.resolve(aiAssistantMountApi.skillCatalog));
   while (cleanups.length) cleanups.pop()?.();
   aiAssistantMountApi.aiCancelStream.mockClear();
+  aiAssistantMountApi.webSearchStatus = undefined;
 });
 
 function stubResizeObserver(): Array<{ callback: ResizeObserverCallback; targets: Element[] }> {
@@ -1404,6 +1413,45 @@ describe("AiAssistant mount", () => {
     await settle();
     await sendPrompt(container, "check memory again");
     expect((aiAssistantMountApi.runAgentStreamInputs.at(-1) as AiRequestInput).pluginConnectionIds).toEqual([]);
+    expect(errors.map(String)).toEqual([]);
+  });
+
+  it("hides the web search toggle when global web search is disabled", async () => {
+    const { container } = await mountPanel(true, POSTGRES, configureDeepseekModel);
+    await settle();
+    expect(container.querySelector(".ai-web-search-toggle")).toBeNull();
+  });
+
+  it("passes the per-run web search opt-in only after the globe toggle is switched on", async () => {
+    aiAssistantMountApi.webSearchStatus = {
+      enabled: true,
+      configured: true,
+      usable: true,
+      activeProvider: "tavily",
+    };
+    const { container, errors } = await mountPanel(true, POSTGRES, configureDeepseekModel);
+    const toggle = () => container.querySelector<HTMLButtonElement>(".ai-web-search-toggle");
+    await vi.waitFor(() => expect(toggle()).not.toBeNull());
+    expect(toggle()!.getAttribute("aria-pressed")).toBe("false");
+
+    await sendPrompt(container, "explain postgres indexes");
+    await vi.waitFor(() => expect(aiAssistantMountApi.runAgentStreamInputs.length).toBeGreaterThan(0));
+    expect((aiAssistantMountApi.runAgentStreamInputs.at(-1) as AiRequestInput).webSearchEnabled).toBe(false);
+
+    await settle();
+    toggle()!.click();
+    await settle();
+    expect(toggle()!.getAttribute("aria-pressed")).toBe("true");
+
+    await sendPrompt(container, "postgres gin index documentation");
+    await vi.waitFor(() => expect(aiAssistantMountApi.runAgentStreamInputs.length).toBeGreaterThan(1));
+    expect((aiAssistantMountApi.runAgentStreamInputs.at(-1) as AiRequestInput).webSearchEnabled).toBe(true);
+    // The toggle authorizes one message only and resets after send.
+    await vi.waitFor(() => expect(toggle()!.getAttribute("aria-pressed")).toBe("false"));
+
+    await sendPrompt(container, "postgres gist index documentation");
+    await vi.waitFor(() => expect(aiAssistantMountApi.runAgentStreamInputs.length).toBeGreaterThan(2));
+    expect((aiAssistantMountApi.runAgentStreamInputs.at(-1) as AiRequestInput).webSearchEnabled).toBe(false);
     expect(errors.map(String)).toEqual([]);
   });
 

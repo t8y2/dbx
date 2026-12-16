@@ -141,3 +141,42 @@ export interface AiChatSelectionState {
   /** Prompt template ids from the most recent send, keyed by connection db_type. */
   lastUsedTemplatesByDbType?: Record<string, string[]>;
 }
+
+export type WebSearchProviderKind = "tavily" | "exa_mcp" | "deepseek" | "searxng";
+export type TavilyAuthMode = "keyless" | "api_key";
+
+export interface TavilyWebSearchConfig {
+  authMode: TavilyAuthMode;
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface WebSearchProvidersConfig {
+  tavily: TavilyWebSearchConfig;
+}
+
+export interface WebSearchLimits {
+  maxResults: number;
+  maxSearchCalls: number;
+  maxFetchCalls: number;
+  timeoutSeconds: number;
+  maxFetchChars: number;
+  maxTotalResultChars: number;
+}
+
+export interface WebSearchConfig {
+  version: number;
+  enabled: boolean;
+  activeProvider: WebSearchProviderKind;
+  providers: WebSearchProvidersConfig;
+  limits: WebSearchLimits;
+}
+
+/** Secret-free availability snapshot returned to the chat panel. */
+export interface WebSearchStatus {
+  enabled: boolean;
+  configured: boolean;
+  usable: boolean;
+  activeProvider: WebSearchProviderKind;
+}

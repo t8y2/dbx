@@ -83,6 +83,7 @@ import {
   FileDown,
   FlaskConical,
   GitBranch,
+  Globe,
   HelpCircle,
   History,
   ArrowDownToLine,
@@ -225,6 +226,7 @@ import { databaseManifestEntry } from "@/lib/database/databaseDriverManifest";
 import type { AgentEvent } from "@/lib/backend/tauri";
 import { buildAiAgentPlan } from "@/lib/ai/aiAgentPlan";
 import { comparePluginConnectionOrder } from "@/lib/ai/pluginConnectionOrder";
+import { WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
 import { extractFirstSqlCodeBlock, extractSingleSqlCodeBlock } from "@/lib/ai/aiSqlExecutionPolicy";
 import type { AiSqlActionReport } from "@/lib/ai/aiSqlActionFeedback";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
@@ -250,6 +252,7 @@ import {
   listUserSkills,
   readUserSkills,
   getAiPluginToolPlugins,
+  loadWebSearchStatus,
   listPlugins,
   type AiConversation,
   type AiRun,
@@ -1961,6 +1964,24 @@ watch(skillCapabilityUnavailable, (unavailable) => {
 // A disabled control with no explanation is the silent state being removed: the
 // reason rides on the trigger's label and title whenever the capability is gone.
 const skillSelectorTriggerLabel = computed(() => t(skillCapabilityUnavailable.value ? "ai.skillsUnsupportedForCliProvider" : "ai.skillsEntry"));
+
+// Web search capability: global settings decide availability, the composer
+// Globe toggle decides per-run opt-in (default off). Hidden for CLI providers,
+// which run their own tool loop and do not receive DBX's web tools.
+const webSearchConfigAvailable = ref(false);
+const webSearchEnabled = ref(false);
+const webSearchToggleVisible = computed(() => webSearchConfigAvailable.value && !!activeFullConfig.value && !isCliProvider(activeFullConfig.value.provider));
+
+async function refreshWebSearchAvailability() {
+  try {
+    // Secret-free status: the chat panel never needs the stored API key.
+    const status = await loadWebSearchStatus();
+    webSearchConfigAvailable.value = Boolean(status?.usable);
+  } catch {
+    webSearchConfigAvailable.value = false;
+  }
+  if (!webSearchConfigAvailable.value) webSearchEnabled.value = false;
+}
 
 function getModelsForConfig(configId: string) {
   const config = settings.aiConfigs.find((item) => item.id === configId);
@@ -4719,6 +4740,11 @@ async function send() {
   // Decision 10), so this is the same condition that just put lines in the
   // prompt rather than a second decision that could drift away from it.
   const allowSkills = Boolean(sendSkillListing?.length);
+  // Resolved once per send so later toggle/config changes cannot alter the
+  // request that is already being assembled. The toggle authorizes this one
+  // message only, matching the "on for this message" hint, so reset it now.
+  const webSearchEnabledForRun = webSearchToggleVisible.value && webSearchEnabled.value;
+  webSearchEnabled.value = false;
   // The bodies this request should replay: the ones loaded in this session, plus
   // the ones this conversation had loaded before a restart and never kept on disk
   // (Req 13). Only when the request declares the skill tools — a send with no
@@ -5104,6 +5130,7 @@ async function send() {
           inlineImages: imageAttachments.map(({ mediaType, data }) => ({ mediaType, data })),
           allowSkills,
           pluginConnectionIds: runPluginConnectionIds,
+          webSearchEnabled: webSearchEnabledForRun,
         },
         history,
         onEvent,
@@ -5174,6 +5201,7 @@ async function send() {
           confirmedSchema: confirmedTargetSchema,
           allowSkills,
           pluginConnectionIds: runPluginConnectionIds,
+          webSearchEnabled: webSearchEnabledForRun,
         },
         history,
         onEvent,
@@ -6807,6 +6835,8 @@ onMounted(async () => {
   window.addEventListener("resize", handleWindowResize);
   document.addEventListener("dbx:tauri-file-drop", onTauriFileDrop as EventListener);
   window.addEventListener(DBX_TABLE_REFERENCE_DROP_EVENT, onTableReferenceDropEvent);
+  window.addEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, refreshWebSearchAvailability);
+  void refreshWebSearchAvailability();
   if (typeof ResizeObserver !== "undefined" && assistantRootRef.value) {
     promptPanelResizeObserver = new ResizeObserver(handleObservedPanelResize);
     promptPanelResizeObserver.observe(assistantRootRef.value);
@@ -7150,6 +7180,7 @@ onUnmounted(() => {
   window.removeEventListener("resize", handleWindowResize);
   document.removeEventListener("dbx:tauri-file-drop", onTauriFileDrop as EventListener);
   window.removeEventListener(DBX_TABLE_REFERENCE_DROP_EVENT, onTableReferenceDropEvent);
+  window.removeEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, refreshWebSearchAvailability);
   promptPanelResizeObserver?.disconnect();
   if (responsiveControlMeasureFrame !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
     window.cancelAnimationFrame(responsiveControlMeasureFrame);
@@ -8554,6 +8585,16 @@ async function openExternalUrl(url: string) {
               </PopoverContent>
             </Popover>
             <span class="ai-prompt-action-spacer min-w-0 flex-1" />
+            <Tooltip v-if="webSearchToggleVisible">
+              <TooltipTrigger as-child>
+                <Button variant="ghost" size="icon" class="ai-web-search-toggle h-7 w-7 shrink-0" :class="webSearchEnabled ? 'bg-primary/10 text-primary hover:bg-primary/15' : ''" :aria-pressed="webSearchEnabled" :aria-label="t('ai.webSearchToggle')" @click="webSearchEnabled = !webSearchEnabled">
+                  <Globe class="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top" class="max-w-72 text-xs leading-relaxed">
+                {{ webSearchEnabled ? t("ai.webSearchToggleOnHint") : t("ai.webSearchToggleOffHint") }}
+              </TooltipContent>
+            </Tooltip>
             <template v-if="settings.aiConfigs.length > 0">
               <!-- Combined provider + model selector -->
               <Popover v-model:open="providerSelectorOpen">

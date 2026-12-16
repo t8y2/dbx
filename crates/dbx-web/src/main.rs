@@ -1446,6 +1446,11 @@ async fn serve() -> Result<(), String> {
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))
         // AI
         .route("/ai/config", post(routes::ai::save_ai_config).get(routes::ai::load_ai_config))
+        .route(
+            "/ai/web-search-config",
+            post(routes::ai::save_web_search_config).get(routes::ai::load_web_search_config),
+        )
+        .route("/ai/web-search-status", get(routes::ai::load_web_search_status))
         .route("/ai/provider-config", post(routes::ai::save_ai_provider_config))
         .route("/ai/provider-configs", get(routes::ai::load_ai_provider_configs))
         .route("/ai/chat-selection", post(routes::ai::save_ai_chat_selection).get(routes::ai::load_ai_chat_selection))

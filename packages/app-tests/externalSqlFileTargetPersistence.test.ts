@@ -4,6 +4,7 @@ import { test } from "vitest";
 
 const appSource = readFileSync("apps/desktop/src/App.vue", "utf8");
 const sqlFilePanelSource = readFileSync("apps/desktop/src/components/layout/SqlFilePanel.vue", "utf8");
+const externalSqlFileTargetSource = readFileSync("apps/desktop/src/lib/sql/externalSqlFileTarget.ts", "utf8");
 const externalSqlFileChangesSource = readFileSync("apps/desktop/src/composables/useExternalSqlFileChanges.ts", "utf8");
 
 function functionSource(source: string, startMarker: string, endMarker: string) {
@@ -69,4 +70,26 @@ test("external SQL overwrite and recreate actions keep checked-write preconditio
 
   const setup = appSource.slice(appSource.indexOf("const externalSqlFileChanges = useExternalSqlFileChanges"), appSource.indexOf("const externalSqlFilePrompt"));
   assert.ok(setup.includes("writeExternalSqlTab(tab, { expectedMissing: true })"));
+});
+
+test("external SQL folder default targets resolve with file > nearest ancestor folder > fallback precedence", () => {
+  const resolveSource = functionSource(externalSqlFileTargetSource, "export function resolveExternalSqlFileTarget", "export function resolveExternalSqlFileTargetForActiveTab");
+  const fileLookup = resolveSource.indexOf("loadExternalSqlFileTargets()");
+  const folderLookup = resolveSource.indexOf("resolveExternalSqlFolderTarget(");
+  const fallbackReturn = resolveSource.indexOf("return fallback");
+  assert.ok(fileLookup >= 0 && folderLookup > fileLookup && fallbackReturn > folderLookup);
+
+  const moveFolderSource = functionSource(externalSqlFileTargetSource, "export function moveExternalSqlFolderTargets", "export function forgetExternalSqlFileTarget");
+  assert.ok(moveFolderSource.includes("saveExternalSqlFolderTargets("));
+
+  const forgetFolderSource = functionSource(externalSqlFileTargetSource, "export function forgetExternalSqlFolderTargets", "export function resolveExternalSqlFileTarget");
+  assert.ok(forgetFolderSource.includes("saveExternalSqlFolderTargets("));
+
+  const folderHeaderMenu = functionSource(sqlFilePanelSource, 'if (target.kind === "folderHeader")', 'if (target.kind === "dir")');
+  assert.ok(folderHeaderMenu.includes("openFolderTargetDialog(target.folderPath)"));
+  assert.ok(folderHeaderMenu.includes("clearFolderTarget(target.folderPath)"));
+
+  const dirMenu = functionSource(sqlFilePanelSource, 'if (target.kind === "dir")', "// file");
+  assert.ok(dirMenu.includes("openFolderTargetDialog(target.entry.path)"));
+  assert.ok(dirMenu.includes("clearFolderTarget(target.entry.path)"));
 });

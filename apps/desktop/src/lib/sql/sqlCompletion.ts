@@ -2596,8 +2596,15 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
 
   const lastWord = last.kind === "word" ? last.normalized : "";
   const previousWord = tokens[tokens.length - 2]?.normalized;
-  if (lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct") return "from";
-  if (lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update)) return "where";
+  const afterFrom = lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct";
+  const afterWhere = lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update);
+  if (afterFrom || afterWhere) {
+    // A space inserted inside a gap before an existing token is a layout edit.
+    let next = safeCursor;
+    while (sql[next] === " " || sql[next] === "\t") next++;
+    if (isSqlIdentifierStart(sql[next]) || /[`"[]/.test(sql[next] ?? "")) return null;
+    return afterFrom ? "from" : "where";
+  }
   if (active.boundary) return null;
 
   if (active.update && active.set) {

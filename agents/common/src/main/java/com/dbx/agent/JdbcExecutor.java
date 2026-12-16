@@ -41,7 +41,15 @@ public final class JdbcExecutor {
 
     /** Latch cancellation across the sequential statements of one native driver operation. */
     public NativeOperation beginNativeOperation() {
-        NativeOperation operation = new NativeOperation();
+        return beginNativeOperation(false);
+    }
+
+    NativeOperation beginRoutineOperation() {
+        return beginNativeOperation(true);
+    }
+
+    private NativeOperation beginNativeOperation(boolean routine) {
+        NativeOperation operation = new NativeOperation(routine);
         nativeOperations.add(operation);
         return operation;
     }
@@ -49,8 +57,10 @@ public final class JdbcExecutor {
     public final class NativeOperation implements AutoCloseable {
         private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         private final NativeOperation parent = AgentExecutionContext.statementOperation();
+        private final Set<Statement> routineStatements;
 
-        private NativeOperation() {
+        private NativeOperation(boolean routine) {
+            routineStatements = routine ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
         }
 
         public void checkCancelled() {
@@ -58,6 +68,20 @@ public final class JdbcExecutor {
             if (cancelled.get()) {
                 throw new java.util.concurrent.CancellationException("Native JDBC operation cancelled");
             }
+        }
+
+        void cancelRoutine() throws SQLException {
+            if (!cancelled.compareAndSet(false, true)) return;
+            SQLException failure = null;
+            for (Statement statement : routineStatements) {
+                try {
+                    statement.cancel();
+                } catch (SQLException error) {
+                    if (failure == null) failure = error;
+                    else failure.addSuppressed(error);
+                }
+            }
+            if (failure != null) throw failure;
         }
 
         @Override
@@ -75,21 +99,28 @@ public final class JdbcExecutor {
     public <S extends Statement> TrackedStatement<S> trackStatement(S statement) {
         java.util.Objects.requireNonNull(statement, "statement");
         activeStatements.add(statement);
-        return new TrackedStatement<>(statement);
+        NativeOperation operation = AgentExecutionContext.statementOperation();
+        if (operation != null && operation.routineStatements != null) operation.routineStatements.add(statement);
+        return new TrackedStatement<>(statement, operation);
     }
 
     /** Owns the original JDBC Statement without changing its identity or unwrap behavior. */
     public final class TrackedStatement<S extends Statement> implements AutoCloseable {
         private final S statement;
         private boolean closed;
+        private boolean closeConfirmed;
+        private final NativeOperation operation;
 
-        private TrackedStatement(S statement) {
+        private TrackedStatement(S statement, NativeOperation operation) {
             this.statement = statement;
+            this.operation = operation;
         }
 
         public S statement() {
             return statement;
         }
+
+        public boolean closeConfirmed() { return closeConfirmed; }
 
         @Override
         public void close() throws SQLException {
@@ -97,8 +128,10 @@ public final class JdbcExecutor {
             closed = true;
             try {
                 statement.close();
+                closeConfirmed = true;
             } finally {
                 activeStatements.remove(statement);
+                if (operation != null && operation.routineStatements != null) operation.routineStatements.remove(statement);
             }
         }
     }

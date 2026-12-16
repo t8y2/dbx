@@ -97,14 +97,14 @@ afterEach(() => {
   }
 });
 
-it("keeps Enter inert on a database row", async () => {
+it("opens the object browser from Enter on a database row", async () => {
   const node: TreeNode = { id: "db:app", label: "app", type: "database", connectionId: "object-browser-entry", database: "app" };
   const { host, queries } = await mountHost(node);
 
   host.handleRowKeydown(node, enterEvent());
 
-  await nextTick();
-  expect(objectsTab(queries)).toBeUndefined();
+  await vi.waitFor(() => expect(objectsTab(queries)).toBeDefined());
+  expect(objectsTab(queries)?.database).toBe("app");
 });
 
 it("opens the object browser for a schema row", async () => {

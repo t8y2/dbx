@@ -151,7 +151,7 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
   });
 
   it("caches Win7 Rust compilation without wrapping C or C++ compilers", () => {
-    const releaseWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWorkflow.indexOf("  build-windows-7-static-browser:"));
+    const releaseWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWorkflow.indexOf("  static-browser:"));
     const ciWin7Job = ciWorkflow.slice(ciWorkflow.indexOf("  windows-win7-bundle:"), ciWorkflow.indexOf("  duckdb-windows-driver:"));
 
     expect(releaseWin7Job).toContain("swatinem/rust-cache@v2");

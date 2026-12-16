@@ -7,6 +7,7 @@ import {
   queryContextObjectActions,
   queryContextTargetFromCandidate,
   queryCursorTableCandidate,
+  querySelectedTableCandidate,
   queryTableCandidateAtSqlPosition,
   queryTableNavigationTargetAtSqlPosition,
   resolveQueryContextCandidateDatabase,
@@ -75,6 +76,59 @@ test("builds SQL Server view candidates from bracket-quoted identifiers", () => 
     schema: "sales",
     tableName: "v_city_sales",
   });
+});
+
+test("builds table candidates from an explicitly selected table name", () => {
+  const sql = "select * from reporting.users where id = 1";
+  const anchor = sql.indexOf("reporting.users");
+  const head = anchor + "reporting.users".length;
+  const forward = { ...queryTab(sql, sql.length), editorSelection: { anchor, head } };
+
+  assert.deepEqual(querySelectedTableCandidate(forward, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+  assert.deepEqual(queryCursorTableCandidate(forward, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+  assert.deepEqual(
+    queryCursorTableCandidate({ ...forward, editorSelection: { anchor: head, head: anchor } }, "postgres"),
+    {
+      connectionId: "conn-1",
+      database: "app",
+      schema: "reporting",
+      tableName: "users",
+    },
+  );
+});
+
+test("trims whitespace around a selected quoted table name and ignores non-table selections", () => {
+  const sql = "SELECT * FROM [sales].[v_city_sales]\nWHERE id = 1";
+  const start = sql.indexOf("[sales]");
+  const selectedWithSpace = sql.slice(start, sql.indexOf("\n"));
+  const tab = {
+    ...queryTab(sql, 0, undefined),
+    editorSelection: { anchor: start - 1, head: start + selectedWithSpace.length + 1 },
+  };
+  assert.equal(sql.slice(start - 1, start + selectedWithSpace.length + 1).trim(), selectedWithSpace);
+
+  assert.deepEqual(querySelectedTableCandidate(tab, "sqlserver"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "sales",
+    tableName: "v_city_sales",
+  });
+
+  const keywordSelection = { ...queryTab(sql, 0, undefined), editorSelection: { anchor: 0, head: 6 } };
+  assert.equal(querySelectedTableCandidate(keywordSelection, "sqlserver"), null);
+
+  const noSelection = queryTab(sql, sql.length, undefined);
+  assert.equal(querySelectedTableCandidate(noSelection, "sqlserver"), null);
 });
 
 test("builds database-qualified candidates for multi-database non-schema engines", () => {

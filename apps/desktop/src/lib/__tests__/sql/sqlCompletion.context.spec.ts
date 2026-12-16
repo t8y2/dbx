@@ -17,6 +17,23 @@ import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion"
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
 
+describe("SQL clause whitespace completion", () => {
+  it.each([
+    ["SELECT * FROM  ", "from"],
+    ["WITH c AS (SELECT * FROM orders) SELECT * FROM ", "from"],
+    ["SELECT * FROM orders WHERE  ", "where"],
+    ["UPDATE orders SET id = 1 WHERE ", "where"],
+    ["DELETE FROM orders WHERE ", "where"],
+  ])("recognizes %j", (sql, context) => {
+    expect(sqlWhitespaceCompletionContext(sql, sql.length)).toBe(context);
+  });
+
+  it.each(["SELECT * FROM |orders", "SELECT * FROM orders WHERE |id = 1", "SELECT EXTRACT(YEAR FROM |)", "SELECT a IS DISTINCT FROM |", "SELECT * FROM t -- WHERE |", "SELECT 'FROM |'"])("ignores whitespace in %j", (markedSql) => {
+    const cursor = markedSql.indexOf("|");
+    expect(sqlWhitespaceCompletionContext(markedSql.replace("|", ""), cursor)).toBeNull();
+  });
+});
+
 describe("SHOW CREATE TABLE completion", () => {
   const tables = [{ name: "orders_2026", schema: "sales", type: "table" as const, comment: "Archived orders" }];
   const metadata = { tables, schemas: ["sales"], columnsByTable: new Map() };

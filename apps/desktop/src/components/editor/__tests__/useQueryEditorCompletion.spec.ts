@@ -579,7 +579,6 @@ describe("SQL completion replacement ranges", () => {
 
 describe("QueryEditor completion provider ownership", () => {
   it.each([
-    ["WHERE", "SELECT * FROM users WHERE"],
     ["AND", "SELECT * FROM users WHERE id = 1 AND"],
     ["ON", "SELECT * FROM users JOIN teams ON"],
   ])("does not open SQL completion for a space after %s", async (_clause, sql) => {
@@ -614,6 +613,9 @@ describe("QueryEditor completion provider ownership", () => {
   });
 
   it.each([
+    ["WHERE", "SELECT * FROM users WHERE", "SELECT * FROM users WHERE".length],
+    ["UPDATE ... WHERE", "UPDATE users SET id = 1 WHERE", "UPDATE users SET id = 1 WHERE".length],
+    ["DELETE ... WHERE", "DELETE FROM users WHERE", "DELETE FROM users WHERE".length],
     ["SELECT", "SELECT FROM users", "SELECT".length],
     ["SELECT DISTINCT", "SELECT DISTINCT FROM users", "SELECT DISTINCT".length],
     ["a projection comma", "SELECT id, FROM users", "SELECT id,".length],
@@ -631,6 +633,24 @@ describe("QueryEditor completion provider ownership", () => {
 
     expect(startCompletion).toHaveBeenCalledWith(currentView);
     expect((await implicit)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
+  it.each(["positional", "require-prefix", "manual"] as const)("handles FROM space in %s mode", async (mode) => {
+    const sql = "CREATE TABLE users (id INT);\nSELECT * FROM";
+    const { completion, currentView, provide, startCompletion, settings } = createHarness({ modelValue: sql, database: undefined }, undefined, true);
+    settings.editorSettings.completionTriggerMode = mode;
+    currentView.dispatch(currentView.state.replaceSelection("  "));
+    completion.scheduleDeferredCompletionTrigger(currentView, "  ");
+    const implicit = provide(false);
+    await vi.advanceTimersByTimeAsync(100);
+
+    if (mode === "positional") {
+      expect(startCompletion).toHaveBeenCalledWith(currentView);
+      expect((await implicit)?.options).toContainEqual(expect.objectContaining({ label: "users" }));
+    } else {
+      expect(startCompletion).not.toHaveBeenCalled();
+      expect(await implicit).toBeNull();
+    }
   });
 
   it.each([

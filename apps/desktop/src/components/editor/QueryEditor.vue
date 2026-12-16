@@ -1351,6 +1351,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
   const insertedText = normalizeQueryEditorPasteText(eventText);
   const insertedFrom = selection.from;
   const insertedTo = insertedFrom + insertedText.length;
+  const replacedDocument = insertedFrom === 0 && selection.to === currentView.state.doc.length;
   const pasteStartedAt = Date.now();
   currentView.dispatch({
     changes: { from: selection.from, to: selection.to, insert: insertedText },
@@ -1360,6 +1361,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
     annotations: Transaction.time.of(pasteStartedAt),
     userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
   });
+  const { doc: pastedDoc, selection: pastedSelection } = currentView.state;
+  if (replacedDocument) revealShortPastedDocument(currentView);
 
   void readTextFromClipboard()
     .then((nativeText) => {
@@ -1368,6 +1371,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
       if (currentView.state.doc.sliceString(insertedFrom, insertedTo) !== insertedText) return;
       const currentSelection = currentView.state.selection.main;
       const selectionRemainedAtPasteEnd = currentSelection.empty && currentSelection.head === insertedTo;
+      // A fast suffix invalidates the pending measurement of the prefix. Respect intervening edits and cursor movement.
+      const remeasure = replacedDocument && currentView.state.doc === pastedDoc && currentView.state.selection.eq(pastedSelection);
       currentView.dispatch({
         changes: { from: insertedTo, insert: suffix },
         ...(selectionRemainedAtPasteEnd ? { selection: { anchor: insertedTo + suffix.length } } : {}),
@@ -1375,6 +1380,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
         annotations: Transaction.time.of(pasteStartedAt),
         userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
       });
+      if (remeasure) revealShortPastedDocument(currentView);
     })
     .catch(() => {});
   return true;
@@ -2774,13 +2780,9 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
-            const previousSelection = update.startState.selection.main;
-            const replacedDocument = previousSelection.from === 0 && previousSelection.to === update.startState.doc.length;
-            const pasted = update.transactions.some((tr) => tr.isUserEvent("input.paste"));
-            if (replacedDocument && (pasted || update.transactions.some((tr) => tr.isUserEvent(LARGE_PASTE_HISTORY_USER_EVENT)))) {
-              revealShortPastedDocument(update.view);
-            }
-            if (pasted) {
+            if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
+              const previousSelection = update.startState.selection.main;
+              if (previousSelection.from === 0 && previousSelection.to === update.startState.doc.length) revealShortPastedDocument(update.view);
               resyncCaretAfterPaste(update.view);
             }
           }

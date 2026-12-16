@@ -3,9 +3,12 @@
 import { createApp, h, nextTick, reactive, shallowRef } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
+import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
+import { readTextFromClipboard } from "@/lib/common/clipboard";
+import { LARGE_PASTE_NATIVE_RECOVERY_THRESHOLD } from "@/lib/editor/queryEditorLargePaste";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { QueryEditorProps } from "../queryEditorTypes";
@@ -23,6 +26,7 @@ const PLAIN_SQL = "SELECT * FROM users WHERE id = 1";
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   vi.restoreAllMocks();
 });
@@ -140,6 +144,32 @@ describe("QueryEditor source-code SQL paste", () => {
     expect(view.state.doc.toString()).toBe(sql);
     expect(view.state.selection.main.head).toBe(sql.length);
     expect(view.scrollDOM.scrollTop).toBe(0);
+  });
+
+  it.each(["whole document", "partial selection", "moved caret"])("handles a native paste suffix arriving before layout (%s)", async (scenario) => {
+    const original = "SELECT 0;\n".repeat(46);
+    const { view } = await mountEditor({ modelValue: original, forceWordWrap: false });
+    mockPastedHeight(view, 60);
+    const from = scenario === "partial selection" ? original.indexOf("\n") + 1 : 0;
+    view.dispatch({ selection: { anchor: from, head: original.length } });
+    view.scrollDOM.scrollTop = 160;
+
+    vi.stubGlobal("__TAURI__", {});
+    const prefix = "SELECT '" + "x".repeat(LARGE_PASTE_NATIVE_RECOVERY_THRESHOLD) + "';\nSELECT 2";
+    vi.mocked(readTextFromClipboard).mockResolvedValueOnce(prefix + ";");
+    const paste = pasteInto(view, prefix);
+    if (scenario === "moved caret") view.dispatch({ selection: { anchor: 1 } });
+    await paste;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+    const expected = original.slice(0, from) + prefix + ";";
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(scenario === "moved caret" ? 1 : expected.length);
+    expect(view.scrollDOM.scrollTop).toBe(scenario === "whole document" ? 0 : 160);
+    if (scenario !== "moved caret") {
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(original);
+    }
   });
 
   it("does not rewind a replacement that wraps beyond the viewport", async () => {

@@ -486,6 +486,30 @@ describe("useSidebarTreeExportRuntime", () => {
     expect(toastMock).toHaveBeenCalledWith("grid.exported");
   });
 
+  it.each([true, false])("exports from the context target on the web (target is selected: %s)", async (targetIsSelected) => {
+    apiMock.exportMongodbQuery.mockResolvedValue(undefined);
+    const active = { id: "orders", type: "mongo-collection", label: "orders", connectionId: "conn-1", database: "shop" } as TreeNode;
+    const invoices = { ...active, id: "invoices", label: "invoices" };
+    const stock = { ...active, id: "stock", label: "stock" };
+    const runtime = useSidebarTreeExportRuntime({
+      activeNode: shallowRef(active),
+      connectionStore: { ensureConnected: vi.fn(), treeNodes: [active, invoices, stock], selectedTreeNodeIds: targetIsSelected ? [active.id, invoices.id] : [invoices.id, stock.id] } as never,
+      settingsStore: exportSettings() as never,
+      acceptedSelectionIds: () => null,
+    });
+
+    await runtime.exportMongoCollection("ndjson");
+
+    expect(apiMock.exportMongodbQuery.mock.calls.map(([request]) => [request.collection, request.filePath])).toEqual(
+      targetIsSelected
+        ? [
+            ["orders", "orders.ndjson"],
+            ["invoices", "invoices.ndjson"],
+          ]
+        : [["orders", "orders.ndjson"]],
+    );
+  });
+
   it.each(["bson", "bsonGzip"] as const)("exports an official-compatible %s collection dump", async (mode) => {
     apiMock.exportMongodbQuery.mockImplementation(async (_request, onProgress) => {
       onProgress({ exportId: "export-1", status: "done", documentsRead: 2, bytesWritten: 64, elapsedMs: 4 });

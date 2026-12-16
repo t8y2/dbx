@@ -90,7 +90,7 @@ describe("SQL formatter layout style panel", () => {
     const styleSelect = root.querySelector('[data-model-value="dbx"]');
     expect(styleSelect).not.toBeNull();
     const layoutOptions = Array.from(styleSelect!.querySelectorAll('[data-stub="SelectItem"]')).map((node) => node.getAttribute("value"));
-    expect(layoutOptions).toEqual(["classic", "dbx", "clauseNewline"]);
+    expect(layoutOptions).toEqual(["classic", "dbx", "clauseNewline", "datagrip"]);
 
     styleSelect!.dispatchEvent(new CustomEvent("pick", { detail: { value: "classic" } }));
     await nextTick();
@@ -99,6 +99,15 @@ describe("SQL formatter layout style panel", () => {
     styleSelect!.dispatchEvent(new CustomEvent("pick", { detail: { value: "clauseNewline" } }));
     await nextTick();
     expect(update).toHaveBeenLastCalledWith({ ...DEFAULT_SQL_FORMATTER_SETTINGS, layoutStyle: "clauseNewline" });
+  });
+
+  it("selects the DataGrip layout without rewriting other settings", async () => {
+    const update = vi.fn();
+    const root = mountPanel(DEFAULT_SQL_FORMATTER_SETTINGS, update);
+    const styleSelect = root.querySelector('[data-model-value="dbx"]');
+    styleSelect!.dispatchEvent(new CustomEvent("pick", { detail: { value: "datagrip" } }));
+    await nextTick();
+    expect(update).toHaveBeenLastCalledWith({ ...DEFAULT_SQL_FORMATTER_SETTINGS, layoutStyle: "datagrip" });
   });
 
   it("restores the current formatter defaults", async () => {

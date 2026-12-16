@@ -205,6 +205,15 @@ describe("settingsTransfer", () => {
     expect(result.error.detail).toContain("updateDownloadSource");
   });
 
+  it("imports the single-line snippet preference only as a boolean editor setting", () => {
+    const result = parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: true }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.editorSettings.snippetCompletionSingleLine).toBe(true);
+    expect(result.value.categories).toEqual(["editor"]);
+    expect(parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: "true" })).ok).toBe(false);
+  });
+
   it("round-trips table completion schema qualification as an editor setting", () => {
     const result = parseSettingsTransferFile(fileWith({ tableCompletionSchemaQualification: "always" }));
     expect(result.ok).toBe(true);

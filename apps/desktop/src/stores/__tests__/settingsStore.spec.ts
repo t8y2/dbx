@@ -1,3 +1,4 @@
+import { applySharedLocale, currentLocale, previewLocale, restoreLocalePreview } from "@/i18n";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isProxy } from "vue";
@@ -812,6 +813,30 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ appCloseUnsavedTabsMode: "invalid" as any }).appCloseUnsavedTabsMode).toBe("keep-drafts");
   });
 
+  it.each(["zh-CN", "zh-TW", "en", "ja"] as const)("uses the %s locale for missing and reset download sources only", async (locale) => {
+    const initial = currentLocale();
+    try {
+      await applySharedLocale(locale);
+      const expected = locale.startsWith("zh-") ? "cnb" : "official";
+      expect(DEFAULT_EDITOR_SETTINGS.updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({}).updateDownloadSource).toBe(expected);
+      expect(normalizeEditorSettings({ updateDownloadSource: "official" }).updateDownloadSource).toBe("official");
+      expect(normalizeEditorSettings({ updateDownloadSource: "cnb" }).updateDownloadSource).toBe("cnb");
+    } finally {
+      await applySharedLocale(initial);
+    }
+  });
+
+  it("keeps the saved language default during a temporary language preview", async () => {
+    const initial = DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
+    try {
+      await previewLocale(initial === "official" ? "zh-CN" : "en");
+      expect(normalizeEditorSettings({}).updateDownloadSource).toBe(initial);
+    } finally {
+      await restoreLocalePreview();
+    }
+  });
+
   it("preserves CNB, migrates AtomGit to CNB, and rejects invalid values", () => {
     expect(normalizeEditorSettings({ updateDownloadSource: "cnb" }).updateDownloadSource).toBe("cnb");
     expect(normalizeEditorSettings({ updateDownloadSource: "atomgit" as any }).updateDownloadSource).toBe("cnb");
@@ -945,6 +970,12 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({}).resultRunDisplayMode).toBe("tabs");
     expect(normalizeEditorSettings({ resultRunDisplayMode: "list" }).resultRunDisplayMode).toBe("list");
     expect(normalizeEditorSettings({ resultRunDisplayMode: "invalid" as any }).resultRunDisplayMode).toBe("tabs");
+  });
+
+  it("keeps the DDL button visible unless explicitly disabled", () => {
+    expect(normalizeEditorSettings({}).showQueryResultDdlButton).toBe(true);
+    expect(normalizeEditorSettings({ showQueryResultDdlButton: false }).showQueryResultDdlButton).toBe(false);
+    expect(normalizeEditorSettings({ showQueryResultDdlButton: "false" } as any).showQueryResultDdlButton).toBe(true);
   });
 
   it("defaults multi-statement execution to the result table and preserves the summary option", () => {
@@ -1357,6 +1388,41 @@ describe("normalizeEditorSettings - continueOnErrorOnBatch", () => {
   });
 });
 
+describe("normalizeEditorSettings - blockDdlExecution", () => {
+  it("defaults blockDdlExecution to false", () => {
+    expect(normalizeEditorSettings({}).blockDdlExecution).toBe(false);
+  });
+
+  it("preserves enabled blockDdlExecution while confirmDangerousSqlExecution is enabled", () => {
+    expect(normalizeEditorSettings({ blockDdlExecution: true }).blockDdlExecution).toBe(true);
+    expect(normalizeEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true }).blockDdlExecution).toBe(true);
+  });
+
+  it("forces blockDdlExecution to false when parent confirmDangerousSqlExecution is disabled", () => {
+    expect(normalizeEditorSettings({ confirmDangerousSqlExecution: false, blockDdlExecution: true }).blockDdlExecution).toBe(false);
+  });
+
+  it("treats non-boolean values as false", () => {
+    expect(normalizeEditorSettings({ blockDdlExecution: "yes" } as any).blockDdlExecution).toBe(false);
+    expect(normalizeEditorSettings({ blockDdlExecution: 1 } as any).blockDdlExecution).toBe(false);
+  });
+
+  it("keeps updateEditorSettings consistent when toggling confirmDangerousSqlExecution", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useSettingsStore();
+    store.updateEditorSettings({ confirmDangerousSqlExecution: true, blockDdlExecution: true });
+    expect(store.editorSettings.blockDdlExecution).toBe(true);
+
+    store.updateEditorSettings({ confirmDangerousSqlExecution: false });
+    expect(store.editorSettings.confirmDangerousSqlExecution).toBe(false);
+    expect(store.editorSettings.blockDdlExecution).toBe(false);
+
+    store.updateEditorSettings({ blockDdlExecution: true });
+    expect(store.editorSettings.blockDdlExecution).toBe(false);
+  });
+});
+
 describe("normalizeEditorSettings - pinResultTabOnClick", () => {
   it("defaults pinResultTabOnClick to true", () => {
     expect(normalizeEditorSettings({}).pinResultTabOnClick).toBe(true);
@@ -1436,6 +1502,15 @@ describe("normalizeEditorSettings - completionTriggerMode", () => {
     expect(normalizeEditorSettings({ completionTriggerMode: undefined } as any).completionTriggerMode).toBe("positional");
     expect(normalizeEditorSettings({ completionTriggerMode: null } as any).completionTriggerMode).toBe("positional");
     expect(normalizeEditorSettings({ completionTriggerMode: 123 } as any).completionTriggerMode).toBe("positional");
+  });
+});
+
+describe("normalizeEditorSettings - snippetCompletionSingleLine", () => {
+  it("keeps the template layout unless single-line completion is explicitly enabled", () => {
+    expect(normalizeEditorSettings({}).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: "yes" as unknown as boolean }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: false }).snippetCompletionSingleLine).toBe(false);
+    expect(normalizeEditorSettings({ snippetCompletionSingleLine: true }).snippetCompletionSingleLine).toBe(true);
   });
 });
 
@@ -1696,7 +1771,7 @@ describe("settingsStore AI API key normalization", () => {
   it("adds PackyAPI as a sponsored partner preset without a default model", () => {
     const preset = getAiProviderPresetOption("packyapi");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.at(-1)).toBe(preset);
+    expect(AI_PROVIDER_PARTNER_PRESETS.find((candidate) => candidate.id === "packyapi")).toBe(preset);
     expect(preset).toMatchObject({
       id: "packyapi",
       label: "PackyCode",
@@ -1740,7 +1815,7 @@ describe("settingsStore AI API key normalization", () => {
   it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
     const preset = getAiProviderPresetOption("x6ai");
 
-    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["apinebula", "hualong-ai", "x6ai", "astraflow", "packyapi", "shengsuanyun"]);
     expect(preset).toMatchObject({
       id: "x6ai",
       label: "x6.ai",
@@ -1760,6 +1835,31 @@ describe("settingsStore AI API key normalization", () => {
     expect(preset.models ?? []).toEqual([]);
     expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
+  });
+
+  it("adds Shengsuanyun as a sponsored partner preset after PackyCode", () => {
+    const preset = getAiProviderPresetOption("shengsuanyun");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.at(-1)).toBe(preset);
+    expect(preset).toMatchObject({
+      id: "shengsuanyun",
+      label: "胜算云",
+      iconPath: "/icons/ai/shengsuanyun.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://router.shengsuanyun.com/api/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://www.shengsuanyun.com/?from=dbx",
+      apiKeyUrl: "https://www.shengsuanyun.com/?from=dbx",
+      descriptionKey: "ai.shengsuanyunDescription",
+      badgeKey: "ai.shengsuanyunSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://router.shengsuanyun.com/api/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://ROUTER.SHENGSUANYUN.COM/API/V1/ ")).toBe("shengsuanyun");
   });
 
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {

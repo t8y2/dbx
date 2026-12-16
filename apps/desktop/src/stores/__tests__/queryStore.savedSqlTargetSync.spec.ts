@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import type { SavedSqlFile } from "@/types/database";
 
@@ -74,5 +75,16 @@ describe("queryStore saved SQL target synchronization", () => {
 
     expect(store.syncSavedSqlExecutionTargets([])).toBe(0);
     expect(store.tabs.find((tab) => tab.id === tabId)).toMatchObject({ connectionId: "source", database: "sales", catalog: "hive", schema: "reporting" });
+  });
+
+  it("ensures the saved file's bound connection is connected for completion metadata", () => {
+    const connections = useConnectionStore();
+    connections.connections = [{ id: "source", name: "Source", db_type: "mysql", host: "localhost", port: 3306, username: "root", password: "" }] as never;
+    const ensureConnected = vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    const store = useQueryStore();
+
+    store.openSavedSql(savedFile);
+
+    expect(ensureConnected).toHaveBeenCalledWith("source");
   });
 });

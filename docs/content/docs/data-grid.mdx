@@ -35,6 +35,8 @@ Column widths, order, frozen state, and several display preferences can persist 
 
 The `WHERE` and `ORDER BY` inputs support long expressions, collapse/expand behavior, and metadata-based condition suggestions. The default sort used when opening tables can be configured in settings.
 
+Click the sort button beside a column header to open the sort menu, where you can explicitly choose database sorting, current-page sorting, **Add Current Page Ascending / Descending** (multi-column sorting), **Remove This Column Sort**, or **Clear Sort**; hold `Shift` while clicking to toggle single-column sorting directly. Hold `Alt` while clicking (or choose **Add Current Page Ascending / Descending** in the menu) to sort the current page and add or update a sort column while preserving the other conditions and their priority. Cycling an individual column to clear with `Alt` or choosing **Remove This Column Sort** removes only that column; choosing **Clear Sort** clears all sort columns. When multiple columns are sorted, numbers beside the arrows show their priority. This works in both normal and transposed views. When database sorting is unavailable, only current-page sorting is offered.
+
 <Callout type="info">For large tables, prefer database-side `WHERE` and `ORDER BY`. Client search, value filters, and current-page sorting do not reduce the amount of data returned by the database.</Callout>
 
 ## When Results Are Editable

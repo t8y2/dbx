@@ -21,6 +21,16 @@ function roundTrip(tabs: QueryTab[]) {
 }
 
 describe("openTabsPersistence originalSql round-trip", () => {
+  it("preserves multi-column local sort priority across a round-trip", () => {
+    const columns = [
+      { column: "name", columnIndex: 0, direction: "asc" as const },
+      { column: "score", columnIndex: 1, direction: "desc" as const },
+    ];
+    const [restored] = roundTrip([queryTab({ resultSortColumn: "name", resultSortColumnIndex: 0, resultSortDirection: "asc", resultSortMode: "local", resultSortColumns: columns })]);
+    expect(restored.resultSortColumns).toEqual(columns);
+    expect(restored.resultSortMode).toBe("local");
+  });
+
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
     const tabs = [queryTab({ sql: "a\nb\nc", editorBookmarks: [2, 3] }), queryTab({ id: "file", sql: "a\nb\nc", originalSql: "a\nb\nc", savedSqlId: "saved-example", editorBookmarks: [3] })];
     const saved = serializeOpenTabs(tabs);

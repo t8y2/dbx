@@ -463,7 +463,7 @@ import { useTheme } from "@/composables/useTheme";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
-import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, updateDataGridSortColumns, type DataGridSortColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { resolveGridFocusRestoreTarget, shouldRestoreDataGridFocusAfterEditCommit } from "@/lib/dataGrid/dataGridFocusRestore";
 import { buildOrderedGridRows, type GridInsertRowPosition, type GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
 import { formatQueryDuration } from "@/lib/format/duration";
@@ -648,7 +648,7 @@ interface PreparedCopyValue {
   ready: boolean;
 }
 
-type SortMenuValue = "local-asc" | "local-desc" | "database-asc" | "database-desc" | "clear";
+type SortMenuValue = "local-asc" | "local-desc" | "local-append-asc" | "local-append-desc" | "database-asc" | "database-desc" | "remove" | "clear";
 
 interface DataGridProps {
   result: QueryResult;
@@ -696,6 +696,7 @@ interface DataGridProps {
   initialOrderByInput?: string;
   sortColumn?: string;
   sortColumnIndex?: number;
+  sortColumns?: DataGridSortColumn[];
   sortDirection?: DataGridSortDirection;
   sortMode?: DataGridSortMode;
   databaseSortEnabled?: boolean;
@@ -848,13 +849,14 @@ const emit = defineEmits<{
   viewSql: [preview: DataGridSqlPreview];
   reload: [sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent];
   paginate: [offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean, queryResultMaxRowsOverride?: number];
-  sort: [column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode?: DataGridSortMode, effectiveOrderBy?: string];
+  sort: [column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode?: DataGridSortMode, effectiveOrderBy?: string, columns?: DataGridSortColumn[]];
   "update:whereInput": [value: string];
   "update:orderByInput": [value: string];
   "update:resultTransposeEnabled": [value: boolean];
   "update:structuredOrderByInput": [value: string];
   "update:sortColumn": [value: string | undefined];
   "update:sortColumnIndex": [value: number | undefined];
+  "update:sortColumns": [value: DataGridSortColumn[] | undefined];
   "update:sortDirection": [value: DataGridSortDirection | undefined];
   "update:sortMode": [value: DataGridSortMode | undefined];
   "local-column-filters-change": [value: Record<string, string[]>];
@@ -1169,14 +1171,22 @@ function headerColumnSortable(actualColIdx: number): boolean {
 }
 
 function columnIsSorted(column: string, columnIndex: number): boolean {
-  return sortCol.value === column && sortColIndex.value === columnIndex;
+  return columnSortPriority(column, columnIndex) > 0;
 }
 
-function currentColumnSortState(): DataGridColumnSortState {
+function columnSortPriority(column: string, columnIndex: number): number {
+  return localSortColumns.value.findIndex((sort) => sort.column === column && sort.columnIndex === columnIndex) + 1;
+}
+
+function columnSortDirection(column: string, columnIndex: number): DataGridSortDirection | undefined {
+  return localSortColumns.value.find((sort) => sort.column === column && sort.columnIndex === columnIndex)?.direction;
+}
+
+function currentColumnSortState(column = sortCol.value, columnIndex = sortColIndex.value): DataGridColumnSortState {
   return {
-    column: sortCol.value,
-    columnIndex: sortColIndex.value,
-    direction: sortDir.value,
+    column: column && columnIndex !== null && columnIsSorted(column, columnIndex) ? column : null,
+    columnIndex,
+    direction: column && columnIndex !== null ? (columnSortDirection(column, columnIndex) ?? "asc") : "asc",
     mode: localSortMode.value,
   };
 }
@@ -1186,15 +1196,28 @@ const sortMenuLabels = computed(() => ({
   databaseDescending: t("grid.sortDatabaseDescending"),
   currentPageAscending: t("grid.sortCurrentPageAscending"),
   currentPageDescending: t("grid.sortCurrentPageDescending"),
+  appendCurrentPageAscending: t("grid.appendCurrentPageAscending"),
+  appendCurrentPageDescending: t("grid.appendCurrentPageDescending"),
+  removeColumn: t("grid.removeColumnSort"),
   clear: t("grid.clearSort"),
 }));
 
+function canAppendLocalSortForColumn(column: string, columnIndex: number): boolean {
+  if (localSortColumns.value.length === 0) return false;
+  if (localSortColumns.value.length > 1) return true;
+  return !columnIsSorted(column, columnIndex);
+}
+
 function sortMenuItems(column: string, columnIndex: number) {
+  const isMultiLocalSort = localSortMode.value === "local" && localSortColumns.value.length > 1;
   return createDataGridSortMenuItems({
     column,
     columnIndex,
-    state: currentColumnSortState(),
+    state: currentColumnSortState(column, columnIndex),
     databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+    canAppendLocalSort: canAppendLocalSortForColumn(column, columnIndex),
+    canRemoveSingleSort: isMultiLocalSort && columnIsSorted(column, columnIndex),
+    isMultiLocalSort,
     labels: sortMenuLabels.value,
     icons: {
       database: Database,
@@ -1206,7 +1229,8 @@ function sortMenuItems(column: string, columnIndex: number) {
 }
 
 function selectedSortMenuValue(column: string, columnIndex: number): SortMenuValue | undefined {
-  return dataGridSelectedSortMenuValue(currentColumnSortState(), column, columnIndex) as SortMenuValue | undefined;
+  const isMultiLocalSort = localSortMode.value === "local" && localSortColumns.value.length > 1;
+  return dataGridSelectedSortMenuValue(currentColumnSortState(column, columnIndex), column, columnIndex, isMultiLocalSort) as SortMenuValue | undefined;
 }
 
 function typeColorClass(t: string): string {
@@ -1361,7 +1385,7 @@ const previewDialogConfig = shallowRef<{
 const transposeScrollRef = ref<HTMLElement | { $el?: HTMLElement }>();
 const transposeScrollLeft = ref(0);
 const transposeViewportWidth = ref(0);
-const { sortColumn: sortCol, sortColumnIndex: sortColIndex, sortDirection: sortDir, sortMode: localSortMode, setSort, clearSort } = useDataGridSort();
+const { sortColumn: sortCol, sortColumnIndex: sortColIndex, sortDirection: sortDir, sortMode: localSortMode, sortColumns: localSortColumns, setSort, setSortColumns, clearSort } = useDataGridSort();
 const queryControlsRef = ref<InstanceType<typeof DataGridQueryControls>>();
 const searchBarRef = ref<{ focus: (select?: boolean) => void } | null>(null);
 const searchTarget = ref<DataGridSearchTarget>("data");
@@ -3478,6 +3502,8 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   widthMode: columnWidthMode,
   compactColumnHeaderActions,
   columnIndexIndicators: visibleColumnIndexIndicators,
+  // Priority badge (12px) only on active multi-sort columns.
+  headerExtraWidths: computed(() => visibleColumnIndexes.value.map((index) => (localSortColumns.value.length > 1 && columnIsSorted(props.result.columns[index], index) ? 12 : 0))),
   cacheKey: columnWidthCacheKey,
   resultKey: computed(() => props.columnWidthResultKey),
   columnStructureSignature,
@@ -4820,12 +4846,13 @@ function syncOrderByInputWithSort(column: string | null, direction: "asc" | "des
 }
 
 watch(
-  () => [props.sortColumn, props.sortColumnIndex, props.sortDirection, props.sortMode] as const,
-  ([column, columnIndex, direction, mode], previous) => {
+  () => [props.sortColumn, props.sortColumnIndex, props.sortDirection, props.sortMode, props.sortColumns] as const,
+  ([column, columnIndex, direction, mode, columns], previous) => {
     const previousOrderWasControlled = (previous?.[3] ?? "database") === "database" && simpleDataGridOrderByMatchesSort(displayedOrderByInput.value, previous?.[0], previous?.[2]);
     const isControlledSort = !!column && !!direction;
     if (!isControlledSort && !previousOrderWasControlled && combineDataGridOrderByInputs(orderByInput.value, appliedStructuredOrderByInput.value)) return;
-    setSort(column && direction ? column : null, typeof columnIndex === "number" && direction ? columnIndex : null, direction ?? "asc", mode ?? "database");
+    if (columns?.length && mode === "local") setSortColumns(columns, mode);
+    else setSort(column && direction ? column : null, typeof columnIndex === "number" && direction ? columnIndex : null, direction ?? "asc", mode ?? "database");
     if (isControlledSort && localSortMode.value === "database") {
       const first = parseDataGridOrderByInput(displayedOrderByInput.value, filterBuilderColumnOptions.value, resolvedDatabaseType.value)?.[0];
       if (!canShowWhereSearch.value || first?.columnName !== column || first?.direction !== direction) syncOrderByInputWithSort(sortCol.value, sortDir.value);
@@ -7788,6 +7815,7 @@ function currentViewProbe(): string {
       sortColumn: props.sortColumn,
       sortDirection: props.sortDirection,
       sortMode: props.sortMode,
+      sortColumns: props.sortColumns,
     },
   });
 }
@@ -9074,7 +9102,7 @@ function toggleCellDetailMetadataCollapsed() {
   });
 }
 
-function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database") {
+function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database", append = false) {
   if (getIsResizing()) return;
   if (mode === "local" && direction && props.result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
     toast(t("grid.largeValueLocalSortUnavailable"), 5000);
@@ -9091,16 +9119,20 @@ function applyColumnSort(column: string, columnIndex: number, direction: "asc" |
   if (mode === "database" && (infiniteScrollEnabled.value || loadAllRowsActive.value)) {
     resetInfiniteScrollState();
   } else {
-    currentPage.value = 1;
+    if (mode === "database") currentPage.value = 1;
     resetGridVerticalScroll(true);
+  }
+  if (mode === "local") {
+    const columns = updateDataGridSortColumns(localSortColumns.value, column, columnIndex, direction, append);
+    setSortColumns(columns);
+    syncOrderByInputWithSort(null, null);
+    if (append) emit("sort", column, columnIndex, direction, currentWhereInput(), mode, undefined, columns);
+    else emit("sort", column, columnIndex, direction, currentWhereInput(), mode);
+    return;
   }
   if (direction) {
     setSort(column, columnIndex, direction, mode);
-    if (mode === "database") {
-      syncOrderByInputWithSort(column, direction);
-    } else {
-      syncOrderByInputWithSort(null, null);
-    }
+    syncOrderByInputWithSort(column, direction);
   } else {
     clearSort();
     syncOrderByInputWithSort(null, null);
@@ -9109,19 +9141,42 @@ function applyColumnSort(column: string, columnIndex: number, direction: "asc" |
   else emit("sort", column, columnIndex, direction, currentWhereInput(), mode);
 }
 
+function handleHeaderSortClick(event: MouseEvent, column: string, columnIndex: number, toggle: () => void): void {
+  if (event.altKey) {
+    const current = columnSortDirection(column, columnIndex);
+    const direction = current === "asc" ? "desc" : current === "desc" ? null : "asc";
+    headerSortMenuOpenColumn.value = null;
+    applyColumnSort(column, columnIndex, direction, "local", true);
+    return;
+  }
+  if (event.shiftKey) {
+    toggleHeaderSort(column, columnIndex);
+    return;
+  }
+  toggle();
+}
+
+function toggleHeaderSort(column: string, columnIndex: number): void {
+  const mode = props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value) ? localSortMode.value : "local";
+  const direction = columnIsSorted(column, columnIndex) && columnSortDirection(column, columnIndex) === "asc" ? "desc" : "asc";
+  headerSortMenuOpenColumn.value = null;
+  applyColumnSort(column, columnIndex, direction, mode);
+}
+
 function selectHeaderSort(value: string, column: string, columnIndex: number) {
   if (value === "clear") {
     applyColumnSort(column, columnIndex, null, localSortMode.value);
     return;
   }
+  if (value === "remove") {
+    applyColumnSort(column, columnIndex, null, "local", true);
+    return;
+  }
+  if (value === "local-append-asc" || value === "local-append-desc") {
+    applyColumnSort(column, columnIndex, value === "local-append-asc" ? "asc" : "desc", "local", true);
+    return;
+  }
   const [mode, direction] = value.split("-") as [DataGridSortMode, DataGridSortDirection];
-  applyColumnSort(column, columnIndex, direction, mode);
-}
-
-function toggleHeaderSort(column: string, columnIndex: number): void {
-  const mode = props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value) ? localSortMode.value : "local";
-  const direction = columnIsSorted(column, columnIndex) && sortDir.value === "asc" ? "desc" : "asc";
-  headerSortMenuOpenColumn.value = null;
   applyColumnSort(column, columnIndex, direction, mode);
 }
 
@@ -9316,6 +9371,7 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
     emit("update:sortColumnIndex", first ? props.result.columns.indexOf(first.columnName) : undefined);
     emit("update:sortDirection", first?.direction);
     emit("update:sortMode", first ? "database" : undefined);
+    emit("update:sortColumns", undefined);
     return true;
   } catch (e: any) {
     queryControlError.value = String(e?.message || e);
@@ -17875,7 +17931,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           }"
                           :style="{ width: `${transposePinnedWidth}px` }"
                         >
-                          <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden pr-5">
+                          <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden" :class="localSortColumns.length > 1 && columnIsSorted(item.column, item.columnIndex) ? 'pr-8' : 'pr-5'">
                             <LightTooltip v-if="transposeColumnIndexKind(item.column)" :text="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)" side="bottom" :side-offset="4" :delay="150" :disabled="columnHeaderTooltipsDisabled || !showColumnHeaderTooltips">
                               <span class="inline-flex shrink-0 cursor-help items-center justify-center" @mouseenter="onTransposeIndexIconEnter(item.columnIndex)" @mouseleave="onTransposeIndexIconLeave(item.columnIndex)">
                                 <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator data-index-kind="primary" class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :aria-label="transposeColumnIndexHint('primary')" />
@@ -17891,6 +17947,47 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             </LightTooltip>
                             <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
+                          <LightDropdownMenu
+                            v-if="headerColumnSortable(item.columnIndex)"
+                            :items="sortMenuItems(item.column, item.columnIndex)"
+                            :open="headerSortMenuOpenColumn === item.columnIndex"
+                            :selected-value="selectedSortMenuValue(item.column, item.columnIndex)"
+                            check-position="none"
+                            align="end"
+                            content-class="w-max min-w-28 p-0.5"
+                            item-class="gap-1 rounded-none px-1.5 py-0.5 text-xs"
+                            item-icon-class="h-3 w-3"
+                            :match-trigger-width="false"
+                            @update:open="(value: boolean) => (headerSortMenuOpenColumn = value ? item.columnIndex : null)"
+                            @select="(value: string) => selectHeaderSort(value, item.column, item.columnIndex)"
+                          >
+                            <template #trigger="{ open, toggle }">
+                              <button
+                                data-grid-transpose-sort
+                                data-grid-column-sort
+                                :data-grid-sort-column-index="item.columnIndex"
+                                type="button"
+                                class="absolute right-0 top-1 flex h-4 shrink-0 items-center justify-center gap-0.5 rounded"
+                                :class="[
+                                  localSortColumns.length > 1 && columnIsSorted(item.column, item.columnIndex) ? 'w-7' : 'w-4',
+                                  columnIsSorted(item.column, item.columnIndex) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground',
+                                ]"
+                                :title="t('grid.sortOptions')"
+                                :aria-label="`${t('grid.sort')}: ${item.column}${columnIsSorted(item.column, item.columnIndex) ? ` ${(columnSortDirection(item.column, item.columnIndex) ?? 'asc').toUpperCase()}` : ''}`"
+                                aria-haspopup="menu"
+                                :aria-expanded="open"
+                                @mousedown.stop
+                                @click.stop="handleHeaderSortClick($event, item.column, item.columnIndex, toggle)"
+                                @contextmenu.prevent.stop="toggle"
+                                @keydown.shift.f10.prevent.stop="toggle"
+                              >
+                                <ArrowUp v-if="columnSortDirection(item.column, item.columnIndex) === 'asc'" class="h-3 w-3 shrink-0" />
+                                <ArrowDown v-else-if="columnSortDirection(item.column, item.columnIndex) === 'desc'" class="h-3 w-3 shrink-0" />
+                                <ArrowUpDown v-else class="h-3 w-3 shrink-0" />
+                                <span v-if="localSortColumns.length > 1 && columnIsSorted(item.column, item.columnIndex)" data-grid-sort-priority class="text-[9px] leading-none">{{ columnSortPriority(item.column, item.columnIndex) }}</span>
+                              </button>
+                            </template>
+                          </LightDropdownMenu>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
                             <span data-grid-transpose-type-line class="h-3 min-w-0 truncate text-[10px] font-normal leading-3 select-none" :class="typeColorClass(item.type)" :title="item.type">
                               {{ item.type }}
@@ -18185,21 +18282,27 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         >
                           <template #trigger="{ open, toggle }">
                             <button
+                              data-grid-column-sort
+                              :data-grid-sort-column-index="col.actualColIdx"
                               type="button"
-                              class="flex h-4 w-4 shrink-0 items-center justify-center rounded"
-                              :class="columnIsSorted(col.name, col.actualColIdx) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground'"
+                              class="flex h-4 shrink-0 items-center justify-center gap-0.5 rounded"
+                              :class="[
+                                localSortColumns.length > 1 && columnIsSorted(col.name, col.actualColIdx) ? 'w-7' : 'w-4',
+                                columnIsSorted(col.name, col.actualColIdx) ? 'bg-primary text-primary-foreground opacity-100 shadow-sm hover:bg-primary/90' : 'text-muted-foreground opacity-80 hover:bg-accent hover:text-foreground',
+                              ]"
                               :title="t('grid.sortOptions')"
-                              :aria-label="`${t('grid.sort')}: ${col.name}${columnIsSorted(col.name, col.actualColIdx) ? ` ${sortDir.toUpperCase()}` : ''}`"
+                              :aria-label="`${t('grid.sort')}: ${col.name}${columnIsSorted(col.name, col.actualColIdx) ? ` ${(columnSortDirection(col.name, col.actualColIdx) ?? 'asc').toUpperCase()}` : ''}`"
                               aria-haspopup="menu"
                               :aria-expanded="open"
                               @mousedown.stop
-                              @click.stop="$event.shiftKey ? toggleHeaderSort(col.name, col.actualColIdx) : toggle()"
+                              @click.stop="handleHeaderSortClick($event, col.name, col.actualColIdx, toggle)"
                               @contextmenu.prevent.stop="toggle"
                               @keydown.shift.f10.prevent.stop="toggle"
                             >
-                              <ArrowUp v-if="columnIsSorted(col.name, col.actualColIdx) && sortDir === 'asc'" class="h-3 w-3 shrink-0" />
-                              <ArrowDown v-else-if="columnIsSorted(col.name, col.actualColIdx) && sortDir === 'desc'" class="h-3 w-3 shrink-0" />
+                              <ArrowUp v-if="columnSortDirection(col.name, col.actualColIdx) === 'asc'" class="h-3 w-3 shrink-0" />
+                              <ArrowDown v-else-if="columnSortDirection(col.name, col.actualColIdx) === 'desc'" class="h-3 w-3 shrink-0" />
                               <ArrowUpDown v-else class="h-3 w-3 shrink-0" />
+                              <span v-if="localSortColumns.length > 1 && columnIsSorted(col.name, col.actualColIdx)" data-grid-sort-priority class="text-[9px] leading-none">{{ columnSortPriority(col.name, col.actualColIdx) }}</span>
                             </button>
                           </template>
                         </LightDropdownMenu>

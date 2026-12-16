@@ -387,6 +387,9 @@ type SortMenuLabels = {
   databaseDescending: string;
   currentPageAscending: string;
   currentPageDescending: string;
+  appendCurrentPageAscending?: string;
+  appendCurrentPageDescending?: string;
+  removeColumn?: string;
   clear: string;
 };
 
@@ -401,23 +404,44 @@ export function dataGridColumnIsSorted(state: DataGridColumnSortState, column: s
   return state.column === column && state.columnIndex === columnIndex;
 }
 
-export function dataGridSelectedSortMenuValue(state: DataGridColumnSortState, column: string, columnIndex: number): string | undefined {
-  return dataGridColumnIsSorted(state, column, columnIndex) ? `${state.mode}-${state.direction}` : undefined;
+export function dataGridSelectedSortMenuValue(state: DataGridColumnSortState, column: string, columnIndex: number, isMultiLocalSort = false): string | undefined {
+  if (!dataGridColumnIsSorted(state, column, columnIndex)) return undefined;
+  if (isMultiLocalSort && state.mode === "local") return `local-append-${state.direction}`;
+  return `${state.mode}-${state.direction}`;
 }
 
-export function createDataGridSortMenuItems(options: { column: string; columnIndex: number; state: DataGridColumnSortState; labels: SortMenuLabels; icons: SortMenuIcons; databaseSortEnabled?: boolean }): DataGridColumnMenuItem[] {
-  const { column, columnIndex, state, labels, icons, databaseSortEnabled = true } = options;
+export function createDataGridSortMenuItems(options: {
+  column: string;
+  columnIndex: number;
+  state: DataGridColumnSortState;
+  labels: SortMenuLabels;
+  icons: SortMenuIcons;
+  databaseSortEnabled?: boolean;
+  canAppendLocalSort?: boolean;
+  canRemoveSingleSort?: boolean;
+  isMultiLocalSort?: boolean;
+}): DataGridColumnMenuItem[] {
+  const { column, columnIndex, state, labels, icons, databaseSortEnabled = true, canAppendLocalSort = false, canRemoveSingleSort = false, isMultiLocalSort = false } = options;
   const sorted = dataGridColumnIsSorted(state, column, columnIndex);
+  const showAppendItems = canAppendLocalSort && !!labels.appendCurrentPageAscending && !!labels.appendCurrentPageDescending;
+  const showRemoveItem = canRemoveSingleSort && sorted && !!labels.removeColumn;
   return [
     ...(databaseSortEnabled
       ? [
-          { label: labels.databaseAscending, value: "database-asc", icon: icons.database, checked: sorted && state.direction === "asc" && state.mode === "database" },
-          { label: labels.databaseDescending, value: "database-desc", icon: icons.database, checked: sorted && state.direction === "desc" && state.mode === "database" },
+          { label: labels.databaseAscending, value: "database-asc", icon: icons.database, checked: !isMultiLocalSort && sorted && state.direction === "asc" && state.mode === "database" },
+          { label: labels.databaseDescending, value: "database-desc", icon: icons.database, checked: !isMultiLocalSort && sorted && state.direction === "desc" && state.mode === "database" },
         ]
       : []),
-    { label: labels.currentPageAscending, value: "local-asc", icon: icons.ascending, checked: sorted && state.direction === "asc" && state.mode === "local", separatorBefore: databaseSortEnabled },
-    { label: labels.currentPageDescending, value: "local-desc", icon: icons.descending, checked: sorted && state.direction === "desc" && state.mode === "local" },
-    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted, separatorBefore: true },
+    { label: labels.currentPageAscending, value: "local-asc", icon: icons.ascending, checked: !isMultiLocalSort && sorted && state.direction === "asc" && state.mode === "local", separatorBefore: databaseSortEnabled },
+    { label: labels.currentPageDescending, value: "local-desc", icon: icons.descending, checked: !isMultiLocalSort && sorted && state.direction === "desc" && state.mode === "local" },
+    ...(showAppendItems
+      ? [
+          { label: labels.appendCurrentPageAscending!, value: "local-append-asc", icon: icons.ascending, checked: isMultiLocalSort && sorted && state.direction === "asc" && state.mode === "local", separatorBefore: true },
+          { label: labels.appendCurrentPageDescending!, value: "local-append-desc", icon: icons.descending, checked: isMultiLocalSort && sorted && state.direction === "desc" && state.mode === "local" },
+        ]
+      : []),
+    ...(showRemoveItem ? [{ label: labels.removeColumn!, value: "remove", icon: icons.clear, separatorBefore: true }] : []),
+    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted, separatorBefore: !showRemoveItem },
   ];
 }
 

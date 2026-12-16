@@ -21,6 +21,7 @@ export interface TabResultSnapshot {
   results?: QueryResult[];
   activeResultIndex?: number;
   resultEditorFingerprint?: string;
+  resultSortColumns?: QueryTab["resultSortColumns"];
   /**
    * Source ordering retained while a local grid sort is active. It must travel
    * with the snapshot so clearing the sort after a cache/archive restore can
@@ -408,6 +409,7 @@ function stripResultRunSessionIds(resultRuns: QueryTab["resultRuns"]): QueryTab[
     ...run,
     result: stripSessionIds(run.result),
     results: stripResultSessionIds(run.results),
+    resultSortColumns: run.resultSortColumns?.map((sort) => ({ ...sort })),
     resultLocalSortOriginalRows: run.resultLocalSortOriginalRows?.map((row) => [...row]),
     resultLocalSortOriginalLargeValueCells: run.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell })),
     resultLocalSortOriginalRawKeyCells: run.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),
@@ -823,6 +825,7 @@ export function buildTabResultSnapshot(tab: QueryTab): TabResultSnapshot | undef
     results: stripResultSessionIds(tab.results),
     activeResultIndex: tab.activeResultIndex,
     resultEditorFingerprint: tab.resultEditorFingerprint,
+    resultSortColumns: tab.resultSortColumns?.map((sort) => ({ ...sort })),
     resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows?.map((row) => [...row]),
     resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell })),
     resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),

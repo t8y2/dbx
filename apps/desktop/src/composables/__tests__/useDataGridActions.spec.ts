@@ -867,6 +867,29 @@ describe("useDataGridActions", () => {
     expect(tab.orderByInput).toBeUndefined();
   });
 
+  it("forwards the complete local sort list without executing SQL", async () => {
+    const tab = tableDataTab({
+      result: {
+        columns: ["group", "amount"],
+        rows: [
+          ["a", 2],
+          ["a", 1],
+        ],
+        affected_rows: 0,
+        execution_time_ms: 1,
+      },
+    });
+    const columns = [
+      { column: "group", columnIndex: 0, direction: "asc" as const },
+      { column: "amount", columnIndex: 1, direction: "desc" as const },
+    ];
+    const actions = useDataGridActions(computed(() => tab));
+    await actions.onSort(tab.id, "amount", 1, "desc", undefined, "local", undefined, columns);
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith(tab.id, "amount", 1, "desc", columns);
+    expect(mocks.executeTabSql).not.toHaveBeenCalled();
+    expect(mocks.buildSortedQuerySql).not.toHaveBeenCalled();
+  });
+
   it("ignores a stale order emitted by a mounted grid after the stored sort was cleared", async () => {
     const tab = tableDataTab({
       orderByInput: undefined,
@@ -1262,7 +1285,7 @@ describe("useDataGridActions", () => {
     } as QueryTab;
     const actions = useDataGridActions(computed(() => tab));
 
-    await actions.onSort(tab.id, "email", 2, "asc");
+    await actions.onSort(tab.id, "email", 2, "asc", undefined, "database");
 
     expect(mocks.executeTabSql).toHaveBeenCalledWith(
       "tab-1",
@@ -1692,7 +1715,7 @@ describe("useDataGridActions", () => {
     expect(mocks.executeTabSql).toHaveBeenCalledWith("tab-1", "SELECT sorted page 2", expect.objectContaining({ pagination: { offset: 10, limit: 10 }, preserveTotalRowCountDuringExecution: true }));
   });
 
-  it("keeps explicit local sorting local without issuing a database request", async () => {
+  it("sorts locally without issuing a database request when explicitly selected", async () => {
     const tab = tableDataTab({
       result: { columns: ["sort_value"], rows: [[50], [60], [70]], affected_rows: 30, execution_time_ms: 1 },
       resultPageLimit: 10,
@@ -1789,6 +1812,47 @@ describe("useDataGridActions", () => {
     expect(mocks.executeTabSql).toHaveBeenCalledWith("query-tab", "SELECT id, created_at FROM sales", expect.objectContaining({ refreshActiveResultRun: true }));
     expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("query-tab", "created_at", 1, "desc");
     expect(tab.resultSortMode).toBe("local");
+  });
+
+  it("reapplies multi-column local sort after refreshing a SQL query result", async () => {
+    const sortColumns = [
+      { column: "created_at", columnIndex: 1, direction: "desc" as const },
+      { column: "id", columnIndex: 0, direction: "asc" as const },
+    ];
+    const tab = {
+      id: "query-tab",
+      connectionId: "postgres-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT id, created_at FROM sales",
+      resultBaseSql: "SELECT id, created_at FROM sales",
+      result: {
+        columns: ["id", "created_at"],
+        rows: [
+          [1, "2026-01-02"],
+          [2, "2026-01-01"],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+      resultSortColumn: "created_at",
+      resultSortColumnIndex: 1,
+      resultSortDirection: "desc",
+      resultSortColumns: sortColumns,
+      resultSortMode: "local",
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as unknown as QueryTab;
+    mocks.executeTabSql.mockResolvedValue(true);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("query-tab", "created_at", 1, "desc", sortColumns);
+    expect(tab.resultSortColumns).toEqual(sortColumns);
   });
 
   it("adds the result's primary key as a tie-breaker when sorting a SQL query result in the database", async () => {

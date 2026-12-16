@@ -43,6 +43,45 @@ describe("dataGridContextMenu", () => {
     expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe("local-desc");
   });
 
+  it("offers explicit append and single-column remove actions during multi-column local sorting", () => {
+    const labels = {
+      databaseAscending: "db asc",
+      databaseDescending: "db desc",
+      currentPageAscending: "page asc",
+      currentPageDescending: "page desc",
+      appendCurrentPageAscending: "add page asc",
+      appendCurrentPageDescending: "add page desc",
+      removeColumn: "remove column",
+      clear: "clear",
+    };
+    const icons = { database: icon, ascending: icon, descending: icon, clear: icon };
+
+    const addCandidate = createDataGridSortMenuItems({
+      column: "score",
+      columnIndex: 1,
+      state: { column: null, columnIndex: 1, direction: "asc", mode: "database" },
+      canAppendLocalSort: true,
+      labels,
+      icons,
+    });
+    expect(addCandidate.map((item) => item.value)).toEqual(["database-asc", "database-desc", "local-asc", "local-desc", "local-append-asc", "local-append-desc", "clear"]);
+    expect(addCandidate.at(-1)?.disabled).toBe(true);
+
+    const activeMulti = createDataGridSortMenuItems({
+      column: "score",
+      columnIndex: 1,
+      state: { column: "score", columnIndex: 1, direction: "desc", mode: "local" },
+      canAppendLocalSort: true,
+      canRemoveSingleSort: true,
+      isMultiLocalSort: true,
+      labels,
+      icons,
+    });
+    expect(activeMulti.map((item) => item.value)).toEqual(["database-asc", "database-desc", "local-asc", "local-desc", "local-append-asc", "local-append-desc", "remove", "clear"]);
+    expect(activeMulti.map((item) => item.checked)).toEqual([false, false, false, false, false, true, undefined, undefined]);
+    expect(dataGridSelectedSortMenuValue({ column: "score", columnIndex: 1, direction: "desc", mode: "local" }, "score", 1, true)).toBe("local-append-desc");
+  });
+
   it("omits database sort entries from the column context menu when database sort is unsupported", () => {
     const action = vi.fn();
     const filter = createDataGridFilterSubmenu({

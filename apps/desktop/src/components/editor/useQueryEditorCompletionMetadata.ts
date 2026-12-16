@@ -342,7 +342,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     return best.columns.filter((column) => column.name.toLowerCase().startsWith(normalizedPrefix));
   }
 
-  const pendingInsertValueHintColumnLoads = new Set<string>();
+  const pendingInsertValueHintColumnLoads = new Map<string, symbol>();
 
   function insertHintCacheKey(table: { name: string; schema?: string | null; database?: string | null }) {
     if (table.database) {
@@ -375,27 +375,33 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (hasCachedColumns || pendingInsertValueHintColumnLoads.has(cacheKey)) return;
     const target = insertHintMetadataTarget({ name: table, schema, database });
     if (!target) return;
-    pendingInsertValueHintColumnLoads.add(cacheKey);
+    const pendingToken = Symbol(cacheKey);
+    pendingInsertValueHintColumnLoads.set(cacheKey, pendingToken);
     const connectionId = props.connectionId;
     const databaseType = props.databaseType;
+    const generation = completionCacheGeneration;
     const loadColumns = async () => {
       if (databaseType === "sqlserver") {
         const querySchema = metadataSchemaForConnection(connectionStore.getConfig(connectionId), target.database, target.schema);
         const columns = await api.getSqlServerColumnMetadata(connectionId, target.database, querySchema, table);
+        if (generation !== completionCacheGeneration) return false;
         cachedInsertValueHintColumnsByTable.set(cacheKey, insertValueHintColumnNames(databaseType, columns));
-        return;
+        return true;
       }
       const columns = await listCompletionColumnsForEditor(connectionId, target.database, table, target.schema, target.catalog);
+      if (generation !== completionCacheGeneration) return false;
       cachedColumnsByTable.set(cacheKey, columns);
+      return true;
     };
     void loadColumns()
-      .then(() => {
+      .then((applied) => {
+        if (!applied) return;
         loadedColumnsByTable.add(cacheKey.toLowerCase());
         if (view.value) requestInsertValueHintsRefresh(view.value);
       })
       .catch(() => {})
       .finally(() => {
-        pendingInsertValueHintColumnLoads.delete(cacheKey);
+        if (pendingInsertValueHintColumnLoads.get(cacheKey) === pendingToken) pendingInsertValueHintColumnLoads.delete(cacheKey);
       });
   }
 
@@ -487,9 +493,13 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       return localExact;
     }
 
+    const generation = completionCacheGeneration;
     const remoteMatches = await connectionStore.listCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, false, scope?.schema ?? props.schema, target.catalog, {
       verifySchemaMetadata: !!target.schema,
     });
+    // A refresh cleared the cache while this lookup was in flight; never merge
+    // its pre-DDL result back into the new generation.
+    if (generation !== completionCacheGeneration) return null;
     cachedTables = mergeCompletionTables(cachedTables, remoteMatches);
     return remoteMatches.find(matchesReference) ?? null;
   }
@@ -509,6 +519,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       return true;
     }
     if (!props.connectionId || props.database == null) return false;
+    const generation = completionCacheGeneration;
     const target = completionMetadataTarget(table, scope);
     if (!target) return false;
     const localColumns = props.databaseType === "oceanbase-oracle" && !table.schema ? [] : connectionStore.lookupLocalCompletionColumns(props.connectionId, target.database, table.name, target.schema, target.catalog, completionColumnRequestContext(reference));
@@ -518,6 +529,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       return true;
     }
     let columns = await listCompletionColumnsForEditor(props.connectionId, target.database, table.name, target.schema, target.catalog, reference);
+    if (generation !== completionCacheGeneration) return false;
 
     // A schema-aware connection can legitimately return an empty result when
     // the editor has no selected schema. Resolve the physical table from the
@@ -546,6 +558,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       });
       if (schemaCandidates.length === 0 && !usesLocalOnlyCompletionMetadata()) {
         const remoteTables = await connectionStore.listCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, undefined, false, undefined, target.catalog);
+        if (generation !== completionCacheGeneration) return false;
         remoteTables.forEach((candidate) => {
           if (candidate.name.toLowerCase() === table.name.toLowerCase()) addSchema(candidate.schema);
         });
@@ -555,12 +568,14 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
         const schemaTarget = completionMetadataTarget({ ...table, schema }, scope);
         if (!schemaTarget) continue;
         const retryColumns = await listCompletionColumnsForEditor(props.connectionId, schemaTarget.database, table.name, schemaTarget.schema, schemaTarget.catalog, reference);
+        if (generation !== completionCacheGeneration) return false;
         if (retryColumns.length > 0) {
           columns = retryColumns;
           break;
         }
       }
     }
+    if (generation !== completionCacheGeneration) return false;
     // Do not memoize an empty response as a successful load. Empty results are
     // commonly caused by a temporarily unresolved schema; keeping that value
     // would prevent the next expansion attempt from retrying after metadata has
@@ -586,12 +601,14 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (cachedForeignKeysByTable.has(cacheKey) || !props.connectionId || props.database == null) return;
     const target = completionMetadataTarget(table);
     if (!target) return;
+    const generation = completionCacheGeneration;
     try {
       const foreignKeys = await connectionStore.listCompletionForeignKeys(props.connectionId, target.database, table.name, target.schema);
+      if (generation !== completionCacheGeneration) return;
       cachedForeignKeysByTable.set(cacheKey, foreignKeys);
     } catch (e) {
       console.warn(`[DBX] Failed to load foreign keys for ${cacheKey}:`, e);
-      cachedForeignKeysByTable.set(cacheKey, []);
+      if (generation === completionCacheGeneration) cachedForeignKeysByTable.set(cacheKey, []);
     }
   }
 
@@ -739,6 +756,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   function refreshCompletionCache() {
     completionCacheGeneration++;
+    pendingInsertValueHintColumnLoads.clear();
     cancelEditorSqlCompletionAnalysis();
     cachedTables = [];
     cachedCompletionObjectsByScope.clear();
@@ -792,6 +810,9 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     getInsertValueHintTableColumns,
     requestInsertValueHintTableColumns,
     refreshCompletionCache,
+    get completionCacheGeneration() {
+      return completionCacheGeneration;
+    },
     get cachedTables() {
       return cachedTables;
     },

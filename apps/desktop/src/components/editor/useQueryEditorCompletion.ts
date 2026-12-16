@@ -1639,8 +1639,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const refreshEpoch = completionEpoch;
       void refreshCompletionColumnsForEditor(connectionId, target.database, insertTable.name, target.schema, target.catalog, insertTable)
         .then((columns) => {
+          if (refreshEpoch !== completionEpoch) return;
           cachedColumnsByTable.set(insertCacheKey, columns);
-          if (!hadCachedColumns && columns.length > 0 && refreshEpoch === completionEpoch) {
+          if (!hadCachedColumns && columns.length > 0) {
             void refreshActiveSqlCompletion(fullDoc, position, completionContext);
           }
         })
@@ -1656,9 +1657,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const refreshEpoch = completionEpoch;
         void refreshCompletionColumnsForEditor(connectionId, target.database, qualifiedCacheTable.name, target.schema, target.catalog, qualifiedCacheTable)
           .then((columns) => {
+            if (refreshEpoch !== completionEpoch) return;
             if (columns.length > 0) {
               cachedColumnsByTable.set(qualifiedColumnCacheKey, columns);
-              if (refreshEpoch === completionEpoch) void refreshActiveSqlCompletion(fullDoc, position, completionContext);
+              void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
           .catch(() => {});
@@ -1687,10 +1689,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const rawCacheKey = completionCacheKey(refTable, scope);
         void refreshCompletionColumnsForEditor(connectionId, target.database, resolvedRef.name, target.schema, target.catalog, resolvedRef)
           .then((columns) => {
+            if (refreshEpoch !== completionEpoch) return;
             if (columns.length > 0) {
               cachedColumnsByTable.set(cacheKey, columns);
               if (rawCacheKey !== cacheKey) cachedColumnsByTable.set(rawCacheKey, columns);
-              if (refreshEpoch === completionEpoch) void refreshActiveSqlCompletion(fullDoc, position, completionContext);
+              void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
           .catch(() => {});

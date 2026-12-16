@@ -2565,4 +2565,42 @@ describe("connectionStore completion assistant", () => {
     expect(listTables).toHaveBeenCalledWith("dameng-1", "", "DBX_TEST", "sys_user", 50);
     expect(fallbackTables).toEqual([{ name: "SYS_USER", schema: "DBX_TEST", type: "table" }]);
   });
+  it("clears cached completion columns and notifies other-database editors on DDL invalidation", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    const column = (name: string) => ({
+      name,
+      data_type: "int",
+      is_nullable: true,
+      column_default: null,
+      is_primary_key: false,
+      extra: null,
+      comment: null,
+      numeric_precision: null,
+      numeric_scale: null,
+      character_maximum_length: null,
+    });
+    const getColumns = vi
+      .fn()
+      .mockResolvedValueOnce([column("old_col")])
+      .mockResolvedValueOnce([column("new_col")]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+      getColumns,
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [mysqlConnection()];
+    store.connectedIds.add("mysql-1");
+
+    expect((await store.listCompletionColumns("mysql-1", "db2", "users", "")).map((column) => column.name)).toEqual(["old_col"]);
+    const otherBefore = store.completionCacheRevision("mysql-1", "db1");
+
+    store.invalidateCompletionCachesAfterDdl("mysql-1", "db2");
+
+    expect(store.completionCacheRevision("mysql-1", "db1")).toBe(otherBefore + 1);
+    expect((await store.listCompletionColumns("mysql-1", "db2", "users", "")).map((column) => column.name)).toEqual(["new_col"]);
+    expect(getColumns).toHaveBeenCalledTimes(2);
+  });
 });

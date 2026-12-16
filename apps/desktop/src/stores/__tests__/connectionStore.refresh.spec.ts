@@ -1077,6 +1077,68 @@ describe("connection node refresh awaits object cache invalidation", () => {
     await expect(store.refreshConnectionTreeNode(database)).resolves.toBeUndefined();
     expect(objectCacheDeletePrefixes(deleteSchemaCachePrefix).sort()).toEqual(["object-ddl:v1:pg-1:app:", "object-meta:v1:pg-1:app:"]);
   });
+
+  it("awaits schema-less MySQL DDL and metadata cache invalidation for the refreshed database", async () => {
+    const deleteSchemaCachePrefix = vi.fn().mockResolvedValue(undefined);
+    installConnectionApiMocks({ deleteSchemaCachePrefix });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useConnectionStore();
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "grouped";
+    const mysqlConfig = { ...postgresConnection(), id: "mysql-1", db_type: "mysql", database: "shop_db" } as ConnectionConfig;
+    const dbNode: TreeNode = { id: "mysql-1:shop_db", label: "shop_db", type: "database", connectionId: "mysql-1", database: "shop_db", isExpanded: true, children: [] };
+    store.connections = [mysqlConfig];
+    store.connectedIds.add(mysqlConfig.id);
+    store.treeNodes = [{ id: mysqlConfig.id, label: mysqlConfig.name, type: "connection", connectionId: mysqlConfig.id, isExpanded: true, children: [dbNode] }];
+
+    await store.refreshObjectListTreeNode("mysql-1", "shop_db");
+
+    expect([...new Set(objectCacheDeletePrefixes(deleteSchemaCachePrefix))].sort()).toEqual(["object-ddl:v1:mysql-1:shop_db:", "object-meta:v1:mysql-1:shop_db:"]);
+  });
+
+  it("does not resolve a schema-less MySQL object-list refresh until the DDL deletion settles", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deleteSchemaCachePrefix = vi.fn((prefix: string) => (prefix.startsWith("object-") ? gate.then(() => undefined) : Promise.resolve()));
+    installConnectionApiMocks({ deleteSchemaCachePrefix });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useConnectionStore();
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "grouped";
+    const mysqlConfig = { ...postgresConnection(), id: "mysql-1", db_type: "mysql", database: "shop_db" } as ConnectionConfig;
+    const dbNode: TreeNode = { id: "mysql-1:shop_db", label: "shop_db", type: "database", connectionId: "mysql-1", database: "shop_db", isExpanded: true, children: [] };
+    store.connections = [mysqlConfig];
+    store.connectedIds.add(mysqlConfig.id);
+    store.treeNodes = [{ id: mysqlConfig.id, label: mysqlConfig.name, type: "connection", connectionId: mysqlConfig.id, isExpanded: true, children: [dbNode] }];
+
+    let settled = false;
+    const refresh = store.refreshObjectListTreeNode("mysql-1", "shop_db").then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(objectCacheDeletePrefixes(deleteSchemaCachePrefix).length).toBeGreaterThan(0));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    release();
+    await refresh;
+    expect(settled).toBe(true);
+  });
+
+  it("invalidates completion caches synchronously and bumps database and connection revisions", async () => {
+    installConnectionApiMocks();
+    const { store } = await createStoreWithConnection("mysql-1");
+    const connectionBefore = store.completionCacheRevision("mysql-1");
+    const targetBefore = store.completionCacheRevision("mysql-1", "db2");
+    const otherBefore = store.completionCacheRevision("mysql-1", "db1");
+
+    store.invalidateCompletionCachesAfterDdl("mysql-1", "db2");
+
+    expect(store.completionCacheRevision("mysql-1")).toBe(connectionBefore + 1);
+    expect(store.completionCacheRevision("mysql-1", "db2")).toBe(targetBefore + 2);
+    expect(store.completionCacheRevision("mysql-1", "db1")).toBe(otherBefore + 1);
+  });
 });
 
 describe("connectionStore refresh keeps the node expansion state (#14919, #15079)", () => {

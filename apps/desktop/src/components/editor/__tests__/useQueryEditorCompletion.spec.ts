@@ -122,6 +122,27 @@ it("settles a superseded table completion while opening the popup for the new pr
   expect((await current)?.options.map((option) => option.label)).toContain("report_zebra");
 });
 
+it("drops referenced-table columns fetched before completion request invalidation", async () => {
+  const sql = "SELECT us FROM users WHERE ";
+  const { metadata, provide, store, completion } = createHarness({ modelValue: sql, databaseType: "mysql", dialect: "mysql" });
+  let resolveColumns!: (columns: SqlCompletionColumn[]) => void;
+  store.refreshCompletionColumns.mockReturnValue(
+    new Promise((resolve) => {
+      resolveColumns = resolve;
+    }),
+  );
+  store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", type: "table" }]);
+  void provide();
+  for (let attempt = 0; attempt < 20 && store.refreshCompletionColumns.mock.calls.length === 0; attempt++) await vi.advanceTimersByTimeAsync(1);
+  expect(store.refreshCompletionColumns).toHaveBeenCalledOnce();
+
+  completion.invalidateRequests();
+  resolveColumns([{ name: "stale_column", table: "users", dataType: "int" }]);
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(metadata.cachedColumnsByTable.size).toBe(0);
+});
+
 describe.each([false, true])("MySQL-compatible table completion before LIMIT (semantic=%s)", (semanticCompletionEnabled) => {
   const sql = "SELECT *\nFROM monthly\nLIMIT 100;";
   const position = sql.indexOf("\nLIMIT");

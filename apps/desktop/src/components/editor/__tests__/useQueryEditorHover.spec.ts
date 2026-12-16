@@ -51,6 +51,24 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, semanticComple
 }
 
 describe("QueryEditor hover resolution", () => {
+  it("does not merge a remote hover table lookup that crossed a completion cache refresh", async () => {
+    const { store, metadata, resolve } = createHarness({ modelValue: "SELECT * FROM users" });
+    let resolveTables!: (tables: SqlCompletionTable[]) => void;
+    store.listCompletionTables.mockReturnValueOnce(
+      new Promise((complete) => {
+        resolveTables = complete;
+      }),
+    );
+    const pending = resolve();
+    await vi.waitFor(() => expect(store.listCompletionTables).toHaveBeenCalledOnce());
+
+    metadata.refreshCompletionCache();
+    resolveTables([{ name: "users", schema: "public" }]);
+    await pending;
+
+    expect(metadata.cachedTables).toEqual([]);
+  });
+
   it.each([false, true])("reuses Oracle column metadata for a lowercase unquoted schema on hover (semantic=%s)", async (semantic) => {
     const modelValue = "SELECT ID, NAME FROM test.ID";
     const { store, metadata, resolve, createHoverDom } = createHarness({ modelValue, databaseType: "oracle", dialect: "oracle" }, semantic);

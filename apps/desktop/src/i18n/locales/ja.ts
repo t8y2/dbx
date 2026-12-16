@@ -12077,6 +12077,11 @@ export default withEnglishFallback({
     cancelUpgradeAll: "一括アップグレードをキャンセル",
     importCompatibilityZip: "検証済みの互換ドライバー ZIP をインポート",
     compatibilityPluginRequired: "外部クラスパス分離をサポートするバージョンに JDBC プラグインを先に更新してから、互換 ZIP をインポートしてください。オフラインインポートではプラグインは自動更新されません。",
+    compatibilityDownloadFailed: "JDBC 互換パッケージをダウンロードできません。ネットワーク接続と、このバージョンが公開済みかどうかを確認してください。",
+    compatibilitySizeMismatch: "JDBC 互換パッケージまたはその中のファイルのサイズが想定と異なります。再度ダウンロードしてください。",
+    compatibilityChecksumMismatch: "JDBC 互換パッケージの整合性チェックに失敗しました。公式リリースページから再度ダウンロードしてください。",
+    compatibilityInvalidZip: "JDBC 互換 ZIP が無効か、安全でないファイルが含まれています。",
+    compatibilityIdentityMismatch: "パッケージが選択した JDBC ランタイムと一致しません。バージョンと内容を確認してください。",
     compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 に対応。DBX によるビルドで、Apache 公式リリースではありません。",
   },
   databaseExport: {

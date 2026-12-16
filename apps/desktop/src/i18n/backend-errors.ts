@@ -99,6 +99,17 @@ const exactMessageKeys: Record<string, string> = {
   [PHOENIX_DRIVER_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
   [PHOENIX_JDBC_PLUGIN_NOT_INSTALLED_ERROR]: "connection.phoenixDriverNotInstalled",
   [JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED]: "connection.jdbcCompatibilityPluginUpdateRequired",
+  "Install a compatible DBX JDBC plugin before installing this compatibility runtime.": "connection.jdbcCompatibilityPluginUpdateRequired",
+  "Update the DBX JDBC plugin to a build with external classpath isolation before installing this compatibility runtime.": "connection.jdbcCompatibilityPluginUpdateRequired",
+  "JDBC compatibility package download size mismatch": "driverStore.compatibilitySizeMismatch",
+  "JDBC compatibility package size mismatch": "driverStore.compatibilitySizeMismatch",
+  "JDBC compatibility package exceeds its approved size": "driverStore.compatibilitySizeMismatch",
+  "Compatibility package is too large": "driverStore.compatibilitySizeMismatch",
+  "Compatibility package size overflow": "driverStore.compatibilitySizeMismatch",
+  "JDBC compatibility package changed while being read": "driverStore.compatibilityChecksumMismatch",
+  "JDBC compatibility package checksum mismatch": "driverStore.compatibilityChecksumMismatch",
+  "Compatibility package identity does not match the approved runtime": "driverStore.compatibilityIdentityMismatch",
+  "Compatibility bundle does not match the approved runtime": "driverStore.compatibilityIdentityMismatch",
 };
 
 const patterns: [RegExp, string][] = [
@@ -187,6 +198,13 @@ const patterns: [RegExp, string][] = [
   [/^Failed to remove the old JRE directory: (.+) \(original error: ([\s\S]+)\)$/, "driverStore.jreDirRemoveFailed"],
   [/^JRE (.+?) is in use by drivers: (.+)\. Uninstall them first\.$/, "driverStore.jreInUseByDrivers"],
   [/^agent-registry\.json not found in the ZIP; not a valid offline driver package\.$/, "driverStore.offlinePackageRegistryMissing"],
+  [/^(?:Could not download the compatibility runtime;|Compatibility download failed:)/, "driverStore.compatibilityDownloadFailed"],
+  [/^Offline JDBC artifact size mismatch: jdbc\/maven\/app\.dbx\.compat_/, "driverStore.compatibilitySizeMismatch"],
+  [/^Offline JDBC artifact checksum mismatch: jdbc\/maven\/app\.dbx\.compat_/, "driverStore.compatibilityChecksumMismatch"],
+  [/^(?:Invalid|Unsupported|Too many|Unsafe or duplicate|Unexpected) compatibility ZIP\b/, "driverStore.compatibilityInvalidZip"],
+  [/^Compatibility ZIP (?:size overflow|exceeds its approved expanded size)$/, "driverStore.compatibilityInvalidZip"],
+  [/^Offline package entry not found: (?:compatibility\.json|jdbc\/maven\/app\.dbx\.compat_)/, "driverStore.compatibilityInvalidZip"],
+  [/^(?:Invalid compatibility (?:bundle )?manifest|Unapproved compatibility artifact|Unknown JDBC compatibility runtime):/, "driverStore.compatibilityIdentityMismatch"],
   [/^Close these database connections before updating drivers: (.+)$/, "driverStore.driverUpdateBlocked"],
 
   // Message queues (crates/dbx-core/src/admin/mq/adapters/kafka.rs)

@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { PHOENIX_COMPATIBILITY_ARTIFACT_NAMES, PHOENIX_COMPATIBILITY_COORDINATE, PHOENIX_COMPATIBILITY_MANAGED_DRIVER, PHOENIX_COMPATIBILITY_RUNTIME_ID, PHOENIX_COMPATIBILITY_VERSION } from "@/lib/database/phoenixCompatibilityRuntime";
 import { PHOENIX_JDBC_PRODUCT_PROFILE, PHOENIX_DIRECT_MAVEN_COORDINATE, PHOENIX_DIRECT_LOGGING_MAVEN_COORDINATE, PHOENIX_QUERY_SERVER_MAVEN_COORDINATE } from "@/lib/database/phoenixConnection";
 import { ensureRegisteredJdbcProductRuntimeDrivers, isRegisteredJdbcProductRuntimeInstallError } from "@/lib/database/jdbcProductProfiles";
-import { jdbcProductConfiguredRuntime, jdbcProductManagedRuntimePaths, jdbcProductRuntimeOptions, selectJdbcProductRuntimePaths } from "@/lib/database/jdbcProductProfile";
-import { installManagedJdbcDriver, importManagedJdbcCompatibilityRuntime, managedJdbcPluginReady, managedJdbcDriverRow, uninstallManagedJdbcDriver } from "@/lib/database/managedJdbcDriver";
+import { jdbcProductConfiguredRuntime, jdbcProductManagedRuntimePaths, jdbcProductRuntimeOptions, selectJdbcProductRuntimePaths, visibleJdbcProductRuntimes } from "@/lib/database/jdbcProductProfile";
+import { managedJdbcDriverRows, installRegisteredManagedJdbcDriver } from "@/lib/database/managedJdbcDrivers";
+import { installManagedJdbcDriver, importManagedJdbcCompatibilityRuntime, managedJdbcPluginReady, managedJdbcDriverRow, uninstallManagedJdbcDriver, type ManagedJdbcPluginStatus } from "@/lib/database/managedJdbcDriver";
 import type { ConnectionConfig, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
 
 const profile = PHOENIX_JDBC_PRODUCT_PROFILE;
@@ -44,15 +45,47 @@ describe("Phoenix compatibility runtime", () => {
     expect(managedJdbcPluginReady(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, { ...plugin, capabilities: [] })).toBe(false);
   });
 
-  it("checks the updated plugin capability before requesting the compatibility package", async () => {
-    const old = { installed: true, compatible: true, update_available: false, path: "/plugins/jdbc" };
+  it.each<[ManagedJdbcPluginStatus | undefined, boolean]>([
+    [undefined, false],
+    [legacyPlugin, false],
+    [{ ...plugin, capabilities: ["jdbc.external-classpath-isolation-v2"] }, false],
+    [{ ...plugin, installed: false }, false],
+    [{ ...plugin, compatible: false }, false],
+    [plugin, true],
+  ])("gates the compatibility row, hint and picker on the installed JDBC plugin: %o", (status, visible) => {
+    const rows = managedJdbcDriverRows([compat()], status);
+    expect(rows.map((row) => row.db_type)).toEqual(visible ? ["prestosql", "phoenix", PHOENIX_COMPATIBILITY_RUNTIME_ID] : ["prestosql", "phoenix"]);
+    const manifest = { id: "jdbc", name: "JDBC", drivers: [], capabilities: plugin.capabilities.map((id) => ({ id, label: id })) };
+    const plugins = [{ manifest: { ...manifest, id: "unrelated" }, compatibility: { compatible: true } }];
+    if (status?.installed) {
+      const capabilities = (status.capabilities ?? []).map((id) => ({ id, label: id }));
+      plugins.push({ manifest: { ...manifest, capabilities }, compatibility: { compatible: status.compatible } });
+    }
+    expect(visibleJdbcProductRuntimes(profile, "direct", plugins).map(({ id }) => id)).toEqual(visible ? ["", PHOENIX_COMPATIBILITY_RUNTIME_ID] : [""]);
+    expect(visibleJdbcProductRuntimes(profile, "query-server", plugins).map(({ id }) => id)).toEqual([""]);
+  });
+
+  it.each([{ ...legacyPlugin, update_available: false }, legacyPlugin, null, undefined])("does not replace the plugin without evidence that it needs installation or an update: %o", async (status) => {
+    const api = { installJdbcPlugin: vi.fn(), installJdbcCompatibilityRuntime: vi.fn(), installJdbcDriverFromMaven: vi.fn(), listJdbcMavenBundles: vi.fn(), deleteJdbcMavenBundle: vi.fn() };
+    await expect(installRegisteredManagedJdbcDriver(PHOENIX_COMPATIBILITY_RUNTIME_ID, [], status, api)).rejects.toThrow("external classpath isolation");
+    expect(api.installJdbcPlugin).not.toHaveBeenCalled();
+    expect(api.installJdbcCompatibilityRuntime).not.toHaveBeenCalled();
+    expect(api.listJdbcMavenBundles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...legacyPlugin, installed: false },
+    { ...legacyPlugin, compatible: false },
+    { ...legacyPlugin, update_available: true },
+  ])("checks the installed or upgraded plugin capability before requesting the compatibility package: %o", async (status) => {
+    const old = { ...legacyPlugin, update_available: false, path: "/plugins/jdbc" };
     const api = { installJdbcPlugin: vi.fn(async () => old), installJdbcCompatibilityRuntime: vi.fn(async () => []), installJdbcDriverFromMaven: vi.fn(), listJdbcMavenBundles: vi.fn(async () => [compat()]), deleteJdbcMavenBundle: vi.fn() };
-    await expect(installManagedJdbcDriver(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, [], old, api)).rejects.toThrow("external classpath isolation");
+    await expect(installManagedJdbcDriver(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, [], status, api)).rejects.toThrow("external classpath isolation");
     expect(api.installJdbcPlugin).toHaveBeenCalledOnce();
     expect(api.installJdbcCompatibilityRuntime).not.toHaveBeenCalled();
     expect(api.listJdbcMavenBundles).not.toHaveBeenCalled();
     api.installJdbcPlugin.mockResolvedValueOnce({ ...old, ...plugin });
-    await installManagedJdbcDriver(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, [], old, api);
+    await installManagedJdbcDriver(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, [], status, api);
     expect(api.installJdbcCompatibilityRuntime).toHaveBeenCalledOnce();
   });
 

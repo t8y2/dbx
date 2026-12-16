@@ -11935,6 +11935,11 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Cancelar actualización masiva",
     importCompatibilityZip: "Importar ZIP de controlador compatible verificado",
     compatibilityPluginRequired: "Actualice primero el plugin JDBC a una versión que admita el aislamiento de classpath externo y, después, importe el ZIP compatible. La importación sin conexión no actualiza el plugin automáticamente.",
+    compatibilityDownloadFailed: "No se pudo descargar el paquete de compatibilidad JDBC. Comprueba la conexión y confirma que se haya publicado esta versión.",
+    compatibilitySizeMismatch: "El paquete de compatibilidad JDBC o uno de sus archivos no tiene el tamaño esperado. Vuelve a descargar el paquete.",
+    compatibilityChecksumMismatch: "El paquete de compatibilidad JDBC no superó la comprobación de integridad. Vuelve a descargarlo desde la página oficial de versiones.",
+    compatibilityInvalidZip: "El ZIP de compatibilidad JDBC no es válido o contiene archivos no seguros.",
+    compatibilityIdentityMismatch: "El paquete no corresponde al entorno de ejecución JDBC seleccionado. Comprueba la versión y el contenido.",
     compatibilityBuildHint: "Compatible con Phoenix 5.0 / HBase 2.0. Compilado por DBX; no es una distribución oficial de Apache.",
   },
   databaseExport: {

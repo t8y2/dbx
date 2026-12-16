@@ -52,7 +52,7 @@ const isWeb = !isTauriRuntime();
 // Backend errors arrive as plain strings, so translate them before they are
 // interpolated into an already-localized wrapper message.
 function backendError(e: unknown): string {
-  if (e instanceof ManagedJdbcPluginCapabilityError) return t("driverStore.compatibilityPluginRequired");
+  if (e instanceof ManagedJdbcPluginCapabilityError) return t("connection.jdbcCompatibilityPluginUpdateRequired");
   const message = e instanceof Error ? e.message : ((e as { message?: string } | null)?.message ?? String(e));
   return translateBackendError(t, message);
 }
@@ -1329,6 +1329,9 @@ async function loadJdbcPluginStatus() {
     jdbcPluginStatus.value = await api.jdbcPluginStatus();
     emitDriverUpdateCount();
   } catch (e: any) {
+    // A failed refresh must not keep advertising a previously installed capability.
+    jdbcPluginStatus.value = null;
+    emitDriverUpdateCount();
     toast(String(e?.message || e), 5000);
   }
 }

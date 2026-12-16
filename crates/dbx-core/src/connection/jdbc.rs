@@ -1,7 +1,7 @@
 mod compatibility;
 pub use compatibility::{
     install_jdbc_compatibility_runtime, install_jdbc_compatibility_runtime_from_file,
-    JDBC_COMPATIBILITY_MAX_PACKAGE_SIZE,
+    install_jdbc_compatibility_runtime_with_progress, JDBC_COMPATIBILITY_MAX_PACKAGE_SIZE,
 };
 
 use crate::agent_service::AgentProgressEvent;

@@ -9930,6 +9930,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
     importCompatibilityZip: "Doğrulanmış uyumlu sürücü ZIP'ini içe aktar",
     compatibilityPluginRequired: "Lütfen önce JDBC eklentisini harici sınıf yolu yalıtımını destekleyen bir sürüme güncelleyin, ardından uyumlu ZIP'i içe aktarın. Çevrimdışı içe aktarma eklentiyi otomatik olarak güncellemez.",
+    compatibilityDownloadFailed: "JDBC uyumluluk paketi indirilemedi. Bağlantınızı kontrol edin ve bu sürümün yayımlandığından emin olun.",
+    compatibilitySizeMismatch: "JDBC uyumluluk paketinin veya içindeki bir dosyanın boyutu beklenenden farklı. Paketi yeniden indirin.",
+    compatibilityChecksumMismatch: "JDBC uyumluluk paketi bütünlük denetiminden geçemedi. Paketi resmî sürüm sayfasından yeniden indirin.",
+    compatibilityInvalidZip: "JDBC uyumluluk ZIP arşivi geçersiz veya güvenli olmayan dosyalar içeriyor.",
+    compatibilityIdentityMismatch: "Paket seçili JDBC çalışma ortamıyla eşleşmiyor. Sürümü ve içeriği kontrol edin.",
     compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 için geçerlidir. DBX tarafından oluşturulmuştur, resmi Apache dağıtımı değildir.",
   },
   databaseExport: {

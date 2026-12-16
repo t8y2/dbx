@@ -71,10 +71,14 @@ pub async fn install_jdbc_compatibility_runtime(
     State(state): State<Arc<WebState>>,
     Json(request): Json<JdbcCompatibilityInstallRequest>,
 ) -> Result<Json<Vec<JdbcDriverInfo>>, AppError> {
+    let root = state.app.plugins.root_dir();
+    let tx = progress_sender(&state, "global").await;
     Ok(Json(
-        jdbc::install_jdbc_compatibility_runtime(state.app.plugins.root_dir(), &request.id)
-            .await
-            .map_err(AppError::internal)?,
+        jdbc::install_jdbc_compatibility_runtime_with_progress(root, &request.id, |event| {
+            send_progress_event(&tx, event)
+        })
+        .await
+        .map_err(AppError::internal)?,
     ))
 }
 

@@ -1,5 +1,5 @@
-import type { ConnectionConfig, DatabaseType, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
-import { jdbcBundleHasArtifacts, managedJdbcPluginReady, type ManagedJdbcDriverDefinition } from "@/lib/database/managedJdbcDriver";
+import type { ConnectionConfig, DatabaseType, InstalledPlugin, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
+import { jdbcBundleHasArtifacts, managedJdbcDriverVisible, managedJdbcPluginReady, type ManagedJdbcDriverDefinition } from "@/lib/database/managedJdbcDriver";
 
 export const JDBC_COMPATIBILITY_PLUGIN_UPDATE_REQUIRED = "Update the DBX JDBC plugin in the Driver Manager before using this JDBC compatibility runtime.";
 
@@ -193,6 +193,13 @@ export function jdbcProductRuntimeSelectionId(profile: JdbcProductProfileDefinit
 export function jdbcProductRuntimeOptions(profile: JdbcProductProfileDefinition, modeId: string): JdbcProductRuntimeDefinition[] {
   const mode = jdbcProductMode(profile, modeId);
   return [{ id: "", modeId: mode.id, labelKey: profile.runtimeLabelKey, managedDriverId: profile.managedDriverId, managedCoordinates: mode.managedCoordinates }, ...(profile.runtimes ?? []).filter((runtime) => runtime.modeId === mode.id)];
+}
+
+// Filter only the picker and hints. Persisted paths must still identify a runtime after a plugin downgrade.
+export function visibleJdbcProductRuntimes(profile: JdbcProductProfileDefinition, modeId: string, plugins: readonly InstalledPlugin[]): JdbcProductRuntimeDefinition[] {
+  const jdbc = plugins.find((plugin) => plugin.manifest.id === "jdbc");
+  const status = jdbc && { installed: true, compatible: jdbc.compatibility.compatible, capabilities: jdbc.manifest.capabilities?.map(({ id }) => id) };
+  return jdbcProductRuntimeOptions(profile, modeId).filter((runtime) => managedJdbcDriverVisible(runtime, status));
 }
 
 export function jdbcProductConfiguredRuntime(profile: JdbcProductProfileDefinition, modeId: string, paths: readonly string[]): JdbcProductRuntimeDefinition {

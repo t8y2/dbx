@@ -13615,6 +13615,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
     importCompatibilityZip: "นำเข้า ZIP ไดรเวอร์ที่เข้ากันได้ซึ่งผ่านการตรวจสอบแล้ว",
     compatibilityPluginRequired: "โปรดอัปเดตปลั๊กอิน JDBC เป็นเวอร์ชันที่รองรับการแยกคลาสพาธภายนอกก่อน แล้วจึงนำเข้า ZIP ที่เข้ากันได้ การนำเข้าแบบออฟไลน์จะไม่อัปเดตปลั๊กอินโดยอัตโนมัติ",
+    compatibilityDownloadFailed: "ดาวน์โหลดแพ็กเกจความเข้ากันได้ของ JDBC ไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อและยืนยันว่าเวอร์ชันนี้เผยแพร่แล้ว",
+    compatibilitySizeMismatch: "ขนาดของแพ็กเกจความเข้ากันได้ของ JDBC หรือไฟล์ภายในไม่ตรงกับที่กำหนด โปรดดาวน์โหลดแพ็กเกจอีกครั้ง",
+    compatibilityChecksumMismatch: "แพ็กเกจความเข้ากันได้ของ JDBC ไม่ผ่านการตรวจสอบความสมบูรณ์ โปรดดาวน์โหลดอีกครั้งจากหน้าเผยแพร่อย่างเป็นทางการ",
+    compatibilityInvalidZip: "ไฟล์ ZIP ความเข้ากันได้ของ JDBC ไม่ถูกต้องหรือมีไฟล์ที่ไม่ปลอดภัย",
+    compatibilityIdentityMismatch: "แพ็กเกจไม่ตรงกับรันไทม์ JDBC ที่เลือก โปรดตรวจสอบเวอร์ชันและเนื้อหา",
     compatibilityBuildHint: "ใช้ได้กับ Phoenix 5.0 / HBase 2.0 สร้างโดย DBX ไม่ใช่เวอร์ชันเผยแพร่อย่างเป็นทางการของ Apache",
   },
   databaseExport: {

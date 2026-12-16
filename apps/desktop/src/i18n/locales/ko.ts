@@ -11754,6 +11754,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
     importCompatibilityZip: "검증된 호환 드라이버 ZIP 가져오기",
     compatibilityPluginRequired: "먼저 JDBC 플러그인을 외부 클래스 경로 격리를 지원하는 버전으로 업데이트한 후 호환 ZIP을 가져오세요. 오프라인 가져오기는 플러그인을 자동으로 업데이트하지 않습니다.",
+    compatibilityDownloadFailed: "JDBC 호환 패키지를 다운로드할 수 없습니다. 네트워크 연결과 해당 버전의 출시 여부를 확인하세요.",
+    compatibilitySizeMismatch: "JDBC 호환 패키지 또는 포함된 파일의 크기가 예상과 다릅니다. 패키지를 다시 다운로드하세요.",
+    compatibilityChecksumMismatch: "JDBC 호환 패키지의 무결성 검사에 실패했습니다. 공식 릴리스 페이지에서 다시 다운로드하세요.",
+    compatibilityInvalidZip: "JDBC 호환 ZIP이 유효하지 않거나 안전하지 않은 파일이 포함되어 있습니다.",
+    compatibilityIdentityMismatch: "패키지가 선택한 JDBC 런타임과 일치하지 않습니다. 버전과 내용을 확인하세요.",
     compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0에 적합합니다. DBX에서 빌드되었으며 Apache 공식 배포판이 아닙니다.",
   },
   databaseExport: {

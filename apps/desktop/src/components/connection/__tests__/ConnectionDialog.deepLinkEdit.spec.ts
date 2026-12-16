@@ -1281,6 +1281,22 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
 });
 
 describe("JDBC connection parameter entry and driver metadata", () => {
+  it("shows the optional Phoenix runtime hint only while the installed JDBC plugin declares isolation", async () => {
+    const saved = savedConnection({ db_type: "jdbc", driver_profile: "phoenix", driver_label: "Phoenix", connection_string: "jdbc:phoenix:cluster:2181", jdbc_driver_class: "org.apache.phoenix.jdbc.PhoenixDriver" });
+    const manifest = { id: "jdbc", name: "JDBC", drivers: [], capabilities: [{ id: "jdbc.external-classpath-isolation-v1", label: "Isolation" }] };
+    backend.listPlugins.mockResolvedValue([{ manifest, compatibility: { compatible: true } }]);
+    const props = await mountDialog(saved);
+    const hint = i18n.global.t("connection.jdbcOptionalRuntime");
+    expect(document.body.textContent).toContain(hint);
+    props.open = false;
+    await settle();
+    backend.listPlugins.mockResolvedValue([{ manifest: { ...manifest, capabilities: [] }, compatibility: { compatible: true } }]);
+    props.open = true;
+    await settle();
+    expect(document.body.textContent).toContain(i18n.global.t("toolbar.driverManager"));
+    expect(document.body.textContent).not.toContain(hint);
+  });
+
   it("uses the current unsaved JAR selection and applies a driver property to the connection draft", async () => {
     backend.connectionParameters.mockResolvedValue({
       available: true,

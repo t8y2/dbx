@@ -10036,6 +10036,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
     importCompatibilityZip: "Yoxlanılmış uyğun sürücü ZIP faylını idxal et",
     compatibilityPluginRequired: "Xahiş edirik əvvəlcə JDBC plaginini xarici classpath izolyasiyasını dəstəkləyən versiyaya yeniləyin, sonra uyğun ZIP-i idxal edin. Oflayn idxal plagini avtomatik yeniləməyəcək.",
+    compatibilityDownloadFailed: "JDBC uyğunluq paketini endirmək olmadı. İnternet bağlantınızı yoxlayın və bu versiyanın yayımlandığına əmin olun.",
+    compatibilitySizeMismatch: "JDBC uyğunluq paketinin və ya içindəki faylın ölçüsü gözlənilənə uyğun deyil. Paketi yenidən endirin.",
+    compatibilityChecksumMismatch: "JDBC uyğunluq paketi bütövlük yoxlamasından keçmədi. Paketi rəsmi buraxılış səhifəsindən yenidən endirin.",
+    compatibilityInvalidZip: "JDBC uyğunluq ZIP arxivi etibarsızdır və ya təhlükəli fayllar ehtiva edir.",
+    compatibilityIdentityMismatch: "Paket seçilmiş JDBC icra mühitinə uyğun deyil. Versiyanı və məzmunu yoxlayın.",
     compatibilityBuildHint: "Phoenix 5.0 / HBase 2.0 üçün uyğundur. DBX tərəfindən qurulub, rəsmi Apache buraxılışı deyil.",
   },
   databaseExport: {

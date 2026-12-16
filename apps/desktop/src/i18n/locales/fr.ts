@@ -12416,6 +12416,11 @@ export default withEnglishFallback({
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
     importCompatibilityZip: "Importer un ZIP de pilote compatible vérifié",
     compatibilityPluginRequired: "Veuillez d’abord mettre à jour le plugin JDBC vers une version prenant en charge l’isolation du classpath externe, puis importer le ZIP de compatibilité. L’import hors ligne ne met pas automatiquement à jour le plugin.",
+    compatibilityDownloadFailed: "Impossible de télécharger le paquet de compatibilité JDBC. Vérifiez votre connexion et assurez-vous que cette version a été publiée.",
+    compatibilitySizeMismatch: "La taille du paquet de compatibilité JDBC ou de l’un de ses fichiers est incorrecte. Téléchargez à nouveau le paquet.",
+    compatibilityChecksumMismatch: "Le contrôle d’intégrité du paquet de compatibilité JDBC a échoué. Téléchargez-le à nouveau depuis la page officielle des versions.",
+    compatibilityInvalidZip: "L’archive ZIP de compatibilité JDBC est invalide ou contient des fichiers dangereux.",
+    compatibilityIdentityMismatch: "Le paquet ne correspond pas à l’environnement d’exécution JDBC sélectionné. Vérifiez sa version et son contenu.",
     compatibilityBuildHint: "Compatible avec Phoenix 5.0 / HBase 2.0. Construit par DBX, ce n’est pas une distribution officielle Apache.",
   },
   databaseExport: {

@@ -10870,6 +10870,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
     importCompatibilityZip: "Impor ZIP driver kompatibel yang telah diverifikasi",
     compatibilityPluginRequired: "Harap perbarui plugin JDBC ke versi yang mendukung isolasi classpath eksternal terlebih dahulu, lalu impor ZIP kompatibel. Impor offline tidak akan memperbarui plugin secara otomatis.",
+    compatibilityDownloadFailed: "Paket kompatibilitas JDBC tidak dapat diunduh. Periksa koneksi dan pastikan versi ini sudah dirilis.",
+    compatibilitySizeMismatch: "Ukuran paket kompatibilitas JDBC atau salah satu berkas di dalamnya tidak sesuai. Unduh ulang paket.",
+    compatibilityChecksumMismatch: "Paket kompatibilitas JDBC gagal dalam pemeriksaan integritas. Unduh ulang dari halaman rilis resmi.",
+    compatibilityInvalidZip: "ZIP kompatibilitas JDBC tidak valid atau berisi berkas yang tidak aman.",
+    compatibilityIdentityMismatch: "Paket tidak cocok dengan runtime JDBC yang dipilih. Periksa versi dan isinya.",
     compatibilityBuildHint: "Cocok untuk Phoenix 5.0 / HBase 2.0. Dibangun oleh DBX, bukan distribusi resmi Apache.",
   },
   databaseExport: {

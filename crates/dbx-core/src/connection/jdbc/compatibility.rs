@@ -3,6 +3,7 @@
 use super::*;
 use std::collections::HashSet;
 use std::io::{Seek, SeekFrom};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 pub const JDBC_COMPATIBILITY_MAX_PACKAGE_SIZE: u64 = 512 * 1024 * 1024;
@@ -26,6 +27,17 @@ struct Runtime {
     sha256: String,
     coordinate: String,
     artifacts: Vec<Artifact>,
+}
+
+impl Runtime {
+    fn r2_path(&self) -> Result<String, String> {
+        // Mirror the immutable <tag>/<asset> pair, never the application's latest channel.
+        let release = self
+            .url
+            .strip_prefix(crate::GITHUB_RELEASE_DOWNLOAD_PREFIX)
+            .ok_or("Invalid JDBC compatibility release URL")?;
+        Ok(format!("releases/stable/{release}"))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +156,14 @@ fn require_plugin(plugins_root: &Path) -> Result<(), String> {
 }
 
 pub async fn install_jdbc_compatibility_runtime(plugins_root: &Path, id: &str) -> Result<Vec<JdbcDriverInfo>, String> {
+    install_jdbc_compatibility_runtime_with_progress(plugins_root, id, |_| {}).await
+}
+
+pub async fn install_jdbc_compatibility_runtime_with_progress(
+    plugins_root: &Path,
+    id: &str,
+    progress: impl Fn(AgentProgressEvent),
+) -> Result<Vec<JdbcDriverInfo>, String> {
     let runtime = runtime_for_id(CATALOG, id)?;
     let root = plugins_root.to_path_buf();
     let check_root = root.clone();
@@ -158,32 +178,16 @@ pub async fn install_jdbc_compatibility_runtime(plugins_root: &Path, id: &str) -
     let package = temp.path().join("runtime.zip");
     let client = reqwest::Client::builder()
         .https_only(true)
-        .timeout(std::time::Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|err| err.to_string())?;
-    let mut response = client
-        .get(&runtime.url)
-        .header(reqwest::header::USER_AGENT, "dbx-jdbc-compatibility-installer")
-        .send()
+    let response = crate::race_download(&client, &runtime.url, &runtime.r2_path()?, "dbx-jdbc-compatibility-installer")
         .await
-        .and_then(|response| response.error_for_status())
         .map_err(|err| {
             format!("Could not download the compatibility runtime; its release may not be published yet: {err}")
         })?;
-    if response.content_length().is_some_and(|length| length != runtime.size) {
-        return Err("JDBC compatibility package download size mismatch".into());
-    }
-    let mut output = tokio::fs::File::create(&package).await.map_err(|err| err.to_string())?;
-    let mut length = 0_u64;
-    while let Some(chunk) = response.chunk().await.map_err(|err| format!("Compatibility download failed: {err}"))? {
-        length = length.checked_add(chunk.len() as u64).ok_or("Compatibility package size overflow")?;
-        if length > runtime.size {
-            return Err("JDBC compatibility package exceeds its approved size".into());
-        }
-        output.write_all(&chunk).await.map_err(|err| err.to_string())?;
-    }
-    output.flush().await.map_err(|err| err.to_string())?;
-    drop(output);
+    write_download(response, &package, &runtime, progress).await?;
     tokio::task::spawn_blocking(move || {
         let result = install_package(&root, &package, &runtime);
         drop(temp);
@@ -191,6 +195,44 @@ pub async fn install_jdbc_compatibility_runtime(plugins_root: &Path, id: &str) -
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+async fn write_download(
+    mut response: reqwest::Response,
+    package: &Path,
+    runtime: &Runtime,
+    progress: impl Fn(AgentProgressEvent),
+) -> Result<(), String> {
+    if response.content_length().is_some_and(|length| length != runtime.size) {
+        return Err("JDBC compatibility package download size mismatch".into());
+    }
+    let mut output = tokio::fs::File::create(package).await.map_err(|err| err.to_string())?;
+    let report = |length| {
+        progress(AgentProgressEvent::transfer("driver", length, runtime.size).with_batch(
+            Some(&runtime.id),
+            None,
+            None,
+        ));
+    };
+    let mut gate = crate::agent_service::TransferProgressGate::new(runtime.size);
+    let mut length = 0_u64;
+    report(0);
+    while let Some(chunk) = response.chunk().await.map_err(|err| format!("Compatibility download failed: {err}"))? {
+        length = length.checked_add(chunk.len() as u64).ok_or("Compatibility package size overflow")?;
+        if length > runtime.size {
+            return Err("JDBC compatibility package exceeds its approved size".into());
+        }
+        output.write_all(&chunk).await.map_err(|err| err.to_string())?;
+        if length < runtime.size && gate.record(length, std::time::Instant::now()) {
+            report(length);
+        }
+    }
+    if length != runtime.size {
+        return Err("JDBC compatibility package download size mismatch".into());
+    }
+    output.flush().await.map_err(|err| err.to_string())?;
+    report(length);
+    Ok(())
 }
 
 pub async fn install_jdbc_compatibility_runtime_from_file(
@@ -404,7 +446,6 @@ mod tests {
     use super::*;
     use crate::plugins::{PluginPackageInstaller, PluginTrustStore};
     use std::io::Write;
-    use std::time::Duration;
 
     fn plugin(root: &Path) {
         let dir = root.join("jdbc");
@@ -480,10 +521,58 @@ mod tests {
 
     #[test]
     fn compatibility_catalog_is_pinned_and_rejects_unknown_ids() {
-        assert!(runtime_for_id(CATALOG, "phoenix-5.0-hbase-2.0-compat").is_ok());
+        let runtime = runtime_for_id(CATALOG, "phoenix-5.0-hbase-2.0-compat").unwrap();
+        assert_eq!(
+            crate::download_candidate_urls(&runtime.url, &runtime.r2_path().unwrap()),
+            [
+                "https://dl.dbxio.com/releases/stable/jdbc-compat-phoenix-5.0.0-dbx.1/phoenix-5.0.0-hbase-2.0-dbx.1.zip",
+                runtime.url.as_str(),
+            ]
+        );
         assert!(runtime_for_id(CATALOG, "caller-supplied-url").unwrap_err().contains("Unknown"));
         let modified = CATALOG.replace("https://github.com/t8y2/dbx", "https://example.com/evil");
         assert!(runtime_for_id(&modified, "phoenix-5.0-hbase-2.0-compat").is_err());
+    }
+
+    #[tokio::test]
+    async fn compatibility_download_bounds_streams_without_content_length_and_reports_driver_progress() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let temp = tempfile::tempdir().unwrap();
+        let (source, runtime) = fixture(temp.path(), |_| {}, None, false);
+        let bytes = std::fs::read(source).unwrap();
+        let package = temp.path().join("runtime.zip");
+        let client = reqwest::Client::builder().no_proxy().read_timeout(Duration::from_secs(5)).build().unwrap();
+        for length in [bytes.len(), bytes.len() - 1, bytes.len() + 1] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let urls = [format!("http://{}/runtime.zip", listener.local_addr().unwrap())];
+            let mut body = bytes.clone();
+            body.resize(length, 0);
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                while lines.next_line().await.unwrap().is_some_and(|line| !line.is_empty()) {}
+                socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").await.unwrap();
+                socket.write_all(&body).await.unwrap();
+                socket.shutdown().await.unwrap();
+            });
+            let response = crate::race_download_urls(&client, &urls, "test").await.unwrap();
+            let events = std::cell::RefCell::new(Vec::new());
+            let result = write_download(response, &package, &runtime, |event| events.borrow_mut().push(event)).await;
+            server.await.unwrap();
+            let events = events.into_inner();
+            assert!(events.iter().all(|event| event.db_type.as_deref() == Some("test")
+                && event.step == "driver"
+                && event.total == Some(runtime.size)));
+            assert_eq!(events.first().unwrap().downloaded, Some(0));
+            if length == bytes.len() {
+                result.unwrap();
+                assert_eq!(events.last().unwrap().downloaded, Some(runtime.size));
+                assert_eq!(file_sha256(&package).unwrap(), runtime.sha256);
+            } else {
+                assert!(result.unwrap_err().contains("size"));
+                assert!(events.last().unwrap().downloaded.unwrap() < runtime.size);
+            }
+        }
     }
 
     #[test]

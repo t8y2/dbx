@@ -13256,6 +13256,11 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} изменён, перезапуск…",
     importCompatibilityZip: "Импортировать проверенный совместимый ZIP-архив драйвера",
     compatibilityPluginRequired: "Сначала обновите плагин JDBC до версии, поддерживающей изоляцию внешнего classpath, затем импортируйте совместимый ZIP. Офлайн-импорт не обновляет плагин автоматически.",
+    compatibilityDownloadFailed: "Не удалось скачать пакет совместимости JDBC. Проверьте подключение и убедитесь, что эта версия опубликована.",
+    compatibilitySizeMismatch: "Размер пакета совместимости JDBC или одного из его файлов не совпадает с ожидаемым. Скачайте пакет заново.",
+    compatibilityChecksumMismatch: "Пакет совместимости JDBC не прошёл проверку целостности. Скачайте его заново с официальной страницы выпусков.",
+    compatibilityInvalidZip: "ZIP-архив совместимости JDBC недействителен или содержит небезопасные файлы.",
+    compatibilityIdentityMismatch: "Пакет не соответствует выбранной среде выполнения JDBC. Проверьте его версию и содержимое.",
     compatibilityBuildHint: "Предназначено для Phoenix 5.0 / HBase 2.0. Собрано DBX, не является официальным выпуском Apache.",
   },
   databaseExport: {

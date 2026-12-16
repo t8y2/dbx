@@ -1,7 +1,17 @@
-import type { JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
+import type { JdbcMavenBundleInfo } from "@/types/database";
 import { PHOENIX_MANAGED_JDBC_DRIVER } from "@/lib/database/phoenixBuiltinDriver";
 import { PRESTOSQL_MANAGED_JDBC_DRIVER } from "@/lib/database/prestoSqlBuiltinDriver";
-import { createManagedJdbcDriverRegistry, installManagedJdbcDriver, managedJdbcDriverRow, uninstallManagedJdbcDriver, type ManagedJdbcDriverApi, type ManagedJdbcDriverDefinition, type ManagedJdbcDriverMutationResult } from "@/lib/database/managedJdbcDriver";
+import {
+  createManagedJdbcDriverRegistry,
+  installManagedJdbcDriver,
+  managedJdbcDriverRow,
+  managedJdbcDriverVisible,
+  uninstallManagedJdbcDriver,
+  type ManagedJdbcDriverApi,
+  type ManagedJdbcDriverDefinition,
+  type ManagedJdbcDriverMutationResult,
+  type ManagedJdbcPluginStatus,
+} from "@/lib/database/managedJdbcDriver";
 
 import { PHOENIX_COMPATIBILITY_MANAGED_DRIVER } from "@/lib/database/phoenixCompatibilityRuntime";
 
@@ -17,11 +27,11 @@ export function isManagedJdbcDriver(id: string): boolean {
   return managedJdbcDriverRegistry.byId.has(id);
 }
 
-export function managedJdbcDriverRows(bundles: readonly JdbcMavenBundleInfo[], pluginStatus?: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null) {
-  return MANAGED_JDBC_DRIVERS.map((definition) => managedJdbcDriverRow(definition, bundles, pluginStatus));
+export function managedJdbcDriverRows(bundles: readonly JdbcMavenBundleInfo[], pluginStatus?: ManagedJdbcPluginStatus | null) {
+  return MANAGED_JDBC_DRIVERS.filter((definition) => managedJdbcDriverVisible(definition, pluginStatus)).map((definition) => managedJdbcDriverRow(definition, bundles, pluginStatus));
 }
 
-export async function installRegisteredManagedJdbcDriver(id: string, bundles: readonly JdbcMavenBundleInfo[], pluginStatus: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null | undefined, api: ManagedJdbcDriverApi): Promise<ManagedJdbcDriverMutationResult | undefined> {
+export async function installRegisteredManagedJdbcDriver(id: string, bundles: readonly JdbcMavenBundleInfo[], pluginStatus: ManagedJdbcPluginStatus | null | undefined, api: ManagedJdbcDriverApi): Promise<ManagedJdbcDriverMutationResult | undefined> {
   const definition = managedJdbcDriverDefinition(id);
   if (!definition) return undefined;
   return installManagedJdbcDriver(definition, bundles, pluginStatus, api);

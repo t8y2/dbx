@@ -83,7 +83,14 @@ export function managedJdbcDriverPaths(definition: ManagedJdbcDriverDefinition, 
   return requiredBundles.flatMap((bundle) => (bundle?.artifacts ?? []).map((artifact) => artifact.path).filter(Boolean));
 }
 
-export function managedJdbcPluginReady(definition: Pick<ManagedJdbcDriverDefinition, "requiredPluginCapabilities">, status?: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null): boolean {
+export type ManagedJdbcPluginStatus = Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> & Partial<Pick<JdbcPluginStatus, "update_available">>;
+
+// Standard drivers must remain discoverable even before the JDBC plugin is installed.
+export function managedJdbcDriverVisible(definition: Pick<ManagedJdbcDriverDefinition, "requiredPluginCapabilities">, status?: ManagedJdbcPluginStatus | null): boolean {
+  return !definition.requiredPluginCapabilities?.length || managedJdbcPluginReady(definition, status);
+}
+
+export function managedJdbcPluginReady(definition: Pick<ManagedJdbcDriverDefinition, "requiredPluginCapabilities">, status?: ManagedJdbcPluginStatus | null): boolean {
   return status?.installed === true && status.compatible && (definition.requiredPluginCapabilities ?? []).every((capability) => (status.capabilities ?? []).includes(capability));
 }
 
@@ -96,7 +103,7 @@ export class ManagedJdbcPluginCapabilityError extends Error {
 
 export async function importManagedJdbcCompatibilityRuntime(
   definition: ManagedJdbcDriverDefinition,
-  status: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null | undefined,
+  status: ManagedJdbcPluginStatus | null | undefined,
   file: string | File,
   api: { installJdbcCompatibilityRuntimeFromFile: (id: string, file: string | File) => Promise<JdbcDriverInfo[]> },
 ): Promise<JdbcDriverInfo[]> {
@@ -106,7 +113,7 @@ export async function importManagedJdbcCompatibilityRuntime(
   return api.installJdbcCompatibilityRuntimeFromFile(id, file);
 }
 
-export function managedJdbcDriverRow(definition: ManagedJdbcDriverDefinition, bundles: readonly JdbcMavenBundleInfo[], pluginStatus?: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null): AgentDriverInfo {
+export function managedJdbcDriverRow(definition: ManagedJdbcDriverDefinition, bundles: readonly JdbcMavenBundleInfo[], pluginStatus?: ManagedJdbcPluginStatus | null): AgentDriverInfo {
   const installedBundles = managedJdbcDriverBundles(definition, bundles);
   const pluginReady = managedJdbcPluginReady(definition, pluginStatus);
   const installed = pluginReady && installedBundles.length === definition.bundles.length;
@@ -124,14 +131,11 @@ export function managedJdbcDriverRow(definition: ManagedJdbcDriverDefinition, bu
   };
 }
 
-export async function installManagedJdbcDriver(
-  definition: ManagedJdbcDriverDefinition,
-  currentBundles: readonly JdbcMavenBundleInfo[],
-  currentPluginStatus: Pick<JdbcPluginStatus, "installed" | "compatible" | "capabilities"> | null | undefined,
-  api: ManagedJdbcDriverApi,
-): Promise<ManagedJdbcDriverMutationResult> {
+export async function installManagedJdbcDriver(definition: ManagedJdbcDriverDefinition, currentBundles: readonly JdbcMavenBundleInfo[], currentPluginStatus: ManagedJdbcPluginStatus | null | undefined, api: ManagedJdbcDriverApi): Promise<ManagedJdbcDriverMutationResult> {
   let pluginStatus: JdbcPluginStatus | undefined;
-  if (!managedJdbcPluginReady(definition, currentPluginStatus)) {
+  // A queued compatibility install can outlive a status refresh. Unknown is not evidence of a missing plugin.
+  if (currentPluginStatus == null && definition.requiredPluginCapabilities?.length) throw new ManagedJdbcPluginCapabilityError();
+  if (!currentPluginStatus?.installed || !currentPluginStatus.compatible || (currentPluginStatus.update_available && !managedJdbcPluginReady(definition, currentPluginStatus))) {
     pluginStatus = await api.installJdbcPlugin();
   }
   if (definition.requiredPluginCapabilities?.length && !managedJdbcPluginReady(definition, pluginStatus ?? currentPluginStatus)) {

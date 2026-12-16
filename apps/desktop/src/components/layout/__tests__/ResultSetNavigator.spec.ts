@@ -69,6 +69,37 @@ async function openBatchMenu(container: HTMLElement) {
 }
 
 describe("large result-set navigation", () => {
+  it("moves focus and selects adjacent visible results across messages and both ends", async () => {
+    const data: QueryResult = { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const message = { ...data, server_message: true };
+    const { container, select } = await mountNavigator([message, data, message, data, data]);
+    const tabs = container.querySelectorAll<HTMLButtonElement>(".result-set-scroll button");
+    tabs[0]!.focus();
+    function move(key: string, position: number, index: number) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(tabs[position]);
+      expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ index }));
+    }
+    move("ArrowRight", 1, 3);
+    move("ArrowLeft", 0, 1);
+    move("ArrowLeft", 2, 4);
+    move("ArrowRight", 0, 1);
+    expect(select).toHaveBeenCalledTimes(4);
+  });
+
+  it("leaves modified arrows, IME input and unrelated keys alone", async () => {
+    const { container, select } = await mountNavigator();
+    const tab = container.querySelector(".result-set-scroll button")!;
+    for (const options of [{ altKey: true }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { isComposing: true }, { key: "ArrowDown" }]) {
+      const event = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true, ...options });
+      tab.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it("renders three data sets rather than five tabs when messages are interleaved", async () => {
     const message: QueryResult = { columns: ["Message"], rows: [["notice"]], affected_rows: 0, execution_time_ms: 1, server_message: true };
     const data: QueryResult = { columns: ["Message"], rows: [["real data"]], affected_rows: 0, execution_time_ms: 1 };

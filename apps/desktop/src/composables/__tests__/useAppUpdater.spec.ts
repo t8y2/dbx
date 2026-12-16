@@ -91,9 +91,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("older version release pages", () => {
-  it("opens the GitHub beta release before it has been mirrored to CNB", () => {
+  it("opens the selected mirror for beta releases using the full release tag", () => {
     const releaseUrl = "https://github.com/t8y2/dbx/releases/tag/v1.1.0-beta.20261028.1";
-    expect(resolveUpdateReleaseUrl({ ...info, channel: "beta", release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl }, "cnb", "fallback")).toBe(releaseUrl);
+    const beta = { ...info, channel: "beta" as const, release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl };
+    expect(resolveUpdateReleaseUrl(beta, "cnb", "fallback")).toBe("https://cnb.cool/dbxio.com/dbx/-/releases/tag/v1.1.0-beta.20261028.1");
+    expect(resolveUpdateReleaseUrl(beta, "official", "fallback")).toBe(releaseUrl);
   });
 
   it("uses the original beta tag on CNB after promotion to stable", () => {
@@ -190,6 +192,14 @@ describe("silent update lifecycle", () => {
     expect(updater.showUpdateDialog.value).toBe(true);
     expect(updater.isDownloadingUpdate.value).toBe(true);
     expect(updater.downloadProgress.value).toBe(65);
+    const retry = { attempt: 1, limit: 2, seconds: 5 };
+    progress({ payload: { downloaded: 0, total: null, attempt_id: attemptId, version: cache.version, route: { source: "cnb.cool", retry } } });
+    expect(updater.downloadProgress.value).toBeNull();
+    expect(updater.downloadRoute.value?.retry).toEqual(retry);
+    const route = { source: "dl.dbxio.com", fallback_from: "cnb.cool", rate_limited: true, retry: null };
+    progress({ payload: { downloaded: 0, total: null, attempt_id: attemptId, version: cache.version, route } });
+    expect(updater.downloadRoute.value).toEqual(route);
+    expect(updater.downloadProgress.value).toBeNull();
     await updater.downloadUpdateInBackground();
     expect(mocks.downloadUpdate).toHaveBeenCalledOnce();
 
@@ -197,6 +207,7 @@ describe("silent update lifecycle", () => {
     await downloading;
     expect(updater.updateDownloadedVersion.value).toBe(cache.version);
     expect(updater.downloadProgress.value).toBe(100);
+    expect(updater.downloadRoute.value).toBeUndefined();
     expect(updater.updateCheckFailed.value).toBe(false);
   });
 
@@ -281,7 +292,8 @@ describe("silent update lifecycle", () => {
     const updater = mount();
     if (raced) await updater.checkUpdates();
     mocks.downloadUpdate.mockRejectedValueOnce("UPDATE_BUSY");
-    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: { attempt_id: "other-window", version: cache.version, downloaded: 35, total: 100 } };
+    const route = { source: "dl.dbxio.com", fallback_from: "cnb.cool", rate_limited: true, retry: null };
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: { attempt_id: "other-window", version: cache.version, downloaded: 35, total: 100, route } };
     mocks.getUpdateDownloadState
       .mockResolvedValueOnce(active)
       .mockResolvedValueOnce({ ...active, progress: { ...active.progress, downloaded: 70 } })
@@ -291,6 +303,7 @@ describe("silent update lifecycle", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(updater.isDownloadingUpdate.value).toBe(true);
     expect(updater.downloadProgress.value).toBe(35);
+    expect(updater.downloadRoute.value).toEqual(route);
     expect(updater.downloadVersion.value).toBe(cache.version);
     expect(updater.updateCheckFailed.value).toBe(false);
     await vi.advanceTimersByTimeAsync(500);

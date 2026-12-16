@@ -6,6 +6,7 @@ import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
+import { readOracleAlternativeQuoteEnd } from "@/lib/sql/sqlRisk";
 import { isCouchDbDatabaseType, isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 
 /**
@@ -730,6 +731,15 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       continue;
     }
 
+    if (isOracleLikeDatabase(databaseType, parameterOptions) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+      const altEnd = readOracleAlternativeQuoteEnd(sql, i);
+      if (altEnd !== undefined) {
+        markContent(i);
+        statementEnd = altEnd;
+        i = altEnd;
+        continue;
+      }
+    }
     if (ch === "'") {
       markContent(i);
       state = "single";
@@ -3147,6 +3157,13 @@ function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSq
       const close = sqlBlockCommentEnd(sql, i, databaseType);
       i = close < 0 ? sql.length : close + 2;
       continue;
+    }
+    if (isOracleLikeDatabase(databaseType) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+      const altEnd = readOracleAlternativeQuoteEnd(sql, i);
+      if (altEnd !== undefined) {
+        i = altEnd;
+        continue;
+      }
     }
     if (ch === "'") {
       state = "single";

@@ -10,6 +10,7 @@ import { acceptCompletion, setSelectedCompletion, completionStatus, currentCompl
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
 import type { QueryEditorProps } from "../queryEditorTypes";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 
 const cleanups: Array<() => void> = [];
@@ -70,6 +71,50 @@ async function expectSqlCompletion(view: EditorView) {
 }
 
 describe("QueryEditor language capabilities", () => {
+  it("keeps MySQL snippets and table names visible with a null schema in cached metadata", async () => {
+    const { view, settings, props } = await mountEditor({ databaseType: "mysql", modelValue: "", prefetchCompletion: true });
+    const store = useConnectionStore();
+    // A saved query can warm the local index with the backend's null schema.
+    const tables = [{ name: "orders", schema: null }] as unknown as Awaited<ReturnType<typeof store.listCompletionTables>>;
+    vi.spyOn(store, "listCompletionTables").mockResolvedValue(tables);
+    vi.spyOn(store, "lookupLocalCompletionTables").mockReturnValue(tables);
+    vi.spyOn(store, "refreshCompletionTables").mockResolvedValue(tables);
+    vi.spyOn(store, "refreshCompletionSchemas").mockResolvedValue([]);
+    vi.spyOn(store, "refreshCompletionDatabases").mockResolvedValue([]);
+    vi.spyOn(store, "listCompletionObjects").mockResolvedValue([]);
+    settings.editorSettings.completionTriggerMode = "positional";
+    props.database = "shop";
+    await nextTick();
+    await vi.waitFor(() => expect(store.listCompletionTables).toHaveBeenCalled());
+    for (const char of "sel") {
+      view.dispatch(view.state.replaceSelection(char), { userEvent: "input.type" });
+      await vi.waitFor(() => {
+        expect(completionStatus(view.state)).toBe("active");
+        expect(currentCompletions(view.state)).toContainEqual(expect.objectContaining({ type: "snippet", label: "select *" }));
+      });
+    }
+    view.dispatch(view.state.replaceSelection("ect * from ord"), { userEvent: "input.type" });
+    await vi.waitFor(() => expect(currentCompletions(view.state).some((option) => option.label === "orders")).toBe(true));
+  });
+
+  it("includes table matches returned before CodeMirror opens the initial list", async () => {
+    const { view, settings } = await mountEditor({ databaseType: "mysql", modelValue: "", database: "shop" });
+    const store = useConnectionStore();
+    const cached = [{ name: "monthly_archive" }];
+    const updated = [{ name: "monthly_policy" }, ...cached];
+    const lookup = vi.spyOn(store, "lookupLocalCompletionTables").mockReturnValue(cached);
+    vi.spyOn(store, "refreshCompletionTables").mockImplementation(async () => {
+      lookup.mockReturnValue(updated);
+      return updated;
+    });
+    vi.spyOn(store, "refreshCompletionSchemas").mockResolvedValue([]);
+    vi.spyOn(store, "refreshCompletionDatabases").mockResolvedValue([]);
+    settings.editorSettings.completionTriggerMode = "positional";
+    await nextTick();
+    view.dispatch(view.state.replaceSelection("SELECT * FROM monthly"), { userEvent: "input.type" });
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toEqual(expect.arrayContaining(["monthly_archive", "monthly_policy"])));
+  });
+
   it("keeps completion closed when Space recases a SQL Server keyword", async () => {
     const sql = "CREATE TABLE users (label INT);\nSELECT * FROM users where";
     const { view, settings } = await mountEditor({ databaseType: "sqlserver", dialect: "sqlserver", modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length } });
@@ -119,6 +164,61 @@ describe("QueryEditor language capabilities", () => {
     expect(view.state.doc.toString()).toBe(sql);
     expect(editor.requestExecuteAll({ bypassPicker: true })).toBe(true);
     expect(onExecute.mock.calls[0][0].fullSql).toBe(sql);
+  });
+
+  it("contrasts next-statement SQL completion with MyBatis parameter syntax enabled vs disabled (#16436)", async () => {
+    const sql = "CREATE TABLE users (id INT, seller_id INT);\nSELECT * FROM users WHERE id = #{id};\nsel";
+    const placeholderPos = sql.indexOf("#{id}") + 2;
+    const { view, settings } = await mountEditor({
+      modelValue: sql,
+      databaseType: "mysql",
+      dialect: "mysql",
+      initialSelection: { anchor: sql.length, head: sql.length },
+    });
+
+    // Enabled (default): #{id} is highlighted as a parameter and ';' terminates the previous SQL.
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("SqlParameter");
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    const enabledLabels = currentCompletions(view.state).map((option) => option.label);
+    expect(enabledLabels).toContain("SELECT");
+    expect(enabledLabels).toContain("select *");
+    expect(enabledLabels).not.toContain("seller_id");
+
+    // Disabled via per-dialect MyBatis toggle: on the exact same document, #{id}; reverts to a MySQL
+    // '#' comment line so moving the cursor to `sel` keeps `users` in scope.
+    settings.updateEditorSettings({ sqlVariableSyntaxOverrides: { mysql: { mybatis: false } } });
+    await nextTick();
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("LineComment");
+    view.dispatch({ selection: { anchor: sql.length } });
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("seller_id"));
+    expect(currentCompletions(view.state).map((option) => option.label)).not.toContain("select *");
+
+    // Re-enabled: next-statement completion returns to SQL templates/keywords without leaking columns.
+    settings.updateEditorSettings({ sqlVariableSyntaxOverrides: {} });
+    await nextTick();
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("SqlParameter");
+    view.dispatch({ selection: { anchor: sql.length } });
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => {
+      const restoredLabels = currentCompletions(view.state).map((option) => option.label);
+      expect(restoredLabels).toContain("SELECT");
+      expect(restoredLabels).toContain("select *");
+      expect(restoredLabels).not.toContain("seller_id");
+    });
+
+    // Disabled globally: #{id}; again behaves as a standard MySQL '#' comment line.
+    settings.updateEditorSettings({ sqlVariableSubstitutionEnabled: false });
+    await nextTick();
+    ensureSyntaxTree(view.state, sql.length, 1000);
+    expect(syntaxTree(view.state).resolveInner(placeholderPos, 1).name).toBe("LineComment");
+    view.dispatch({ selection: { anchor: sql.length } });
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("seller_id"));
   });
   it.each([
     ["p_", "p_input"],

@@ -1,5 +1,6 @@
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
+import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sql/sqlBracedParameter";
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
@@ -188,16 +189,7 @@ const POSTGRES_QUESTION_OPERATOR_TRAILING_KEYWORDS = new Set([
 ]);
 
 export function readSqlBracedParameterAt(sql: string, start: number, options?: SqlParameterOptions): SqlBracedParameter | null {
-  const open = sql.slice(start, start + 2);
-  const syntax: SqlParameterSyntax | null = open === "${" ? "shell" : open === "#{" ? "mybatis" : null;
-  if (!syntax || (options?.enabledSyntaxes && !options.enabledSyntaxes.includes(syntax))) return null;
-
-  const closeBrace = sql.indexOf("}", start + 2);
-  if (closeBrace === -1) return null;
-  const name = sql.slice(start + 2, closeBrace).trim();
-  if (!PARAMETER_NAME_RE.test(name)) return null;
-
-  return { key: name, name, syntax, token: sql.slice(start, closeBrace + 1), start, end: closeBrace + 1 };
+  return readSqlBracedParameterCore(sql, start, options);
 }
 
 export function extractSqlParameters(sql: string, options?: SqlParameterOptions): string[] {
@@ -2000,10 +1992,11 @@ function skipQuoted(sql: string, start: number, quote: string, databaseType?: Da
 }
 
 function skipBracketIdentifier(sql: string, start: number, databaseType?: DatabaseType): number {
-  // PostgreSQL uses square brackets for ARRAY constructors and subscripts, not
-  // for delimited identifiers. Leave the opening bracket in the lexical stream
-  // so quoted array elements cannot corrupt the following SQL state.
-  if (databaseType === "postgres") return start + 1;
+  // Several engines use square brackets for ARRAY / LIST literals or subscripts
+  // (PostgreSQL, StarRocks, Doris, ClickHouse, DuckDB, ...) rather than for
+  // delimited identifiers. Leave their opening bracket in the lexical stream
+  // so shell/MyBatis parameters inside array elements are still recognized.
+  if (!usesBracketQuotedIdentifiers(databaseType)) return start + 1;
 
   let i = start + 1;
   while (i < sql.length) {
@@ -2017,6 +2010,12 @@ function skipBracketIdentifier(sql: string, start: number, databaseType?: Databa
     i += 1;
   }
   return sql.length;
+}
+
+function usesBracketQuotedIdentifiers(databaseType?: DatabaseType): boolean {
+  // Keep the historical no-dialect fallback and the dialects that parse `[name]`
+  // as a quoted identifier. Other engines must not swallow bracketed arrays.
+  return databaseType === undefined || databaseType === "sqlserver" || databaseType === "sqlite" || databaseType === "jdbc" || databaseType === "access";
 }
 
 function skipLine(sql: string, start: number): number {

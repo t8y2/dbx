@@ -3433,12 +3433,17 @@ func (s *server) resetIndexVisibility() {
 	s.indexVisibilityUnsupported = false
 }
 
+var oracleIndexVisibilityMissingRegexp = regexp.MustCompile(`(?i)\bORA-00904:[ \t]*(?:(?:"(?:[^"\r\n]|"")*"|[A-Z0-9_$#]+)\.)*(?:"VISIBILITY"|VISIBILITY)[ \t]*:`)
+
+// indexVisibilityMissing reports whether err is the dictionary rejecting the
+// VISIBILITY column itself. An ORA-00904 about another column, or about a column
+// whose name merely starts with VISIBILITY (VISIBILITY_FLAG), must not flip a
+// healthy 11g+ handle onto the 10g literal.
 func indexVisibilityMissing(err error) bool {
 	if err == nil {
 		return false
 	}
-	message := strings.ToUpper(err.Error())
-	return strings.Contains(message, "ORA-00904") && strings.Contains(message, "VISIBILITY")
+	return oracleIndexVisibilityMissingRegexp.MatchString(err.Error())
 }
 
 func (s *server) queryIndexMetadata(queryTemplate string, args []any) (*sql.Rows, error) {

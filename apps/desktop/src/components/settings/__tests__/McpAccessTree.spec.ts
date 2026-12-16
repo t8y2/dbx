@@ -316,4 +316,38 @@ describe("McpAccessTree", () => {
     expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({ connectionId: "sf", database: undefined });
     window.removeEventListener("dbx:open-mcp-call-history", listener);
   });
+
+  it("hides the expand chevron on empty groups while keeping it on groups with connections or nested subgroups", async () => {
+    const { mounted } = mountTree(
+      {},
+      {
+        layout: {
+          groups: [
+            { id: "empty", name: "Empty Group", collapsed: false },
+            { id: "prod", name: "Production", collapsed: false },
+            { id: "outer", name: "Outer Group", collapsed: false },
+            { id: "inner-empty", name: "Inner Empty", collapsed: false },
+          ],
+          order: [
+            { type: "group", id: "empty", children: [] },
+            { type: "group", id: "prod", children: [{ type: "connection", id: "c1" }] },
+            { type: "group", id: "outer", children: [{ type: "group", id: "inner-empty", children: [] }] },
+          ],
+        },
+      },
+    );
+
+    expect(row(mounted.root, "group:empty")).toBeDefined();
+    expect(findAll(mounted.root, (node) => node.props["data-mcp-access-toggle"] === "group:empty")).toHaveLength(0);
+    expect(findAll(mounted.root, (node) => node.props["data-mcp-access-group-name"] === "empty")).toHaveLength(0);
+
+    expect(control(mounted.root, "data-mcp-access-toggle", "group:prod")).toBeDefined();
+    expect(control(mounted.root, "data-mcp-access-toggle", "group:outer")).toBeDefined();
+
+    dispatch(control(mounted.root, "data-mcp-access-toggle", "group:outer"), "click");
+    await nextTick();
+    expect(row(mounted.root, "group:inner-empty")).toBeDefined();
+    expect(findAll(mounted.root, (node) => node.props["data-mcp-access-toggle"] === "group:inner-empty")).toHaveLength(0);
+    mounted.unmount();
+  });
 });

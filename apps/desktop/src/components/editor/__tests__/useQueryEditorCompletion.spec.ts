@@ -144,6 +144,23 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     expect((await provide(false))?.options.map((option) => option.label)).toContain(target.name);
   });
 
+  it("does not reopen a dismissed list when a queued table refresh runs", async () => {
+    const { currentView, provide, store, runtime, startCompletion } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
+    currentView.dispatch({ selection: { anchor: position } });
+    runtime.codeMirrorCompletionStatus = () => "active";
+    const cached = { name: "monthly_archive" };
+    store.lookupLocalCompletionTables.mockReturnValue([cached]);
+    store.refreshCompletionTables.mockImplementationOnce(async () => {
+      store.lookupLocalCompletionTables.mockReturnValue([cached, { name: "monthly_policy" }]);
+      return [];
+    });
+    await provide(false);
+    await Promise.resolve();
+    runtime.codeMirrorCompletionStatus = () => null;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(startCompletion).not.toHaveBeenCalled();
+  });
+
   it("waits for remote candidates when the fuzzy cache cannot produce a visible match", async () => {
     const { currentView, provide, store, settings } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
     currentView.dispatch({ selection: { anchor: position } });
@@ -405,6 +422,27 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
 
     expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "", "", 500, undefined, false, "YJ1235", undefined, { activateConnection: false });
     expect(metadata.cachedTables.map((table) => table.name)).toContain("SYS_USER");
+  });
+
+  it("prefetches the tab's schema scope and the schema name list", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "postgres" });
+    store.listCompletionTables.mockResolvedValue([{ name: "TIS_ORDER", schema: "sales" }]);
+
+    await metadata.prefetchCompletionTables();
+
+    // The listing must be scoped to the tab schema: an unscoped listing only
+    // covers search_path-visible relations, which leaves tabs pinned to a
+    // schema outside the search path with a cold local table index.
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "shop", "", 500, "sales", false, "sales", undefined, { activateConnection: false });
+    expect(store.refreshCompletionSchemas).toHaveBeenCalledWith("connection", "shop");
+    expect(metadata.cachedTables.map((table) => table.name)).toContain("TIS_ORDER");
+  });
+
+  it("skips prefetch for local-only completion metadata databases", async () => {
+    const { metadata, store } = createHarness({ database: "shop", schema: "sales", databaseType: "trino", dialect: "trino" });
+    await metadata.prefetchCompletionTables();
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+    expect(store.refreshCompletionSchemas).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("preserves the quote-identifiers preference (%s) for mixed-case table insertion", async (quoteIdentifiers) => {
@@ -1279,5 +1317,52 @@ describe("auto-alias column prefix acceptance (#16222)", () => {
     expect(starOption).toBeDefined();
     (starOption!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, starOption, result!.from, cursor);
     expect(currentView.state.doc.toString()).toBe("SELECT t.id, t.user_id, t.user_name, t.created_at FROM user_detail t");
+  });
+});
+
+describe("multi-table UPDATE prefix completion acceptance (#16787)", () => {
+  beforeEach(() => vi.useRealTimers());
+
+  const ordersColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "orders", dataType: "bigint" },
+    { name: "user_id", table: "orders", dataType: "bigint" },
+    { name: "status", table: "orders", dataType: "varchar(32)" },
+    { name: "amount", table: "orders", dataType: "decimal(10,2)" },
+  ];
+
+  const usersColumns: SqlCompletionColumn[] = [
+    { name: "id", table: "users", dataType: "bigint" },
+    { name: "email", table: "users", dataType: "varchar(128)" },
+    { name: "status", table: "users", dataType: "varchar(32)" },
+  ];
+
+  function setupMultiTableUpdate(markedSql: string, databaseType: "mysql" | "postgres" = "mysql") {
+    const cursor = markedSql.indexOf("|");
+    const modelValue = markedSql.replace("|", "");
+    const harness = createHarness({ databaseType, dialect: databaseType, modelValue }, undefined, true);
+    harness.settings.editorSettings.autoAliasTables = true;
+    (harness.settings.editorSettings as Record<string, unknown>).qualifyColumnCompletions = true;
+    const byTable = (table: string) => (table === "orders" ? ordersColumns : table === "users" ? usersColumns : []);
+    harness.store.lookupLocalCompletionColumns.mockImplementation((_connId: string, _db: string, table: string) => byTable(table));
+    harness.store.listCompletionColumns.mockImplementation(async (_connId: string, _db: string, table: string) => byTable(table));
+    harness.currentView.dispatch({ selection: { anchor: cursor } });
+    return { ...harness, cursor };
+  }
+
+  it.each([
+    ["mysql", "MySQL JOIN SET LHS", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET a|", "o.amount", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET o.amount"],
+    ["mysql", "MySQL comma SET RHS", "UPDATE orders o, users u SET o.status = e|", "u.email", "UPDATE orders o, users u SET o.status = u.email"],
+    ["mysql", "MySQL comma SET 2nd LHS", "UPDATE orders o, users u SET o.status = u.status, a|", "o.amount", "UPDATE orders o, users u SET o.status = u.status, o.amount"],
+    ["mysql", "MySQL comma WHERE", "UPDATE orders o, users u SET o.status = u.status WHERE e|", "u.email", "UPDATE orders o, users u SET o.status = u.status WHERE u.email"],
+    ["postgres", "PostgreSQL UPDATE FROM SET LHS stays bare", "UPDATE orders o SET a| FROM users u WHERE o.user_id = u.id", "amount", "UPDATE orders o SET amount FROM users u WHERE o.user_id = u.id"],
+    ["postgres", "PostgreSQL UPDATE FROM SET RHS qualifies", "UPDATE orders o SET status = e| FROM users u WHERE o.user_id = u.id", "u.email", "UPDATE orders o SET status = u.email FROM users u WHERE o.user_id = u.id"],
+  ] as const)("applies the expected prefix when accepting a completion in %s (%s)", async (databaseType, _label, markedSql, displayLabel, expectedDoc) => {
+    const { currentView, provide, cursor } = setupMultiTableUpdate(markedSql, databaseType);
+    const result = await provide(true);
+    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+    expect(option).toBeDefined();
+    expect(typeof option?.apply).toBe("function");
+    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+    expect(currentView.state.doc.toString()).toBe(expectedDoc);
   });
 });

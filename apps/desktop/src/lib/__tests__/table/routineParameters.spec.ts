@@ -9,7 +9,7 @@ vi.mock("@/lib/backend/api", () => apiMocks);
 
 import { oraclePackageMemberEntries } from "@/lib/sql/oraclePackageMembers";
 import { buildProcedureExecutionSqlFromValues } from "@/lib/table/routineExecutionSql";
-import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery } from "@/lib/table/routineParameters";
+import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery, supportsRoutineParameterMetadata } from "@/lib/table/routineParameters";
 import type { QueryResult } from "@/types/database";
 
 function queryResult(columns: string[], rows: unknown[][]): QueryResult {
@@ -37,6 +37,44 @@ describe("Oracle routine parameter SQL", () => {
         routineName: "DBX_PROBE",
       }),
     ).toBe(ORACLE_STANDALONE_SQL);
+  });
+});
+
+describe("GaussDB routine parameter metadata", () => {
+  beforeEach(() => {
+    apiMocks.executeQuery.mockReset();
+  });
+
+  it("recognizes GaussDB as supporting routine parameters", () => {
+    expect(supportsRoutineParameterMetadata("gaussdb")).toBe(true);
+  });
+
+  it("uses the PostgreSQL pg_proc query for GaussDB", () => {
+    const gaussdbSql = routineParametersQuery({ databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" });
+    expect(gaussdbSql).toBe(routineParametersQuery({ databaseType: "postgres", schema: "public", routineName: "p_event_data_archive" }));
+    expect(gaussdbSql).toContain("p.prokind = 'p'");
+  });
+
+  it("loads GaussDB IN/OUT parameters for the execution dialog", async () => {
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        ["name", "data_type", "mode", "ordinal", "has_default"],
+        [
+          ["in_date", "integer", "IN", "1", "N"],
+          ["in_param", "character varying", "IN", "2", "N"],
+          ["code", "character varying", "OUT", "3", "N"],
+          ["msg", "character varying", "OUT", "4", "N"],
+        ],
+      ),
+    );
+
+    await expect(loadRoutineParameters({ connectionId: "connection-1", database: "dbx_test", databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" })).resolves.toEqual([
+      { name: "in_date", dataType: "integer", mode: "IN", ordinal: 1, hasDefault: false },
+      { name: "in_param", dataType: "character varying", mode: "IN", ordinal: 2, hasDefault: false },
+      { name: "code", dataType: "character varying", mode: "OUT", ordinal: 3, hasDefault: false },
+      { name: "msg", dataType: "character varying", mode: "OUT", ordinal: 4, hasDefault: false },
+    ]);
+    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
   });
 });
 

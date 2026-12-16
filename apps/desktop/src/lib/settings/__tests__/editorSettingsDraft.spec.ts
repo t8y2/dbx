@@ -369,29 +369,33 @@ describe("editorSettingsDraftFromSettings", () => {
 });
 
 describe("normalizeTableOpenPageSizeDraft", () => {
-  it.each([
-    [200000, 200000],
-    [2000000, 1000000],
-    [0, 100],
-    [-1, 100],
-    ["123.9", 123],
-    [Number.NaN, 100],
-    [Number.POSITIVE_INFINITY, 100],
-    ["not-a-number", 100],
-    [500, 500],
-  ])("normalizes %s to %s", (value, expected) => {
-    expect(normalizeTableOpenPageSizeDraft(value)).toBe(expected);
+  it("normalizes %s to %s", () => {
+    for (const [value, expected] of [
+      [200000, 200000],
+      [2000000, 1000000],
+      [0, 100],
+      [-1, 100],
+      ["123.9", 123],
+      [Number.NaN, 100],
+      [Number.POSITIVE_INFINITY, 100],
+      ["not-a-number", 100],
+      [500, 500],
+    ]) {
+      expect(normalizeTableOpenPageSizeDraft(value)).toBe(expected);
+    }
   });
 });
 
 describe("normalizeQueryResultMaxRowsDraft", () => {
-  it.each([
-    [250000, 250000],
-    [0, 1],
-    [2147483648, 2147483647],
-    [Number.NaN, 100000],
-  ])("normalizes %s to %s", (value, expected) => {
-    expect(normalizeQueryResultMaxRowsDraft(value)).toBe(expected);
+  it("normalizes %s to %s", () => {
+    for (const [value, expected] of [
+      [250000, 250000],
+      [0, 1],
+      [2147483648, 2147483647],
+      [Number.NaN, 100000],
+    ]) {
+      expect(normalizeQueryResultMaxRowsDraft(value)).toBe(expected);
+    }
   });
 });
 

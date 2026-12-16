@@ -39,6 +39,13 @@ describe("sidebar tree structure shortcut", () => {
     expect(sidebarNodeSupportsStructureEdit(node("view"), "mysql")).toBe(false);
   });
 
+  it("supports partition and subpartition nodes when the dialect exposes table partitions", () => {
+    expect(sidebarNodeSupportsStructureEdit(node("partition", { database: "", schema: "APP", tableName: "SALES" }), "dameng")).toBe(true);
+    expect(sidebarNodeSupportsStructureEdit(node("subpartition", { database: "", schema: "APP", tableName: "SALES" }), "dameng")).toBe(true);
+    expect(sidebarNodeSupportsStructureEdit(node("partition", { database: "", schema: "APP" }), "dameng")).toBe(false);
+    expect(sidebarNodeSupportsStructureEdit(node("partition", { tableName: "SALES" }), "sqlite")).toBe(false);
+  });
+
   it("rejects SQL Server linked server nodes", () => {
     expect(sidebarNodeSupportsStructureEdit(node("table", { linkedServer: "REMOTE" }), "sqlserver")).toBe(false);
   });

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { copyDisplayPathForTreeNode, copyNameForTreeNode, isDocumentBrowserTreeNode, objectSourceKindForTreeNode, shouldRunTreeNodeRowAction, sidebarSelectionCopyAction, treeNodeRowAction, treeNodeRowDoubleClickAction } from "../../apps/desktop/src/lib/sidebar/treeNodeClick.ts";
+import { sidebarNodeSupportsStructureEdit } from "../../apps/desktop/src/lib/sidebar/sidebarTreeStructureShortcut.ts";
+import { buildDamengPartitionSelectSql } from "../../apps/desktop/src/lib/table/tableSelectSql.ts";
 
 beforeAll(() => vi.stubGlobal("navigator", { platform: "Linux x86_64" }));
 afterAll(() => vi.unstubAllGlobals());
@@ -441,4 +443,37 @@ test("copying column rows uses the column name without type suffix", () => {
     }),
     "status",
   );
+});
+
+test("copying partition and subpartition rows uses raw partition name and builds Dameng partition queries", () => {
+  const partitionNode = {
+    id: "dm-1:APP:APP:SALES:__table-partitions:P2025",
+    label: "P2025 (RANGE: DATETIME'2026-01-01 00:00:00')",
+    objectName: "P2025",
+    type: "partition" as const,
+    connectionId: "dm-1",
+    database: "APP",
+    schema: "APP",
+    tableName: "SALES",
+  };
+  const subpartitionNode = {
+    id: "dm-1:APP:APP:SALES:__table-subpartitions:P2025_EAST",
+    label: "P2025_EAST (LIST: 'EAST')",
+    type: "subpartition" as const,
+    connectionId: "dm-1",
+    database: "APP",
+    schema: "APP",
+    tableName: "SALES",
+    meta: { name: "P2025_EAST", position: 1, value: "'EAST'", partition_type: "LIST", partition_key: '"REGION"' },
+  };
+  assert.equal(copyNameForTreeNode(partitionNode), "P2025");
+  assert.equal(copyNameForTreeNode(subpartitionNode), "P2025_EAST");
+  assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "dameng"), true);
+  assert.equal(sidebarNodeSupportsStructureEdit(subpartitionNode, "dameng"), true);
+  assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "oceanbase-oracle"), false);
+
+  assert.equal(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES", partitionName: "P2025" }), 'SELECT * FROM "APP"."SALES" PARTITION ("P2025");');
+  assert.equal(buildDamengPartitionSelectSql({ database: "APP", tableName: "SALES", partitionName: "P2025_EAST", isSubpartition: true }), 'SELECT * FROM "APP"."SALES" SUBPARTITION ("P2025_EAST");');
+  assert.equal(buildDamengPartitionSelectSql({ schema: 'A"B', tableName: "mixed_sales", partitionName: "p_2025", quoteIdentifiers: false }), 'SELECT * FROM "A""B"."mixed_sales" PARTITION ("p_2025");');
+  assert.equal(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES", partitionName: "P2025", quoteIdentifiers: false }), "SELECT * FROM APP.SALES PARTITION (P2025);");
 });

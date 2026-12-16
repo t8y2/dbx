@@ -6,6 +6,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "index",
   "fkey",
   "trigger",
+  "partition",
+  "subpartition",
   "event",
   "procedure",
   "function",

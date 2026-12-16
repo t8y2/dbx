@@ -1,6 +1,7 @@
 import type { DatabaseType, TreeNode } from "@/types/database";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { supportsTableStructureEditing } from "@/lib/database/databaseFeatureSupport";
+import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 
 /**
@@ -8,6 +9,7 @@ import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapa
  * “编辑表结构”菜单项可见条件保持一致。
  */
 export function sidebarNodeSupportsStructureEdit(node: TreeNode, dbType?: DatabaseType): boolean {
-  const editableNode = node.type === "table" || ((node.type === "column" || node.type === "index") && !!node.tableName);
+  const isPartitionChild = (node.type === "partition" || node.type === "subpartition") && !!node.tableName && getTableMetadataCapabilities(dbType).partitions;
+  const editableNode = node.type === "table" || ((node.type === "column" || node.type === "index") && !!node.tableName) || isPartitionChild;
   return editableNode && !isSqlServerLinkedNode(node) && !!node.connectionId && hasTableStructureDatabaseContext(dbType, node.database, node.schema) && supportsTableStructureEditing(dbType);
 }

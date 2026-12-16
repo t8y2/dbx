@@ -161,7 +161,7 @@ import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/li
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
-import { qualifiedTableName } from "@/lib/table/tableSelectSql";
+import { buildDamengPartitionSelectSql, qualifiedTableName } from "@/lib/table/tableSelectSql";
 import { driverStoreFocusForInstallError } from "@/lib/connection/agentDriverInstallHint";
 import {
   canCreateConnectionNamespace,
@@ -1990,6 +1990,10 @@ function onDoubleClick(event: MouseEvent) {
     void newColumnQuery(beginNavigationRequest());
     return;
   }
+  if ((activeNode.value.type === "partition" || activeNode.value.type === "subpartition") && currentDatabaseType() === "dameng" && activeNode.value.tableName) {
+    void openDamengPartitionQuery(activeNode.value);
+    return;
+  }
   if (activeNode.value.type === "event") {
     beginNavigationRequest();
     void openObjectBrowser(false, true);
@@ -2659,6 +2663,27 @@ async function newColumnQuery(requestId: number) {
       columnName,
     );
     openSqlTemplateTab(node.connectionId, node.database, node.schema, node.catalog, sql);
+  } catch (error) {
+    toastConnectFailed(node.connectionId, error);
+  }
+}
+
+async function openDamengPartitionQuery(node: TreeNode = activeNode.value) {
+  if (!node.connectionId || !node.tableName || (node.type !== "partition" && node.type !== "subpartition")) return;
+  const partitionName = copyNameForTreeNode(node).trim();
+  if (!partitionName) return;
+  try {
+    await connectionStore.ensureConnected(node.connectionId);
+    connectionStore.activeConnectionId = node.connectionId;
+    const sql = buildDamengPartitionSelectSql({
+      schema: node.schema,
+      database: node.database,
+      tableName: node.tableName,
+      partitionName,
+      isSubpartition: node.type === "subpartition",
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    });
+    openSqlTemplateTab(node.connectionId, node.database ?? "", node.schema, node.catalog, sql, `${node.tableName} (${partitionName})`);
   } catch (error) {
     toastConnectFailed(node.connectionId, error);
   }
@@ -9246,6 +9271,20 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ label: deleteMenuLabel(t("contextMenu.dropIndex")), action: deleteMenuAction(() => requestSchemaIndexDelete(node)), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
     }
     items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+    return true;
+  }
+
+  if (node.type === "partition" || node.type === "subpartition") {
+    if (currentDatabaseType() === "dameng" && node.tableName) {
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openDamengPartitionQuery(node), icon: FilePlus2 });
+    }
+    if (canOpenStructureEditor.value) {
+      items.push({ sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: openStructureEditor, icon: PencilRuler });
+    }
+    if (items.length > 0) {
+      items.push({ label: "", separator: true });
+    }
+    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;
   }
 

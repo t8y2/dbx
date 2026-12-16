@@ -946,10 +946,10 @@ const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
 const partitionDialogError = ref("");
 
-// GaussDB/openGauss expose their partition tree, but their ALTER TABLE ...
+// GaussDB/openGauss/Dameng expose their partition tree, but their ALTER TABLE ...
 // ADD/DETACH and CREATE TABLE bound syntax differs from the PostgreSQL DDL this
 // editor generates, so partition changes stay disabled until that DDL exists.
-const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss");
+const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss" && databaseType.value !== "dameng");
 const canManagePartitions = computed(() => {
   if (!tableMetadataCapabilities.value.partitions || !partitionDdlSupported.value) return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;

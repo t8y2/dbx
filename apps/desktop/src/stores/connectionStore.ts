@@ -9401,7 +9401,7 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           }
         }
-        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
+        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle" || effectiveDbType === "dameng";
         if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
@@ -9712,16 +9712,20 @@ export const useConnectionStore = defineStore("connection", () => {
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "partition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "partition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {
@@ -9743,16 +9747,20 @@ export const useConnectionStore = defineStore("connection", () => {
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "subpartition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "subpartition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {

@@ -507,6 +507,10 @@ export async function openFloatingWindow(request: OpenFloatingWindowRequest): Pr
  * its own manifest, so a plugin can only ever close its own windows.
  */
 export async function closeFloatingWindows(labels: readonly string[]): Promise<void> {
+  return closeFloatingWindowLabels(labels, false);
+}
+
+async function closeFloatingWindowLabels(labels: readonly string[], unresponsive: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   for (const label of labels) {
@@ -518,9 +522,8 @@ export async function closeFloatingWindows(labels: readonly string[]): Promise<v
     if (session?.timer) clearInterval(session.timer);
     dragSessions.delete(label);
     undockFloatingWindow(label);
-    await target.destroy().catch(async () => {
-      await target.close().catch((error: unknown) => console.error("[DBX][plugin-floating:close]", label, error));
-    });
+    // A dead WebView cannot acknowledge a close request.
+    await (unresponsive ? target.destroy() : target.close()).catch((error: unknown) => console.error("[DBX][plugin-floating:close]", label, error));
   }
 }
 
@@ -816,7 +819,7 @@ export function startFloatingWindowReaper(): () => void {
             console.error("[DBX][plugin-floating:reap]", label, misses);
             reaperMisses.delete(label);
             reaperFirstSeen.delete(label);
-            void closeFloatingWindows([label]);
+            void closeFloatingWindowLabels([label], true);
           }
         }
       }, FLOATING_REAPER_REPLY_MS);

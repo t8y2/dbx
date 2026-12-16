@@ -31,6 +31,35 @@ function runStartupTheme({ mode = null, cornerStyle = null, prefersDark = false,
 }
 
 describe("startup theme", () => {
+  it("uses native startup preferences before hydration and refreshes them on reload", () => {
+    const root = { classList: { toggle: vi.fn() }, dataset: {}, style: { colorScheme: "" } };
+    const getItem = vi.fn(() => "light");
+    const addEventListener = vi.fn();
+    const sessionStorage = { getItem: vi.fn(), setItem: vi.fn() };
+    const run = () => Function("document", "localStorage", "window", "sessionStorage", startupScript)({ documentElement: root }, { getItem }, { __TAURI_INTERNALS__: {}, __DBX_STARTUP_APPEARANCE__: { mode: "dark", cornerStyle: "small" }, addEventListener }, sessionStorage);
+    run();
+    expect(getItem).not.toHaveBeenCalled();
+    expect(root.style.colorScheme).toBe("dark");
+    expect(root.dataset).toEqual({ cornerStyle: "small" });
+    addEventListener.mock.calls[0][1]({});
+    expect(root.style.colorScheme).toBe("light");
+    addEventListener.mock.calls[1][1]();
+    sessionStorage.getItem.mockReturnValue(sessionStorage.setItem.mock.calls[0][1]);
+    run();
+    expect(root.style.colorScheme).toBe("light");
+  });
+
+  it("waits for the desktop store before reading any preferences", () => {
+    const root = { classList: { toggle: vi.fn() }, dataset: {}, style: { colorScheme: "" } };
+    const getItem = vi.fn(() => "dark");
+    const addEventListener = vi.fn();
+    Function("document", "localStorage", "window", startupScript)({ documentElement: root }, { getItem }, { __TAURI_INTERNALS__: {}, addEventListener });
+    expect(getItem).not.toHaveBeenCalled();
+    expect(addEventListener.mock.calls[0][0]).toBe("dbx:storage-ready");
+    addEventListener.mock.calls[0][1]({});
+    expect(root.style.colorScheme).toBe("dark");
+  });
+
   it("applies dark mode before the application mounts", () => {
     const { matchMedia, root, toggle } = runStartupTheme({ mode: "dark" });
 

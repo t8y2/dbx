@@ -108,15 +108,34 @@
       if (window.__DBX_LINUX_FLOATING__) document.documentElement.classList.add("dbx-linux-floating");
     </script>
     <script data-dbx-startup-theme>
-      (() => {
+      (function applyStartupTheme(ready) {
+        let appearance;
+        if ((window.__TAURI_INTERNALS__ || window.__TAURI__) && !ready) {
+          window.addEventListener("dbx:storage-ready", applyStartupTheme, { once: true });
+          // The native initialization script reflects cold start. A reload
+          // can follow a theme change in the same window.
+          appearance = window.__DBX_STARTUP_APPEARANCE__;
+          try {
+            appearance = JSON.parse(sessionStorage.getItem("dbx-reload-appearance")) || appearance;
+          } catch {}
+          if (!appearance) return;
+        } else if (ready) {
+          window.addEventListener("pagehide", () => {
+            try {
+              sessionStorage.setItem("dbx-reload-appearance", JSON.stringify({ mode: localStorage.getItem("dbx-theme"), cornerStyle: localStorage.getItem("dbx-corner-style") }));
+            } catch {}
+          });
+        }
         const root = document.documentElement;
-        let mode = null;
-        let cornerStyle = null;
+        let mode = appearance && appearance.mode;
+        let cornerStyle = appearance && appearance.cornerStyle;
 
         // localStorage can throw when WebView storage is unavailable; keep the existing light fallback.
         try {
-          mode = localStorage.getItem("dbx-theme");
-          cornerStyle = localStorage.getItem("dbx-corner-style");
+          if (!appearance || appearance.legacy) {
+            mode = localStorage.getItem("dbx-theme");
+            cornerStyle = localStorage.getItem("dbx-corner-style");
+          }
         } catch {}
 
         const followsSystem = mode === "system" || mode === "soft-system";
@@ -579,9 +598,16 @@
           // Dismissing the banner is a per-device decision about an advisory notice. It must not
           // silence the blocking gate, which is re-asked every session on purpose: a shell whose
           // stylesheet is dropped renders as an unusable UI, and users need to know why.
-          const dismissedDegraded = report.tier === "degraded" && storage("localStorage", BANNER_KEY) === "1";
-          if (report.tier !== "ok" && !report.bypassed && !dismissedDegraded) {
-            renderNotice(report.tier, TEXT[pickLanguage()] || TEXT.en, report.missing);
+          const showNotice = () => {
+            const dismissedDegraded = report.tier === "degraded" && storage("localStorage", BANNER_KEY) === "1";
+            if (report.tier !== "ok" && !report.bypassed && !dismissedDegraded) {
+              renderNotice(report.tier, TEXT[pickLanguage()] || TEXT.en, report.missing);
+            }
+          };
+          if (report.desktop && report.tier === "degraded") {
+            window.addEventListener("dbx:storage-ready", showNotice, { once: true });
+          } else {
+            showNotice();
           }
         } catch (error) {
           // Fail open: never hide a working app because the probe itself misbehaved.

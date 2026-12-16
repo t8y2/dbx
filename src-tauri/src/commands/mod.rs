@@ -32,6 +32,7 @@ pub mod launch_args;
 pub mod linux_clipboard;
 pub mod list_sql_files;
 pub mod local_backup;
+pub mod local_storage;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod mcp_http_server;

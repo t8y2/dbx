@@ -280,6 +280,69 @@ mod tests {
     }
 
     #[test]
+    fn fresh_override_does_not_import_shared_webview_data() {
+        use crate::commands::local_storage::{prepare_profile, startup_script};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("override");
+        let mut profile =
+            resolve_data_dir_from_inputs(temp.path().join("default"), None, false, false, Some(dir.clone()));
+        profile.prepare().unwrap();
+        assert!(!startup_script(&profile).contains("legacy"));
+        drop(prepare_profile(&profile, false));
+        std::fs::write(dir.join("dbx.db"), b"opened before interruption").unwrap();
+        let mut store = prepare_profile(&profile, false);
+        assert!(store.load_profile(&profile, None).unwrap().is_some());
+        let db = rusqlite::Connection::open(dir.join("local-storage.db")).unwrap();
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        db.execute("INSERT INTO items VALUES ('dbx-theme', 'dark'), ('private', 'secret')", []).unwrap();
+        let script = startup_script(&profile);
+        assert!(script.contains("dark"));
+        assert!(!script.contains("secret"));
+    }
+
+    #[test]
+    fn portable_profile_resumes_import_when_main_db_was_already_copied() {
+        use crate::commands::local_storage::{prepare_profile, startup_script};
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("default");
+        let file = source.join("local-storage.db");
+        std::fs::create_dir(&source).unwrap();
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE items (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO items VALUES ('dbx-theme', 'dark');
+             PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let mut profile = resolve_data_dir_from_inputs(source, Some(temp.path().join("bin")), true, false, None);
+        profile.prepare().unwrap();
+        let mut first = prepare_profile(&profile, true);
+        let moved = file.with_extension("bak");
+        std::fs::rename(&file, &moved).unwrap();
+        assert!(first.load_profile(&profile, None).is_err());
+        std::fs::rename(&moved, &file).unwrap();
+        let mut next = prepare_profile(&profile, false);
+        assert!(next.load_profile(&profile, None).unwrap().is_some());
+        assert!(startup_script(&profile).contains("dark"));
+    }
+
+    #[test]
+    fn existing_override_can_migrate_legacy_webview() {
+        use crate::commands::local_storage::{prepare_profile, startup_script};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("override");
+        let mut profile =
+            resolve_data_dir_from_inputs(temp.path().join("default"), None, false, false, Some(dir.clone()));
+        profile.prepare().unwrap();
+        std::fs::write(dir.join("dbx.db"), b"existing").unwrap();
+        assert!(startup_script(&profile).contains("legacy"));
+        drop(prepare_profile(&profile, false));
+        assert!(!dir.join("local-storage.db").exists());
+    }
+
+    #[test]
     fn env_override_does_not_import_from_implicit_alternative_dir() {
         let default_dir = PathBuf::from(r"C:\Users\Administrator\AppData\Roaming\com.dbx.app");
         let exe_dir = PathBuf::from(r"D:\Apps\DBX");

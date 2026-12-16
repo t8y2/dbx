@@ -48,6 +48,8 @@ pub fn allowed_command(command: &str) -> bool {
             | "open_path_with_default_app"
             | "get_platform"
             | "get_x11_clipboard_text_limit"
+            | "load_local_storage"
+            | "apply_local_storage"
             | "load_app_appearance_settings"
             | "update_app_appearance_settings"
             | "set_app_locale"

@@ -1,3 +1,4 @@
+import { flushDesktopLocalStorage } from "@/lib/backend/desktopLocalStorage";
 import { onScopeDispose } from "vue";
 import i18n from "@/i18n";
 import { uuid } from "@/lib/common/utils";
@@ -113,6 +114,7 @@ export async function prepareUpdateWithDraftRecovery(prepare: () => Promise<() =
   const release = await prepare();
   try {
     storage.setItem(UPDATE_RESTORE_KEY, "1");
+    await flushDesktopLocalStorage();
   } catch (error) {
     release();
     throw error;
@@ -144,6 +146,7 @@ export async function setupUpdatePreparation(participant: UpdatePreparationParti
     participant.assertSafe();
     assertUpdateSafe();
     await participant.persist();
+    await flushDesktopLocalStorage();
     participant.assertSafe();
     assertUpdateSafe();
   };

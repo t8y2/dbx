@@ -3682,23 +3682,25 @@ test("schema items include apply value with trailing dot", () => {
   assert.equal(shouldChainSqlCompletionAfterAccept({ type: "table", apply: "users" }), false);
 });
 
-test.each([
-  ["Foo", "FooDB"],
-  ["Bar", "BarDB"],
-])("suggests SQL Server database name %s as a chained qualifier", (prefix, database) => {
-  const sql = `select * from ${prefix}`;
-  const items = buildSqlCompletionItems(sql, sql.length, {
-    tables: [],
-    columnsByTable: new Map(),
-    schemas: ["FooDB", "BarDB"],
-    databaseType: "sqlserver",
-    dialect: "sqlserver",
-  });
-  const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
+test("suggests SQL Server database name %s as a chained qualifier", () => {
+  for (const [prefix, database] of [
+    ["Foo", "FooDB"],
+    ["Bar", "BarDB"],
+  ]) {
+    const sql = `select * from ${prefix}`;
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables: [],
+      columnsByTable: new Map(),
+      schemas: ["FooDB", "BarDB"],
+      databaseType: "sqlserver",
+      dialect: "sqlserver",
+    });
+    const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
 
-  assert.ok(databaseItem);
-  assert.equal(databaseItem.apply, `${database}.`);
-  assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+    assert.ok(databaseItem);
+    assert.equal(databaseItem.apply, `${database}.`);
+    assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+  }
 });
 
 test("suggests SQL Server schemas after a database qualifier", () => {
@@ -4982,18 +4984,20 @@ test("Oracle mixed-case table completions preserve case and quotes under identif
   assert.equal(userItem?.apply, '"Users"', "should keep double quotes and original case for mixed-case Oracle table");
 });
 
-test.each(["oracle", "dameng", "db2"] as const)("folding dialect %s still applies identifierCase when quoting is disabled (#12938)", (databaseType) => {
-  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
-    tables: [{ name: "USERS", type: "table" as const }],
-    columnsByTable: new Map(),
-    databaseType,
-    identifierCase: "lower",
-    quoteIdentifiers: false,
-    autoAliasTables: false,
-  });
-  const userItem = items.find((item) => item.type === "table");
-  assert.equal(userItem?.label, "users", "folding dialects should keep the formatter case setting");
-  assert.equal(userItem?.apply, "users", "folding dialects should emit a safe bare identifier");
+test("folding dialect %s still applies identifierCase when quoting is disabled (#12938)", () => {
+  for (const databaseType of ["oracle", "dameng", "db2"] as const) {
+    const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+      tables: [{ name: "USERS", type: "table" as const }],
+      columnsByTable: new Map(),
+      databaseType,
+      identifierCase: "lower",
+      quoteIdentifiers: false,
+      autoAliasTables: false,
+    });
+    const userItem = items.find((item) => item.type === "table");
+    assert.equal(userItem?.label, "users", "folding dialects should keep the formatter case setting");
+    assert.equal(userItem?.apply, "users", "folding dialects should emit a safe bare identifier");
+  }
 });
 
 test("schema-qualified table completions follow identifierCase (#11400)", () => {

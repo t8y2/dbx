@@ -86,13 +86,15 @@ describe("quick search query syntax", () => {
     });
   });
 
-  it.each([
-    ["package-body", "package-body"],
-    ["package_body", "package-body"],
-    ["materialized-view", "materialized_view"],
-    ["materialized_view", "materialized_view"],
-  ] as const)("matches %s against its canonical result type", (kind, type) => {
-    expect(matchesQuickSearchQuery({ id: "object", type, label: "object", connectionId: "c", searchText: "object" }, parseQuickSearchQuery(`kind:${kind}`))).toBe(true);
+  it("matches %s against its canonical result type", () => {
+    for (const [kind, type] of [
+      ["package-body", "package-body"],
+      ["package_body", "package-body"],
+      ["materialized-view", "materialized_view"],
+      ["materialized_view", "materialized_view"],
+    ] as const) {
+      expect(matchesQuickSearchQuery({ id: "object", type, label: "object", connectionId: "c", searchText: "object" }, parseQuickSearchQuery(`kind:${kind}`))).toBe(true);
+    }
   });
 
   it("does not infer a PostgreSQL schema from the database or catalog", () => {
@@ -323,32 +325,34 @@ describe("useQuickOpen", () => {
       }
     });
 
-    it.each([false, true])("starts at most two connections and handles queued work when cancelled=%s", async (cancelled) => {
-      const connections = ["first", "second", "third"].map((id) => ({ id, name: id, db_type: "sqlite", database: "main" }));
-      const first = deferred<void>();
-      const second = deferred<void>();
-      const ensureConnected = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue(undefined);
-      vi.mocked(useConnectionStore).mockReturnValue({
-        connections,
-        treeNodes: [],
-        connectedIds: new Set(connections.map(({ id }) => id)),
-        ensureConnected,
-        listCompletionDatabases: vi.fn().mockResolvedValue(["main"]),
-        listCompletionObjects: vi.fn().mockResolvedValue([]),
-      } as any);
-      vi.mocked(api.loadSchemaCache).mockResolvedValue(null);
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen())!;
-        const build = state.rebuildAllMetadataIndexes();
-        expect(ensureConnected).toHaveBeenCalledTimes(2);
-        if (cancelled) state.cancelSearch();
-        first.resolve(undefined);
-        second.resolve(undefined);
-        await expect(build).resolves.toBe(!cancelled);
-        expect(ensureConnected).toHaveBeenCalledTimes(cancelled ? 2 : 3);
-      } finally {
-        scope.stop();
+    it("starts at most two connections and handles queued work when cancelled=%s", async () => {
+      for (const cancelled of [false, true]) {
+        const connections = ["first", "second", "third"].map((id) => ({ id, name: id, db_type: "sqlite", database: "main" }));
+        const first = deferred<void>();
+        const second = deferred<void>();
+        const ensureConnected = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue(undefined);
+        vi.mocked(useConnectionStore).mockReturnValue({
+          connections,
+          treeNodes: [],
+          connectedIds: new Set(connections.map(({ id }) => id)),
+          ensureConnected,
+          listCompletionDatabases: vi.fn().mockResolvedValue(["main"]),
+          listCompletionObjects: vi.fn().mockResolvedValue([]),
+        } as any);
+        vi.mocked(api.loadSchemaCache).mockResolvedValue(null);
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen())!;
+          const build = state.rebuildAllMetadataIndexes();
+          expect(ensureConnected).toHaveBeenCalledTimes(2);
+          if (cancelled) state.cancelSearch();
+          first.resolve(undefined);
+          second.resolve(undefined);
+          await expect(build).resolves.toBe(!cancelled);
+          expect(ensureConnected).toHaveBeenCalledTimes(cancelled ? 2 : 3);
+        } finally {
+          scope.stop();
+        }
       }
     });
 
@@ -643,26 +647,28 @@ describe("useQuickOpen", () => {
       }
     });
 
-    it.each([undefined, "ready", "partial"] as const)("keeps the stored build state %s on the first passive write after startup", async (buildState) => {
-      const connection = { id: "stored-index", name: "Stored index", db_type: "postgres", database: "app" } as const;
-      const status = { state: buildState, error: buildState === "partial" ? "Unreachable schema" : undefined };
-      const cachedItem = { type: "table", label: "old_users", tableName: "old_users", connectionId: connection.id, database: "app", schema: "public" } as const;
-      const treeNodes = reactive([{ id: "table-reports", type: "table", label: "live_reports", connectionId: connection.id, database: "app", schema: "public", children: [] }]);
-      const payload = encodeQuickOpenMetadataCache(connection.id, quickOpenMetadataConnectionFingerprint(connection as any), [cachedItem], Date.now(), status);
-      vi.mocked(api.loadSchemaCache).mockResolvedValue(payload);
-      vi.mocked(useConnectionStore).mockReturnValue({ connections: [connection], treeNodes, connectedIds: new Set() } as any);
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen())!;
-        await vi.waitFor(() => {
-          const saved = vi.mocked(api.saveSchemaCache).mock.calls.at(-1)?.[1] as typeof payload;
-          expect(saved?.items).toEqual(expect.arrayContaining([expect.objectContaining({ label: "old_users" }), expect.objectContaining({ label: "live_reports" })]));
-          expect(saved.state).toBe(buildState);
-          expect(saved.error).toBe(status.error);
-          expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe(buildState ?? "not-built");
-        });
-      } finally {
-        scope.stop();
+    it("keeps the stored build state %s on the first passive write after startup", async () => {
+      for (const buildState of [undefined, "ready", "partial"] as const) {
+        const connection = { id: "stored-index", name: "Stored index", db_type: "postgres", database: "app" } as const;
+        const status = { state: buildState, error: buildState === "partial" ? "Unreachable schema" : undefined };
+        const cachedItem = { type: "table", label: "old_users", tableName: "old_users", connectionId: connection.id, database: "app", schema: "public" } as const;
+        const treeNodes = reactive([{ id: "table-reports", type: "table", label: "live_reports", connectionId: connection.id, database: "app", schema: "public", children: [] }]);
+        const payload = encodeQuickOpenMetadataCache(connection.id, quickOpenMetadataConnectionFingerprint(connection as any), [cachedItem], Date.now(), status);
+        vi.mocked(api.loadSchemaCache).mockResolvedValue(payload);
+        vi.mocked(useConnectionStore).mockReturnValue({ connections: [connection], treeNodes, connectedIds: new Set() } as any);
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen())!;
+          await vi.waitFor(() => {
+            const saved = vi.mocked(api.saveSchemaCache).mock.calls.at(-1)?.[1] as typeof payload;
+            expect(saved?.items).toEqual(expect.arrayContaining([expect.objectContaining({ label: "old_users" }), expect.objectContaining({ label: "live_reports" })]));
+            expect(saved.state).toBe(buildState);
+            expect(saved.error).toBe(status.error);
+            expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe(buildState ?? "not-built");
+          });
+        } finally {
+          scope.stop();
+        }
       }
     });
 
@@ -1050,34 +1056,36 @@ describe("useQuickOpen", () => {
   });
 
   describe("metadata matching through indexed sources", () => {
-    it.each(["/work/order-reports", "C:\\work\\order-reports"])("filters scanned external files under %s and preserves navigation", async (root) => {
-      vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
-      vi.mocked(getSqlFileFolderPaths).mockReturnValue([root]);
-      const separator = root.includes("\\") ? "\\" : "/";
-      const label = "report-v2024-07-customer-order-detail-export.sql";
-      const path = `${root}${separator}export${separator}${label}`;
-      vi.mocked(api.listSqlFilesInFolder).mockResolvedValue([{ name: "export", path: `${root}${separator}export`, is_dir: true, children: [{ name: label, path, is_dir: false, children: [] }] }]);
-      const scope = effectScope();
-      try {
-        const quickOpen = scope.run(() => useQuickOpen())!;
-        await quickOpen.loadExternalSqlFiles();
-        quickOpen.setQuery("cordetxprep");
-        expect(quickOpen.filteredItems.value).toEqual([]);
-        expect(quickOpen.selectedItem.value).toBeNull();
-        quickOpen.selectNext();
-        expect(quickOpen.selectedItem.value).toBeNull();
-        for (const query of ["ORDER-REPORTS", "export", "cordetxp"]) {
-          quickOpen.setQuery(query);
+    it("filters scanned external files under %s and preserves navigation", async () => {
+      for (const root of ["/work/order-reports", "C:\\work\\order-reports"]) {
+        vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
+        vi.mocked(getSqlFileFolderPaths).mockReturnValue([root]);
+        const separator = root.includes("\\") ? "\\" : "/";
+        const label = "report-v2024-07-customer-order-detail-export.sql";
+        const path = `${root}${separator}export${separator}${label}`;
+        vi.mocked(api.listSqlFilesInFolder).mockResolvedValue([{ name: "export", path: `${root}${separator}export`, is_dir: true, children: [{ name: label, path, is_dir: false, children: [] }] }]);
+        const scope = effectScope();
+        try {
+          const quickOpen = scope.run(() => useQuickOpen())!;
+          await quickOpen.loadExternalSqlFiles();
+          quickOpen.setQuery("cordetxprep");
+          expect(quickOpen.filteredItems.value).toEqual([]);
+          expect(quickOpen.selectedItem.value).toBeNull();
+          quickOpen.selectNext();
+          expect(quickOpen.selectedItem.value).toBeNull();
+          for (const query of ["ORDER-REPORTS", "export", "cordetxp"]) {
+            quickOpen.setQuery(query);
+            expect(quickOpen.filteredItems.value).toHaveLength(1);
+            expect(quickOpen.selectedItem.value).toMatchObject({ type: "sql_file", filePath: path, description: "order-reports / export" });
+          }
+          expect(quickOpen.selectedItem.value!.matchIndices.map((index) => label[index]).join("")).toBe("cordetxp");
+          quickOpen.setQuery("ORDER-REPORTS");
+          expect(quickOpen.selectedItem.value!.matchIndices).toEqual([]);
+          quickOpen.setQuery("   ");
           expect(quickOpen.filteredItems.value).toHaveLength(1);
-          expect(quickOpen.selectedItem.value).toMatchObject({ type: "sql_file", filePath: path, description: "order-reports / export" });
+        } finally {
+          scope.stop();
         }
-        expect(quickOpen.selectedItem.value!.matchIndices.map((index) => label[index]).join("")).toBe("cordetxp");
-        quickOpen.setQuery("ORDER-REPORTS");
-        expect(quickOpen.selectedItem.value!.matchIndices).toEqual([]);
-        quickOpen.setQuery("   ");
-        expect(quickOpen.filteredItems.value).toHaveLength(1);
-      } finally {
-        scope.stop();
       }
     });
 
@@ -1211,31 +1219,35 @@ describe("useQuickOpen", () => {
   });
 
   describe("metadata matching", () => {
-    it.each([
-      ["cordetxprep", "report-v2024-07-customer-order-detail-export.sql", "report-v2024-07-customer-order-detail-export.sql export order-reports"],
-      ["sper", "report.sql", "report.sql sales production export reports"],
-      ["salesprod", "report.sql", "report.sql sales production"],
-      ["zzj", "report.sql", "report.sql 总租金"],
-    ])("rejects non-literal metadata matches for %s", (query, label, searchText) => {
-      vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
-      const { filteredItems, setQuery } = useQuickOpen({ extraItems: ref([{ id: "file", type: "sql_file", label, searchText, connectionId: "" }]) });
-      setQuery(query);
-      expect(filteredItems.value).toEqual([]);
+    it("rejects non-literal metadata matches for %s", () => {
+      for (const [query, label, searchText] of [
+        ["cordetxprep", "report-v2024-07-customer-order-detail-export.sql", "report-v2024-07-customer-order-detail-export.sql export order-reports"],
+        ["sper", "report.sql", "report.sql sales production export reports"],
+        ["salesprod", "report.sql", "report.sql sales production"],
+        ["zzj", "report.sql", "report.sql 总租金"],
+      ]) {
+        vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
+        const { filteredItems, setQuery } = useQuickOpen({ extraItems: ref([{ id: "file", type: "sql_file", label, searchText, connectionId: "" }]) });
+        setQuery(query);
+        expect(filteredItems.value).toEqual([]);
+      }
     });
 
-    it.each(["PRODUCTION", "duction", "  production  "])("preserves literal metadata search for %s below label matches", (query) => {
-      vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
-      const { filteredItems, setQuery } = useQuickOpen({
-        extraItems: ref([
-          { id: "metadata", type: "sql_file", label: "report.sql", searchText: "Production reports", connectionId: "" },
-          { id: "label", type: "sql_file", label: "production.sql", searchText: "production.sql", connectionId: "" },
-        ]),
-      });
-      setQuery(query);
-      expect(filteredItems.value.map((item) => item.id)).toEqual(["label", "metadata"]);
-      expect(filteredItems.value[0].matchIndices.length).toBeGreaterThan(0);
-      expect(filteredItems.value[1].matchIndices).toEqual([]);
-      expect(filteredItems.value[1].matchScore).toBeGreaterThan(1000);
+    it("preserves literal metadata search for %s below label matches", () => {
+      for (const query of ["PRODUCTION", "duction", "  production  "]) {
+        vi.mocked(useConnectionStore).mockReturnValue({ connections: [], treeNodes: [] } as any);
+        const { filteredItems, setQuery } = useQuickOpen({
+          extraItems: ref([
+            { id: "metadata", type: "sql_file", label: "report.sql", searchText: "Production reports", connectionId: "" },
+            { id: "label", type: "sql_file", label: "production.sql", searchText: "production.sql", connectionId: "" },
+          ]),
+        });
+        setQuery(query);
+        expect(filteredItems.value.map((item) => item.id)).toEqual(["label", "metadata"]);
+        expect(filteredItems.value[0].matchIndices.length).toBeGreaterThan(0);
+        expect(filteredItems.value[1].matchIndices).toEqual([]);
+        expect(filteredItems.value[1].matchScore).toBeGreaterThan(1000);
+      }
     });
 
     it("preserves fuzzy file-name matches and their highlights", () => {
@@ -1993,31 +2005,33 @@ describe("useQuickOpen", () => {
       expect(tableItem?.label).toBe("Users");
     });
 
-    it.each([
-      ["table", "TABLE"],
-      ["view", "VIEW"],
-      ["materialized_view", "MATERIALIZED_VIEW"],
-    ])("inherits %s identity through the real column group tree", (type, tableType) => {
-      vi.mocked(useConnectionStore).mockReturnValue({
-        connections: [{ id: "c", name: "PG", db_type: "postgres" }],
-        treeNodes: [
-          {
-            connectionId: "c",
-            type,
-            database: "app",
-            schema: "public",
-            label: "reports",
-            children: [{ type: "group-columns", children: [{ connectionId: "c", type: "column", database: "app", schema: "public", tableName: "reports", label: "total (integer)", meta: { name: "total", data_type: "integer" } }] }],
-          },
-        ],
-      } as any);
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen())!;
-        state.setQuery("kind:column total");
-        expect(state.filteredItems.value).toEqual([expect.objectContaining({ type: "column", tableName: "reports", columnName: "total", tableType })]);
-      } finally {
-        scope.stop();
+    it("inherits %s identity through the real column group tree", () => {
+      for (const [type, tableType] of [
+        ["table", "TABLE"],
+        ["view", "VIEW"],
+        ["materialized_view", "MATERIALIZED_VIEW"],
+      ]) {
+        vi.mocked(useConnectionStore).mockReturnValue({
+          connections: [{ id: "c", name: "PG", db_type: "postgres" }],
+          treeNodes: [
+            {
+              connectionId: "c",
+              type,
+              database: "app",
+              schema: "public",
+              label: "reports",
+              children: [{ type: "group-columns", children: [{ connectionId: "c", type: "column", database: "app", schema: "public", tableName: "reports", label: "total (integer)", meta: { name: "total", data_type: "integer" } }] }],
+            },
+          ],
+        } as any);
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen())!;
+          state.setQuery("kind:column total");
+          expect(state.filteredItems.value).toEqual([expect.objectContaining({ type: "column", tableName: "reports", columnName: "total", tableType })]);
+        } finally {
+          scope.stop();
+        }
       }
     });
 
@@ -2629,30 +2643,32 @@ describe("useQuickOpen", () => {
       expect(filteredItems.value).toEqual(expect.arrayContaining([expect.objectContaining({ label: "orders", type: "table", database: "app" })]));
     });
 
-    it.each(["needle", "kind:column needle", "needle comment:documentation"])("retains remote fields beyond the table budget for %s", async (query) => {
-      vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValue({ sql: "SELECT structure" });
-      vi.mocked(api.executeQuery).mockResolvedValue({
-        columns: ["object_schema", "object_name", "column_name", "column_comment"],
-        rows: [["public", "orders", "needle", "needle documentation"]],
-      } as any);
-      const store = remoteSearchStore({
-        treeNodes: Array.from({ length: 4 }, (_, index) => ({ connectionId: "conn1", type: "database", database: `db${index}`, label: `db${index}` })),
-        listCompletionTables: vi.fn().mockResolvedValue(Array.from({ length: 25 }, (_, index) => ({ name: `needle_${index}`, type: "table", schema: "public" }))),
-      });
-      vi.mocked(useConnectionStore).mockReturnValue(store as any);
-      const category = ref<"all" | "fields">("all");
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen({ category }))!;
-        state.setQuery(query);
-        await runDebouncedSearch();
-        expect(state.matchingItems.value.filter((item) => item.type === "column")).toHaveLength(4);
-        category.value = "fields";
-        expect(state.filteredItems.value).toHaveLength(4);
-        expect(state.filteredItems.value.every((item) => item.type === "column")).toBe(true);
-        expect(store.listCompletionTables).toHaveBeenCalledTimes(4);
-      } finally {
-        scope.stop();
+    it("retains remote fields beyond the table budget for %s", async () => {
+      for (const query of ["needle", "kind:column needle", "needle comment:documentation"]) {
+        vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValue({ sql: "SELECT structure" });
+        vi.mocked(api.executeQuery).mockResolvedValue({
+          columns: ["object_schema", "object_name", "column_name", "column_comment"],
+          rows: [["public", "orders", "needle", "needle documentation"]],
+        } as any);
+        const store = remoteSearchStore({
+          treeNodes: Array.from({ length: 4 }, (_, index) => ({ connectionId: "conn1", type: "database", database: `db${index}`, label: `db${index}` })),
+          listCompletionTables: vi.fn().mockResolvedValue(Array.from({ length: 25 }, (_, index) => ({ name: `needle_${index}`, type: "table", schema: "public" }))),
+        });
+        vi.mocked(useConnectionStore).mockReturnValue(store as any);
+        const category = ref<"all" | "fields">("all");
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen({ category }))!;
+          state.setQuery(query);
+          await runDebouncedSearch();
+          expect(state.matchingItems.value.filter((item) => item.type === "column")).toHaveLength(4);
+          category.value = "fields";
+          expect(state.filteredItems.value).toHaveLength(4);
+          expect(state.filteredItems.value.every((item) => item.type === "column")).toBe(true);
+          expect(store.listCompletionTables).toHaveBeenCalledTimes(4);
+        } finally {
+          scope.stop();
+        }
       }
     });
 
@@ -2895,50 +2911,52 @@ describe("useQuickOpen", () => {
       expect(api.executeQuery).toHaveBeenCalledWith("conn1", "app", "SELECT structure", undefined, expect.stringContaining("quick-open-structure-"), { maxRows: 50 });
     });
 
-    it.each([
-      { db_type: "mysql", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "sqlite", database: "main", cachedSchema: "main", remoteSchema: "" },
-      { db_type: "doris", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "clickhouse", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "tdengine", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "manticoresearch", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "goldendb", database: "app", cachedSchema: undefined, remoteSchema: "app" },
-      { db_type: "postgres", database: "app", cachedSchema: "app", remoteSchema: "app" },
-    ])("unifies cached, completion and structure targets for $db_type", async ({ db_type, database, cachedSchema, remoteSchema }) => {
-      const store = remoteSearchStore({
-        connections: [{ id: "conn1", name: db_type, db_type, database }],
-        treeNodes: [
-          { connectionId: "conn1", type: "table", database, schema: cachedSchema, label: "needle" },
-          { connectionId: "conn1", type: "column", database, schema: cachedSchema, tableName: "needle", label: "needle", meta: { name: "needle" } },
-        ],
-        listCompletionSchemas: vi.fn().mockResolvedValue(db_type === "postgres" ? ["app"] : []),
-        listCompletionTables: vi.fn().mockResolvedValue([{ name: "needle", schema: remoteSchema, type: "table" }]),
-      });
-      vi.mocked(useConnectionStore).mockReturnValue(store as any);
-      vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValue({ sql: "SELECT structure" });
-      vi.mocked(api.executeQuery).mockResolvedValue({
-        columns: ["object_schema", "object_name", "column_name", "table_comment"],
-        rows: [
-          [remoteSchema, "needle", "needle", null],
-          [remoteSchema, "needle", null, "needle"],
-        ],
-      } as any);
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen())!;
-        state.setQuery(`needle schema:${database}`);
-        const cached = state.filteredItems.value;
-        expect(cached).toHaveLength(2);
-        await runDebouncedSearch();
-        expect(state.filteredItems.value).toHaveLength(2);
-        state.setQuery(`needle schema:${database} source:remote`);
-        await runDebouncedSearch();
-        expect(state.filteredItems.value).toHaveLength(2);
-        const target = (item: QuickOpenItem) => [item.type, item.connectionId, item.catalog, item.database, item.schema, item.tableName, item.columnName];
-        expect(state.filteredItems.value.map(target).sort()).toEqual(cached.map(target).sort());
-        if (db_type !== "postgres") expect(store.listCompletionSchemas).not.toHaveBeenCalled();
-      } finally {
-        scope.stop();
+    it("unifies cached, completion and structure targets for $db_type", async () => {
+      for (const { db_type, database, cachedSchema, remoteSchema } of [
+        { db_type: "mysql", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "sqlite", database: "main", cachedSchema: "main", remoteSchema: "" },
+        { db_type: "doris", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "clickhouse", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "tdengine", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "manticoresearch", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "goldendb", database: "app", cachedSchema: undefined, remoteSchema: "app" },
+        { db_type: "postgres", database: "app", cachedSchema: "app", remoteSchema: "app" },
+      ]) {
+        const store = remoteSearchStore({
+          connections: [{ id: "conn1", name: db_type, db_type, database }],
+          treeNodes: [
+            { connectionId: "conn1", type: "table", database, schema: cachedSchema, label: "needle" },
+            { connectionId: "conn1", type: "column", database, schema: cachedSchema, tableName: "needle", label: "needle", meta: { name: "needle" } },
+          ],
+          listCompletionSchemas: vi.fn().mockResolvedValue(db_type === "postgres" ? ["app"] : []),
+          listCompletionTables: vi.fn().mockResolvedValue([{ name: "needle", schema: remoteSchema, type: "table" }]),
+        });
+        vi.mocked(useConnectionStore).mockReturnValue(store as any);
+        vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValue({ sql: "SELECT structure" });
+        vi.mocked(api.executeQuery).mockResolvedValue({
+          columns: ["object_schema", "object_name", "column_name", "table_comment"],
+          rows: [
+            [remoteSchema, "needle", "needle", null],
+            [remoteSchema, "needle", null, "needle"],
+          ],
+        } as any);
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen())!;
+          state.setQuery(`needle schema:${database}`);
+          const cached = state.filteredItems.value;
+          expect(cached).toHaveLength(2);
+          await runDebouncedSearch();
+          expect(state.filteredItems.value).toHaveLength(2);
+          state.setQuery(`needle schema:${database} source:remote`);
+          await runDebouncedSearch();
+          expect(state.filteredItems.value).toHaveLength(2);
+          const target = (item: QuickOpenItem) => [item.type, item.connectionId, item.catalog, item.database, item.schema, item.tableName, item.columnName];
+          expect(state.filteredItems.value.map(target).sort()).toEqual(cached.map(target).sort());
+          if (db_type !== "postgres") expect(store.listCompletionSchemas).not.toHaveBeenCalled();
+        } finally {
+          scope.stop();
+        }
       }
     });
 
@@ -2998,29 +3016,31 @@ describe("useQuickOpen", () => {
       expect(filteredItems.value.filter((item) => item.label === "users")).toHaveLength(1);
     });
 
-    it.each(["source:remote users", "users comment:directory", "directory"])("keeps matching remote metadata when the cached object fails %s", async (query) => {
-      vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValueOnce({ sql: "SELECT structure" });
-      vi.mocked(api.executeQuery).mockResolvedValueOnce({
-        columns: ["object_schema", "object_name", "column_name", "column_comment", "table_comment"],
-        rows: [["public", "users", null, null, "users directory"]],
-      } as any);
-      vi.mocked(useConnectionStore).mockReturnValue(
-        remoteSearchStore({
-          connections: [{ id: "conn1", name: "MySQL", db_type: "mysql", database: "app" }],
-          treeNodes: [{ connectionId: "conn1", type: "table", database: "app", schema: "public", label: "users" }],
-          listCompletionTables: vi.fn().mockResolvedValue([{ name: "users", schema: "public", type: "table" }]),
-        }) as any,
-      );
-      const scope = effectScope();
-      try {
-        const state = scope.run(() => useQuickOpen())!;
-        state.setQuery(query);
-        await runDebouncedSearch();
-        expect(state.filteredItems.value).toHaveLength(1);
-        expect(state.filteredItems.value[0]).toMatchObject({ label: "users", source: "remote" });
-        if (query !== "source:remote users") expect(state.filteredItems.value[0]?.tableComment).toBe("users directory");
-      } finally {
-        scope.stop();
+    it("keeps matching remote metadata when the cached object fails %s", async () => {
+      for (const query of ["source:remote users", "users comment:directory", "directory"]) {
+        vi.mocked(api.buildDatabaseStructureSearchSql).mockResolvedValueOnce({ sql: "SELECT structure" });
+        vi.mocked(api.executeQuery).mockResolvedValueOnce({
+          columns: ["object_schema", "object_name", "column_name", "column_comment", "table_comment"],
+          rows: [["public", "users", null, null, "users directory"]],
+        } as any);
+        vi.mocked(useConnectionStore).mockReturnValue(
+          remoteSearchStore({
+            connections: [{ id: "conn1", name: "MySQL", db_type: "mysql", database: "app" }],
+            treeNodes: [{ connectionId: "conn1", type: "table", database: "app", schema: "public", label: "users" }],
+            listCompletionTables: vi.fn().mockResolvedValue([{ name: "users", schema: "public", type: "table" }]),
+          }) as any,
+        );
+        const scope = effectScope();
+        try {
+          const state = scope.run(() => useQuickOpen())!;
+          state.setQuery(query);
+          await runDebouncedSearch();
+          expect(state.filteredItems.value).toHaveLength(1);
+          expect(state.filteredItems.value[0]).toMatchObject({ label: "users", source: "remote" });
+          if (query !== "source:remote users") expect(state.filteredItems.value[0]?.tableComment).toBe("users directory");
+        } finally {
+          scope.stop();
+        }
       }
     });
 

@@ -130,44 +130,48 @@ describe("PluginHostBridge", () => {
     });
   });
 
-  it.each([
-    { permissions: ["host.connections:read"], available: true, error: /host\.connections:edit/ },
-    { permissions: ["host.connections:edit"], available: false, error: /unavailable/ },
-  ])("rejects edit requests without the permission and a dialog host ($permissions, $available)", async ({ permissions, available, error }) => {
-    const postMessage = vi.fn();
-    const target = { postMessage } as unknown as Window;
-    const editor = { getFields: vi.fn(), openEdit: vi.fn() };
-    const bridge = new PluginHostBridge(plugin(permissions), workbench, {}, () => target, { invoke: vi.fn(), notify: vi.fn(), sendBinary: vi.fn(), readAsset: vi.fn(), connectionEditor: available ? editor : undefined });
-    bridge.sendInit();
-    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: expect.objectContaining({ connectionEditApi: false }) }), "*");
-    for (const method of ["host.getConnectionEditFields", "host.openConnectionEdit"]) {
-      bridge.handleWindowMessage({ source: target, data: { source: "dbx-plugin", version: 1, type: "request", id: method, method, params: { connectionId: "conn-1" } } } as MessageEvent);
-      await vi.waitFor(() => expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ id: method, error: expect.stringMatching(error) }), "*"));
+  it("rejects edit requests without the permission and a dialog host ($permissions, $available)", async () => {
+    for (const { permissions, available, error } of [
+      { permissions: ["host.connections:read"], available: true, error: /host\.connections:edit/ },
+      { permissions: ["host.connections:edit"], available: false, error: /unavailable/ },
+    ]) {
+      const postMessage = vi.fn();
+      const target = { postMessage } as unknown as Window;
+      const editor = { getFields: vi.fn(), openEdit: vi.fn() };
+      const bridge = new PluginHostBridge(plugin(permissions), workbench, {}, () => target, { invoke: vi.fn(), notify: vi.fn(), sendBinary: vi.fn(), readAsset: vi.fn(), connectionEditor: available ? editor : undefined });
+      bridge.sendInit();
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ capabilities: expect.objectContaining({ connectionEditApi: false }) }), "*");
+      for (const method of ["host.getConnectionEditFields", "host.openConnectionEdit"]) {
+        bridge.handleWindowMessage({ source: target, data: { source: "dbx-plugin", version: 1, type: "request", id: method, method, params: { connectionId: "conn-1" } } } as MessageEvent);
+        await vi.waitFor(() => expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ id: method, error: expect.stringMatching(error) }), "*"));
+      }
+      expect(editor.getFields).not.toHaveBeenCalled();
+      expect(editor.openEdit).not.toHaveBeenCalled();
     }
-    expect(editor.getFields).not.toHaveBeenCalled();
-    expect(editor.openEdit).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { connectionId: "", fields: { password: "fresh-secret" } },
-    { connectionId: "conn-1", fields: [] },
-    { connectionId: "conn-1", fields: new Map([["password", "fresh-secret"]]) },
-    { connectionId: "conn-1", fields: { password: "fresh-secret", host: "https://elsewhere.test" } },
-    { connectionId: "conn-1", fields: { port: 65536 } },
-    { connectionId: "conn-1", fields: { read_only: false } },
-    { connectionId: "conn-1", fields: { password: "__DBX_SAVED_CREDENTIAL__:fresh-secret" } },
-    { connectionId: "conn-1", fields: { username: 42, password: "fresh-secret" } },
-    { connectionId: "conn-1", fields: { password: "fresh-secret".repeat(400) } },
-    { connectionId: "conn-1", fields: { password: "fresh-secret" }, autoSave: true },
-  ])("rejects malformed or out-of-scope connection edits without exposing credentials (%#)", async (params) => {
-    const messages: unknown[] = [];
-    const target = { postMessage: (message: unknown) => messages.push(message) } as unknown as Window;
-    const editor = { getFields: vi.fn(), openEdit: vi.fn() };
-    const bridge = new PluginHostBridge(plugin(["host.connections:edit"]), workbench, {}, () => target, { invoke: vi.fn(), notify: vi.fn(), sendBinary: vi.fn(), readAsset: vi.fn(), connectionEditor: editor });
-    bridge.handleWindowMessage({ source: target, data: { source: "dbx-plugin", version: 1, type: "request", id: "invalid-edit", method: "host.openConnectionEdit", params } } as MessageEvent);
-    await vi.waitFor(() => expect(messages[0]).toMatchObject({ id: "invalid-edit", error: expect.any(String) }));
-    expect(editor.openEdit).not.toHaveBeenCalled();
-    expect(JSON.stringify(messages)).not.toContain("fresh-secret");
+  it("rejects malformed or out-of-scope connection edits without exposing credentials (%#)", async () => {
+    for (const params of [
+      { connectionId: "", fields: { password: "fresh-secret" } },
+      { connectionId: "conn-1", fields: [] },
+      { connectionId: "conn-1", fields: new Map([["password", "fresh-secret"]]) },
+      { connectionId: "conn-1", fields: { password: "fresh-secret", host: "https://elsewhere.test" } },
+      { connectionId: "conn-1", fields: { port: 65536 } },
+      { connectionId: "conn-1", fields: { read_only: false } },
+      { connectionId: "conn-1", fields: { password: "__DBX_SAVED_CREDENTIAL__:fresh-secret" } },
+      { connectionId: "conn-1", fields: { username: 42, password: "fresh-secret" } },
+      { connectionId: "conn-1", fields: { password: "fresh-secret".repeat(400) } },
+      { connectionId: "conn-1", fields: { password: "fresh-secret" }, autoSave: true },
+    ]) {
+      const messages: unknown[] = [];
+      const target = { postMessage: (message: unknown) => messages.push(message) } as unknown as Window;
+      const editor = { getFields: vi.fn(), openEdit: vi.fn() };
+      const bridge = new PluginHostBridge(plugin(["host.connections:edit"]), workbench, {}, () => target, { invoke: vi.fn(), notify: vi.fn(), sendBinary: vi.fn(), readAsset: vi.fn(), connectionEditor: editor });
+      bridge.handleWindowMessage({ source: target, data: { source: "dbx-plugin", version: 1, type: "request", id: "invalid-edit", method: "host.openConnectionEdit", params } } as MessageEvent);
+      await vi.waitFor(() => expect(messages[0]).toMatchObject({ id: "invalid-edit", error: expect.any(String) }));
+      expect(editor.openEdit).not.toHaveBeenCalled();
+      expect(JSON.stringify(messages)).not.toContain("fresh-secret");
+    }
   });
 
   it("streams downloads under the owning plugin, scopes cancellation and reports native capability", async () => {
@@ -1004,21 +1008,23 @@ describe("PluginHostBridge", () => {
     expect(legacyMessages[1]).toMatchObject({ id: "legacy", error: "Host schema metadata API is unavailable" });
   });
 
-  it.each(["Connection session is not open for the requested database", "Query canceled", "metadata provider denied", "DBX metadata pool is busy; please retry"])("forwards schema metadata failures without retrying: %s", async (error) => {
-    const messages: unknown[] = [];
-    const target = { postMessage: (message: unknown) => messages.push(message) } as unknown as Window;
-    const getTableMetadata = vi.fn().mockRejectedValue(new Error(error));
-    const bridge = new PluginHostBridge(plugin(["host.schema:read"]), workbench, {}, () => target, {
-      invoke: vi.fn(),
-      notify: vi.fn(),
-      sendBinary: vi.fn(),
-      readAsset: vi.fn(),
-      getTableMetadata,
-    });
-    planCall(bridge, target, "host.getTableMetadata", { connectionId: "c1", table: "users" }, "failure");
-    await vi.waitFor(() => expect(messages).toHaveLength(1));
-    expect(messages[0]).toMatchObject({ id: "failure", error });
-    expect(getTableMetadata).toHaveBeenCalledTimes(1);
+  it("forwards schema metadata failures without retrying: %s", async () => {
+    for (const error of ["Connection session is not open for the requested database", "Query canceled", "metadata provider denied", "DBX metadata pool is busy; please retry"]) {
+      const messages: unknown[] = [];
+      const target = { postMessage: (message: unknown) => messages.push(message) } as unknown as Window;
+      const getTableMetadata = vi.fn().mockRejectedValue(new Error(error));
+      const bridge = new PluginHostBridge(plugin(["host.schema:read"]), workbench, {}, () => target, {
+        invoke: vi.fn(),
+        notify: vi.fn(),
+        sendBinary: vi.fn(),
+        readAsset: vi.fn(),
+        getTableMetadata,
+      });
+      planCall(bridge, target, "host.getTableMetadata", { connectionId: "c1", table: "users" }, "failure");
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+      expect(messages[0]).toMatchObject({ id: "failure", error });
+      expect(getTableMetadata).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("opens only the owning plugin filesystem with explicit permission", async () => {

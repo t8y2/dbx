@@ -205,20 +205,22 @@ describe.each([false, true])("OceanBase standalone routine completion (semantic=
     expect(currentView.state.doc.toString()).toBe('CALL "Mixed.Owner"."Do.Work"()');
   });
 
-  it.each([
-    ["CALL pkg.", "APP", "PKG", 'CALL pkg."Do.Work"()'],
-    ['CALL "Mixed.Owner"."Mixed.Package".', "Mixed.Owner", "Mixed.Package", 'CALL "Mixed.Owner"."Mixed.Package"."Do.Work"()'],
-  ])("loads package members for %s and inserts only the member", async (sql, owner, packageName, expected) => {
-    const { provide, store, currentView, settings } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", database: "OB", schema: "APP", modelValue: sql }, undefined, semanticCompletionEnabled);
-    settings.editorSettings.generateSqlQuoteIdentifiers = true;
-    store.listCompletionObjects.mockImplementation(async (...args: unknown[]) => (args[5] === packageName ? [{ name: "Do.Work", schema: owner, parentSchema: owner, parentName: packageName, type: "procedure", signature: "", routineId: "101:1" }] : []));
-    const result = await provide();
-    expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, owner, packageName, false, "APP", expect.any(Array), false);
-    const option = result!.options.find((candidate) => candidate.label === "Do.Work")!;
-    expect(option).toBeDefined();
-    if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, option.apply ?? option.label, result!.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(expected);
+  it("loads package members for %s and inserts only the member", async () => {
+    for (const [sql, owner, packageName, expected] of [
+      ["CALL pkg.", "APP", "PKG", 'CALL pkg."Do.Work"()'],
+      ['CALL "Mixed.Owner"."Mixed.Package".', "Mixed.Owner", "Mixed.Package", 'CALL "Mixed.Owner"."Mixed.Package"."Do.Work"()'],
+    ]) {
+      const { provide, store, currentView, settings } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", database: "OB", schema: "APP", modelValue: sql }, undefined, semanticCompletionEnabled);
+      settings.editorSettings.generateSqlQuoteIdentifiers = true;
+      store.listCompletionObjects.mockImplementation(async (...args: unknown[]) => (args[5] === packageName ? [{ name: "Do.Work", schema: owner, parentSchema: owner, parentName: packageName, type: "procedure", signature: "", routineId: "101:1" }] : []));
+      const result = await provide();
+      expect(store.listCompletionObjects).toHaveBeenCalledWith("connection", "OB", "", 100, owner, packageName, false, "APP", expect.any(Array), false);
+      const option = result!.options.find((candidate) => candidate.label === "Do.Work")!;
+      expect(option).toBeDefined();
+      if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
+      else currentView.dispatch(insertCompletionText(currentView.state, option.apply ?? option.label, result!.from, currentView.state.doc.length));
+      expect(currentView.state.doc.toString()).toBe(expected);
+    }
   });
 
   it("keeps unknown overloads separate and does not invent empty argument lists", async () => {
@@ -253,17 +255,19 @@ describe.each([false, true])("OceanBase standalone routine completion (semantic=
 describe("OceanBase INSERT completion", () => {
   beforeEach(() => vi.useRealTimers());
 
-  it.each([
-    ["Alias", undefined],
-    ["APP.Alias", "APP"],
-    ['"Alias"', undefined],
-    ['"MixedOwner"."Alias"', "MixedOwner"],
-  ])("resolves %s with the selected schema kept as context", async (source, explicitSchema) => {
-    const { provide, store } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", schema: "APP", modelValue: `INSERT INTO ${source} (` });
-    store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => (args[3] === explicitSchema ? [{ name: "ID", table: "Alias", schema: explicitSchema }] : []));
-    expect((await provide())?.options.map((option) => option.label)).toContain("ID");
-    expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ currentSchema: "APP" }), undefined);
-    if (source.startsWith('"')) expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ tableQuoted: true }), undefined);
+  it("resolves %s with the selected schema kept as context", async () => {
+    for (const [source, explicitSchema] of [
+      ["Alias", undefined],
+      ["APP.Alias", "APP"],
+      ['"Alias"', undefined],
+      ['"MixedOwner"."Alias"', "MixedOwner"],
+    ]) {
+      const { provide, store } = createHarness({ databaseType: "oceanbase-oracle", dialect: "oracle", schema: "APP", modelValue: `INSERT INTO ${source} (` });
+      store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => (args[3] === explicitSchema ? [{ name: "ID", table: "Alias", schema: explicitSchema }] : []));
+      expect((await provide())?.options.map((option) => option.label)).toContain("ID");
+      expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ currentSchema: "APP" }), undefined);
+      if (source.startsWith('"')) expect(store.listCompletionColumns).toHaveBeenCalledWith("connection", "demo", "Alias", explicitSchema, expect.objectContaining({ tableQuoted: true }), undefined);
+    }
   });
 
   it("keeps synchronous INSERT lookup and background refresh unqualified", async () => {
@@ -295,53 +299,61 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     return { ...harness, catalogs };
   }
 
-  it.each(["DEFAULT_DB", "OTHER_DB", "ADVENTUREWORKS2025", "Adventureworks2025"])("lists schemas for explicit database %s with no selected schema", async (database) => {
-    const { provide, store, props } = snowflakeHarness(`SELECT * FROM ${database}.`);
-    props.schema = undefined;
-    const result = await provide();
-    expect(result?.options.map((option) => option.label)).toContain("PUBLIC");
-    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database.toUpperCase());
-    expect(result?.options.map((option) => option.label)).toEqual(["PUBLIC"]);
+  it("lists schemas for explicit database %s with no selected schema", async () => {
+    for (const database of ["DEFAULT_DB", "OTHER_DB", "ADVENTUREWORKS2025", "Adventureworks2025"]) {
+      const { provide, store, props } = snowflakeHarness(`SELECT * FROM ${database}.`);
+      props.schema = undefined;
+      const result = await provide();
+      expect(result?.options.map((option) => option.label)).toContain("PUBLIC");
+      expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database.toUpperCase());
+      expect(result?.options.map((option) => option.label)).toEqual(["PUBLIC"]);
+    }
   });
 
-  it.each([
-    ['"Other_Db"', "Other_Db", ["PUBLIC"]],
-    ['"My.DB"', "My.DB", ['A"B', "Sales Area"]],
-  ] as const)("keeps the exact quoted database %s when listing schemas", async (qualifier, database, schemas) => {
-    const { provide, store } = snowflakeHarness(`SELECT * FROM ${qualifier}.`);
-    expect((await provide())?.options.map((option) => option.label).sort()).toEqual(schemas);
-    expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database);
+  it("keeps the exact quoted database %s when listing schemas", async () => {
+    for (const [qualifier, database, schemas] of [
+      ['"Other_Db"', "Other_Db", ["PUBLIC"]],
+      ['"My.DB"', "My.DB", ['A"B', "Sales Area"]],
+    ] as const) {
+      const { provide, store } = snowflakeHarness(`SELECT * FROM ${qualifier}.`);
+      expect((await provide())?.options.map((option) => option.label).sort()).toEqual(schemas);
+      expect(store.listCompletionSchemas).toHaveBeenCalledWith("connection", database);
+    }
   });
 
-  it.each([
-    ["DEFAULT_DB.PUBLIC", "DEFAULT_DB", "PUBLIC", "DEFAULT_TABLE"],
-    ["other_db.public", "OTHER_DB", "PUBLIC", "OTHER_TABLE"],
-    ["Adventureworks2025.Public", "ADVENTUREWORKS2025", "PUBLIC", "DIMCUSTOMER"],
-    ['"Other_Db".PUBLIC', "Other_Db", "PUBLIC", "QUOTED_TABLE"],
-    ['"My.DB"."Sales Area"', "My.DB", "Sales Area", "Dim.Customer"],
-    ['"My.DB"."A""B"', "My.DB", 'A"B', "ESCAPED_TABLE"],
-  ])("loads only tables in %s and preserves the typed prefix", async (qualifier, database, schema, table) => {
-    const sql = `SELECT * FROM ${qualifier}.`;
-    const { provide, store, currentView, settings } = snowflakeHarness(sql);
-    settings.editorSettings.tableCompletionSchemaQualification = "always";
-    settings.editorSettings.generateSqlQuoteIdentifiers = true;
-    const result = await provide();
-    expect(store.listCompletionTables.mock.calls.map((args) => (args as unknown[]).slice(0, 5))).toContainEqual(["connection", database, "", 100, schema]);
-    expect(result?.options.map((option) => option.label)).toEqual([table]);
-    const option = result!.options[0]!;
-    if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, option.apply ?? option.label, result!.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(`${sql}${table.includes(".") ? `"${table}"` : table}`);
+  it("loads only tables in %s and preserves the typed prefix", async () => {
+    for (const [qualifier, database, schema, table] of [
+      ["DEFAULT_DB.PUBLIC", "DEFAULT_DB", "PUBLIC", "DEFAULT_TABLE"],
+      ["other_db.public", "OTHER_DB", "PUBLIC", "OTHER_TABLE"],
+      ["Adventureworks2025.Public", "ADVENTUREWORKS2025", "PUBLIC", "DIMCUSTOMER"],
+      ['"Other_Db".PUBLIC', "Other_Db", "PUBLIC", "QUOTED_TABLE"],
+      ['"My.DB"."Sales Area"', "My.DB", "Sales Area", "Dim.Customer"],
+      ['"My.DB"."A""B"', "My.DB", 'A"B', "ESCAPED_TABLE"],
+    ]) {
+      const sql = `SELECT * FROM ${qualifier}.`;
+      const { provide, store, currentView, settings } = snowflakeHarness(sql);
+      settings.editorSettings.tableCompletionSchemaQualification = "always";
+      settings.editorSettings.generateSqlQuoteIdentifiers = true;
+      const result = await provide();
+      expect(store.listCompletionTables.mock.calls.map((args) => (args as unknown[]).slice(0, 5))).toContainEqual(["connection", database, "", 100, schema]);
+      expect(result?.options.map((option) => option.label)).toEqual([table]);
+      const option = result!.options[0]!;
+      if (typeof option.apply === "function") option.apply(currentView, option, result!.from, currentView.state.doc.length);
+      else currentView.dispatch(insertCompletionText(currentView.state, option.apply ?? option.label, result!.from, currentView.state.doc.length));
+      expect(currentView.state.doc.toString()).toBe(`${sql}${table.includes(".") ? `"${table}"` : table}`);
+    }
   });
 
-  it.each(["collision", "always", "never"])("preserves %s schema qualification for default tables", async (setting) => {
-    const { provide, settings, currentView } = snowflakeHarness("SELECT * FROM ");
-    settings.editorSettings.tableCompletionSchemaQualification = setting;
-    const result = (await provide())!;
-    const table = result.options.find((option) => option.label === "DEFAULT_TABLE")!;
-    if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(`SELECT * FROM ${setting === "always" ? "PUBLIC.DEFAULT_TABLE" : "DEFAULT_TABLE"}`);
+  it("preserves %s schema qualification for default tables", async () => {
+    for (const setting of ["collision", "always", "never"]) {
+      const { provide, settings, currentView } = snowflakeHarness("SELECT * FROM ");
+      settings.editorSettings.tableCompletionSchemaQualification = setting;
+      const result = (await provide())!;
+      const table = result.options.find((option) => option.label === "DEFAULT_TABLE")!;
+      if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
+      else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
+      expect(currentView.state.doc.toString()).toBe(`SELECT * FROM ${setting === "always" ? "PUBLIC.DEFAULT_TABLE" : "DEFAULT_TABLE"}`);
+    }
   });
 
   it("prefers a known schema over a same-name database after uppercase folding", async () => {
@@ -351,16 +363,20 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     expect(store.listCompletionSchemas).not.toHaveBeenCalledWith("connection", "OTHER_DB");
   });
 
-  it.each(['"other_db".', '"other_db".PUBLIC.', "MISSING_DB.", '"OTHER_DB"."public".'])("does not substitute case-distinct or unknown namespaces for %s", async (qualifier) => {
-    const { provide } = snowflakeHarness(`SELECT * FROM ${qualifier}`);
-    expect((await provide())?.options ?? []).toEqual([]);
+  it("does not substitute case-distinct or unknown namespaces for %s", async () => {
+    for (const qualifier of ['"other_db".', '"other_db".PUBLIC.', "MISSING_DB.", '"OTHER_DB"."public".']) {
+      const { provide } = snowflakeHarness(`SELECT * FROM ${qualifier}`);
+      expect((await provide())?.options ?? []).toEqual([]);
+    }
   });
 
-  it.each(["empty", "denied"])("does not invent tables when explicit schema metadata is %s", async (failure) => {
-    const { provide, store } = snowflakeHarness("SELECT * FROM OTHER_DB.PUBLIC.");
-    if (failure === "empty") store.listCompletionTables.mockResolvedValue([]);
-    else store.listCompletionTables.mockRejectedValue(new Error("permission denied"));
-    expect((await provide())?.options ?? []).toEqual([]);
+  it("does not invent tables when explicit schema metadata is %s", async () => {
+    for (const failure of ["empty", "denied"]) {
+      const { provide, store } = snowflakeHarness("SELECT * FROM OTHER_DB.PUBLIC.");
+      if (failure === "empty") store.listCompletionTables.mockResolvedValue([]);
+      else store.listCompletionTables.mockRejectedValue(new Error("permission denied"));
+      expect((await provide())?.options ?? []).toEqual([]);
+    }
   });
 
   it("offers accessible database names alongside the default schema and tables", async () => {
@@ -445,49 +461,57 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
     expect(store.refreshCompletionSchemas).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("preserves the quote-identifiers preference (%s) for mixed-case table insertion", async (quoteIdentifiers) => {
-    const { catalogs, provide, currentView, settings } = snowflakeHarness("SELECT * FROM ");
-    catalogs.DEFAULT_DB!.PUBLIC = ["DimCustomer"];
-    settings.editorSettings.generateSqlQuoteIdentifiers = quoteIdentifiers;
-    settings.editorSettings.tableCompletionSchemaQualification = "always";
-    const result = (await provide())!;
-    const table = result.options.find((option) => option.label === "DimCustomer")!;
-    if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(`SELECT * FROM PUBLIC.${quoteIdentifiers ? '"DimCustomer"' : "DimCustomer"}`);
+  it("preserves the quote-identifiers preference (%s) for mixed-case table insertion", async () => {
+    for (const quoteIdentifiers of [false, true]) {
+      const { catalogs, provide, currentView, settings } = snowflakeHarness("SELECT * FROM ");
+      catalogs.DEFAULT_DB!.PUBLIC = ["DimCustomer"];
+      settings.editorSettings.generateSqlQuoteIdentifiers = quoteIdentifiers;
+      settings.editorSettings.tableCompletionSchemaQualification = "always";
+      const result = (await provide())!;
+      const table = result.options.find((option) => option.label === "DimCustomer")!;
+      if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
+      else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
+      expect(currentView.state.doc.toString()).toBe(`SELECT * FROM PUBLIC.${quoteIdentifiers ? '"DimCustomer"' : "DimCustomer"}`);
+    }
   });
 
-  it.each(["collision", "always", "never"])("preserves %s behavior when table names collide across schemas", async (setting) => {
-    const { provide, store, currentView, settings } = snowflakeHarness("SELECT * FROM ");
-    store.listCompletionTables.mockResolvedValue([
-      { name: "SHARED", schema: "PUBLIC" },
-      { name: "SHARED", schema: "SALES" },
-    ]);
-    settings.editorSettings.tableCompletionSchemaQualification = setting;
-    const result = (await provide())!;
-    const table = result.options.find((option) => option.label === "SHARED")!;
-    if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
-    else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
-    expect(currentView.state.doc.toString()).toBe(`SELECT * FROM ${setting === "never" ? "SHARED" : "PUBLIC.SHARED"}`);
+  it("preserves %s behavior when table names collide across schemas", async () => {
+    for (const setting of ["collision", "always", "never"]) {
+      const { provide, store, currentView, settings } = snowflakeHarness("SELECT * FROM ");
+      store.listCompletionTables.mockResolvedValue([
+        { name: "SHARED", schema: "PUBLIC" },
+        { name: "SHARED", schema: "SALES" },
+      ]);
+      settings.editorSettings.tableCompletionSchemaQualification = setting;
+      const result = (await provide())!;
+      const table = result.options.find((option) => option.label === "SHARED")!;
+      if (typeof table.apply === "function") table.apply(currentView, table, result.from, currentView.state.doc.length);
+      else currentView.dispatch(insertCompletionText(currentView.state, table.apply ?? table.label, result.from, currentView.state.doc.length));
+      expect(currentView.state.doc.toString()).toBe(`SELECT * FROM ${setting === "never" ? "SHARED" : "PUBLIC.SHARED"}`);
+    }
   });
 
-  it.each([
-    ["other_db.public.other_table", "OTHER_DB", "PUBLIC", "OTHER_TABLE"],
-    ['"Other_Db".PUBLIC.QUOTED_TABLE', "Other_Db", "PUBLIC", "QUOTED_TABLE"],
-    ['"My.DB"."Sales Area"."Dim.Customer"', "My.DB", "Sales Area", "Dim.Customer"],
-  ])("loads columns from the explicit reference %s", async (reference, database, schema, table) => {
-    const { provide, store } = snowflakeHarness(`SELECT * FROM ${reference} t WHERE t.`);
-    store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => (args[1] === database && args[2] === table && args[3] === schema ? [{ name: "ID", table, schema, dataType: "NUMBER" }] : []));
-    const result = await provide();
-    expect(store.listCompletionColumns.mock.calls.map((args) => (args as unknown[]).slice(0, 4))).toContainEqual(["connection", database, table, schema]);
-    expect(result?.options.map((option) => option.label)).toContain("ID");
+  it("loads columns from the explicit reference %s", async () => {
+    for (const [reference, database, schema, table] of [
+      ["other_db.public.other_table", "OTHER_DB", "PUBLIC", "OTHER_TABLE"],
+      ['"Other_Db".PUBLIC.QUOTED_TABLE', "Other_Db", "PUBLIC", "QUOTED_TABLE"],
+      ['"My.DB"."Sales Area"."Dim.Customer"', "My.DB", "Sales Area", "Dim.Customer"],
+    ]) {
+      const { provide, store } = snowflakeHarness(`SELECT * FROM ${reference} t WHERE t.`);
+      store.listCompletionColumns.mockImplementation(async (...args: unknown[]) => (args[1] === database && args[2] === table && args[3] === schema ? [{ name: "ID", table, schema, dataType: "NUMBER" }] : []));
+      const result = await provide();
+      expect(store.listCompletionColumns.mock.calls.map((args) => (args as unknown[]).slice(0, 4))).toContainEqual(["connection", database, table, schema]);
+      expect(result?.options.map((option) => option.label)).toContain("ID");
+    }
   });
 
-  it.each(["empty", "denied"])("does not invent schemas when metadata is %s", async (failure) => {
-    const { provide, store } = snowflakeHarness("SELECT * FROM OTHER_DB.");
-    if (failure === "empty") store.listCompletionSchemas.mockResolvedValue([]);
-    else store.listCompletionSchemas.mockRejectedValue(new Error("permission denied"));
-    expect((await provide())?.options ?? []).toEqual([]);
+  it("does not invent schemas when metadata is %s", async () => {
+    for (const failure of ["empty", "denied"]) {
+      const { provide, store } = snowflakeHarness("SELECT * FROM OTHER_DB.");
+      if (failure === "empty") store.listCompletionSchemas.mockResolvedValue([]);
+      else store.listCompletionSchemas.mockRejectedValue(new Error("permission denied"));
+      expect((await provide())?.options ?? []).toEqual([]);
+    }
   });
 
   it("uses locally cached database and schema metadata", async () => {
@@ -502,19 +526,21 @@ describe.each([false, true])("Snowflake namespace completion (semantic=%s)", (se
 describe("SQL completion trailing space insertion", () => {
   beforeEach(() => vi.useRealTimers());
 
-  it.each([
-    ["at end of doc", "sele", 4, "SELECT "],
-    ["before a newline", "sele\n", 4, "SELECT \n"],
-    ["in the middle statement of a multi-statement doc", "SELECT 1;\nsele\nSELECT 2;", 14, "SELECT 1;\nSELECT \nSELECT 2;"],
-  ])("appends trailing space when insertSpaceAfterCompletion is enabled (%s)", async (_name, doc, cursor, expected) => {
-    const { provide, currentView, settings } = createHarness({ databaseType: "mysql", dialect: "mysql", modelValue: doc });
-    settings.editorSettings.insertSpaceAfterCompletion = true;
-    currentView.dispatch({ selection: { anchor: cursor } });
-    const result = await provide();
-    const option = result?.options.find((candidate) => candidate.label === "SELECT");
-    expect(option).toBeDefined();
-    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
-    expect(currentView.state.doc.toString()).toBe(expected);
+  it("appends trailing space when insertSpaceAfterCompletion is enabled (%s)", async () => {
+    for (const [_name, doc, cursor, expected] of [
+      ["at end of doc", "sele", 4, "SELECT "],
+      ["before a newline", "sele\n", 4, "SELECT \n"],
+      ["in the middle statement of a multi-statement doc", "SELECT 1;\nsele\nSELECT 2;", 14, "SELECT 1;\nSELECT \nSELECT 2;"],
+    ]) {
+      const { provide, currentView, settings } = createHarness({ databaseType: "mysql", dialect: "mysql", modelValue: doc });
+      settings.editorSettings.insertSpaceAfterCompletion = true;
+      currentView.dispatch({ selection: { anchor: cursor } });
+      const result = await provide();
+      const option = result?.options.find((candidate) => candidate.label === "SELECT");
+      expect(option).toBeDefined();
+      (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+      expect(currentView.state.doc.toString()).toBe(expected);
+    }
   });
 
   it("does not append trailing space when insertSpaceAfterCompletion is disabled", async () => {
@@ -578,98 +604,106 @@ describe("SQL completion replacement ranges", () => {
 });
 
 describe("QueryEditor completion provider ownership", () => {
-  it.each([
-    ["WHERE", "SELECT * FROM users WHERE"],
-    ["AND", "SELECT * FROM users WHERE id = 1 AND"],
-    ["ON", "SELECT * FROM users JOIN teams ON"],
-  ])("does not open SQL completion for a space after %s", async (_clause, sql) => {
-    const schema = "CREATE TABLE users (id INT, label TEXT);\nCREATE TABLE teams (team_id INT);\n";
-    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + sql, database: undefined }, undefined, true);
+  it("does not open SQL completion for a space after %s", async () => {
+    for (const [_clause, sql] of [
+      ["WHERE", "SELECT * FROM users WHERE"],
+      ["AND", "SELECT * FROM users WHERE id = 1 AND"],
+      ["ON", "SELECT * FROM users JOIN teams ON"],
+    ]) {
+      const schema = "CREATE TABLE users (id INT, label TEXT);\nCREATE TABLE teams (team_id INT);\n";
+      const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + sql, database: undefined }, undefined, true);
 
-    const insert = (text: string) => {
-      const from = currentView.state.selection.main.head;
-      currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
-      completion.scheduleDeferredCompletionTrigger(currentView, text);
-    };
+      const insert = (text: string) => {
+        const from = currentView.state.selection.main.head;
+        currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
+        completion.scheduleDeferredCompletionTrigger(currentView, text);
+      };
 
-    insert(" ");
-    const implicit = provide(false);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(await implicit).toBeNull();
-    expect(startCompletion).not.toHaveBeenCalled();
+      insert(" ");
+      const implicit = provide(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await implicit).toBeNull();
+      expect(startCompletion).not.toHaveBeenCalled();
 
-    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
-    const manual = provide();
-    await vi.advanceTimersByTimeAsync(100);
-    expect((await manual)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+      expect(completion.triggerSqlCompletion(currentView)).toBe(true);
+      const manual = provide();
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await manual)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
 
-    completion.activeOrigin = null;
-    startCompletion.mockClear();
-    insert("lab");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(startCompletion).toHaveBeenCalledWith(currentView);
-    const typed = provide(false);
-    await vi.advanceTimersByTimeAsync(100);
-    expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+      completion.activeOrigin = null;
+      startCompletion.mockClear();
+      insert("lab");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(startCompletion).toHaveBeenCalledWith(currentView);
+      const typed = provide(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+    }
   });
 
-  it.each([
-    ["SELECT", "SELECT FROM users", "SELECT".length],
-    ["SELECT DISTINCT", "SELECT DISTINCT FROM users", "SELECT DISTINCT".length],
-    ["a projection comma", "SELECT id, FROM users", "SELECT id,".length],
-    ["UPDATE ... SET", "UPDATE users SET WHERE id = 1", "UPDATE users SET".length],
-    ["an assignment comma", "UPDATE users SET id = 1, WHERE id = 1", "UPDATE users SET id = 1,".length],
-  ])("opens SQL completion for a space after %s", async (_clause, modelValue, cursor) => {
-    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
-    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
-    const position = schema.length + cursor;
-    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
-    completion.scheduleDeferredCompletionTrigger(currentView, " ");
-    const implicit = provide(false);
+  it("opens SQL completion for a space after %s", async () => {
+    for (const [_clause, modelValue, cursor] of [
+      ["SELECT", "SELECT FROM users", "SELECT".length],
+      ["SELECT DISTINCT", "SELECT DISTINCT FROM users", "SELECT DISTINCT".length],
+      ["a projection comma", "SELECT id, FROM users", "SELECT id,".length],
+      ["UPDATE ... SET", "UPDATE users SET WHERE id = 1", "UPDATE users SET".length],
+      ["an assignment comma", "UPDATE users SET id = 1, WHERE id = 1", "UPDATE users SET id = 1,".length],
+    ]) {
+      const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+      const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+      const position = schema.length + cursor;
+      currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+      completion.scheduleDeferredCompletionTrigger(currentView, " ");
+      const implicit = provide(false);
 
-    await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(100);
 
-    expect(startCompletion).toHaveBeenCalledWith(currentView);
-    expect((await implicit)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+      expect(startCompletion).toHaveBeenCalledWith(currentView);
+      expect((await implicit)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+    }
   });
 
-  it.each([
-    ["inside a nested SELECT expression", "SELECT (SELECT 1 WHERE) FROM users", "SELECT (SELECT 1 WHERE".length],
-    ["after a CASE condition", "SELECT CASE WHEN id = 1 AND END FROM users", "SELECT CASE WHEN id = 1 AND".length],
-    ["after an UPDATE assignment value", "UPDATE users SET id = 1 WHERE id = 1", "UPDATE users SET id = 1".length],
-    ["inside an UPDATE assignment expression", "UPDATE users SET id = COALESCE(1, WHERE id = 1", "UPDATE users SET id = COALESCE(1,".length],
-  ])("does not open SQL completion for a space %s (#15925)", async (_clause, modelValue, cursor) => {
-    const schema = "CREATE TABLE users (id INT, label TEXT);\n";
-    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
-    const position = schema.length + cursor;
-    currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
-    completion.scheduleDeferredCompletionTrigger(currentView, " ");
+  it("does not open SQL completion for a space %s (#15925)", async () => {
+    for (const [_clause, modelValue, cursor] of [
+      ["inside a nested SELECT expression", "SELECT (SELECT 1 WHERE) FROM users", "SELECT (SELECT 1 WHERE".length],
+      ["after a CASE condition", "SELECT CASE WHEN id = 1 AND END FROM users", "SELECT CASE WHEN id = 1 AND".length],
+      ["after an UPDATE assignment value", "UPDATE users SET id = 1 WHERE id = 1", "UPDATE users SET id = 1".length],
+      ["inside an UPDATE assignment expression", "UPDATE users SET id = COALESCE(1, WHERE id = 1", "UPDATE users SET id = COALESCE(1,".length],
+    ]) {
+      const schema = "CREATE TABLE users (id INT, label TEXT);\n";
+      const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + modelValue, database: undefined }, undefined, true);
+      const position = schema.length + cursor;
+      currentView.dispatch({ changes: { from: position, insert: " " }, selection: { anchor: position + 1 } });
+      completion.scheduleDeferredCompletionTrigger(currentView, " ");
 
-    await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(100);
 
-    expect(startCompletion).not.toHaveBeenCalled();
-    await expect(provide(false)).resolves.toBeNull();
+      expect(startCompletion).not.toHaveBeenCalled();
+      await expect(provide(false)).resolves.toBeNull();
+    }
   });
 
-  it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {
-    let resolve!: (result: SqlCompletionAnalysisResult) => void;
-    const pending = new Promise<SqlCompletionAnalysisResult>((done) => {
-      resolve = done;
-    });
-    const { currentView, view, runtime, settings, completion, startCompletion } = createHarness({}, (metadata) => {
-      vi.spyOn(metadata, "getEditorSqlCompletionAnalysis").mockReturnValue(pending);
-    });
-    completion.scheduleDeferredCompletionTrigger(currentView, "L", "");
-    await vi.advanceTimersByTimeAsync(25);
-    expect(startCompletion).not.toHaveBeenCalled();
-    if (change === "cursor") currentView.dispatch({ selection: { anchor: 0 } });
-    if (change === "document") currentView.dispatch({ changes: { from: 0, insert: " " } });
-    if (change === "view") view.value = null;
-    if (change === "composition") runtime.imeCompositionActive = true;
-    if (change === "mode") settings.editorSettings.completionTriggerMode = "manual";
-    resolve(analyzeSqlCompletion({ sql: "SEL", cursor: 3, databaseType: "mysql", semanticCompletionEnabled: false }));
-    await vi.advanceTimersByTimeAsync(50);
-    expect(startCompletion).not.toHaveBeenCalled();
+  it("rejects asynchronous analysis after a %s change", async () => {
+    for (const change of ["cursor", "document", "view", "composition", "mode"]) {
+      let resolve!: (result: SqlCompletionAnalysisResult) => void;
+      const pending = new Promise<SqlCompletionAnalysisResult>((done) => {
+        resolve = done;
+      });
+      const { currentView, view, runtime, settings, completion, startCompletion } = createHarness({}, (metadata) => {
+        vi.spyOn(metadata, "getEditorSqlCompletionAnalysis").mockReturnValue(pending);
+      });
+      completion.scheduleDeferredCompletionTrigger(currentView, "L", "");
+      await vi.advanceTimersByTimeAsync(25);
+      expect(startCompletion).not.toHaveBeenCalled();
+      if (change === "cursor") currentView.dispatch({ selection: { anchor: 0 } });
+      if (change === "document") currentView.dispatch({ changes: { from: 0, insert: " " } });
+      if (change === "view") view.value = null;
+      if (change === "composition") runtime.imeCompositionActive = true;
+      if (change === "mode") settings.editorSettings.completionTriggerMode = "manual";
+      resolve(analyzeSqlCompletion({ sql: "SEL", cursor: 3, databaseType: "mysql", semanticCompletionEnabled: false }));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(startCompletion).not.toHaveBeenCalled();
+    }
   });
 
   it("discards a provider result invalidated while background analysis is running", async () => {
@@ -707,16 +741,18 @@ describe("QueryEditor completion provider ownership", () => {
     expect(store.listRedisCompletionCommandDocs).not.toHaveBeenCalled();
   });
 
-  it.each(["cursor", "document", "view", "composition", "cancel"])("rejects deferred triggers after a %s change", async (change) => {
-    const { currentView, view, runtime, completion, startCompletion } = createHarness();
-    completion.scheduleDeferredCompletionTrigger(currentView, "L", "");
-    if (change === "cursor") currentView.dispatch({ selection: { anchor: 0 } });
-    if (change === "document") currentView.dispatch({ changes: { from: 0, insert: " " } });
-    if (change === "view") view.value = null;
-    if (change === "composition") runtime.imeCompositionActive = true;
-    if (change === "cancel") completion.clearDeferredCompletionTrigger();
-    await vi.advanceTimersByTimeAsync(50);
-    expect(startCompletion).not.toHaveBeenCalled();
+  it("rejects deferred triggers after a %s change", async () => {
+    for (const change of ["cursor", "document", "view", "composition", "cancel"]) {
+      const { currentView, view, runtime, completion, startCompletion } = createHarness();
+      completion.scheduleDeferredCompletionTrigger(currentView, "L", "");
+      if (change === "cursor") currentView.dispatch({ selection: { anchor: 0 } });
+      if (change === "document") currentView.dispatch({ changes: { from: 0, insert: " " } });
+      if (change === "view") view.value = null;
+      if (change === "composition") runtime.imeCompositionActive = true;
+      if (change === "cancel") completion.clearDeferredCompletionTrigger();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(startCompletion).not.toHaveBeenCalled();
+    }
   });
 
   it("defers completion after IME input and leaves the shortcut immediately available", async () => {
@@ -807,13 +843,15 @@ describe("QueryEditor completion provider ownership", () => {
     expect((await provide())?.options.map((option) => option.label)).toContain("users");
   });
 
-  it.each(["mongodb", "elasticsearch", "easysearch"] as const)("preserves %s completion and tolerates metadata failures", async (databaseType) => {
-    const { store, provide } = createHarness({ databaseType, modelValue: databaseType === "mongodb" ? "db.us" : "GET /us" });
-    expect((await provide())?.options.map((option) => option.label)).toContain("users");
-    store.listMongoCompletionCollections.mockRejectedValue(new Error("offline"));
-    store.listElasticsearchCompletionIndices.mockRejectedValue(new Error("offline"));
-    const fallback = await provide();
-    expect(fallback?.options.some((option) => option.label === "users") ?? false).toBe(false);
+  it("preserves %s completion and tolerates metadata failures", async () => {
+    for (const databaseType of ["mongodb", "elasticsearch", "easysearch"] as const) {
+      const { store, provide } = createHarness({ databaseType, modelValue: databaseType === "mongodb" ? "db.us" : "GET /us" });
+      expect((await provide())?.options.map((option) => option.label)).toContain("users");
+      store.listMongoCompletionCollections.mockRejectedValue(new Error("offline"));
+      store.listElasticsearchCompletionIndices.mockRejectedValue(new Error("offline"));
+      const fallback = await provide();
+      expect(fallback?.options.some((option) => option.label === "users") ?? false).toBe(false);
+    }
   });
 
   it("rejects pending SQL metadata after the editor invalidates the request", async () => {
@@ -867,18 +905,21 @@ describe("QueryEditor completion provider ownership", () => {
     expect(currentView.state.doc.toString()).toBe('db.users.dropIndex("email_1")');
   });
 
-  it.each(["redis", "mongodb", "mysql"] as const)("does not query %s metadata without a connection", async (databaseType) => {
-    const { store, provide } = createHarness({ databaseType, connectionId: undefined });
-    expect(await provide()).toBeNull();
-    expect(store.listCompletionTables).not.toHaveBeenCalled();
-    expect(store.listMongoCompletionCollections).not.toHaveBeenCalled();
-    expect(store.listRedisCompletionCommandDocs).not.toHaveBeenCalled();
+  it("does not query %s metadata without a connection", async () => {
+    for (const databaseType of ["redis", "mongodb", "mysql"] as const) {
+      const { store, provide } = createHarness({ databaseType, connectionId: undefined });
+      expect(await provide()).toBeNull();
+      expect(store.listCompletionTables).not.toHaveBeenCalled();
+      expect(store.listMongoCompletionCollections).not.toHaveBeenCalled();
+      expect(store.listRedisCompletionCommandDocs).not.toHaveBeenCalled();
+    }
   });
 
-  it.each([
-    [
-      "multi-table join with where clause",
-      `select SUM(heating_area)
+  it("suggests custom snippets immediately when preceding SQL lacks semicolon (%s) (issue #11886)", async () => {
+    for (const [_name, doc] of [
+      [
+        "multi-table join with where clause",
+        `select SUM(heating_area)
 from hd_self_managed_vacant v
   inner join hd_self_managed_vacant_task t on v.self_task_id = t.id
 where v.hi_status = 1
@@ -886,27 +927,28 @@ where v.hi_status = 1
   and v.status = 3
 
 sf`,
-    ],
-    [
-      "select query with limit",
-      `select * from users limit 10
+      ],
+      [
+        "select query with limit",
+        `select * from users limit 10
 
 sf`,
-    ],
-    [
-      "select query with where clause and trailing comment",
-      `select * from users where id = 1
+      ],
+      [
+        "select query with where clause and trailing comment",
+        `select * from users where id = 1
 -- check users
 sf`,
-    ],
-  ])("suggests custom snippets immediately when preceding SQL lacks semicolon (%s) (issue #11886)", async (_name, doc) => {
-    const { settings, provide, store } = createHarness({ databaseType: "mysql", modelValue: doc });
-    settings.editorSettings.snippets = [{ id: "custom-sf", label: "select * from $table", prefix: "sf", body: "select * from ${1:table_name};" }];
-    // When typing (explicit: false), snippets should pop up immediately without waiting for async column fetching
-    const result = await provide(false);
-    expect(result).not.toBeNull();
-    expect(result?.options.some((opt) => opt.type === "snippet" && (opt.displayLabel === "select * from $table" || opt.label.includes("select * from $table")))).toBe(true);
-    expect(store.listCompletionColumns).not.toHaveBeenCalled();
+      ],
+    ]) {
+      const { settings, provide, store } = createHarness({ databaseType: "mysql", modelValue: doc });
+      settings.editorSettings.snippets = [{ id: "custom-sf", label: "select * from $table", prefix: "sf", body: "select * from ${1:table_name};" }];
+      // When typing (explicit: false), snippets should pop up immediately without waiting for async column fetching
+      const result = await provide(false);
+      expect(result).not.toBeNull();
+      expect(result?.options.some((opt) => opt.type === "snippet" && (opt.displayLabel === "select * from $table" || opt.label.includes("select * from $table")))).toBe(true);
+      expect(store.listCompletionColumns).not.toHaveBeenCalled();
+    }
   });
 
   it("does not let a local snippet hit suppress the async column fetch on on-demand-only metadata databases", async () => {
@@ -938,13 +980,12 @@ describe("quoted identifier completion results (issue #12008)", () => {
   // quote; CodeMirror then filters labels against that raw span. Quote-prefixed
   // spans match no identifier label, so the provider must take over filtering
   // or the menu renders empty even though the candidates are correct.
-  it.each([
-    ["mysql", "SELECT * FROM `test_"],
-    ["postgres", 'SELECT * FROM "test_'],
-    ["sqlserver", "SELECT * FROM [test_"],
-  ] as const)(
-    "returns a self-filtering result for a quoted identifier in %s",
-    async (databaseType, sql) => {
+  it("returns a self-filtering result for a quoted identifier in %s", async () => {
+    for (const [databaseType, sql] of [
+      ["mysql", "SELECT * FROM `test_"],
+      ["postgres", 'SELECT * FROM "test_'],
+      ["sqlserver", "SELECT * FROM [test_"],
+    ] as const) {
       vi.useRealTimers();
       try {
         // Production runs with semantic completion on; the legacy context path is
@@ -967,9 +1008,8 @@ describe("quoted identifier completion results (issue #12008)", () => {
       } finally {
         vi.useFakeTimers();
       }
-    },
-    8000,
-  );
+    }
+  });
 
   it("keeps CodeMirror's matcher enabled for a bare identifier prefix", async () => {
     vi.useRealTimers();
@@ -1206,13 +1246,15 @@ describe("unexecuted local DDL completion", () => {
     return harness;
   }
 
-  it.each(["postgres", "mysql", "sqlite"] as const)("serves CREATE TABLE columns on local and async %s paths without remote metadata", async (dialect) => {
-    const { provide, store } = harnessAtMarker("CREATE TABLE users (id BIGINT, display_name TEXT);\nSELECT | FROM users", dialect);
-    const local = await provide(false);
-    expect(local?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["id", "display_name"]));
-    const asyncResult = await provide();
-    expect(asyncResult?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["id", "display_name"]));
-    expect(store.listCompletionColumns).not.toHaveBeenCalled();
+  it("serves CREATE TABLE columns on local and async %s paths without remote metadata", async () => {
+    for (const dialect of ["postgres", "mysql", "sqlite"] as const) {
+      const { provide, store } = harnessAtMarker("CREATE TABLE users (id BIGINT, display_name TEXT);\nSELECT | FROM users", dialect);
+      const local = await provide(false);
+      expect(local?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["id", "display_name"]));
+      const asyncResult = await provide();
+      expect(asyncResult?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["id", "display_name"]));
+      expect(store.listCompletionColumns).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps alias and JOIN completion available when remote metadata fails", async () => {
@@ -1279,19 +1321,21 @@ describe("auto-alias column prefix acceptance (#16222)", () => {
     return { ...harness, cursor };
   }
 
-  it.each([
-    ["SELECT", "SELECT u|\nFROM user_detail t\nWHERE user_id = 610106680;", "t.user_id", "SELECT t.user_id\nFROM user_detail t\nWHERE user_id = 610106680;"],
-    ["WHERE", "SELECT id, user_id\nFROM user_detail t\nWHERE u|", "t.user_id", "SELECT id, user_id\nFROM user_detail t\nWHERE t.user_id"],
-    ["ORDER BY", "SELECT id\nFROM user_detail t\nORDER BY c|", "t.created_at", "SELECT id\nFROM user_detail t\nORDER BY t.created_at"],
-    ["GROUP BY", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY |", "t.user_id", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY t.user_id"],
-  ])("inserts the table alias prefix when accepting a column completion in %s", async (_clause, markedSql, displayLabel, expectedDoc) => {
-    const { currentView, provide, cursor } = setupAliasedQuery(markedSql);
-    const result = await provide(true);
-    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
-    expect(option).toBeDefined();
-    expect(typeof option?.apply).toBe("function");
-    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
-    expect(currentView.state.doc.toString()).toBe(expectedDoc);
+  it("inserts the table alias prefix when accepting a column completion in %s", async () => {
+    for (const [_clause, markedSql, displayLabel, expectedDoc] of [
+      ["SELECT", "SELECT u|\nFROM user_detail t\nWHERE user_id = 610106680;", "t.user_id", "SELECT t.user_id\nFROM user_detail t\nWHERE user_id = 610106680;"],
+      ["WHERE", "SELECT id, user_id\nFROM user_detail t\nWHERE u|", "t.user_id", "SELECT id, user_id\nFROM user_detail t\nWHERE t.user_id"],
+      ["ORDER BY", "SELECT id\nFROM user_detail t\nORDER BY c|", "t.created_at", "SELECT id\nFROM user_detail t\nORDER BY t.created_at"],
+      ["GROUP BY", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY |", "t.user_id", "SELECT t.user_id, COUNT(*)\nFROM user_detail t\nGROUP BY t.user_id"],
+    ]) {
+      const { currentView, provide, cursor } = setupAliasedQuery(markedSql);
+      const result = await provide(true);
+      const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+      expect(option).toBeDefined();
+      expect(typeof option?.apply).toBe("function");
+      (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+      expect(currentView.state.doc.toString()).toBe(expectedDoc);
+    }
   });
 
   it("keeps column completions bare when autoAliasTables is disabled or alias prefix is already typed", async () => {
@@ -1349,20 +1393,22 @@ describe("multi-table UPDATE prefix completion acceptance (#16787)", () => {
     return { ...harness, cursor };
   }
 
-  it.each([
-    ["mysql", "MySQL JOIN SET LHS", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET a|", "o.amount", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET o.amount"],
-    ["mysql", "MySQL comma SET RHS", "UPDATE orders o, users u SET o.status = e|", "u.email", "UPDATE orders o, users u SET o.status = u.email"],
-    ["mysql", "MySQL comma SET 2nd LHS", "UPDATE orders o, users u SET o.status = u.status, a|", "o.amount", "UPDATE orders o, users u SET o.status = u.status, o.amount"],
-    ["mysql", "MySQL comma WHERE", "UPDATE orders o, users u SET o.status = u.status WHERE e|", "u.email", "UPDATE orders o, users u SET o.status = u.status WHERE u.email"],
-    ["postgres", "PostgreSQL UPDATE FROM SET LHS stays bare", "UPDATE orders o SET a| FROM users u WHERE o.user_id = u.id", "amount", "UPDATE orders o SET amount FROM users u WHERE o.user_id = u.id"],
-    ["postgres", "PostgreSQL UPDATE FROM SET RHS qualifies", "UPDATE orders o SET status = e| FROM users u WHERE o.user_id = u.id", "u.email", "UPDATE orders o SET status = u.email FROM users u WHERE o.user_id = u.id"],
-  ] as const)("applies the expected prefix when accepting a completion in %s (%s)", async (databaseType, _label, markedSql, displayLabel, expectedDoc) => {
-    const { currentView, provide, cursor } = setupMultiTableUpdate(markedSql, databaseType);
-    const result = await provide(true);
-    const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
-    expect(option).toBeDefined();
-    expect(typeof option?.apply).toBe("function");
-    (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
-    expect(currentView.state.doc.toString()).toBe(expectedDoc);
+  it("applies the expected prefix when accepting a completion in %s (%s)", async () => {
+    for (const [databaseType, _label, markedSql, displayLabel, expectedDoc] of [
+      ["mysql", "MySQL JOIN SET LHS", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET a|", "o.amount", "UPDATE orders o INNER JOIN users u ON o.user_id = u.id SET o.amount"],
+      ["mysql", "MySQL comma SET RHS", "UPDATE orders o, users u SET o.status = e|", "u.email", "UPDATE orders o, users u SET o.status = u.email"],
+      ["mysql", "MySQL comma SET 2nd LHS", "UPDATE orders o, users u SET o.status = u.status, a|", "o.amount", "UPDATE orders o, users u SET o.status = u.status, o.amount"],
+      ["mysql", "MySQL comma WHERE", "UPDATE orders o, users u SET o.status = u.status WHERE e|", "u.email", "UPDATE orders o, users u SET o.status = u.status WHERE u.email"],
+      ["postgres", "PostgreSQL UPDATE FROM SET LHS stays bare", "UPDATE orders o SET a| FROM users u WHERE o.user_id = u.id", "amount", "UPDATE orders o SET amount FROM users u WHERE o.user_id = u.id"],
+      ["postgres", "PostgreSQL UPDATE FROM SET RHS qualifies", "UPDATE orders o SET status = e| FROM users u WHERE o.user_id = u.id", "u.email", "UPDATE orders o SET status = u.email FROM users u WHERE o.user_id = u.id"],
+    ] as const) {
+      const { currentView, provide, cursor } = setupMultiTableUpdate(markedSql, databaseType);
+      const result = await provide(true);
+      const option = result?.options.find((candidate) => (candidate.displayLabel ?? candidate.label) === displayLabel);
+      expect(option).toBeDefined();
+      expect(typeof option?.apply).toBe("function");
+      (option!.apply as (view: EditorView, completion: unknown, from: number, to: number) => void)(currentView, option, result!.from, cursor);
+      expect(currentView.state.doc.toString()).toBe(expectedDoc);
+    }
   });
 });

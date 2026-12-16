@@ -2948,8 +2948,23 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
     timeout: Option<std::time::Duration>,
 ) -> Result<QueryResult, String> {
+    execute_query_with_max_rows_progress_and_foreign_key_policy(pool, sql, max_rows, progress_clock, timeout, false)
+        .await
+}
+
+pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy(
+    pool: &SqliteHandle,
+    sql: &str,
+    max_rows: Option<usize>,
+    progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
+    timeout: Option<std::time::Duration>,
+    skip_foreign_key_checks: bool,
+) -> Result<QueryResult, String> {
     let sql = normalize_sqlite_sql(sql);
     if let Some(worker) = pool.worker() {
+        if skip_foreign_key_checks {
+            return Err("Skipping foreign key checks requires a local SQLite connection".to_string());
+        }
         // The sidecar worker returns the whole result in one RPC and exposes no
         // incremental progress, so keep the original wall-clock budget.
         return crate::execution::wait_for_query_opt(None, timeout, worker.query(&sql, max_rows)).await;
@@ -2959,9 +2974,17 @@ pub async fn execute_query_with_max_rows_progress(
     let clock_for_query = progress_clock.clone();
     crate::execution::await_stream_with_progress_timeout(
         async move {
-            tokio::task::spawn_blocking(move || execute_query_blocking(&pool, &sql, max_rows, Some(&clock_for_query)))
-                .await
-                .map_err(|e| e.to_string())?
+            tokio::task::spawn_blocking(move || {
+                execute_query_blocking_with_foreign_key_policy(
+                    &pool,
+                    &sql,
+                    max_rows,
+                    Some(&clock_for_query),
+                    skip_foreign_key_checks,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
         },
         timeout,
         progress_clock,
@@ -2971,18 +2994,75 @@ pub async fn execute_query_with_max_rows_progress(
     .await
 }
 
+struct SqliteForeignKeyGuard<'a> {
+    conn: &'a mut Connection,
+    restore_enabled: bool,
+}
+
+impl<'a> SqliteForeignKeyGuard<'a> {
+    fn enter(conn: &'a mut Connection, skip_foreign_key_checks: bool) -> Result<Self, String> {
+        if !skip_foreign_key_checks {
+            return Ok(Self { conn, restore_enabled: false });
+        }
+        let enabled: i64 = conn
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .map_err(|e| format!("Failed to inspect SQLite foreign_keys state: {e}"))?;
+        if enabled == 0 {
+            return Ok(Self { conn, restore_enabled: false });
+        }
+        if !conn.is_autocommit() {
+            return Err(
+                "Cannot disable SQLite foreign key checks while a transaction is active on the target connection"
+                    .to_string(),
+            );
+        }
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| format!("Failed to disable SQLite foreign_keys: {e}"))?;
+        Ok(Self { conn, restore_enabled: true })
+    }
+
+    fn restore(mut self) -> Result<(), String> {
+        if self.restore_enabled {
+            self.restore_enabled = false;
+            self.conn
+                .execute_batch("PRAGMA foreign_keys = ON;")
+                .map_err(|e| format!("Failed to restore SQLite foreign_keys: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SqliteForeignKeyGuard<'_> {
+    fn drop(&mut self) {
+        if self.restore_enabled {
+            let _ = self.conn.execute_batch("PRAGMA foreign_keys = ON;");
+        }
+    }
+}
+
 fn execute_query_blocking(
     pool: &SqliteHandle,
     sql: &str,
     max_rows: Option<usize>,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
 ) -> Result<QueryResult, String> {
+    execute_query_blocking_with_foreign_key_policy(pool, sql, max_rows, progress_clock, false)
+}
+
+fn execute_query_blocking_with_foreign_key_policy(
+    pool: &SqliteHandle,
+    sql: &str,
+    max_rows: Option<usize>,
+    progress_clock: Option<&crate::execution::StreamProgressClock>,
+    skip_foreign_key_checks: bool,
+) -> Result<QueryResult, String> {
     let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
 
     pool.with_connection(|conn| {
-        if sqlite_statement_returns_rows(sql) {
-            let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let fk_guard = SqliteForeignKeyGuard::enter(conn, skip_foreign_key_checks)?;
+        let query_result = if sqlite_statement_returns_rows(sql) {
+            let mut stmt = fk_guard.conn.prepare(sql).map_err(|e| e.to_string())?;
             let columns = stmt.column_names().iter().map(|name| name.to_string()).collect::<Vec<_>>();
             let column_decl_types =
                 stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
@@ -3011,7 +3091,7 @@ fn execute_query_blocking(
                 result_rows.truncate(row_limit);
             }
 
-            Ok(QueryResult {
+            QueryResult {
                 columns,
                 column_types: Vec::new(),
                 deferred_large_value_cells: Vec::new(),
@@ -3029,10 +3109,10 @@ fn execute_query_blocking(
                 has_more: false,
                 elasticsearch_raw_body: None,
                 messages: Vec::new(),
-            })
+            }
         } else {
-            conn.execute_batch(sql).map_err(|e| e.to_string())?;
-            Ok(QueryResult {
+            fk_guard.conn.execute_batch(sql).map_err(|e| e.to_string())?;
+            QueryResult {
                 columns: vec![],
                 column_types: Vec::new(),
                 deferred_large_value_cells: Vec::new(),
@@ -3041,7 +3121,7 @@ fn execute_query_blocking(
                 raw_key_cells: Vec::new(),
                 spatial_values: vec![],
                 rows: vec![],
-                affected_rows: conn.changes(),
+                affected_rows: fk_guard.conn.changes(),
                 execution_time_ms: start.elapsed().as_millis(),
                 server_execute_time_us: None,
                 query_timings_ms: None,
@@ -3050,8 +3130,10 @@ fn execute_query_blocking(
                 has_more: false,
                 elasticsearch_raw_body: None,
                 messages: Vec::new(),
-            })
-        }
+            }
+        };
+        fk_guard.restore()?;
+        Ok(query_result)
     })
 }
 

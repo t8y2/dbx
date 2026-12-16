@@ -1992,10 +1992,11 @@ function skipQuoted(sql: string, start: number, quote: string, databaseType?: Da
 }
 
 function skipBracketIdentifier(sql: string, start: number, databaseType?: DatabaseType): number {
-  // PostgreSQL uses square brackets for ARRAY constructors and subscripts, not
-  // for delimited identifiers. Leave the opening bracket in the lexical stream
-  // so quoted array elements cannot corrupt the following SQL state.
-  if (databaseType === "postgres") return start + 1;
+  // Several engines use square brackets for ARRAY / LIST literals or subscripts
+  // (PostgreSQL, StarRocks, Doris, ClickHouse, DuckDB, ...) rather than for
+  // delimited identifiers. Leave their opening bracket in the lexical stream
+  // so shell/MyBatis parameters inside array elements are still recognized.
+  if (!usesBracketQuotedIdentifiers(databaseType)) return start + 1;
 
   let i = start + 1;
   while (i < sql.length) {
@@ -2009,6 +2010,12 @@ function skipBracketIdentifier(sql: string, start: number, databaseType?: Databa
     i += 1;
   }
   return sql.length;
+}
+
+function usesBracketQuotedIdentifiers(databaseType?: DatabaseType): boolean {
+  // Keep the historical no-dialect fallback and the dialects that parse `[name]`
+  // as a quoted identifier. Other engines must not swallow bracketed arrays.
+  return databaseType === undefined || databaseType === "sqlserver" || databaseType === "sqlite" || databaseType === "jdbc" || databaseType === "access";
 }
 
 function skipLine(sql: string, start: number): number {

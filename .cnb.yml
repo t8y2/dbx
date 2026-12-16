@@ -1,0 +1,41 @@
+# 云原生开发环境：分支页右上角「云原生开发」按钮使用这份配置。
+# 镜像由 .ide/Dockerfile 构建；缓存是节点级 best-effort，缺失或过期时会重新生成。
+# 注意：CNB 的 dbxio.com/dbx 是从 GitHub 定期强同步的镜像，不要在云环境里 push 到 origin；
+# 提交/推送请使用 GitHub 远端（可用 gh auth login 配置凭据）。
+$:
+  vscode:
+    - runner:
+        cpus: 16
+      docker:
+        build:
+          dockerfile: .ide/Dockerfile
+          versionBy:
+            - .ide/Dockerfile
+        volumes:
+          - /usr/local/cargo/registry
+          - /usr/local/cargo/git
+          - /root/.local/share/pnpm
+          - ./target
+          - ./node_modules
+      services:
+        - vscode
+        - docker
+      env:
+        CARGO_TERM_COLOR: always
+        NODE_OPTIONS: --max-old-space-size=8192
+      stages:
+        # 每次环境都是新的 clone；自动补上可 push 的 GitHub 远端。
+        - name: 配置 GitHub 远端
+          script: git remote get-url github >/dev/null 2>&1 || git remote add github https://github.com/t8y2/dbx.git
+        # gh 登录态默认在 ~/.config/gh，不在默认漫游列表里；
+        # 链接到默认随用户漫游的 ~/.cnb/gh，环境重建后登录态保留。
+        - name: 持久化 gh 登录态
+          script: |
+            umask 077
+            mkdir -p /root/.cnb/gh
+            if [ ! -e /root/.config/gh ] && [ ! -L /root/.config/gh ]; then
+              mkdir -p /root/.config
+              ln -s /root/.cnb/gh /root/.config/gh
+            fi
+        - name: 安装前端依赖
+          script: pnpm install --frozen-lockfile --prefer-offline

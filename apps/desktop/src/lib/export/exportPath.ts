@@ -166,12 +166,7 @@ function defaultExportBatchToken(now: Date): string {
   return `${String(now.getMilliseconds()).padStart(3, "0")}${String(exportBatchSequence).padStart(4, "0")}`;
 }
 
-export function multiQueryExportFileNames(
-  count: number,
-  format: string,
-  now: Date = new Date(),
-  batchToken: string = defaultExportBatchToken(now),
-): string[] {
+export function multiQueryExportFileNames(count: number, format: string, now: Date = new Date(), batchToken: string = defaultExportBatchToken(now)): string[] {
   const pad = (value: number, length = 2) => String(value).padStart(length, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const width = String(count).length;

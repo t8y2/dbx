@@ -778,3 +778,36 @@ func containsString(values []string, expected string) bool {
 	}
 	return false
 }
+
+func TestNormalizeValueFormatsVastbaseWallClockTemporalColumns(t *testing.T) {
+	instant := time.Date(2026, 12, 2, 9, 28, 58, 90_000_000, time.UTC)
+	tests := []struct {
+		columnType string
+		want       string
+	}{
+		{"timestamp", "2026-12-02 09:28:58.09"},
+		{"timestamp without time zone", "2026-12-02 09:28:58.09"},
+		{"TIMESTAMP(3)", "2026-12-02 09:28:58.09"},
+		{"pg_catalog.timestamp", "2026-12-02 09:28:58.09"},
+		{"date", "2026-12-02"},
+		{"time without time zone", "09:28:58.09"},
+		{"timestamptz", instant.Format(time.RFC3339Nano)},
+	}
+	for _, tc := range tests {
+		if got := normalizeValue(instant, tc.columnType); got != tc.want {
+			t.Errorf("normalizeValue(%q) = %v, want %v", tc.columnType, got, tc.want)
+		}
+	}
+}
+
+func TestSpatialDecoderUsesColumnTypeWhenNormalizingNonSpatialColumns(t *testing.T) {
+	instant := time.Date(2026, 12, 2, 9, 28, 58, 90_000_000, time.UTC)
+	decoder := newSpatialDecoder([]string{"TIMESTAMP", "geometry"})
+	row, _, err := decoder.normalizeRow([]any{instant, "POINT(1 2)"})
+	if err != nil {
+		t.Fatalf("normalizeRow failed: %v", err)
+	}
+	if row[0] != "2026-12-02 09:28:58.09" {
+		t.Fatalf("timestamp = %v, want wall-clock text without synthetic T/Z", row[0])
+	}
+}

@@ -858,6 +858,7 @@ const emit = defineEmits<{
   "update:sortDirection": [value: DataGridSortDirection | undefined];
   "update:sortMode": [value: DataGridSortMode | undefined];
   "local-column-filters-change": [value: Record<string, string[]>];
+  "column-reveal-handled": [requestId: number];
   changeQueryTimeout: [connectionId: string];
   cancel: [];
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
@@ -3331,8 +3332,8 @@ function onTableInfoColumnClick(columnName: string) {
   if (!shouldNavigateFromTableInfoColumnClick(window.getSelection())) return;
   scrollToTableInfoColumn(columnName);
 }
-function scrollToColumnIndex(columnIndex: number) {
-  if (columnIndex < 0 || !displayableColumnIndexes.value.includes(columnIndex)) return;
+function scrollToColumnIndex(columnIndex: number): boolean {
+  if (columnIndex < 0 || !displayableColumnIndexes.value.includes(columnIndex)) return false;
 
   if (hiddenColumnIndexes.value.has(columnIndex)) {
     showColumn(columnIndex);
@@ -3361,6 +3362,7 @@ function scrollToColumnIndex(columnIndex: number) {
       headerRef.value.scrollLeft = scroller.scrollLeft;
     }
   });
+  return true;
 }
 
 let lastHandledRevealColumnRequestId: number | null = null;
@@ -3369,9 +3371,9 @@ function handleRevealColumnRequest(request?: { id: number; columnName: string })
   if (!request?.columnName || request.id === lastHandledRevealColumnRequestId) return;
   if (!props.result.columns || props.result.columns.length === 0) return;
   const columnIndex = props.mongoCollectionGrid ? props.result.columns.indexOf(request.columnName) : props.result.columns.findIndex((column, index) => matchesTableInfoColumn(column, props.sourceColumns?.[index], request.columnName));
-  if (columnIndex < 0) return;
+  if (!scrollToColumnIndex(columnIndex)) return;
   lastHandledRevealColumnRequestId = request.id;
-  scrollToColumnIndex(columnIndex);
+  emit("column-reveal-handled", request.id);
 }
 
 watch(

@@ -3282,6 +3282,7 @@ defineExpose({ focusSearch });
       :database="props.database"
       :table-meta="props.tableMeta"
       :reveal-column-request="props.revealColumnRequest"
+      @column-reveal-handled="(requestId) => emit('dismiss-column-reveal', requestId)"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"

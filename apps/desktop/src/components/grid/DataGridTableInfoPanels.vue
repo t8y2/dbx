@@ -154,7 +154,7 @@ const overviewRows = computed(() => {
           <td class="px-3 py-2 text-muted-foreground w-8">
             {{ index + 1 }}
           </td>
-          <td class="cursor-text select-text px-3 py-2 font-medium">
+          <td class="table-info-column-name cursor-text select-text px-3 py-2 font-medium">
             <span class="inline-flex items-center gap-1.5">
               <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
               {{ column.name }}
@@ -309,22 +309,6 @@ const overviewRows = computed(() => {
 </template>
 
 <style scoped>
-.table-info-columns {
-  container-type: inline-size;
-}
-
-/* Bound the name/comment cell so one long comment cannot push every type out of the drawer. */
-.table-info-columns td:nth-child(2) {
-  min-width: 6rem;
-  max-width: 9rem;
-  max-width: clamp(6rem, 40cqw, 20rem);
-  overflow-wrap: anywhere;
-}
-
-.table-info-columns td:nth-child(2) span {
-  max-width: 100%;
-}
-
 /* Unified scrollbar look for the Table Info panel tabs (matches structure editor). */
 .table-info-scroller::-webkit-scrollbar {
   width: 10px;

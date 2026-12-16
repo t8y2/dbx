@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import type { XlsxExportOptions, XlsxExportScope, XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import ExportExecutionMode from "./ExportExecutionMode.vue";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -106,10 +107,13 @@ function onOpenChange(value: boolean) {
         </div>
         <div class="space-y-3">
           <p class="text-sm text-muted-foreground">{{ t("grid.xlsxFilterPrompt") }}</p>
-          <label class="flex cursor-pointer items-center gap-2">
-            <input v-model="autoFilter" type="checkbox" class="h-4 w-4" />
-            <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
-          </label>
+          <div class="flex items-center gap-1.5" data-xlsx-include-auto-filter>
+            <label class="flex cursor-pointer items-center gap-2">
+              <input v-model="autoFilter" type="checkbox" class="h-4 w-4" />
+              <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
+            </label>
+            <HelpTooltip :label="t('grid.xlsxIncludeAutoFilterHint')" />
+          </div>
         </div>
         <label v-if="props.showBigintAsText" class="flex cursor-pointer items-center gap-2">
           <input v-model="bigintAsText" type="checkbox" class="h-4 w-4" />

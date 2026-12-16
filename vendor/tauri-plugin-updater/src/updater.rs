@@ -650,6 +650,13 @@ impl Update {
         }
         let response = request.build()?.get(self.download_url.clone()).headers(headers).send().await?;
 
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            let header = |name: &str| response.headers().get(name)?.to_str().ok().map(str::to_owned);
+            return Err(Error::RateLimited {
+                retry_after: header("retry-after"),
+                reset: header("x-ratelimit-reset"),
+            });
+        }
         if !response.status().is_success() {
             return Err(Error::Network(format!("Download request failed with status: {}", response.status())));
         }

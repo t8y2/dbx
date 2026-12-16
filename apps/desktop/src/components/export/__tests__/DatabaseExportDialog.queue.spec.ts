@@ -398,3 +398,12 @@ it("disables export of picked routines once objects are no longer included (#139
 
   expect(button("databaseExport.export").disabled).toBe(true);
 });
+it("exports picked custom TYPE objects with includeObjects enabled (#16693)", async () => {
+  const objects = [{ objectType: "TYPE", name: "T_ADDR" }];
+  const dialog = await mountDialog(false, { prefillObjects: objects });
+  await dialog.start();
+  await vi.waitFor(() => expect(operations).toHaveLength(1));
+
+  expect(operations[0]!.request).toMatchObject({ selectedObjects: objects, selectedTables: undefined, includeObjects: true });
+  terminal(0);
+});

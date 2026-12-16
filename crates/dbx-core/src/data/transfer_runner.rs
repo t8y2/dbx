@@ -492,6 +492,89 @@ where
                 }
             }
         }
+        // Transfer selected Oracle / OceanBase Oracle TYPE specifications before
+        // tables so tables with UDT columns create cleanly; TYPE BODY definitions
+        // still run after tables and routines.
+        let pre_table_object_outcome = if matches!(source_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+            && matches!(target_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        {
+            match super::transfer::transfer_oracle_type_specs_before_tables(
+                &state,
+                &request,
+                &source_db_type,
+                &target_db_type,
+                &source_pool_key,
+                &target_pool_key,
+                |progress| emit_progress(&app, progress),
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    if let Some(journal) = history.as_ref() {
+                        if !outcome.transferred.is_empty() || !outcome.skipped.is_empty() || !outcome.failed.is_empty()
+                        {
+                            journal.record_object_outcome(&outcome).await;
+                        }
+                    }
+                    if !outcome.failed.is_empty() {
+                        failed_tables.push(format!("type objects ({})", outcome.failed.len()));
+                    }
+                    outcome
+                }
+                Err(e) if e == "Cancelled" => {
+                    if let Some(journal) = history.as_ref() {
+                        journal.record_schema_objects_error(true).await;
+                    }
+                    emit_terminal_progress(
+                        &app,
+                        history.as_ref(),
+                        TransferProgress {
+                            oracle_package_approval: None,
+                            oracle_package_preflight: None,
+                            oracle_routine_operation: None,
+                            transfer_id: transfer_id.clone(),
+                            table: "schema objects".to_string(),
+                            table_index: 0,
+                            total_tables,
+                            rows_transferred: last_rows_transferred,
+                            total_rows: last_total_rows,
+                            status: TransferStatus::Cancelled,
+                            error: None,
+                            terminal: true,
+                        },
+                    )
+                    .await;
+                    super::transfer::clear_cancelled(&transfer_id).await;
+                    return;
+                }
+                Err(e) => {
+                    if let Some(journal) = history.as_ref() {
+                        journal.record_schema_objects_error(false).await;
+                    }
+                    failed_tables.push("type objects".to_string());
+                    emit_progress(
+                        &app,
+                        TransferProgress {
+                            oracle_package_approval: None,
+                            oracle_package_preflight: None,
+                            oracle_routine_operation: None,
+                            transfer_id: transfer_id.clone(),
+                            table: "schema objects".to_string(),
+                            table_index: 0,
+                            total_tables,
+                            rows_transferred: last_rows_transferred,
+                            total_rows: last_total_rows,
+                            status: TransferStatus::Error,
+                            error: Some(e),
+                            terminal: false,
+                        },
+                    );
+                    super::transfer::TransferObjectOutcome::default()
+                }
+            }
+        } else {
+            super::transfer::TransferObjectOutcome::default()
+        };
         // Overwrite clears each target right before copying it, parents first, which cannot
         // clear a table another selected table references. Empty those children first now.
         let overwrite_cleared = match super::transfer::clear_foreign_key_linked_overwrite_targets(
@@ -723,7 +806,7 @@ where
         // Core decision handles all content modes: DataOnly never
         // transfers schema objects; PG→PG keeps the legacy empty-selection
         // default only when structure participates in the transfer.
-        let mut object_outcome = super::transfer::TransferObjectOutcome::default();
+        let mut object_outcome = pre_table_object_outcome;
         let object_result = if let Some(plan) = xugu_object_plan.as_ref() {
             plan.after_tables(&state, &request, &target_pool_key, &failed_tables, |mut progress| {
                 // Object completion is not a copied row. Preserve the table-data
@@ -740,6 +823,7 @@ where
                 &source_pool_key,
                 &target_pool_key,
                 routine_context.as_ref(),
+                true,
                 |progress| emit_progress(&app, progress),
             )
             .await
@@ -749,7 +833,12 @@ where
                 if let Some(journal) = history.as_ref() {
                     journal.record_object_outcome(&outcome).await;
                 }
-                object_outcome = outcome;
+                if !outcome.failed.is_empty() {
+                    failed_tables.push(format!("schema objects ({})", outcome.failed.len()));
+                }
+                object_outcome.transferred.extend(outcome.transferred);
+                object_outcome.skipped.extend(outcome.skipped);
+                object_outcome.failed.extend(outcome.failed);
             }
             Err(e) if e == "Cancelled" => {
                 if let Some(journal) = history.as_ref() {
@@ -800,9 +889,6 @@ where
                     },
                 );
             }
-        }
-        if !object_outcome.failed.is_empty() {
-            failed_tables.push(format!("schema objects ({})", object_outcome.failed.len()));
         }
 
         if let Some(packages) = &package_transfer {
@@ -1060,6 +1146,45 @@ mod tests {
                 None,
                 None,
                 |_| panic!("Unsupported package request must stop before progress or writes"),
+            )
+            .await;
+            assert!(terminal.terminal);
+            assert!(matches!(terminal.status, TransferStatus::Error));
+            assert!(terminal.error.unwrap().contains("actual Oracle or OceanBase Oracle"));
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_type_requests_stop_before_connection_capture_or_any_table_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, directory.path().join("plugins")));
+        for object_type in ["TYPE", "TYPE_BODY"] {
+            let request: TransferRequest = serde_json::from_value(json!({
+                "transferId": uuid::Uuid::new_v4().to_string(),
+                "sourceConnectionId": "unconfigured-source",
+                "sourceDatabase": "tenant",
+                "sourceSchema": "SOURCE",
+                "targetConnectionId": "unconfigured-target",
+                "targetDatabase": "tenant",
+                "targetSchema": "TARGET",
+                "tables": ["must-not-write"],
+                "createTable": true,
+                "content": "structureOnly",
+                "objects": [{"objectType": object_type, "names": ["T_ADDR"]}],
+                "batchSize": 100
+            }))
+            .unwrap();
+            let terminal = run_transfer(
+                state.clone(),
+                request,
+                DatabaseType::Dameng,
+                DatabaseType::Oracle,
+                "not-a-source-pool".into(),
+                "not-a-target-pool".into(),
+                None,
+                None,
+                |_| panic!("Unsupported type request must stop before progress or writes"),
             )
             .await;
             assert!(terminal.terminal);

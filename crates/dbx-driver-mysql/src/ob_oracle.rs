@@ -109,10 +109,22 @@ fn list_objects_sql(schema: &str) -> String {
          SELECT SEQUENCE_NAME AS OBJECT_NAME, 'SEQUENCE' AS OBJECT_TYPE, SEQUENCE_OWNER AS OBJECT_SCHEMA, NULL AS PARENT_SCHEMA, NULL AS PARENT_NAME, 4 AS SORT_ORDER \
          FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = {s} \
          UNION ALL \
-         SELECT OBJECT_NAME, CASE OBJECT_TYPE WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' ELSE OBJECT_TYPE END AS OBJECT_TYPE, \
-                OWNER AS OBJECT_SCHEMA, NULL AS PARENT_SCHEMA, NULL AS PARENT_NAME, CASE WHEN OBJECT_TYPE = 'PACKAGE' THEN 5 ELSE 6 END AS SORT_ORDER \
+         SELECT OBJECT_NAME, \
+                CASE OBJECT_TYPE \
+                    WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' \
+                    WHEN 'TYPE BODY' THEN 'TYPE_BODY' \
+                    ELSE OBJECT_TYPE \
+                END AS OBJECT_TYPE, \
+                OWNER AS OBJECT_SCHEMA, NULL AS PARENT_SCHEMA, NULL AS PARENT_NAME, \
+                CASE OBJECT_TYPE \
+                    WHEN 'PACKAGE' THEN 5 \
+                    WHEN 'PACKAGE BODY' THEN 6 \
+                    WHEN 'TYPE' THEN 8 \
+                    WHEN 'TYPE BODY' THEN 9 \
+                    ELSE 10 \
+                END AS SORT_ORDER \
          FROM ALL_OBJECTS \
-         WHERE OWNER = {s} AND OBJECT_TYPE IN ('PACKAGE', 'PACKAGE BODY') \
+         WHERE OWNER = {s} AND OBJECT_TYPE IN ('PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY') \
          UNION ALL \
          SELECT INDEX_NAME AS OBJECT_NAME, 'INDEX' AS OBJECT_TYPE, OWNER AS OBJECT_SCHEMA, TABLE_OWNER AS PARENT_SCHEMA, TABLE_NAME AS PARENT_NAME, 7 AS SORT_ORDER \
          FROM ALL_INDEXES WHERE OWNER = {s} AND (GENERATED = 'N' OR GENERATED IS NULL) \
@@ -561,6 +573,9 @@ mod tests {
         assert!(sql.contains("ALL_OBJECTS"));
         assert!(sql.contains("'PACKAGE'"));
         assert!(sql.contains("'PACKAGE BODY'"));
+        assert!(sql.contains("'TYPE'"));
+        assert!(sql.contains("'TYPE BODY'"));
+        assert!(sql.contains("'TYPE_BODY'"));
         assert!(sql.contains("OWNER AS OBJECT_SCHEMA"));
     }
 

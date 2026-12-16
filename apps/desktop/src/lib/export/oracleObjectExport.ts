@@ -6,7 +6,7 @@ import { objectSourceExportFileName } from "@/lib/table/objectSourceExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { DatabaseType, ObjectSourceKind } from "@/types/database";
 
-const OBJECT_EXPORT_KINDS = new Set<string>(["PROCEDURE", "FUNCTION", "SEQUENCE", "PACKAGE", "PACKAGE_BODY", "SYNONYM"]);
+const OBJECT_EXPORT_KINDS = new Set<string>(["PROCEDURE", "FUNCTION", "SEQUENCE", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY", "SYNONYM"]);
 
 export function supportsOracleObjectExport(databaseType: DatabaseType | undefined, kind: string): kind is ObjectSourceKind {
   return (databaseType === "oracle" || databaseType === "oceanbase-oracle") && OBJECT_EXPORT_KINDS.has(kind);

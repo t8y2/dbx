@@ -348,6 +348,8 @@ pub enum TransferObjectKind {
     Function,
     Package,
     PackageBody,
+    Type,
+    TypeBody,
     Trigger,
     Sequence,
     Event,
@@ -398,7 +400,12 @@ pub fn transfer_object_kinds(db_type: &DatabaseType) -> Vec<TransferObjectKind> 
         None => Vec::new(),
     };
     if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
-        kinds.extend([TransferObjectKind::Package, TransferObjectKind::PackageBody]);
+        kinds.extend([
+            TransferObjectKind::Package,
+            TransferObjectKind::PackageBody,
+            TransferObjectKind::Type,
+            TransferObjectKind::TypeBody,
+        ]);
     }
     kinds
 }
@@ -641,6 +648,15 @@ impl TransferRequest {
         self.objects.as_ref().is_some_and(|objects| {
             objects.iter().any(|selection| {
                 matches!(selection.object_type, TransferObjectKind::Package | TransferObjectKind::PackageBody)
+                    && !selection.names.is_empty()
+            })
+        })
+    }
+
+    pub(crate) fn has_type_selection(&self) -> bool {
+        self.objects.as_ref().is_some_and(|objects| {
+            objects.iter().any(|selection| {
+                matches!(selection.object_type, TransferObjectKind::Type | TransferObjectKind::TypeBody)
                     && !selection.names.is_empty()
             })
         })
@@ -894,7 +910,8 @@ pub fn cross_family_transferable_object_kinds(source: &DatabaseType, target: &Da
         };
     }
     if is_same_transfer_family(source, target) {
-        return transfer_object_kinds(source);
+        let target_kinds = transfer_object_kinds(target);
+        return transfer_object_kinds(source).into_iter().filter(|kind| target_kinds.contains(kind)).collect();
     }
     // Narrow the matrix to validated directions: MySQL, SQL Server and
     // Oracle/Dameng may act as either side. Postgres (and anything else) is
@@ -1314,6 +1331,13 @@ pub fn validate_transfer_database_pair(
     {
         return Err("Package transfer requires actual Oracle or OceanBase Oracle endpoints; the Oracle family alone does not establish package support".into());
     }
+    if request.has_type_selection()
+        && ![source_db_type, target_db_type]
+            .into_iter()
+            .all(|product| matches!(product, DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
+    {
+        return Err("Custom type transfer requires actual Oracle or OceanBase Oracle endpoints".into());
+    }
     if transfer_support_level(source_db_type).is_none() {
         return Err(format!("{} 暂未声明数据传输兼容级别", source_db_type.as_str()));
     }
@@ -1594,6 +1618,11 @@ pub fn target_object_exists_sql(
     {
         return Err("Package existence requires actual Oracle or OceanBase Oracle".into());
     }
+    if matches!(kind, TransferObjectKind::Type | TransferObjectKind::TypeBody)
+        && !matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+    {
+        return Err("Custom type existence requires actual Oracle or OceanBase Oracle".into());
+    }
     let schema = quote_string_literal(schema);
     let name = quote_string_literal(name);
     let q = |literal: &str| literal.to_string();
@@ -1648,6 +1677,8 @@ pub fn target_object_exists_sql(
             | TransferObjectKind::Function
             | TransferObjectKind::Package
             | TransferObjectKind::PackageBody
+            | TransferObjectKind::Type
+            | TransferObjectKind::TypeBody
             | TransferObjectKind::Trigger
             | TransferObjectKind::Sequence,
         ) => format!(
@@ -1659,6 +1690,8 @@ pub fn target_object_exists_sql(
                 TransferObjectKind::Function => "'FUNCTION'",
                 TransferObjectKind::Package => "'PACKAGE'",
                 TransferObjectKind::PackageBody => "'PACKAGE BODY'",
+                TransferObjectKind::Type => "'TYPE'",
+                TransferObjectKind::TypeBody => "'TYPE BODY'",
                 TransferObjectKind::Trigger => "'TRIGGER'",
                 _ => "'SEQUENCE'",
             })
@@ -1987,6 +2020,8 @@ pub fn oracle_object_source_query(kind: &TransferObjectKind, schema: &str, name:
         TransferObjectKind::MaterializedView => "MATERIALIZED_VIEW",
         TransferObjectKind::Procedure => "PROCEDURE",
         TransferObjectKind::Function => "FUNCTION",
+        TransferObjectKind::Type => "TYPE",
+        TransferObjectKind::TypeBody => "TYPE_BODY",
         TransferObjectKind::Trigger => "TRIGGER",
         TransferObjectKind::Sequence => "SEQUENCE",
         _ => return Err(format!("Oracle object source not supported for {:?}", kind)),
@@ -10618,6 +10653,7 @@ async fn bind_postgres_owned_sequences_for_transfer(
 
 pub fn ordered_transfer_object_kinds(kinds: Vec<TransferObjectKind>) -> Vec<TransferObjectKind> {
     let rank = |kind: &TransferObjectKind| match kind {
+        TransferObjectKind::Type => 0,
         TransferObjectKind::Table => 0,
         TransferObjectKind::Sequence => 1,
         TransferObjectKind::View => 2,
@@ -10627,6 +10663,7 @@ pub fn ordered_transfer_object_kinds(kinds: Vec<TransferObjectKind>) -> Vec<Tran
         TransferObjectKind::Function => 3,
         TransferObjectKind::Procedure => 4,
         TransferObjectKind::PackageBody => 5,
+        TransferObjectKind::TypeBody => 5,
         TransferObjectKind::Trigger => 6,
         TransferObjectKind::Event => 7,
     };
@@ -10668,7 +10705,15 @@ pub fn object_kind_selected_or_defaulted(
     selections: Option<&[TransferObjectSelection]>,
     kind: &TransferObjectKind,
 ) -> bool {
-    if selections.is_none() && matches!(kind, TransferObjectKind::Package | TransferObjectKind::PackageBody) {
+    if selections.is_none()
+        && matches!(
+            kind,
+            TransferObjectKind::Package
+                | TransferObjectKind::PackageBody
+                | TransferObjectKind::Type
+                | TransferObjectKind::TypeBody
+        )
+    {
         return false;
     }
     selections.is_none_or(|selections| !selected_object_names(selections, kind).is_empty())
@@ -10699,6 +10744,8 @@ fn transfer_kind_from_object_source_kind(kind: &db::ObjectSourceKind) -> Option<
         S::MaterializedView => TransferObjectKind::MaterializedView,
         S::Procedure => TransferObjectKind::Procedure,
         S::Function => TransferObjectKind::Function,
+        S::Type => TransferObjectKind::Type,
+        S::TypeBody => TransferObjectKind::TypeBody,
         S::Trigger => TransferObjectKind::Trigger,
         S::Sequence => TransferObjectKind::Sequence,
         _ => return None,
@@ -10785,7 +10832,7 @@ where
     F: FnMut(TransferProgress),
 {
     check_data_charset_transfer(state, request).await?;
-    if request.has_package_selection() {
+    if request.has_package_selection() || request.has_type_selection() {
         let source_db_type = get_db_type(state, &request.source_connection_id).await?;
         let target_db_type = get_db_type(state, &request.target_connection_id).await?;
         validate_transfer_database_pair(request, &source_db_type, &target_db_type)?;
@@ -10814,6 +10861,7 @@ where
         source_pool_key,
         target_pool_key,
         routine_context.as_ref(),
+        false,
         &mut progress_callback,
     )
     .await?;
@@ -10839,18 +10887,22 @@ pub(crate) async fn transfer_schema_objects_with_routine_context<F>(
     source_pool_key: &str,
     target_pool_key: &str,
     routine_context: Option<&crate::schema::oracle_routines::RoutineTransferContext>,
+    skip_oracle_types: bool,
     progress_callback: F,
 ) -> Result<TransferObjectOutcome, String>
 where
     F: FnMut(TransferProgress),
 {
     check_data_charset_transfer(state, request).await?;
-    if matches!(request.content, TransferContent::DataOnly) && !request.has_package_selection() {
+    if matches!(request.content, TransferContent::DataOnly)
+        && !request.has_package_selection()
+        && !request.has_type_selection()
+    {
         return Ok(TransferObjectOutcome::default());
     }
     let source_db_type = get_db_type(state, &request.source_connection_id).await?;
     let target_db_type = get_db_type(state, &request.target_connection_id).await?;
-    if request.has_package_selection() {
+    if request.has_package_selection() || request.has_type_selection() {
         validate_transfer_database_pair(request, &source_db_type, &target_db_type)?;
     }
     if matches!(request.content, TransferContent::DataOnly) {
@@ -10878,7 +10930,12 @@ where
     // clients or be crafted directly).
     let mut filtered_request = request.clone();
     if let Some(family) = transfer_object_family(&source_db_type) {
-        let supported = transfer_object_kinds_for_family(&family);
+        let mut supported = transfer_object_kinds_for_family(&family);
+        if matches!(source_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+            && matches!(target_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        {
+            supported.extend([TransferObjectKind::Type, TransferObjectKind::TypeBody]);
+        }
         filtered_request.objects = request.object_selection_mode().filter_supported(&supported);
     }
     match transfer_object_family(&source_db_type) {
@@ -10904,6 +10961,7 @@ where
                 source_pool_key,
                 target_pool_key,
                 routine_context,
+                skip_oracle_types,
                 progress_callback,
             )
             .await
@@ -11172,6 +11230,174 @@ fn resolve_oracle_schema(schema: &str, database: &str) -> String {
     }
 }
 
+async fn sort_oracle_type_names_by_dependencies(
+    state: &AppState,
+    source_pool_key: &str,
+    source_schema: &str,
+    names: Vec<String>,
+) -> Vec<String> {
+    if names.len() <= 1 {
+        return names;
+    }
+    let sql = crate::data::database_export::oracle_type_dependencies_sql(source_schema);
+    match execute_read_on_pool(state, source_pool_key, &sql).await {
+        Ok(result) => {
+            let dependencies = crate::data::database_export::oracle_type_dependencies_from_rows(&result.rows);
+            sort_table_names_by_dependencies(&names, &dependencies, true)
+        }
+        Err(error) => {
+            log::warn!("[transfer] failed to resolve Oracle TYPE dependency order, using selection order: {error}");
+            names
+        }
+    }
+}
+
+async fn fetch_oracle_type_transfer_source(
+    state: &AppState,
+    request: &TransferRequest,
+    source_pool_key: &str,
+    source_schema: &str,
+    name: &str,
+    kind: &TransferObjectKind,
+) -> Result<String, String> {
+    let source_kind = match kind {
+        TransferObjectKind::Type => db::ObjectSourceKind::Type,
+        TransferObjectKind::TypeBody => db::ObjectSourceKind::TypeBody,
+        _ => return Err(format!("Unsupported Oracle type kind: {kind:?}")),
+    };
+    if let Ok(source) = crate::schema::get_object_source_core(
+        state,
+        &request.source_connection_id,
+        &request.source_database,
+        source_schema,
+        name,
+        source_kind,
+        None,
+        None,
+    )
+    .await
+    {
+        if !source.source.trim().is_empty() {
+            return Ok(source.source);
+        }
+    }
+    let query = oracle_object_source_query(kind, source_schema, name)?;
+    let result = execute_read_on_pool(state, source_pool_key, &query).await?;
+    result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(|value| value.as_str())
+        .filter(|ddl| !ddl.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| format!("No DDL returned for Oracle {kind:?} {name}"))
+}
+
+pub(crate) fn build_oracle_type_transfer_ddl(
+    target_db_type: &DatabaseType,
+    kind: &TransferObjectKind,
+    source_schema: &str,
+    target_schema: &str,
+    raw_source: &str,
+) -> Result<String, String> {
+    let source_kind = match kind {
+        TransferObjectKind::Type => db::ObjectSourceKind::Type,
+        TransferObjectKind::TypeBody => db::ObjectSourceKind::TypeBody,
+        _ => return Err(format!("Unsupported Oracle type kind: {kind:?}")),
+    };
+    let prepared = crate::object_source_sql::prepare_oracle_type_transfer_ddl(
+        *target_db_type,
+        &source_kind,
+        (!target_schema.trim().is_empty()).then_some(target_schema),
+        raw_source,
+    )?;
+    Ok(rewrite_oracle_schema_qualifier(&prepared, source_schema, target_schema))
+}
+
+/// Transfer selected Oracle / OceanBase Oracle `TYPE` specifications before
+/// tables so UDT table columns, views, routines and packages can reference them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn transfer_oracle_type_specs_before_tables<F>(
+    state: &AppState,
+    request: &TransferRequest,
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_pool_key: &str,
+    target_pool_key: &str,
+    mut progress_callback: F,
+) -> Result<TransferObjectOutcome, String>
+where
+    F: FnMut(TransferProgress),
+{
+    let mut outcome = TransferObjectOutcome::default();
+    if matches!(request.content, TransferContent::DataOnly)
+        || !matches!(source_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        || !matches!(target_db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+    {
+        return Ok(outcome);
+    }
+    let names = selected_object_names(request.object_selection_mode().selections(), &TransferObjectKind::Type);
+    if names.is_empty() {
+        return Ok(outcome);
+    }
+    let source_schema = resolve_oracle_schema(&request.source_schema, &request.source_database);
+    let target_schema = resolve_oracle_schema(&request.target_schema, &request.target_database);
+    let ordered_names = sort_oracle_type_names_by_dependencies(state, source_pool_key, &source_schema, names).await;
+    for name in ordered_names {
+        if is_cancelled(&request.transfer_id).await {
+            return Err("Cancelled".to_string());
+        }
+        let kind = TransferObjectKind::Type;
+        let table = format!("schema object: {name}");
+        let mut progress = |outcome: &mut TransferObjectOutcome, status: TransferStatus, error: Option<String>| {
+            progress_callback(TransferProgress {
+                oracle_package_approval: None,
+                oracle_package_preflight: None,
+                oracle_routine_operation: None,
+                transfer_id: request.transfer_id.clone(),
+                table: table.clone(),
+                table_index: 0,
+                total_tables: request.tables.len(),
+                rows_transferred: (outcome.transferred.len() + outcome.skipped.len()) as u64,
+                total_rows: None,
+                status,
+                error,
+                terminal: false,
+            });
+        };
+        let exists_sql = target_object_exists_sql(target_db_type, &target_schema, &name, &kind)?;
+        let exists = !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
+        if exists {
+            outcome.skipped.push(format!("{kind:?}:{name}"));
+            progress(&mut outcome, TransferStatus::Running, None);
+            continue;
+        }
+        let ddl = match fetch_oracle_type_transfer_source(state, request, source_pool_key, &source_schema, &name, &kind)
+            .await
+            .and_then(|raw| build_oracle_type_transfer_ddl(target_db_type, &kind, &source_schema, &target_schema, &raw))
+        {
+            Ok(ddl) => ddl,
+            Err(error) => {
+                outcome.failed.push(format!("{kind:?}:{name}"));
+                progress(&mut outcome, TransferStatus::Error, Some(error));
+                continue;
+            }
+        };
+        match execute_oracle_object_ddl_on_pool(state, target_pool_key, &ddl, &kind, target_db_type).await {
+            Ok(()) => {
+                outcome.transferred.push(format!("{kind:?}:{name}"));
+                progress(&mut outcome, TransferStatus::Running, None);
+            }
+            Err(error) => {
+                outcome.failed.push(format!("{kind:?}:{name}"));
+                progress(&mut outcome, TransferStatus::Error, Some(error));
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn transfer_oracle_schema_objects<F>(
     state: &AppState,
     request: &TransferRequest,
@@ -11179,6 +11405,7 @@ async fn transfer_oracle_schema_objects<F>(
     source_pool_key: &str,
     target_pool_key: &str,
     routine_context: Option<&crate::schema::oracle_routines::RoutineTransferContext>,
+    skip_oracle_types: bool,
     mut progress_callback: F,
 ) -> Result<TransferObjectOutcome, String>
 where
@@ -11191,7 +11418,16 @@ where
         request.object_selection_mode().selections().iter().map(|s| s.object_type).collect(),
     );
     for kind in order {
-        for name in selected_object_names(request.object_selection_mode().selections(), &kind) {
+        if skip_oracle_types && kind == TransferObjectKind::Type {
+            continue;
+        }
+        let names = selected_object_names(request.object_selection_mode().selections(), &kind);
+        let names = if kind == TransferObjectKind::Type {
+            sort_oracle_type_names_by_dependencies(state, source_pool_key, &source_schema, names).await
+        } else {
+            names
+        };
+        for name in names {
             if is_cancelled(&request.transfer_id).await {
                 return Err("Cancelled".to_string());
             }
@@ -11212,12 +11448,44 @@ where
                     terminal: false,
                 });
             };
-            // skip if the target already has it (ALL_OBJECTS works for both Oracle and Dameng)
-            let exists_sql = target_object_exists_sql(&DatabaseType::Oracle, &target_schema, &name, &kind)?;
+            // skip if the target already has it (ALL_OBJECTS works for Oracle, OceanBase Oracle, and Dameng)
+            let exists_sql = target_object_exists_sql(target_db_type, &target_schema, &name, &kind)?;
             let exists = !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
             if exists {
                 outcome.skipped.push(format!("{kind:?}:{name}"));
                 progress(&mut outcome, TransferStatus::Running, None);
+                continue;
+            }
+            if matches!(kind, TransferObjectKind::Type | TransferObjectKind::TypeBody) {
+                let ddl = match fetch_oracle_type_transfer_source(
+                    state,
+                    request,
+                    source_pool_key,
+                    &source_schema,
+                    &name,
+                    &kind,
+                )
+                .await
+                .and_then(|raw| {
+                    build_oracle_type_transfer_ddl(target_db_type, &kind, &source_schema, &target_schema, &raw)
+                }) {
+                    Ok(ddl) => ddl,
+                    Err(error) => {
+                        outcome.failed.push(format!("{kind:?}:{name}"));
+                        progress(&mut outcome, TransferStatus::Error, Some(error));
+                        continue;
+                    }
+                };
+                match execute_oracle_object_ddl_on_pool(state, target_pool_key, &ddl, &kind, target_db_type).await {
+                    Ok(()) => {
+                        outcome.transferred.push(format!("{kind:?}:{name}"));
+                        progress(&mut outcome, TransferStatus::Running, None);
+                    }
+                    Err(error) => {
+                        outcome.failed.push(format!("{kind:?}:{name}"));
+                        progress(&mut outcome, TransferStatus::Error, Some(error));
+                    }
+                }
                 continue;
             }
             if let Some(context) =
@@ -17608,10 +17876,14 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(dm.contains(&TransferObjectKind::Trigger));
             assert!(dm.contains(&TransferObjectKind::Sequence));
             assert!(!dm.contains(&TransferObjectKind::Package));
+            assert!(!dm.contains(&TransferObjectKind::Type));
+            assert!(!dm.contains(&TransferObjectKind::TypeBody));
             for product in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
                 let kinds = transfer_object_kinds(&product);
                 assert!(kinds.contains(&TransferObjectKind::Package));
                 assert!(kinds.contains(&TransferObjectKind::PackageBody));
+                assert!(kinds.contains(&TransferObjectKind::Type));
+                assert!(kinds.contains(&TransferObjectKind::TypeBody));
                 assert!(target_object_exists_sql(
                     &product,
                     "Owner.With.Dot",
@@ -17628,12 +17900,39 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 )
                 .unwrap()
                 .contains("OBJECT_TYPE = 'PACKAGE BODY'"));
+                assert!(target_object_exists_sql(
+                    &product,
+                    "Owner.With.Dot",
+                    "Type.With.Dot",
+                    &TransferObjectKind::Type
+                )
+                .unwrap()
+                .contains("OBJECT_TYPE = 'TYPE'"));
+                assert!(target_object_exists_sql(
+                    &product,
+                    "Owner.With.Dot",
+                    "Type.With.Dot",
+                    &TransferObjectKind::TypeBody
+                )
+                .unwrap()
+                .contains("OBJECT_TYPE = 'TYPE BODY'"));
             }
             assert!(
                 target_object_exists_sql(&DatabaseType::Dameng, "OWNER", "PKG", &TransferObjectKind::Package).is_err()
             );
+            assert!(
+                target_object_exists_sql(&DatabaseType::Dameng, "OWNER", "T_ADDR", &TransferObjectKind::Type).is_err()
+            );
+            assert!(target_object_exists_sql(&DatabaseType::Dameng, "OWNER", "T_ADDR", &TransferObjectKind::TypeBody)
+                .is_err());
             assert!(!object_kind_selected_or_defaulted(None, &TransferObjectKind::Package));
             assert!(!object_kind_selected_or_defaulted(None, &TransferObjectKind::PackageBody));
+            assert!(!object_kind_selected_or_defaulted(None, &TransferObjectKind::Type));
+            assert!(!object_kind_selected_or_defaulted(None, &TransferObjectKind::TypeBody));
+            assert!(cross_family_transferable_object_kinds(&DatabaseType::Oracle, &DatabaseType::OceanbaseOracle)
+                .contains(&TransferObjectKind::Type));
+            assert!(!cross_family_transferable_object_kinds(&DatabaseType::Oracle, &DatabaseType::Dameng)
+                .contains(&TransferObjectKind::Type));
             let sqlserver = transfer_object_kinds(&DatabaseType::SqlServer);
             assert!(sqlserver.contains(&TransferObjectKind::View));
             assert!(sqlserver.contains(&TransferObjectKind::Procedure));
@@ -18760,8 +19059,38 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(sql.contains("DBMS_METADATA.GET_DDL('TRIGGER', 'TRG1', 'HR')"));
             let sql = oracle_object_source_query(&TransferObjectKind::Sequence, "HR", "SEQ1").unwrap();
             assert!(sql.contains("DBMS_METADATA.GET_DDL('SEQUENCE', 'SEQ1', 'HR')"));
+            let sql = oracle_object_source_query(&TransferObjectKind::Type, "HR", "T_ADDR").unwrap();
+            assert!(sql.contains("DBMS_METADATA.GET_DDL('TYPE', 'T_ADDR', 'HR')"));
+            let sql = oracle_object_source_query(&TransferObjectKind::TypeBody, "HR", "T_ADDR").unwrap();
+            assert!(sql.contains("DBMS_METADATA.GET_DDL('TYPE_BODY', 'T_ADDR', 'HR')"));
             let sql = oracle_object_source_query(&TransferObjectKind::View, "", "V1").unwrap();
             assert!(!sql.contains(",'"));
+        }
+
+        #[test]
+        fn prepares_oracle_and_oceanbase_type_transfer_ddl() {
+            let spec = build_oracle_type_transfer_ddl(
+                &DatabaseType::OceanbaseOracle,
+                &TransferObjectKind::Type,
+                "SRC",
+                "DST",
+                "CREATE OR REPLACE EDITIONABLE TYPE \"SRC\".\"T_ORDERS\" AS TABLE OF \"SRC\".\"T_ORDER\"\n/\nCREATE OR REPLACE EDITIONABLE TYPE BODY \"SRC\".\"T_ORDERS\" AS END;\n/",
+            )
+            .unwrap();
+            assert_eq!(spec, "CREATE OR REPLACE TYPE \"DST\".\"T_ORDERS\" AS TABLE OF \"DST\".\"T_ORDER\";");
+
+            let body = build_oracle_type_transfer_ddl(
+                &DatabaseType::Oracle,
+                &TransferObjectKind::TypeBody,
+                "SRC",
+                "DST",
+                "TYPE BODY T_ADDR AS\nMEMBER FUNCTION f RETURN VARCHAR2 IS BEGIN RETURN '\"SRC\".keep'; END;\nEND;",
+            )
+            .unwrap();
+            assert_eq!(
+                body,
+                "CREATE OR REPLACE TYPE BODY \"DST\".T_ADDR AS\nMEMBER FUNCTION f RETURN VARCHAR2 IS BEGIN RETURN '\"SRC\".keep'; END;\nEND;"
+            );
         }
 
         #[test]
@@ -18789,19 +19118,23 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         fn orders_object_selections_by_dependency() {
             let kinds = vec![
                 TransferObjectKind::Trigger,
+                TransferObjectKind::TypeBody,
                 TransferObjectKind::View,
                 TransferObjectKind::Sequence,
                 TransferObjectKind::Event,
                 TransferObjectKind::Procedure,
+                TransferObjectKind::Type,
                 TransferObjectKind::Function,
             ];
             let ordered = ordered_transfer_object_kinds(kinds);
-            assert_eq!(ordered[0], TransferObjectKind::Sequence);
-            assert_eq!(ordered[1], TransferObjectKind::View);
-            assert_eq!(ordered[2], TransferObjectKind::Function);
-            assert_eq!(ordered[3], TransferObjectKind::Procedure);
-            assert_eq!(ordered[4], TransferObjectKind::Trigger);
-            assert_eq!(ordered[5], TransferObjectKind::Event);
+            assert_eq!(ordered[0], TransferObjectKind::Type);
+            assert_eq!(ordered[1], TransferObjectKind::Sequence);
+            assert_eq!(ordered[2], TransferObjectKind::View);
+            assert_eq!(ordered[3], TransferObjectKind::Function);
+            assert_eq!(ordered[4], TransferObjectKind::Procedure);
+            assert_eq!(ordered[5], TransferObjectKind::TypeBody);
+            assert_eq!(ordered[6], TransferObjectKind::Trigger);
+            assert_eq!(ordered[7], TransferObjectKind::Event);
         }
     }
 

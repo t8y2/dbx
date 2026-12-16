@@ -12,6 +12,8 @@ export const objectIcons = {
   EVENT: { icon: Clock, colorClass: "text-orange-400" },
   PACKAGE: { icon: Package, colorClass: "text-cyan-500" },
   PACKAGE_BODY: { icon: FileCode, colorClass: "text-cyan-400" },
+  TYPE: { icon: Braces, colorClass: "text-violet-500" },
+  TYPE_BODY: { icon: FileCode, colorClass: "text-violet-400" },
   SYNONYM: { icon: Link2, colorClass: "text-sky-500" },
   SCHEMA: { icon: FolderClosed, colorClass: "text-amber-500" },
   CATALOG: { icon: Layers, colorClass: "text-blue-500" },

@@ -167,6 +167,8 @@ const OBJECT_KIND_LABEL_KEY: Record<TransferObjectKind, string> = {
   EVENT: "transfer.objectTypeEvent",
   PACKAGE: "tree.packages",
   PACKAGE_BODY: "objects.packageBody",
+  TYPE: "tree.types",
+  TYPE_BODY: "objects.typeBody",
   SYNONYM: "tree.synonyms",
 };
 

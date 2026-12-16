@@ -675,6 +675,8 @@ fn preview_object_kind_label(kind: &TransferObjectKind) -> &'static str {
         TransferObjectKind::Function => "Functions",
         TransferObjectKind::Package => "Packages",
         TransferObjectKind::PackageBody => "Package bodies",
+        TransferObjectKind::Type => "Types",
+        TransferObjectKind::TypeBody => "Type bodies",
         TransferObjectKind::Trigger => "Triggers",
         TransferObjectKind::Sequence => "Sequences",
         TransferObjectKind::Event => "Events",

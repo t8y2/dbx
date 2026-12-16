@@ -1,3 +1,4 @@
+import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { DEFAULT_OBJECT_BROWSER_COMPACT_WIDTH, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
@@ -1258,6 +1259,7 @@ export interface EditorSettings {
   dataGridVisibleCopyExtractorsMigrationVersion: number;
   dataGridExtractorOptionsMigrationVersion: number;
   resultRunDisplayMode: ResultRunDisplayMode;
+  showQueryResultDdlButton: boolean;
   defaultAutoKeepResults: boolean;
   pinResultTabOnClick: boolean;
   multiStatementDefaultView: MultiStatementDefaultView;
@@ -1714,6 +1716,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
   dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
   resultRunDisplayMode: "tabs",
+  showQueryResultDdlButton: true,
   defaultAutoKeepResults: false,
   pinResultTabOnClick: true,
   multiStatementDefaultView: "result",
@@ -1838,7 +1841,9 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
   queryExportKeysetOptimizationEnabled: true,
-  updateDownloadSource: "official",
+  get updateDownloadSource() {
+    return normalizeUpdateDownloadSource(undefined);
+  },
   updateChannel: "stable",
   ignoredUpdateVersion: "",
   pluginShortcuts: normalizePluginShortcutSettings(undefined),
@@ -2084,12 +2089,6 @@ function normalizeSidebarDensity(value: unknown): SidebarDensity {
 
 function normalizeSidebarConnectionIconStyle(value: unknown): SidebarConnectionIconStyle {
   return isSidebarConnectionIconStyle(value) ? value : DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
-}
-
-function normalizeUpdateDownloadSource(value: unknown): UpdateDownloadSource {
-  // Preserve the intent of users who previously selected the mainland-China mirror.
-  if (value === "atomgit") return "cnb";
-  return value === "cnb" ? "cnb" : DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
 }
 
 function normalizeUpdateChannel(value: unknown): UpdateChannel {
@@ -2574,6 +2573,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
     dataGridExtractorOptionsMigrationVersion: DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
     resultRunDisplayMode: normalizeResultRunDisplayMode(settings.resultRunDisplayMode),
+    showQueryResultDdlButton: settings.showQueryResultDdlButton !== false,
     defaultAutoKeepResults: settings.defaultAutoKeepResults === true,
     pinResultTabOnClick: settings.pinResultTabOnClick !== false,
     multiStatementDefaultView: normalizeMultiStatementDefaultView(settings.multiStatementDefaultView),
@@ -3665,6 +3665,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridVisibleCopyExtractorsMigrationVersion !== undefined) editorSettings.value.dataGridVisibleCopyExtractorsMigrationVersion = DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION;
     if (partial.dataGridExtractorOptionsMigrationVersion !== undefined) editorSettings.value.dataGridExtractorOptionsMigrationVersion = DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION;
     if (partial.resultRunDisplayMode !== undefined) editorSettings.value.resultRunDisplayMode = normalizeResultRunDisplayMode(partial.resultRunDisplayMode);
+    if (partial.showQueryResultDdlButton !== undefined) editorSettings.value.showQueryResultDdlButton = partial.showQueryResultDdlButton !== false;
     if (partial.defaultAutoKeepResults !== undefined) editorSettings.value.defaultAutoKeepResults = partial.defaultAutoKeepResults === true;
     if (partial.pinResultTabOnClick !== undefined) editorSettings.value.pinResultTabOnClick = partial.pinResultTabOnClick !== false;
     if (partial.multiStatementDefaultView !== undefined) editorSettings.value.multiStatementDefaultView = normalizeMultiStatementDefaultView(partial.multiStatementDefaultView);

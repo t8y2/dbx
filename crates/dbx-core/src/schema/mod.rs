@@ -1182,10 +1182,11 @@ async fn list_tables_core_impl(
         }
     }
     let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "tables").await;
+    let pool_database = browser_pool_database(db_config.as_ref(), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        Some(database),
+        pool_database,
         metadata_session.client_session_id(),
         || {
             list_tables_once(
@@ -1198,6 +1199,7 @@ async fn list_tables_core_impl(
                 offset,
                 object_types,
                 table_name_filter,
+                pool_database,
                 metadata_session.client_session_id(),
                 page_table_roots,
                 parent_table,
@@ -2848,12 +2850,13 @@ async fn list_tables_once(
     offset: Option<usize>,
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
+    pool_database: Option<&str>,
     client_session_id: Option<&str>,
     page_table_roots: bool,
     parent_table: Option<&str>,
 ) -> Result<Vec<db::TableInfo>, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
 
     #[cfg(feature = "mq-admin")]
@@ -6410,7 +6413,7 @@ for line in sys.stdin:
         for dialect in [DatabaseType::Postgres, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc] {
             assert!(!super::is_native_mysql_browser_config(&test_connection_config(dialect)));
         }
-        for profile in ["tidb", "dolt", "oceanbase-mysql", "starrocks", "doris"] {
+        for profile in ["mariadb", "tidb", "dolt", "oceanbase-mysql", "starrocks", "doris"] {
             let mut config = test_connection_config(DatabaseType::Mysql);
             config.driver_profile = Some(profile.to_string());
             assert!(!super::is_native_mysql_browser_config(&config));
@@ -8600,6 +8603,16 @@ fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
 }
 
+// Native MySQL table, object and statistics lists name the database in their SQL.
+// Keep retries on the same connection-level pool without changing the query target.
+fn browser_pool_database<'a>(config: Option<&ConnectionConfig>, database: &'a str) -> Option<&'a str> {
+    if config.is_some_and(is_native_mysql_browser_config) {
+        None
+    } else {
+        Some(database)
+    }
+}
+
 /// Keep in sync with frontend `supportsMysqlTablePartitions`.
 /// TDSQL uses `SHOW FULL TABLES` for logical table listing (so it stays off
 /// `is_native_mysql_browser_config`), but still exposes MySQL-compatible
@@ -8630,7 +8643,7 @@ pub async fn list_objects_core_with_loading_options(
     let config = connection_config(state, connection_id).await;
     if let Some(lightweight) = lightweight.filter(|_| config.as_ref().is_some_and(is_native_mysql_browser_config)) {
         let lightweight_comment = mysql_lightweight_comment_for_config(config.as_ref());
-        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, None, None).await?;
         if matches!(
             clone_metadata_pool(state, &pool_key).await,
             Some(PoolKind::Mysql(_, MysqlMode::Normal | MysqlMode::Bare))
@@ -8638,9 +8651,8 @@ pub async fn list_objects_core_with_loading_options(
             // `lightweight` selects the cheaper query shape, not a separate wall clock:
             // both paths follow the session query timeout.
             let budget = mysql_browser_interactive_budget(config.as_ref());
-            return retry_metadata_connection(state, connection_id, Some(database), || async {
-                let pool_key =
-                    state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+            return retry_metadata_connection(state, connection_id, None, || async {
+                let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, None, None).await?;
                 let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) =
                     clone_metadata_pool(state, &pool_key).await
                 else {
@@ -8706,10 +8718,11 @@ pub async fn list_objects_core_with_options(
         }
     }
     let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "objects").await;
+    let pool_database = browser_pool_database(db_config.as_ref(), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        Some(database),
+        pool_database,
         metadata_session.client_session_id(),
         || async {
             let objects = list_objects_once(
@@ -8722,6 +8735,7 @@ pub async fn list_objects_core_with_options(
                 offset,
                 object_types,
                 table_name_filter,
+                pool_database,
                 metadata_session.client_session_id(),
                 options,
             )
@@ -8756,10 +8770,11 @@ pub async fn list_object_statistics_core_with_identity(
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let metadata_session =
         EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "object-statistics").await;
+    let pool_database = browser_pool_database(state.configs.read().await.get(connection_id), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        Some(database),
+        pool_database,
         metadata_session.client_session_id(),
         || {
             list_object_statistics_once(
@@ -8768,6 +8783,7 @@ pub async fn list_object_statistics_core_with_identity(
                 database,
                 schema,
                 exact_identity,
+                pool_database,
                 metadata_session.client_session_id(),
             )
         },
@@ -9243,10 +9259,11 @@ async fn list_object_statistics_once(
     database: &str,
     schema: &str,
     exact_identity: bool,
+    pool_database: Option<&str>,
     client_session_id: Option<&str>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
     let pool_handle = state.pool_handle(&pool_key).await;
     try_sqlserver!(pool_handle, list_object_statistics, schema);
@@ -9405,11 +9422,12 @@ async fn list_objects_once(
     offset: Option<usize>,
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
+    pool_database: Option<&str>,
     client_session_id: Option<&str>,
     options: &MetadataReadOptions,
 ) -> Result<ObjectListOutcome, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
     if options.is_exact() {
         if let Some(result) = oracle_triggers::list_objects(
@@ -9879,6 +9897,7 @@ async fn list_completion_objects_once(
                 None,
                 None,
                 None,
+                Some(database),
                 None,
                 &Default::default(),
             )

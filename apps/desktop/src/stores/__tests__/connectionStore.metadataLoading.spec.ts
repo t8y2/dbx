@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
-import { canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
+import { canTreeNodeShowExpander, sidebarTreeNodeComment } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { filterLocallySearchedTables } from "@/lib/sidebar/sidebarSearchTree";
 import { tablePartitionGroups } from "@/lib/table/tableTree";
 import { encodeSchemaTreeCache } from "@/lib/metadata/schemaTreeCache";
@@ -1924,7 +1924,7 @@ describe("connectionStore metadata loading", () => {
     const listSchemaInfos = vi.fn().mockResolvedValue([
       { name: "information_schema", comment: null },
       { name: "pg_catalog", comment: null },
-      { name: "public", comment: null },
+      { name: "public", comment: "共享数据" },
     ]);
     const loadSchemaCache = vi.fn().mockResolvedValue(null);
 
@@ -1975,8 +1975,11 @@ describe("connectionStore metadata loading", () => {
     databaseNode.isExpanded = false;
     await store.loadSchemas(connection.id, "app");
 
-    expect(loadSchemaCache.mock.calls.map(([key]) => key)).toEqual([`${connection.id}:app:schemas-v3:hide-system`, `${connection.id}:app:schemas-v3:show-system`]);
-    expect(databaseNode.children?.filter((node) => node.type === "schema").map((node) => node.label)).toEqual(["information_schema", "pg_catalog", "public"]);
+    const version = dbType === "kingbase" ? "schemas-v5" : "schemas-v3";
+    expect(loadSchemaCache.mock.calls.map(([key]) => key)).toEqual([`${connection.id}:app:${version}:hide-system`, `${connection.id}:app:${version}:show-system`]);
+    const nodes = databaseNode.children!.filter((node) => node.type === "schema");
+    expect(nodes.map((node) => node.label)).toEqual(["information_schema", "pg_catalog", "public"]);
+    expect(nodes.map((node) => sidebarTreeNodeComment(node, false))).toEqual([null, null, "共享数据"]);
   });
 
   it("clears a failed metadata warning when the driver hint finishes during retry", async () => {

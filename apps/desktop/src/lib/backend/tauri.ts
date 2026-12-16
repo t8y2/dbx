@@ -6138,7 +6138,7 @@ export type TaskItemKind = "table" | "view" | "materialized_view" | "procedure" 
 export type TaskItemStatus = "pending" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "not_started" | "incomplete";
 export type TaskRowCountState = "not_applicable" | "known" | "unknown" | "incomplete";
 export type TransferRunContent = "structure_and_data" | "structure_only" | "data_only";
-export type TransferRunMode = "append" | "overwrite" | "upsert";
+export type TransferRunMode = "append" | "overwrite" | "upsert" | "skip_duplicates";
 export type TransferRunObjectSelectionMode = "unspecified" | "explicit";
 
 export interface TaskEndpointSnapshot {
@@ -6413,7 +6413,7 @@ export async function listenSqlFileProgress(handler: (progress: SqlFileProgress)
 }
 
 // --- Data Transfer ---
-export type TransferMode = "append" | "overwrite" | "upsert";
+export type TransferMode = "append" | "overwrite" | "upsert" | "skipDuplicates";
 export type TransferTableNameCase = "preserve" | "lower" | "upper";
 export type TransferColumnNameCase = "preserve" | "lower" | "upper";
 export type TransferOwnershipPolicy = "preserve" | "skip" | "reassignMissing";
@@ -6445,6 +6445,7 @@ export interface TransferRequest {
   quoteTargetColumnNames: boolean;
   /** When true, omit NOT NULL constraints on non-primary-key columns when creating target tables. */
   stripNotNull?: boolean;
+  transactionPerTable?: boolean;
   ownershipPolicy?: TransferOwnershipPolicy;
   batchSize: number;
   /** Per-operation timeout for this transfer. Undefined inherits each connection; 0 disables the limit. */

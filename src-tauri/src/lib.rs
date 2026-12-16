@@ -39,6 +39,8 @@ mod windows_appcompat;
 mod windows_appcompat_state;
 #[cfg(any(target_os = "windows", test))]
 mod windows_maximize_bounds;
+#[cfg(any(windows, test))]
+mod windows_uninstall;
 mod workspace_session;
 
 use commands::connection::AppState;
@@ -402,6 +404,10 @@ struct StartedInDesktopTray {
     restore_on_reveal: AtomicBool,
     saved_main_window_state: Option<serde_json::Value>,
 }
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacosOpenRequest(AtomicBool);
 
 pub(crate) fn clear_startup_probe_after_frontend_ready(app: &tauri::AppHandle) {
     let main_window = app.get_webview_window("main");
@@ -972,8 +978,14 @@ pub(crate) fn request_app_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ta
 }
 
 fn register_deep_link_state<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    // macOS can deliver Opened before setup, so its queue must already exist.
-    builder.manage(commands::deep_link::DeepLinkOpenState::default())
+    // macOS can deliver Opened before setup, so the open queues must already exist.
+    let builder = builder
+        .manage(commands::deep_link::DeepLinkOpenState::default())
+        .manage(commands::external_sql::ExternalSqlOpenState::default())
+        .manage(commands::external_db::ExternalDbOpenState::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(MacosOpenRequest::default());
+    builder
 }
 
 fn open_connection_deep_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, links: Vec<String>) {
@@ -2358,7 +2370,12 @@ pub fn run() {
             let data_dir = data_dir_resolution.data_dir.clone();
             let db_path = data_dir.join("dbx.db");
             let startup_args: Vec<String> = std::env::args().skip(1).collect();
+            #[cfg(target_os = "macos")]
+            let explicit_open_request = app.state::<MacosOpenRequest>().0.load(Ordering::Acquire);
+            #[cfg(not(target_os = "macos"))]
+            let explicit_open_request = false;
             let requested_tray_start = startup_args.is_empty()
+                && !explicit_open_request
                 && prefers_start_minimized_to_tray(&db_path)
                 && should_setup_desktop_tray(std::env::consts::OS, true, linux_appindicator_available());
             #[cfg(not(target_os = "linux"))]
@@ -2434,9 +2451,9 @@ pub fn run() {
                 && migration_ready
                 && desktop_settings.show_tray_icon
                 && desktop_settings.minimize_to_tray_on_start;
-            // The app menu — and with it the About panel metadata — is built
-            // before storage exists, so hand the stored marker over now.
-            #[cfg(target_os = "macos")]
+            // Restore the native About version or Windows uninstall entry
+            // even when the next update check is offline.
+            #[cfg(any(target_os = "macos", windows))]
             {
                 let stored_promotion = tauri::async_runtime::block_on(storage.load_promoted_build()).unwrap_or(None);
                 promoted_build::apply_stored_promotion(app.handle(), stored_promotion);
@@ -2578,8 +2595,6 @@ pub fn run() {
             });
             app.manage(commands::redis_pubsub_server::start_pubsub_server(state.clone()));
             app.manage(commands::saved_sql::SavedSqlStorageState { data_dir: data_dir.clone() });
-            app.manage(commands::external_sql::ExternalSqlOpenState::default());
-            app.manage(commands::external_db::ExternalDbOpenState::default());
             app.manage(commands::update::PendingUpdateState::default());
             app.manage(commands::ssh_prompt::SshPromptState::new());
             commands::ssh_prompt::install_ssh_prompt_bridge(app.handle());
@@ -3730,30 +3745,25 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {
-                if urls.iter().any(|url| commands::deep_link::is_app_open_deep_link(url.as_str())) {
-                    show_main_window(app_handle);
-                }
+                let open_app = urls.iter().any(|url| commands::deep_link::is_app_open_deep_link(url.as_str()));
 
                 let links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::connection_deep_link_from_arg(&url))
                     .collect();
-                open_connection_deep_links(app_handle, links);
 
                 let ai_config_links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::ai_config_deep_link_from_arg(&url))
                     .collect();
-                open_ai_config_deep_links(app_handle, ai_config_links);
 
                 let plugin_install_links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::plugin_install_deep_link_from_arg(&url))
                     .collect();
-                open_plugin_install_deep_links(app_handle, plugin_install_links);
 
                 let paths: Vec<String> = urls
                     .iter()
@@ -3761,6 +3771,27 @@ pub fn run() {
                     .filter(|path| commands::external_sql::is_sql_file_path(path))
                     .map(|path| path.to_string_lossy().to_string())
                     .collect();
+                let db_paths: Vec<String> = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|path| commands::external_db::is_db_file_path(path))
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                if open_app
+                    || !links.is_empty()
+                    || !ai_config_links.is_empty()
+                    || !plugin_install_links.is_empty()
+                    || !paths.is_empty()
+                    || !db_paths.is_empty()
+                {
+                    app_handle.state::<MacosOpenRequest>().0.store(true, Ordering::Release);
+                }
+                if open_app {
+                    show_main_window(app_handle);
+                }
+                open_connection_deep_links(app_handle, links);
+                open_ai_config_deep_links(app_handle, ai_config_links);
+                open_plugin_install_deep_links(app_handle, plugin_install_links);
                 if !paths.is_empty() {
                     if let Some(state) = app_handle.try_state::<commands::external_sql::ExternalSqlOpenState>() {
                         state.push(paths.clone());
@@ -3769,12 +3800,6 @@ pub fn run() {
                     show_main_window(app_handle);
                 }
 
-                let db_paths: Vec<String> = urls
-                    .iter()
-                    .filter_map(|url| url.to_file_path().ok())
-                    .filter(|path| commands::external_db::is_db_file_path(path))
-                    .map(|path| path.to_string_lossy().to_string())
-                    .collect();
                 if !db_paths.is_empty() {
                     if let Some(state) = app_handle.try_state::<commands::external_db::ExternalDbOpenState>() {
                         state.push(db_paths.clone());

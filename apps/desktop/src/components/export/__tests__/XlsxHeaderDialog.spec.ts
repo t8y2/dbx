@@ -3,6 +3,7 @@
 import { createApp, nextTick } from "vue";
 import { afterEach, describe, expect, it } from "vitest";
 import i18n from "@/i18n";
+import zhCN from "@/i18n/locales/zh-CN";
 import XlsxHeaderDialog from "../XlsxHeaderDialog.vue";
 import type { XlsxExportOptions } from "@/lib/export/xlsxHeader";
 
@@ -131,5 +132,44 @@ describe("XlsxHeaderDialog", () => {
     await nextTick();
     expect(selectedOptions).toEqual({ headerMode: "name", autoFilter: false, exportScope: "loaded" });
     app.unmount();
+  });
+
+  it("explains the include filters option with a help tooltip that does not toggle the checkbox", async () => {
+    const previousLocale = i18n.global.locale.value;
+    i18n.global.setLocaleMessage("zh-CN", zhCN);
+    i18n.global.locale.value = "zh-CN";
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    let selectedOptions: XlsxExportOptions | undefined;
+    const app = createApp(XlsxHeaderDialog, {
+      open: true,
+      onConfirm: (options: XlsxExportOptions) => {
+        selectedOptions = options;
+      },
+    });
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+
+    const hint = "在导出的 Excel 表头添加筛选下拉按钮，不改变导出的数据。";
+    const option = document.querySelector<HTMLElement>("[data-xlsx-include-auto-filter]")!;
+    const help = option.querySelector<HTMLButtonElement>(`button[aria-label="${hint}"]`);
+    expect(help).toBeTruthy();
+    expect(help!.type).toBe("button");
+    const checkbox = option.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+
+    help!.click();
+    await nextTick();
+    expect(checkbox.checked).toBe(false);
+
+    checkbox.click();
+    await nextTick();
+    expect(checkbox.checked).toBe(true);
+
+    document.querySelector<HTMLButtonElement>("[data-xlsx-header-confirm]")!.click();
+    await nextTick();
+    expect(selectedOptions?.autoFilter).toBe(true);
+    app.unmount();
+    i18n.global.locale.value = previousLocale;
   });
 });

@@ -1,10 +1,11 @@
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 
-def target = System.getenv('DBX_CI_GRADLE_ROOT')
+// CNB appends a plugin mirror script with its own local named target.
+def dbxGradleRoot = System.getenv('DBX_CI_GRADLE_ROOT')
 def backup = System.getenv('DBX_CI_GRADLE_SOURCE') == 'backup'
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
-def applies = { File directory -> target != null && directory.canonicalPath == target }
+def applies = { File directory -> dbxGradleRoot != null && directory.canonicalPath == dbxGradleRoot }
 
 beforeSettings { settings ->
     if (applies(settings.settingsDir)) {
@@ -41,7 +42,9 @@ projectsEvaluated {
                     project.configurations.findAll { configuration ->
                         configuration.canBeResolved &&
                             (System.getenv('DBX_CI_GRADLE_SCOPE') != 'jdbc' ||
-                             configuration.name in ['compileClasspath', 'runtimeClasspath', 'annotationProcessor', 'shadow'])
+                             configuration.name in ['compileClasspath', 'runtimeClasspath', 'annotationProcessor', 'shadow'] ||
+                             // CNB invokes JDBC tests directly after packaging, without a second acquisition.
+                             (System.getenv('CNB_BUILD_ID') && configuration.name in ['testCompileClasspath', 'testRuntimeClasspath']))
                     }.each { configuration ->
                         def artifacts = configuration.incoming.artifactView {
                             componentFilter { identifier -> identifier instanceof ModuleComponentIdentifier }
